@@ -2,7 +2,8 @@
 
 Weights (``yoloe-26x-seg.pt``) and the MobileCLIP2-B text encoder (``mobileclip2_b.ts``) are
 downloaded by Ultralytics into the weights directory, which is the server's working directory.
-Text embeddings are cached per vocabulary.
+Text embeddings are cached per vocabulary, and the text encoder stays resident once loaded (by
+the warm-up): a new vocabulary does not load it again (inference.md, every model resident).
 """
 
 from __future__ import annotations
@@ -52,7 +53,9 @@ class YoloeSegmenter:
             return
         pe = self._pe_cache.get(names)
         if pe is None:
-            pe = self.model.get_text_pe(list(names))
+            # the YOLOE network's own call, which can keep the text encoder resident (the
+            # wrapper's builds it again for every vocabulary)
+            pe = self.model.model.get_text_pe(list(names), cache_clip_model=True)
             if len(self._pe_cache) > 16:
                 self._pe_cache.clear()
             self._pe_cache[names] = pe
