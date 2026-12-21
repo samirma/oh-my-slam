@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 # macOS limits AF_UNIX paths to 104 bytes including the terminator.
 _MAX_SOCKET_PATH = 100
 
 
+def cache_dir() -> Path:
+    """The user's cache folder for oh-my-slam: ``~/Library/Caches`` on macOS, else (a CUDA host,
+    high_level_spec.md §10) ``$XDG_CACHE_HOME``, by default ``~/.cache``."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "oh-my-slam"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".cache") / "oh-my-slam"
+
+
 def runtime_dir() -> Path:
     env = os.environ.get("OH_MY_SLAM_RUNTIME_DIR")
-    base = Path(env) if env else Path.home() / "Library" / "Caches" / "oh-my-slam"
+    base = Path(env) if env else cache_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -41,7 +51,7 @@ def server_log() -> Path:
 
 
 def weights_dir() -> Path:
-    base = Path.home() / "Library" / "Caches" / "oh-my-slam" / "weights"
+    base = cache_dir() / "weights"
     base.mkdir(parents=True, exist_ok=True)
     return base
 

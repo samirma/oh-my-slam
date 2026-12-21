@@ -12,6 +12,10 @@ combined in quadrature with the *image-registration noise floor* of its data kin
 ``OH_MY_SLAM_SIGMA_FLOORS`` (JSON ``{"<depth>/<trust>": [m, deg], ...}``, the keys of
 ``NOISE_FLOORS``) and ``OH_MY_SLAM_SIGMA_SCALE``.
 
+**Weak consensus** (api.md §6). A located pose that explains less than ``LOW_RATIO`` of its
+matched keypoints reports at least ``WEAK_CONSENSUS_SIGMA`` (0.05 m, 1.0°): defaults, tunable
+without code by ``OH_MY_SLAM_WEAK_CONSENSUS_SIGMA`` (JSON ``[m, deg]``; ``weak_consensus``).
+
 **Convention.** Every sigma is 3-D RMS (api.md §6 "Sigma convention"): σ² is the trace of the
 position or rotation covariance, for update and locate and every engine; the noise floors are
 3-D RMS errors too (the client's measurements are error norms).
@@ -43,6 +47,9 @@ K_SIGMA = 3.0
 SIGMA_SCALE_ENV = "OH_MY_SLAM_SIGMA_SCALE"
 SIGMA_FLOORS_ENV = "OH_MY_SLAM_SIGMA_FLOORS"
 LOCATE_MAP_SIGMA_ENV = "OH_MY_SLAM_LOCATE_MAP_SIGMA"
+WEAK_CONSENSUS_ENV = "OH_MY_SLAM_WEAK_CONSENSUS_SIGMA"
+LOW_RATIO = 0.4  # a located pose's inlier ratio below this is a weak consensus (api.md §6) ...
+WEAK_CONSENSUS_SIGMA = (0.05, 1.0)  # ... whose sigmas are then at least these (m, deg)
 SIGMA_SCALE = 1.0  # the covariance sigma's factor before the floor is added
 DEPTH, NO_DEPTH = "depth", "nodepth"
 TRUSTS = ("metric", "drifting", "none")
@@ -85,11 +92,24 @@ def scale() -> float:
     return v
 
 
+def weak_consensus() -> tuple[float, float]:
+    """The weak-consensus minimum sigmas (m, deg): ``WEAK_CONSENSUS_SIGMA``, or
+    ``OH_MY_SLAM_WEAK_CONSENSUS_SIGMA`` (JSON ``[m, deg]``, both >= 0)."""
+    raw = os.environ.get(WEAK_CONSENSUS_ENV, "").strip()
+    if not raw:
+        return WEAK_CONSENSUS_SIGMA
+    v = json.loads(raw)
+    if not isinstance(v, list) or len(v) != 2 or min(float(x) for x in v) < 0:
+        raise ValueError(f"{WEAK_CONSENSUS_ENV}={raw!r}: expected [m, deg] >= 0")
+    return float(v[0]), float(v[1])
+
+
 def locate_map_sigma() -> bool:
     """Whether a located pose's image-only sigma is combined with its reference keyframes' map
-    sigmas (api.md §6 "Locate sigmas": only while ``locate.sigma_containment`` and
-    ``locate.sigma_tightness_bound`` both hold, which only a replay shows):
-    ``OH_MY_SLAM_LOCATE_MAP_SIGMA`` ``1``; off by default (σ_rel alone)."""
+    sigmas (api.md §6 "Reference map sigmas"): the process-wide deployment switch
+    ``OH_MY_SLAM_LOCATE_MAP_SIGMA``, which the operator turns on only after a replay with it on
+    passes ``locate.sigma_containment`` and ``locate.sigma_tightness_bound``; off by default
+    (σ_rel alone). Never decided from reports, per frame, request or map."""
     raw = os.environ.get(LOCATE_MAP_SIGMA_ENV, "").strip().lower()
     if raw in ("", "0", "false", "no", "off"):
         return False
@@ -180,6 +200,17 @@ def rotation_axes(sigma_rot: float, sigma_tilt: float | None) -> Any:
     σ_rot) with a tilt sigma, else σ_rot on all three."""
     st = sigma_rot if sigma_tilt is None else sigma_tilt
     return np.array([st, st, sigma_rot], np.float64)
+
+
+def axis_weights(w_yaw: float, w_tilt: float) -> Any:
+    """The diagonal weight W (x, y, z of the map frame) of a chordal rotation term
+    tr(Rᵀ W Rᵢ) (a weighted Procrustes or chordal mean) whose small yaw (about z) costs
+    ``w_yaw`` θ² and small tilt (about a horizontal axis) ``w_tilt`` θ²: (a, a, b) with a =
+    ``w_yaw`` and b = 2 ``w_tilt`` − a, negative for a tilt looser than √2 × the yaw (the term
+    stays maximal at Rᵢ, its yaw and tilt costs 2a and a + b = 2 ``w_tilt`` both positive, and
+    the SVD solutions maximise it exactly, so every tilt keeps its own weight); equal weights
+    give W = w × I (map.md §1 "Prior rotation sigma")."""
+    return np.diag([w_yaw, w_yaw, 2.0 * w_tilt - w_yaw])
 
 
 def axes_rms(sigma_rot: float, sigma_tilt: float | None) -> float:

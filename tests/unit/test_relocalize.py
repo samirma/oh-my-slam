@@ -102,6 +102,16 @@ def test_locate_sigmas_are_image_only_and_the_map_sigma_is_a_switch(
     monkeypatch.setenv(sigmas.LOCATE_MAP_SIGMA_ENV, "1")
     combined = rl.locate(_query(T, P, D), idx)
     assert combined.sigma_pos_m is not None and combined.sigma_pos_m >= 0.05
+    # composed in quadrature with the final σ_rel (after its scale and floor), unscaled
+    assert combined.sigma_pos_m == pytest.approx(math.hypot(bare.sigma_pos_m, 0.05), abs=2e-4)
+    monkeypatch.setenv(sigmas.SIGMA_SCALE_ENV, "2")
+    monkeypatch.delenv(sigmas.LOCATE_MAP_SIGMA_ENV)
+    scaled = rl.locate(_query(T, P, D), idx)
+    monkeypatch.setenv(sigmas.LOCATE_MAP_SIGMA_ENV, "1")
+    both = rl.locate(_query(T, P, D), idx)
+    assert scaled.sigma_pos_m is not None and both.sigma_pos_m is not None
+    assert both.sigma_pos_m == pytest.approx(math.hypot(scaled.sigma_pos_m, 0.05), abs=2e-4)
+    monkeypatch.delenv(sigmas.SIGMA_SCALE_ENV)
     monkeypatch.setenv(sigmas.LOCATE_MAP_SIGMA_ENV, "maybe")
     with pytest.raises(ValueError, match=sigmas.LOCATE_MAP_SIGMA_ENV):
         sigmas.locate_map_sigma()
@@ -153,7 +163,8 @@ def test_keyframes_from_one_spot_place_a_turn_without_depth() -> None:
     T = rooms.camera(*C, 10.0, -10.0)
     o = rl.locate(_query(T, P, D, camera_z=1.02), idx)
     assert o.located and o.method == "turn" and o.T is not None
-    assert rl.pose_distance(o.T, T)[1] < 0.3 and o.T[2, 3] == pytest.approx(1.02)
+    # placed at its keyframes' own centre, height included: camera_z does not move it (api.md §6)
+    assert rl.pose_distance(o.T, T)[1] < 0.3 and o.T[2, 3] == pytest.approx(1.0)
     assert o.ambiguity is None and o.sigma_rot_deg is not None and o.sigma_rot_deg > 0
     # keyframes apart (not one spot): no turn fit
     apart = [_kf("p", rooms.camera(0.0, 0.0, 1.0, 0.0, -10.0), P, D, depth=False),
@@ -455,6 +466,37 @@ def test_a_refinement_that_leaves_the_prior_keeps_the_solve(monkeypatch: pytest.
     monkeypatch.setattr(rl, "_refined", away)
     o = rl.locate(_query(A, P, D, prior=A), idx)
     assert o.T is not None and rl.pose_distance(o.T, A)[0] < 0.05
+
+
+def test_a_weak_turn_floors_its_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.md §6 "Weak consensus": a turn fit explaining under 40 % of its rays reports at least
+    0.05 m and 1.0 deg, as a point fit does."""
+    P, D = _scene(n=800)
+    C = np.array([0.0, 0.0, 1.0])
+    kfs = [_kf(f"k{y}", rooms.camera(*C, y, -10.0), P, D, depth=False) for y in (-20.0, 0.0, 20.0)]
+    monkeypatch.setenv("OH_MY_SLAM_SIGMA_FLOORS", '{"nodepth/none": [0, 0]}')
+    monkeypatch.setattr(rl, "ONE_SPOT_REL", 0.001)
+    q = _query(rooms.camera(*C, 10.0, -10.0), P, D)
+    strong = rl.locate(q, rl.Index(kfs))
+    assert strong.method == "turn" and strong.inlier_ratio is not None
+    assert strong.inlier_ratio >= rl.LOW_RATIO and strong.sigma_pos_m is not None
+    assert strong.sigma_pos_m < rl.LOW_RATIO_SIGMA_POS_M
+    assert strong.sigma_rot_deg is not None and strong.sigma_rot_deg < rl.LOW_RATIO_SIGMA_ROT_DEG
+    real = rl.turn_ransac
+
+    def third(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        R, inl = real(x, y)
+        return R, inl & (np.arange(len(x)) % 3 == 0)
+
+    monkeypatch.setattr(rl, "turn_ransac", third)
+    weak = rl.locate(q, rl.Index(kfs))
+    assert weak.method == "turn" and weak.inlier_ratio is not None
+    assert rl.TURN_MIN_SHARE <= weak.inlier_ratio < rl.LOW_RATIO
+    assert weak.sigma_pos_m == rl.LOW_RATIO_SIGMA_POS_M
+    assert weak.sigma_rot_deg == rl.LOW_RATIO_SIGMA_ROT_DEG
+    monkeypatch.setenv("OH_MY_SLAM_WEAK_CONSENSUS_SIGMA", "[0.2, 3]")  # README "Locate": tunable
+    tuned = rl.locate(q, rl.Index(kfs))
+    assert (tuned.sigma_pos_m, tuned.sigma_rot_deg) == (0.2, 3.0)
 
 
 def test_a_turn_whose_leftover_rays_hold_no_second_turn(monkeypatch: pytest.MonkeyPatch) -> None:

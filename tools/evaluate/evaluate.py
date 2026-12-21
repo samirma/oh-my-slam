@@ -20,6 +20,7 @@ import itertools
 import json
 import math
 import platform
+import re
 import shutil
 import socket
 import struct
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,9 +38,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "replay_eval"))
 import numpy as np
 import requests
 from rpl_api import Api, ApiError, Log, Part
+from rpl_console import PARAMETERS as CONSOLE
+from rpl_console import Consoles, parameters
 from rpl_floorplan import poly_distance
 from rpl_geometry import umeyama
-from rpl_metrics import grid_id_matches, layer
+from rpl_metrics import fusion_per_frame, grid_id_matches, layer
 from rpl_targets import DEFAULT_TARGETS, Targets, compare, judge, reduce
 from rpl_validate import DEFAULT_SCHEMA, Validator
 
@@ -47,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
 DEFAULT_OUT = Path.home() / "oh-my-slam-data" / "evaluations"
 BASELINE = "baseline_reference.json"  # beside the runs; the legacy baseline.json is not this
+SERVING = "serving"  # --machine of the serving machine (high_level_spec.md section 10)
 TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 SPLITS = ("single", "halves", "interleaved", "per_frame")
@@ -61,13 +65,22 @@ REDUCE = {
     "locate.recall": "share", "grid.id_stability": "share", "features.region_set": "share",
     "grid.camera_cells_free": "share", "objects.id_stability": "share",
     "objects.label_agreement": "share", "objects.centre_error": "median",
-    "revert.latency": "max",
+    "revert.latency": "max", "operator.lists_latency": "max",
+    "operator.frame_image_latency": "max",
 }
 PARTS = {
     "frame.shift": {"pos_m": "median", "rot_deg": "median"},
     "interactive.latency_under_load": {"ratio": "max", "abs_s": "p90"},
     "update.later_wins": {"cup_struck": "share", "ids_kept": "share",
                           "box_centre_delta_m": "median"},
+    "operator.console_load": {"ratio": "max", "locate_s": "p90", "reads_s": "max"},
+}
+# Parts reduced per group (evaluation.md "While an update runs"): the part's own samples are the
+# pooled group (the updates without console sessions, reduced together as PARTS says); the key
+# named here holds one already-reduced value per update beside the sessions, each over that
+# update's locates alone. The worse (largest) of the groups is judged against the one target.
+GROUPED = {
+    "interactive.latency_under_load#abs_s": "interactive.latency_under_load#abs_s@beside_sessions",
 }
 BASIS = {
     "locate.recall": "the keyframes' own images (no truth poses)",
@@ -76,6 +89,17 @@ BASIS = {
     "objects.label_agreement": "split runs against the one-update run, paired by geometry",
     "objects.id_stability": "present objects at the same place in consecutive versions",
     "update.later_wins": "office_sequence split runs, examples/ground_truth absent objects",
+    "operator.lists_latency": "GET /api/maps and GET /api/jobs (limit 100) after the data "
+                              "folder was topped up to 50 maps (one-frame filler maps beside "
+                              "the runs' maps, the largest standing for the house-sized one) "
+                              "and 100 kept jobs (cancelled filler updates)",
+    "operator.frame_image_latency": "every keyframe of each run's latest version (the reference "
+                                    "captures' maps standing for the house-sized one)",
+    "operator.console_load": "two console sessions (ui.md section 9 reference session) on each "
+                             "split run's map (several updates; its keyframes stated under the "
+                             "run's console_load): locate of its keyframes and its grid and "
+                             "objects reads, at least 5 times from the sessions' start, against "
+                             "the same at least 5 times just before them",
 }
 TRUTH = "needs simulator truth: tools/replay_eval/replay_eval.py"
 NOT_MEASURED = {
@@ -89,7 +113,7 @@ NOT_MEASURED = {
     "scale.error_camera_height": TRUTH, "inputs.reason_agreement": TRUTH,
     "scale.error_by_direction": TRUTH + " (truth positions in four directions)",
     "grid.unconfirmed_occupancy": TRUTH + " (floor plan, kept_at_prior frames' views)",
-    "grid.drops": TRUTH + " (the extent of the drops)",
+    "grid.drops": TRUTH + " (a worktop episode's extent of the drop)",
     "gate.warping_rejected": TRUTH + " (warping updates)", "gate.others_accepted": TRUTH,
     "grid.floor_plan_agreement": TRUTH + " (floor plan)",
     "passages.door_recall": TRUTH + " (floor plan)", "passages.geometry": TRUTH,
@@ -98,6 +122,7 @@ NOT_MEASURED = {
     "grid.band_occupied": TRUTH + " (floor plan)", "grid.floor_height": TRUTH,
     "objects.support_height": TRUTH, "objects.relations": TRUTH,
     "analysis.range_scan_error": TRUTH + " (floor-plan walls)",
+    "analysis.label_match": TRUTH + " (the truth objects in view and their centres)",
     "fusion.intermediate_interval": "needs O3 (intermediate fusing versions)",
 }
 
@@ -112,27 +137,118 @@ class Capture:
     folder: Path
     fx: float | None = None  # pixels; None: from EXIF, else hfov_deg
     hfov_deg: float = 60.0
+    distortion: list[float] | None = None  # OpenCV coefficients (Camera.distortion); None: none
     splits_from_truth: list[list[int]] = field(default_factory=list)  # chunk sizes
     absent: list[str] = field(default_factory=list)  # labels gone by the sequence's end
+    # a file name's commanded heading (degrees, positive to the left of the first frame), which
+    # raises ValueError on a name off the capture's grammar; None: the names carry no heading
+    heading: Callable[[str], float] | None = None
+    same_heading: list[tuple[str, str]] = field(default_factory=list)  # NNN pairs, README
+    # a file name's parse by the capture's grammar (README), raising ValueError on a name off
+    # it; None: the names follow no grammar
+    parse: Callable[[str], Any] | None = None
 
     def frames(self) -> list[Path]:
         return sorted(p for p in self.folder.iterdir()
                       if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith("."))
 
 
+# README "The ainex-captures file names": NNN_<motion>_<tilt>.jpg, the commanded head yaw
+# relative to frame 001, positive to the left: bootstrap (0), bootstrap_side1/_side2 (0),
+# bootstrap_leftYYY[_side] (+YYY), left_YYY (+YYY), right_to_YYY (+YYY, turning back towards 0)
+# and right_YYY (-YYY); the tilt (level, up, down) leaves the heading as it is.
+AINEX_NAME = re.compile(r"(?P<n>\d{3})_(?:bootstrap(?:_side[12])?|bootstrap_left(?P<bl>\d{3})"
+                        r"(?:_side)?|left_(?P<l>\d{3})|right_to_(?P<rt>\d{3})|"
+                        r"right_(?P<r>\d{3}))_(?:level|up|down)\.jpg")
+AINEX_SAME_HEADING = [("001", "053"), ("026", "078")]  # 053 back to 001; left_210 = right_150
+
+
+def ainex_heading(name: str) -> float:
+    """The commanded heading (degrees) an ainex-captures file name encodes; ValueError when the
+    name is off the grammar (README "The ainex-captures file names")."""
+    m = AINEX_NAME.fullmatch(name)
+    if m is None:
+        raise ValueError(f"{name}: not an ainex-captures name (NNN_<motion>_<tilt>.jpg)")
+    left = m["bl"] or m["l"] or m["rt"]
+    return float(left) if left else -float(m["r"]) if m["r"] else 0.0
+
+
+# README "The camera file names": img_NNN_pPP_<tilt>.jpg, the capture order, the pan position
+# (the camera turns left as PP increases) and the tilt (floor, low, mid, high: increasing pitch).
+CAMERA_NAME = re.compile(r"img_(?P<n>\d{3})_p(?P<p>\d{2})_(?P<tilt>floor|low|mid|high)\.jpg")
+
+
+def camera_name(name: str) -> tuple[int, int, str]:
+    """(capture order, pan position, tilt) a camera file name encodes; ValueError when the name
+    is off the grammar (README "The camera file names")."""
+    m = CAMERA_NAME.fullmatch(name)
+    if m is None:
+        raise ValueError(f"{name}: not a camera name (img_NNN_pPP_<tilt>.jpg)")
+    return int(m["n"]), int(m["p"]), m["tilt"]
+
+
+def wrap_deg(a: float) -> float:
+    """``a`` in [-180, 180)."""
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def map_yaw_deg(T: Any) -> float:
+    """The heading of a camera in the map frame (gravity-aligned, z up): the yaw of its optical
+    axis, counter-clockwise (to the left) from +x."""
+    z = np.asarray(T, dtype=float)[:3, 2]
+    return math.degrees(math.atan2(z[1], z[0]))
+
+
+def headings(frames: dict[str, Any], heading: Callable[[str], float],
+             pairs: list[tuple[str, str]]) -> dict[str, Any] | None:
+    """Turning in place against the headings of the file names (evaluation.md "Reference
+    captures"): the committed keyframes' map yaws against their commanded headings, the one
+    unknown offset between the two (the map frame's yaw at heading 0) taken as the circular mean
+    of their differences, and each keyframe's error the wrapped residual. ``same_heading``: the
+    wrapped map-yaw difference of each pair of frames commanded to the same heading, both
+    keyframes (None when one is not). None without keyframes."""
+    yaw = {r["name"]: map_yaw_deg(r["T_map_cam"]) for r in frames["frames"]}
+    if not yaw:
+        return None
+    diff = np.radians([yaw[n] - heading(n) for n in yaw])
+    offset = math.degrees(math.atan2(float(np.mean(np.sin(diff))), float(np.mean(np.cos(diff)))))
+    err = [abs(wrap_deg(yaw[n] - heading(n) - offset)) for n in yaw]
+    by_n = {n[:3]: n for n in yaw}
+    return {"keyframes": len(yaw), "median_error_deg": round(float(np.median(err)), 3),
+            "max_error_deg": round(max(err), 3),
+            "same_heading": {f"{a}/{b}": round(abs(wrap_deg(yaw[by_n[a]] - yaw[by_n[b]])), 3)
+                             if a in by_n and b in by_n else None for a, b in pairs}}
+
+
+# examples/camera's wide-angle lens (high_level_spec.md §11: the one reference capture through a
+# distorting lens, which covers the camera model's distortion for C1 and C8). The images carry no
+# EXIF and no calibration; this is the mapper's own fit of the lens recorded in README (Mapping,
+# "Lens distortion of a new multi-view map"; mapping/panorama.py): focal length 1392 px at a width
+# of 1920 and COLMAP's division coefficient -0.524, the principal point at the image centre. The
+# coefficients are OpenCV's rational model (k1, k2, p1, p2, k3, k4, k5, k6) fitted to that
+# division model over the radii up to a 1920x1080 image's corners
+# (oh_my_slam.core.types.Intrinsics.opencv_distortion; within 0.001 px of it). Override with
+# --cameras when the lens is calibrated.
+CAMERA_LENS_FX = 1392.0
+CAMERA_LENS_OPENCV = [1.995316, 0.819515, 0.0, 0.0, 0.036361, 2.519306, 1.590713, 0.20375]
+
+
 def default_captures(examples: Path = EXAMPLES) -> list[Capture]:
     """The three reference captures (evaluation.md): office_sequence (EXIF focal length; its
     absent objects and splits from examples/ground_truth), ainex-captures (640x480, fx 270, README
-    "Locate, examples/ainex-captures") and camera (1920x1080, no EXIF: a 110° wide-angle lens,
-    taken as a pinhole of that field of view; override with --cameras)."""
+    "Locate, examples/ainex-captures") and camera (1920x1080, no EXIF: its wide-angle lens with its
+    OpenCV distortion, ``CAMERA_LENS_FX`` and ``CAMERA_LENS_OPENCV``; override with --cameras)."""
     office = Capture("office_sequence", examples / "office_sequence")
     gt = examples / "ground_truth" / "office_sequence.json"
     if gt.is_file():
         data = json.loads(gt.read_text())
         office.splits_from_truth = [list(map(int, s)) for s in data.get("splits", [])]
         office.absent = [str(a["label"]) for a in data.get("absent", [])]
-    return [office, Capture("ainex-captures", examples / "ainex-captures", fx=270.0),
-            Capture("camera", examples / "camera", hfov_deg=110.0)]
+    return [office, Capture("ainex-captures", examples / "ainex-captures", fx=270.0,
+                            heading=ainex_heading, same_heading=list(AINEX_SAME_HEADING),
+                            parse=ainex_heading),
+            Capture("camera", examples / "camera", fx=CAMERA_LENS_FX,
+                    distortion=list(CAMERA_LENS_OPENCV), parse=camera_name)]
 
 
 def jpeg_info(data: bytes) -> tuple[int, int, float | None]:
@@ -190,7 +306,8 @@ def exif_focal35(tiff: bytes) -> float | None:
 
 def camera_of(c: Capture, first: bytes, overrides: dict[str, Any]) -> dict[str, Any]:
     """The API camera of a capture: --cameras override, else its fx, else the EXIF 35 mm focal
-    length (fx = f35 / 36 x the long side), else its field of view."""
+    length (fx = f35 / 36 x the long side), else its field of view; with its OpenCV distortion
+    when it has one."""
     if c.key in overrides:
         return dict(overrides[c.key])
     w, h, f35 = jpeg_info(first)
@@ -199,7 +316,11 @@ def camera_of(c: Capture, first: bytes, overrides: dict[str, Any]) -> dict[str, 
         fx = f35 / 36.0 * max(w, h)
     if fx is None:
         fx = w / 2.0 / math.tan(math.radians(c.hfov_deg) / 2.0)
-    return {"fx": fx, "fy": fx, "cx": w / 2.0, "cy": h / 2.0, "width": w, "height": h}
+    cam: dict[str, Any] = {"fx": fx, "fy": fx, "cx": w / 2.0, "cy": h / 2.0, "width": w,
+                           "height": h}
+    if c.distortion:
+        cam["distortion"] = {"model": "opencv", "coefficients": list(c.distortion)}
+    return cam
 
 
 def split(n: int, how: str, chunks: list[int] | None = None) -> list[list[int]]:
@@ -299,7 +420,9 @@ def region_set(grid: dict[str, Any], objs: dict[str, Any] | None, s: Samples) ->
 def camera_cells(grid: dict[str, Any], frames: dict[str, Any], cams: dict[str, Any],
                  s: Samples) -> None:
     """grid.camera_cells_free: each keyframe camera's cell and its near blind disc on the floor
-    (from its height above floor_z_m and its lower field-of-view edge) are free."""
+    (from its height above floor_z_m and its lower field-of-view edge) are free. Cells over a
+    truth drop are excluded by the replay evaluator; the reference captures carry no truth, so
+    none is known here and no cell is excluded."""
     state = layer(grid, "state")
     rows, cols = state.shape
     cell = float(grid["cell_m"])
@@ -398,6 +521,14 @@ class Options:
     cell_m: float = 0.05
     z_band_m: tuple[float, float] = (0.05, 1.8)
     eta_tolerance: float = 0.3
+    # evaluation.md "Console load": the with-sessions timings start when the sessions start, so
+    # their opening heavy reads fall inside the measurement (0: no warm-up)
+    console_warmup_s: float = 0.0
+    console_repeats: int = 5  # locate and read calls per measurement, with and without them (>= 5)
+    lists_maps: int = 50  # operator.lists_latency: maps in the data folder (0: not measured)
+    lists_jobs: int = 100  # and kept jobs
+    # the console sessions of operator.console_load (evaluation.md: a measurement parameter)
+    console: dict[str, float] = field(default_factory=lambda: dict(CONSOLE))
 
 
 class Runner:
@@ -406,16 +537,24 @@ class Runner:
     def __init__(self, api: Api, caps: set[str], capture: Capture, camera: dict[str, Any],
                  how: str, map_name: str, opt: Options) -> None:
         self.api, self.caps, self.c, self.cam, self.how = api, caps, capture, camera, how
-        self.path = f"/api/maps/{map_name}"
+        self.name, self.path = map_name, f"/api/maps/{map_name}"
         self.opt = opt
         self.s = Samples()
         self.frames: dict[int, dict[str, Any]] = {}
         self.objects: list[dict[str, Any]] = []
         self.grids: dict[int, dict[str, Any]] = {}
         self.idle_locate: list[float] = []
-        self.busy_locate: list[float] = []
+        self.busy_locate: list[float] = []  # locates during updates without console sessions
+        # locates during the update that ran beside the two console sessions (evaluation.md
+        # "While an update runs"): that update's own interactive.latency_under_load sample
+        self.session_locate: list[float] = []
+        # one-frame dry runs (O10) per frame, idle and during updates without console sessions:
+        # the C12 latency target stays O10's test (high_level_spec.md §12)
+        self.idle_dry: list[float] = []
+        self.busy_dry: list[float] = []
         self.jobs: list[dict[str, Any]] = []
         self.probe: Path | None = None
+        self.console_info: dict[str, Any] | None = None  # operator.console_load's map, stated
 
     def body(self, paths: list[Path]) -> tuple[dict[str, Any], list[Part]]:
         parts = [(f"f{i}", p.name, p.read_bytes(),
@@ -432,13 +571,38 @@ class Runner:
                                  body=body, parts=parts)
         return dict(res), sec / len(paths)
 
+    def dry_run(self, paths: list[Path]) -> float:
+        """A dry run of ``paths`` (O10), its seconds per frame."""
+        body, parts = self.body(paths)
+        _, sec = self.api.call("POST", self.path + "/updates", "POST dry run", "DryRun",
+                               params={"dry_run": 1}, body=body, parts=parts)
+        return sec / len(paths)
+
     def read_frames(self, version: int | None) -> dict[str, Any]:
         params = None if version is None else {"version": version}
         body, _ = self.api.call("GET", self.path + "/frames", "GET frames", "Frames",
                                 params=params)
         return dict(body)
 
-    def job(self, paths: list[Path], disconnect: bool) -> dict[str, Any]:
+    def beside_job(self, job: dict[str, Any], sessions: bool, seen: dict[int, Any]) -> None:
+        """One read and timed locate (and dry run) beside a job still running, before its next poll."""
+        with contextlib.suppress(ApiError):  # the map may not exist yet
+            fb = self.read_frames(None)
+            seen.setdefault(int(fb["map_version"]), digest(fb))
+            if "O5" in self.caps and self.probe is not None and job["state"] not in TERMINAL:
+                _, sec = self.locate([self.probe])
+                if sessions:  # its own group (under_load_ratios)
+                    self.session_locate.append(sec)
+                else:
+                    self.busy_locate.append(sec)
+                    self.s.add("interactive.latency_under_load#abs_s", sec)
+            if "O10" in self.caps and self.probe is not None and not sessions \
+                    and job["state"] not in TERMINAL:
+                sec = self.dry_run([self.probe])
+                self.busy_dry.append(sec)
+                self.s.add("interactive.latency_under_load#abs_s", sec)
+
+    def job(self, paths: list[Path], disconnect: bool, sessions: bool = False) -> dict[str, Any]:
         body, parts = self.body(paths)
         dry = None
         if "O10" in self.caps:
@@ -448,6 +612,8 @@ class Runner:
             _, sec = self.locate([self.probe])
             self.idle_locate.append(sec)
             self.s.add("locate.latency_idle", sec)
+        if "O10" in self.caps and self.probe is not None:
+            self.idle_dry.append(self.dry_run([self.probe]))
         t0 = time.monotonic()
         api = self.api
         if disconnect:  # the job must go on after its client hangs up
@@ -458,22 +624,20 @@ class Runner:
             api.session.close()
         t_post = time.monotonic()
         eta, job_id = job.get("eta_s"), str(job["job_id"])
-        t_readable, seen = None, {}
+        t_readable, t_fusing, seen = None, None, {}
         while job["state"] not in TERMINAL:
             if time.monotonic() - t0 > self.opt.job_timeout_s:
                 break
+            # measure beside the running job before the long poll: a job that ends during the
+            # poll must not leave the update without a single timed locate
+            self.beside_job(job, sessions, seen)
             job, _ = self.api.call("GET", f"/api/jobs/{job_id}", "GET job", "Job",
                                    params={"wait_s": self.opt.wait_s})
             if t_readable is None and (job.get("provisional_version") or job.get(
                     "result_version")):
                 t_readable = time.monotonic()
-            with contextlib.suppress(ApiError):  # the map may not exist yet
-                fb = self.read_frames(None)
-                seen.setdefault(int(fb["map_version"]), digest(fb))
-                if "O5" in self.caps and self.probe is not None and job["state"] not in TERMINAL:
-                    _, sec = self.locate([self.probe])
-                    self.busy_locate.append(sec)
-                    self.s.add("interactive.latency_under_load#abs_s", sec)
+            if t_fusing is None and job["state"] == "fusing":
+                t_fusing = time.monotonic()
         t_end = time.monotonic()
         if t_readable is None and job.get("result_version"):
             t_readable = t_end
@@ -493,7 +657,13 @@ class Runner:
             self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
         if job["state"] == "committed":
-            self.s.add("fusion.time_per_frame", (t_end - t0) / max(1, len(kept)))
+            after = None
+            with contextlib.suppress(ApiError, TypeError):  # its size bounds the metric
+                after = self.read_frames(int(job["result_version"]))
+            per = fusion_per_frame(job, t0, t_fusing, t_end,
+                                   None if after is None else len(after["frames"]))
+            if per is not None:
+                self.s.add("fusion.time_per_frame", per)
             measured = t_end - t_post
             if eta is not None and measured > 0 and self.caps & {"O3", "O3-jobs"}:
                 self.s.add("jobs.eta_accuracy",
@@ -512,6 +682,87 @@ class Runner:
                                        if i["status"] == "rejected"},
                           "quality": job.get("quality")})
         return dict(job)
+
+    def consoles(self, on: bool) -> contextlib.AbstractContextManager[Any]:
+        """Two console sessions on this map (O11) while ``on``, else nothing."""
+        return Consoles(self.api, self.name, self.caps, self.opt.console) \
+            if on and "O11" in self.caps \
+            else contextlib.nullcontext()
+
+    def read_latencies(self, version: int) -> list[float]:
+        """The seconds of the reads ``reads.latency`` times: objects and the grid."""
+        out = []
+        if "O8" in self.caps:
+            _, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
+                                   params={"version": version})
+            out.append(sec)
+        if "O6" in self.caps:
+            lo, hi = self.opt.z_band_m
+            _, sec = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params={
+                "version": version, "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
+            out.append(sec)
+        return out
+
+    def console_load(self, version: int, mine: list[Path], keyframes: int) -> None:
+        """operator.console_load (evaluation.md "Console load"): the locate latency per frame of
+        ``mine`` and the read latencies of ``version`` (a map of several updates, ``keyframes``
+        keyframes, stated in the result), timed at least 5 times just before two console sessions
+        start and at least 5 times from the moment they start, as ratio of the medians (the
+        larger of locate's and the reads') and absolute."""
+        repeats = max(5, self.opt.console_repeats)
+        self.console_info = {"map_version": version, "keyframes": keyframes,
+                             "located_frames": len(mine), "timings": repeats,
+                             "warmup_s": self.opt.console_warmup_s}
+
+        def measure() -> tuple[list[float], list[float]]:
+            loc: list[float] = []
+            rd: list[float] = []
+            for _ in range(repeats):
+                if mine and "O5" in self.caps:
+                    loc.append(self.locate(mine)[1])
+                rd.extend(self.read_latencies(version))
+            return loc, rd
+
+        idle = measure()
+        with self.consoles(True):
+            if self.opt.console_warmup_s > 0:
+                time.sleep(self.opt.console_warmup_s)
+            busy = measure()
+        ratios = [float(np.median(b)) / float(np.median(a))
+                  for a, b in zip(idle, busy, strict=True) if a and b and np.median(a) > 0]
+        if ratios:
+            self.s.add("operator.console_load#ratio", max(ratios))
+        for sec in busy[0]:
+            self.s.add("operator.console_load#locate_s", sec)
+        for sec in busy[1]:
+            self.s.add("operator.console_load#reads_s", sec)
+
+    def operator_contracts(self, version: int) -> None:
+        """The O11 contracts of evaluation.md on this run's map: the map list names it, every
+        kept version's job is answered, and every keyframe of ``version`` has an image."""
+        maps, _ = self.api.call("GET", "/api/maps", "GET maps", "Maps")
+        self.s.check("contract.o11_maps_listed",
+                     self.name in {m["name"] for m in maps["maps"]})
+        if "O2" in self.caps:
+            vs, _ = self.api.call("GET", self.path + "/versions", "GET versions", "Versions")
+            for v in vs["versions"]:
+                if v.get("job_id") is None:
+                    continue
+                try:
+                    self.api.call("GET", f"/api/jobs/{v['job_id']}", "GET job", "Job")
+                    ok = True
+                except ApiError:
+                    ok = False
+                self.s.check("contract.o11_version_jobs", ok)
+        for f in self.frames[version]["frames"]:
+            try:
+                data, sec = self.api.call("GET", self.path + "/frames/image", "GET frame image",
+                                          None, params={"version": version, "frame": f["name"]})
+                ok = is_image(data)
+                self.s.add("operator.frame_image_latency", sec)
+            except ApiError:
+                ok = False
+            self.s.check("contract.o11_frame_images", ok)
 
     def reads(self, version: int) -> None:
         self.frames[version] = self.read_frames(version)
@@ -534,6 +785,31 @@ class Runner:
                                     params={"version": version})
             self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs))
 
+    def under_load_ratios(self) -> dict[str, Any] | None:
+        """interactive.latency_under_load#ratio over the run's idle median: one for the updates
+        without console sessions, and one of its own for the update beside them (evaluation.md
+        "While an update runs"), so the "max" reduction judges that one on its own. The update
+        beside them also gives its own #abs_s value, the p90 of its locates alone (GROUPED).
+        Returns that update's samples, stated in the result, or None when it timed no locate."""
+        if self.idle_locate and self.busy_locate:
+            self.s.add("interactive.latency_under_load#ratio",
+                       float(np.median(self.busy_locate)) / float(np.median(self.idle_locate)))
+        if self.idle_dry and self.busy_dry:  # O10: a dry run never waits behind fusion
+            self.s.add("interactive.latency_under_load#ratio",
+                       float(np.median(self.busy_dry)) / float(np.median(self.idle_dry)))
+        busy = self.session_locate
+        if not busy:
+            return None
+        p90 = float(np.percentile(busy, 90))
+        self.s.add(GROUPED["interactive.latency_under_load#abs_s"], p90)
+        out: dict[str, Any] = {"locates": len(busy), "median_s": round(float(np.median(busy)), 4),
+                               "p90_s": round(p90, 4), "ratio": None}
+        if self.idle_locate:
+            ratio = float(np.median(busy)) / float(np.median(self.idle_locate))
+            self.s.add("interactive.latency_under_load#ratio", ratio)
+            out["ratio"] = round(ratio, 4)
+        return out
+
     def run(self) -> dict[str, Any]:
         with contextlib.suppress(ApiError):
             self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
@@ -542,7 +818,12 @@ class Runner:
                        if self.how == "truth" else None)
         gauges: dict[int, Any] = {}
         for k, idx in enumerate(chunks):
-            job = self.job([paths[i] for i in idx], disconnect=k == 0)
+            # the last update of a split run runs beside two console sessions (evaluation.md
+            # operator.console_load): interactive.latency_under_load must still hold
+            beside = 0 < k == len(chunks) - 1
+            with self.consoles(beside):
+                job = self.job([paths[i] for i in idx], disconnect=k == 0,
+                               sessions=beside and "O11" in self.caps)
             v = job.get("result_version")
             if v is not None:
                 gauges[int(v)] = (job.get("quality") or {}).get("gauge_shift")
@@ -555,9 +836,7 @@ class Runner:
                     self.s.add("grid.id_stability", ok)
         for a, b in itertools.pairwise(self.objects):
             object_ids(a, b, self.s)
-        if self.idle_locate and self.busy_locate:
-            self.s.add("interactive.latency_under_load#ratio",
-                       float(np.median(self.busy_locate)) / float(np.median(self.idle_locate)))
+        beside_sessions = self.under_load_ratios()
         if versions and "O5" in self.caps:
             kf = {r["name"] for r in self.frames[versions[-1]]["frames"]}
             mine = [p for p in paths if p.name in kf][:LOCATE_BATCH]
@@ -566,6 +845,12 @@ class Runner:
                 self.s.add("locate.latency_idle", sec)
                 for r in res["frames"]:
                     self.s.add("locate.recall", r["status"] == "located")
+        if versions and "O11" in self.caps:
+            self.operator_contracts(versions[-1])
+            if self.how != "single":  # on the maps of several updates
+                kf = {r["name"] for r in self.frames[versions[-1]]["frames"]}
+                self.console_load(versions[-1], [p for p in paths if p.name in kf][
+                    :LOCATE_BATCH], len(kf))
         if "O2" in self.caps and len(versions) >= 2:
             t = time.monotonic()
             res, _ = self.api.call("POST", self.path + "/revert", "POST revert", "MapSummary",
@@ -574,14 +859,97 @@ class Runner:
             self.s.check("contract.revert", int(res["map_version"]) > versions[-1])
         if self.how != "single" and self.c.absent:
             later_wins(self.objects, self.c.absent, self.s)
+        turned = None
+        if versions and self.c.heading is not None:
+            turned = headings(self.frames[versions[-1]], self.c.heading, self.c.same_heading)
         return {"split": self.how, "jobs": self.jobs, "versions": versions,
                 "frames": self.frames[versions[-1]] if versions else None,
-                "objects": self.objects[-1] if self.objects else None}
+                "objects": self.objects[-1] if self.objects else None,
+                "console_load": self.console_info, "update_beside_sessions": beside_sessions,
+                "headings": turned}
 
     def finish(self, keep: bool) -> None:
         if not keep:
             with contextlib.suppress(ApiError):
                 self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
+
+
+def is_image(data: Any) -> bool:
+    """A JPEG or PNG file's bytes."""
+    return isinstance(data, bytes) and (data[:3] == b"\xff\xd8\xff"
+                                        or data[:8] == b"\x89PNG\r\n\x1a\n")
+
+
+# evaluation.md "Lists": below these counts operator.lists_latency is not measured
+LISTS_MIN_MAPS, LISTS_MIN_JOBS = 50, 100
+
+
+def operator_lists(api: Api, filler: Runner, prefix: str, s: Samples, ran: list[Runner]
+                   ) -> dict[str, Any]:
+    """operator.lists_latency (evaluation.md): ``GET /api/maps`` and ``GET /api/jobs`` timed
+    on a data folder topped up to ``lists_maps`` maps and ``lists_jobs`` kept jobs. The maps are
+    one-frame updates of ``filler``'s capture (its first frame) as fresh maps, the jobs updates
+    of one more fresh map cancelled at once (a cancelled job is kept, api.md section 4). Each
+    map it names joins ``ran`` for deletion. Returns the counts the lists answered, the run's
+    largest map (it stands for the house-sized one) and its keyframes, and the timings; they
+    become samples only when the lists held at least ``LISTS_MIN_MAPS`` maps and
+    ``LISTS_MIN_JOBS`` jobs, else ``not_measured`` says why."""
+    opt = filler.opt
+    body, parts = filler.body(filler.c.frames()[:1])
+    made: set[str] = set()
+
+    def update(name: str, cancel: bool) -> None:
+        job, _ = api.call("POST", f"/api/maps/{name}/updates", "POST updates", "Job",
+                          body=body, parts=parts, ok=(202,))
+        if name not in made:
+            made.add(name)
+            ran.append(Runner(api, filler.caps, filler.c, filler.cam, "lists", name, opt))
+        if cancel:
+            with contextlib.suppress(ApiError):  # it may have ended already
+                job, _ = api.call("DELETE", f"/api/jobs/{job['job_id']}", "DELETE job", "Job")
+        t0 = time.monotonic()
+        while job["state"] not in TERMINAL and time.monotonic() - t0 < opt.job_timeout_s:
+            job, _ = api.call("GET", f"/api/jobs/{job['job_id']}", "GET job", "Job",
+                              params={"wait_s": opt.wait_s})
+
+    maps, _ = api.call("GET", "/api/maps", "GET maps", "Maps")
+    for k in range(opt.lists_maps - len(maps["maps"])):
+        update(f"{prefix}{k}", cancel=False)
+    jobs, _ = api.call("GET", "/api/jobs", "GET jobs", "Jobs", params={"limit": 500})
+    for _ in range(opt.lists_jobs - len(jobs["jobs"])):
+        update(f"{prefix}cancelled", cancel=True)
+    timings = []
+    for _ in range(max(1, opt.console_repeats)):
+        maps, sec = api.call("GET", "/api/maps", "GET maps", "Maps")
+        timings.append(sec)
+        jobs, sec = api.call("GET", "/api/jobs", "GET jobs", "Jobs",
+                             params={"limit": max(opt.lists_jobs, LISTS_MIN_JOBS)})
+        timings.append(sec)
+    n_maps, n_jobs = len(maps["maps"]), len(jobs["jobs"])
+    names = {r.name for r in ran}
+    largest = max((m for m in maps["maps"] if m["name"] in names), default=None,
+                  key=lambda m: int(m["frames"]))
+    reason = None
+    if n_maps < LISTS_MIN_MAPS or n_jobs < LISTS_MIN_JOBS:
+        reason = (f"the lists held {n_maps} maps and {n_jobs} jobs, fewer than "
+                  f"{LISTS_MIN_MAPS} and {LISTS_MIN_JOBS} (evaluation.md Lists)")
+    else:
+        for sec in timings:
+            s.add("operator.lists_latency", sec)
+    return {"maps": n_maps, "jobs": n_jobs, "filler_maps": len(made),
+            "house_map": None if largest is None else largest["name"],
+            "house_map_keyframes": None if largest is None else int(largest["frames"]),
+            "timed": len(timings), "max_s": round(max(timings), 4), "not_measured": reason}
+
+
+def console_page(api: Api, s: Samples) -> None:
+    """The O11 contract: ``GET /ui/`` answers the console's page (an HTML document)."""
+    try:
+        page, _ = api.call("GET", "/ui/", "GET ui", None)
+        ok = isinstance(page, bytes) and page.lstrip()[:15].lower() == b"<!doctype html>"
+    except ApiError:
+        ok = False
+    s.check("contract.o11_console_page", ok)
 
 
 def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Samples
@@ -623,7 +991,18 @@ def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Sample
 
 
 # ---- results ----------------------------------------------------------------------------------
-def metrics(s: Samples, targets: Targets, caps: set[str]) -> dict[str, dict[str, Any]]:
+def grouped(s: Samples, key: str, how: str) -> float | None:
+    """A part's value: its pooled samples reduced by ``how`` and, for a GROUPED part, each
+    update beside the sessions reduced on its own; the worse (largest) of them, or None."""
+    vals = [reduce(s.values.get(key, []), how), *s.values.get(GROUPED.get(key, ""), [])]
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
+def metrics(s: Samples, targets: Targets, caps: set[str],
+            reasons: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    """Each target's metric from the samples; ``reasons`` names why a metric without samples
+    was not measured, where the run knows it better than the capabilities do."""
     out: dict[str, dict[str, Any]] = {}
     for mid in targets.metrics:
         t = targets.get(mid)
@@ -632,9 +1011,14 @@ def metrics(s: Samples, targets: Targets, caps: set[str]) -> dict[str, dict[str,
             entry["basis"] = BASIS[mid]
         value: Any
         if mid in PARTS:
-            value = {p: reduce(s.values.get(f"{mid}#{p}", []), how)
-                     for p, how in PARTS[mid].items()}
-            n = sum(len(s.values.get(f"{mid}#{p}", [])) for p in PARTS[mid])
+            value = {p: grouped(s, f"{mid}#{p}", how) for p, how in PARTS[mid].items()}
+            n = sum(len(s.values.get(k, [])) for p in PARTS[mid]
+                    for k in (f"{mid}#{p}", GROUPED.get(f"{mid}#{p}", "")))
+            groups = {p: {"without_sessions": reduce(s.values.get(f"{mid}#{p}", []), how),
+                          "beside_sessions": list(s.values.get(GROUPED[f"{mid}#{p}"], []))}
+                      for p, how in PARTS[mid].items() if f"{mid}#{p}" in GROUPED}
+            if groups:  # both groups' values stated, the larger judged (R1571)
+                entry["groups"] = groups
             if not n:
                 value = None
         elif mid in REDUCE:
@@ -648,8 +1032,8 @@ def metrics(s: Samples, targets: Targets, caps: set[str]) -> dict[str, dict[str,
         status = judge(value, t)
         reason = None
         if value is None:
-            status, reason = "not_measured", "no samples (a capability this service lacks: " \
-                f"{', '.join(sorted(caps))} served)"
+            status, reason = "not_measured", (reasons or {}).get(mid) or "no samples (a " \
+                f"capability this service lacks: {', '.join(sorted(caps))} served)"
         out[mid] = {**entry, "value": value, "n": n, "status": status}
         if reason:
             out[mid]["reason"] = reason
@@ -676,10 +1060,25 @@ def fmt(v: Any) -> str:
     return f"{v:.3g}" if isinstance(v, float) else str(v)
 
 
+def machine(label: str, health: dict[str, Any]) -> dict[str, Any]:
+    """The machine that served the run (high_level_spec.md section 10): ``serving`` is the one
+    where targets are measured; the others' numbers are reported separately."""
+    return {"label": label, "serving": label == SERVING,
+            "device": (health.get("inference") or {}).get("device")}
+
+
+def machine_line(m: dict[str, Any]) -> str:
+    if m["serving"]:
+        return f"Machine: {m['label']} (the serving machine, where targets are measured)."
+    return (f"Machine: {m['label']} (device {m['device']}): not the serving machine. Its numbers "
+            "are reported separately from the serving machine's (high_level_spec.md section 10).")
+
+
 def summary(result: dict[str, Any]) -> str:
     lines = [f"# Reference evaluation {result['started_at']}", "",
              f"Service {result['url']} ({result['health']['version']}), capabilities "
              f"{', '.join(result['health']['capabilities'])}.", "",
+             machine_line(result["machine"]), "",
              "| Metric | Value | Target | n | Status | Baseline |", "| --- | --- | --- | --- | --- | --- |"]
     for mid, m in result["metrics"].items():
         t = m["target"] or {}
@@ -694,6 +1093,15 @@ def summary(result: dict[str, Any]) -> str:
     lines += ["", "| Contract | Checked | Violations |", "| --- | --- | --- |"]
     lines += [f"| {k} | {c['checked']} | {c['violations']} |"
               for k, c in result["contracts"].items()]
+    turned = [(key, how, h) for key, run in result["runs"].items()
+              for how, r in run["splits"].items() if (h := r.get("headings"))]
+    if turned:  # evaluation.md "Reference captures": headings from the file names
+        lines += ["", "| Turning in place | Split | Keyframes | Median heading error (deg) | "
+                  "Max (deg) | Same-heading pairs (deg) |", "| --- | --- | --- | --- | --- | --- |"]
+        lines += [f"| {key} | {how} | {h['keyframes']} | {h['median_error_deg']} | "
+                  f"{h['max_error_deg']} | " + ", ".join(
+                      f"{k} {fmt(v)}" for k, v in h["same_heading"].items()) + " |"
+                  for key, how, h in turned]
     if result["errors"]:
         lines += ["", "Errors:", ""] + [f"* {e}" for e in result["errors"]]
     return "\n".join(lines) + "\n"
@@ -746,7 +1154,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--out", type=Path, help="output folder (default "
                    "~/oh-my-slam-data/evaluations/<UTC>/)")
     p.add_argument("--baseline", type=Path, help="a stored result.json to compare with "
-                   "(default ~/oh-my-slam-data/evaluations/baseline_reference.json when present)")
+                   "(default ~/oh-my-slam-data/evaluations/baseline_reference.json when present; "
+                   "baseline_reference-<machine>.json for another --machine); a baseline of "
+                   "another machine is not compared")
     p.add_argument("--set-baseline", action="store_true",
                    help="store this run's result.json as the baseline")
     p.add_argument("--requests", type=Path, help="a folder of recorded request sets "
@@ -764,6 +1174,21 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--wait-s", type=float, default=0.5)
     p.add_argument("--timeout-s", type=float, default=600.0, help="per HTTP request")
     p.add_argument("--job-timeout-s", type=float, default=3600.0)
+    p.add_argument("--console-warmup-s", type=float, default=0.0, help="how long the two "
+                   "console sessions of operator.console_load run before it is measured "
+                   "(default 0: from their start, so their opening reads are measured)")
+    p.add_argument("--lists-maps", type=int, default=50, help="operator.lists_latency: the "
+                   "maps the data folder is topped up to with one-frame maps (0 with "
+                   "--lists-jobs 0: not measured)")
+    p.add_argument("--lists-jobs", type=int, default=100, help="operator.lists_latency: the "
+                   "kept jobs it is topped up to with cancelled updates")
+    p.add_argument("--console-session", default="{}", help="JSON over the console sessions' "
+                   "parameters (evaluation.md: measurement parameters, like the gate's; default "
+                   + json.dumps(CONSOLE).replace("%", "%%") + ")")
+    p.add_argument("--machine", default=SERVING, help="the machine that serves --url: "
+                   f"'{SERVING}' (default) is the serving machine where targets are measured "
+                   "(high_level_spec.md section 10); any other name (an M4 Max, a CUDA host) is "
+                   "reported separately, against a baseline of its own")
     p.add_argument("--server-sh", type=Path, default=ROOT / "server.sh")
     return p.parse_args(argv)
 
@@ -775,21 +1200,58 @@ def evaluate(args: argparse.Namespace, url: str) -> dict[str, Any]:
     api = Api(url, validator, log, timeout_s=args.timeout_s)
     health, _ = api.call("GET", "/api/health", "GET health", "Health")
     caps = set(health["capabilities"])
+    try:
+        console = parameters(json.loads(args.console_session))
+    except (ValueError, AttributeError) as e:
+        raise SystemExit(f"evaluate: --console-session: {e}") from None
     opt = Options(wait_s=args.wait_s, job_timeout_s=args.job_timeout_s,
+                  console_warmup_s=args.console_warmup_s, lists_maps=args.lists_maps,
+                  lists_jobs=args.lists_jobs, console=console,
                   eta_tolerance=targets.param("jobs.eta_accuracy", "time_tolerance_rel", 0.3))
-    overrides = json.loads(args.cameras.read_text()) if args.cameras else {}
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S")
     wanted = [c for c in args.captures.split(",") if c]
     splits = [h for h in args.splits.split(",") if h]
     unknown = sorted(set(splits) - {*SPLITS, "truth"})
     if unknown:
         raise SystemExit(f"evaluate: unknown split {', '.join(unknown)}")
-    total, runs, errors = Samples(), {}, []
+    total, runs, errors = Samples(), dict[str, Any](), list[str]()
+    ran: list[Runner] = []  # their maps are kept until operator.lists_latency is measured
+    try:
+        lists = measure_all(args, api, caps, opt, stamp, wanted, splits, total, runs, errors,
+                            ran)
+    finally:
+        for r in ran:
+            r.finish(args.keep)
+    if "O11" in caps:
+        console_page(api, total)
+    health_end, _ = api.call("GET", "/api/health", "GET health", "Health")
+    return {"tool": "evaluate", "format": 1, "url": url, "targets": str(args.targets),
+            "machine": machine(args.machine, health), "console_sessions": opt.console,
+            "health": health, "health_end": health_end,
+            "client": {"host": platform.node(), "python": platform.python_version(),
+                       "jsonschema": validator.full},
+            "metrics": metrics(total, targets, caps, {
+                "operator.lists_latency": lists.get("not_measured") or ""}),
+            "contracts": contracts(total, log),
+            "runs": runs, "requests": lists.pop("requests"), "operator_lists": lists,
+            "errors": errors}
+
+
+def measure_all(args: argparse.Namespace, api: Api, caps: set[str], opt: Options, stamp: str,
+                wanted: list[str], splits: list[str], total: Samples, runs: dict[str, Any],
+                errors: list[str], ran: list[Runner]) -> dict[str, Any]:
+    """The captures' runs, the request sets and operator.lists_latency; the runners' maps are
+    left to the caller to delete."""
+    overrides = json.loads(args.cameras.read_text()) if args.cameras else {}
+    filler: Runner | None = None
     for cap in default_captures(args.examples):
         if cap.key not in wanted:
             continue
         try:
             paths = cap.frames()
+            if cap.parse is not None:  # a name off the grammar ends this capture's part
+                for p in paths:
+                    cap.parse(p.name)
             cam = camera_of(cap, paths[0].read_bytes(), overrides)
         except (OSError, ValueError, IndexError) as e:
             errors.append(f"{cap.key}: {type(e).__name__}: {e}")
@@ -800,12 +1262,12 @@ def evaluate(args: argparse.Namespace, url: str) -> dict[str, Any]:
                 continue
             print(f"evaluate: {cap.key} {how} ...", file=sys.stderr, flush=True)
             r = Runner(api, caps, cap, cam, how, f"eval-{stamp}-{cap.key}-{how}", opt)
+            ran.append(r)
+            filler = filler or r
             try:
                 results[how] = r.run()
             except ApiError as e:
                 errors.append(f"{cap.key} {how}: {e}")
-            finally:
-                r.finish(args.keep)
             total.merge(r.s)
         one = results.get("single")
         for how, res in results.items():
@@ -820,13 +1282,22 @@ def evaluate(args: argparse.Namespace, url: str) -> dict[str, Any]:
             p for p in args.requests.iterdir() if (p / "requests.jsonl").is_file())
         for k, folder in enumerate(sets):
             request_sets.append(replay_requests(api, folder, f"req{stamp}-{k}-", opt, total))
-    health_end, _ = api.call("GET", "/api/health", "GET health", "Health")
-    return {"tool": "evaluate", "format": 1, "url": url, "targets": str(args.targets),
-            "health": health, "health_end": health_end,
-            "client": {"host": platform.node(), "python": platform.python_version(),
-                       "jsonschema": validator.full},
-            "metrics": metrics(total, targets, caps), "contracts": contracts(total, log),
-            "runs": runs, "requests": request_sets, "errors": errors}
+    out: dict[str, Any] = {"requests": request_sets}
+    if "O11" in caps and filler is not None and (opt.lists_maps or opt.lists_jobs):
+        try:
+            got = operator_lists(api, filler, f"eval-{stamp}-lists-", total, ran)
+        except ApiError as e:
+            errors.append(f"operator.lists_latency: {e}")
+        else:
+            out.update(got)
+    elif "O11" in caps and filler is not None:
+        out["not_measured"] = "switched off (--lists-maps 0 --lists-jobs 0)"
+    return out
+
+
+def baseline_name(label: str) -> str:
+    """The default baseline file of a machine: the serving machine's, else one of its own."""
+    return BASELINE if label == SERVING else f"baseline_reference-{label}.json"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -840,10 +1311,16 @@ def main(argv: list[str] | None = None) -> int:
             result = evaluate(args, url)
     result = {"started_at": started.isoformat(), "finished_at": dt.datetime.now(
         dt.UTC).isoformat(), **result}
-    baseline_path = args.baseline or DEFAULT_OUT / BASELINE
+    baseline_path = args.baseline or DEFAULT_OUT / baseline_name(args.machine)
     if baseline_path.is_file():
         base = json.loads(baseline_path.read_text())
-        if isinstance(base, dict) and isinstance(base.get("metrics"), dict):
+        theirs = (base.get("machine") or {}).get("label", SERVING) \
+            if isinstance(base, dict) else None
+        if theirs is not None and theirs != args.machine:
+            result["errors"].append(f"baseline {baseline_path}: measured on machine '{theirs}', "
+                                    f"not '{args.machine}'; not compared (each machine's "
+                                    "numbers are reported separately)")
+        elif isinstance(base, dict) and isinstance(base.get("metrics"), dict):
             cmp = compare(result["metrics"], base["metrics"], Targets.load(args.targets))
             for mid, c in cmp.items():
                 result["metrics"][mid]["baseline"] = c

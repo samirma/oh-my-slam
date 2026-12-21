@@ -91,6 +91,15 @@ def test_head_pan_with_body_still_is_usable() -> None:
     assert b.motion is not None
     assert (b.motion.sigma_yaw_deg, b.motion.sigma_tilt_deg, b.motion.sigma_pos_m) == (
         0.1, 0.1, 0.001)
+    # a ``none`` motion within its tolerance of the identity moves no body: the same baseline
+    nudged = motion("a", T(Rz(0.05), np.array([0.0007, 0.0, 0.0])), ys="none", sy=0.0,
+                    ts="none", sp=0.0)
+    b2 = bl.body_of("b", "c", {"image_stamp_s": 3.0, "standing": True, "mount": head(30.0),
+                              "mount_stamp_s": 2.6, "motion": nudged}, None)
+    assert bl.is_still(np.asarray(nudged["T_from_body"], np.float64))
+    assert b2.motion is not None and np.array_equal(b2.motion.T, np.eye(4))
+    L2 = bl.path_link({"a": a, "b": b2}, "a", "b")
+    assert L2 is not None and L2.baseline_m == pytest.approx(L.baseline_m, abs=1e-12)
 
 
 def test_floors_and_defaults() -> None:
@@ -133,8 +142,13 @@ def test_records_round_trip() -> None:
                              "mount_stamp_s": 2.0, "motion": motion("a", T(Rz(10.0)))}, None)
     back = bl.Body.from_json(b.to_json())
     assert back.to_json() == b.to_json()
+    # its stamps are kept with it (map.md §1 "Body links", Persistence)
+    assert (back.image_stamp_s, back.mount_stamp_s) == (2.0, 2.0)
     bare = bl.Body("n", "c", False, None, None)
     assert bl.Body.from_json(bare.to_json()).to_json() == bare.to_json()
+    # a record stored before the stamps were kept reads without them
+    old = {k: v for k, v in b.to_json().items() if not k.endswith("_stamp_s")}
+    assert bl.Body.from_json(old).image_stamp_s is None
 
 
 def test_paths() -> None:

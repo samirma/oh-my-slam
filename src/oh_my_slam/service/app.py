@@ -13,6 +13,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
@@ -26,9 +27,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import body as bl
-from oh_my_slam.service import analyse, nav, openapi, schema
+from oh_my_slam.service import analyse, console, nav, openapi, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
+from oh_my_slam.service.backend import stored_image
 from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, same_camera
 from oh_my_slam.service.derived import Derived, DerivedVersion
 from oh_my_slam.service.errors import ApiError, invalid
@@ -36,14 +38,15 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.prior_first import camera_only, classes
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
-from oh_my_slam.service.store import Store, check_name
+from oh_my_slam.service.store import NAME, Store, check_name
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import FrameWork, UpdateWork
 
 log = get_logger("oh_my_slam.service.app")
 
 # the groups this service implements (high_level_spec.md §12)
-CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10"]
+CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11"]
+JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md §10)
 UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
 ROTATION_TOLERANCE = 1e-3
@@ -161,6 +164,33 @@ def parse_multipart(content_type: str, data: bytes) -> dict[str, bytes]:
     return parts
 
 
+class FileParts:
+    """The file parts of a multipart request (api.md §1), looked up by the JSON's ``PartName``
+    fields (``image``, ``depth``, ``ignore_mask``); ``unreferenced`` then refuses a part none of
+    them named."""
+
+    def __init__(self, parts: dict[str, bytes]) -> None:
+        self.parts = parts
+        self.used: set[str] = set()
+
+    def __call__(self, field: str, part_name: str) -> bytes:
+        """The part ``part_name`` that the field ``field`` names; ``invalid_request`` on
+        ``field`` without one."""
+        if part_name not in self.parts:
+            raise invalid(field, f"{field}: no multipart part named {part_name!r}")
+        self.used.add(part_name)
+        return self.parts[part_name]
+
+    def unreferenced(self) -> None:
+        """``invalid_request`` on the first part (multipart order) other than ``request`` that
+        no file field of the request named, once the request and its parts were checked."""
+        for name in self.parts:
+            if name != "request" and name not in self.used:
+                raise invalid(name, f"the multipart part {name!r} is named by no image, depth or "
+                              "ignore_mask field of the request: name it there, or do not send "
+                              "it")
+
+
 def suspect_version(f: dict[str, Any]) -> dict[str, Any]:
     """A frames read entry's ``depth_suspect_version`` (oms/2.16, map.md §4): the version that
     marked the keyframe suspect, when one did."""
@@ -256,10 +286,11 @@ def _check_motion(f: dict[str, Any], b: dict[str, Any], m: dict[str, Any], field
             raise invalid(at, f"{at} {frm!r} is a frame of the request without body")
         standing = bool(other["standing"])
     elif frm in pending:
+        # a queued or running job's frame without body is a valid source, as a stored frame
+        # without mount (judged when the job runs: ``from_no_mount``); never standing, so a
+        # ``none`` motion from it is refused (api.md §4 Body links, Validation)
         cam, pb = pending[frm].camera_id, pending[frm].body
-        if pb is None:
-            raise invalid(at, f"{at} {frm!r} is a frame of a queued job without body")
-        standing = pb.standing
+        standing = pb is not None and pb.standing
     elif frm in stored:
         cam = stored[frm]
     else:
@@ -277,6 +308,16 @@ def _check_motion(f: dict[str, Any], b: dict[str, Any], m: dict[str, Any], field
                       f"m and {bl.NONE_MAX_DEG} deg, both frames standing")
 
 
+def without_bodies(req: Any) -> Any:
+    """The request without its frames' ``body``: validated first, so that an error of another
+    field of the frames keeps its precedence over a body's (api.md §4 Body links)."""
+    frames = req.get("frames") if isinstance(req, dict) else None
+    if not isinstance(frames, list):
+        return req
+    return {**req, "frames": [{k: v for k, v in f.items() if k != "body"}
+                              if isinstance(f, dict) else f for f in frames]}
+
+
 def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, bytes],
                 pending: dict[str, dict[str, Any]] | None = None,
                 pending_frames: dict[str, Any] | None = None) -> UpdateWork:
@@ -287,12 +328,7 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
     known = store.cameras(name)
     new: dict[str, dict[str, Any]] = {}
     masks: dict[str, tuple[str, bytes]] = {}
-
-    def part(field: str, part_name: str) -> bytes:
-        if part_name not in parts:
-            raise invalid(field, f"{field}: no multipart part named {part_name!r}")
-        return parts[part_name]
-
+    part = FileParts(parts)
     for cid, cam in (req.get("cameras") or {}).items():
         field = f"cameras.{cid}"
         digest = None
@@ -354,10 +390,12 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
         frames.append(FrameWork(i, f["name"], f["camera_id"], image, depth, prior,
                                 f.get("height_above_floor_m"), f.get("height_sigma_m"), frame_mask,
                                 reject))
-    # the bodies last (oms/2.15): every earlier error keeps its precedence
+    # the bodies last (oms/2.15), their schema first: every earlier error keeps its precedence
+    schema.validate("UpdateRequest", req)
     bodies = check_bodies(req, cameras, _stored_frames(store, name), pending_frames or {})
     for fw in frames:
         fw.body = bodies.get(fw.index)
+    part.unreferenced()  # last: every other error keeps its precedence (api.md §1)
     return UpdateWork(name, frames, req.get("accept_if"), new, masks,
                       [str(lab).strip() for lab in req.get("labels") or []])
 
@@ -391,6 +429,67 @@ class Api:
     async def openapi(self, request: Request) -> Response:
         return JSONResponse(openapi.build(self.s.version))
 
+    async def get_maps(self, request: Request) -> Response:
+        """The map list (O11, api.md §10), from the store's index."""
+        out = []
+        for e in await run_in_threadpool(self.s.store.map_list):
+            job = self.s.jobs.active_for(e["name"])
+            out.append({**e, "running_job": None if job is None else job.id,
+                        "active_jobs": len(self.s.jobs.active_jobs(e["name"]))})
+        return body({"maps": out})
+
+    async def get_jobs(self, request: Request) -> Response:
+        """The job list (O11, api.md §10)."""
+        q = request.query_params
+        name = q.get("map")
+        if name is not None and not NAME.match(name):
+            raise invalid("map", f"map {name!r} is not a map name: 1-64 characters of letters, "
+                          "digits, '.', '_' and '-', starting with a letter or digit")
+        raw = q.get("limit", str(JOB_LIST_LIMIT[0]))
+        if not raw.isdigit() or not 1 <= int(raw) <= JOB_LIST_LIMIT[1]:
+            raise invalid("limit", f"limit must be an integer from 1 to {JOB_LIST_LIMIT[1]}")
+        jobs, truncated = self.s.jobs.entries(name, int(raw))
+        return body({"jobs": jobs, "truncated": truncated})
+
+    async def get_frame_image(self, request: Request) -> Response:
+        """A keyframe's stored image (O11, api.md §10): the stored file's bytes, with an ETag."""
+        name, _, v = self._version(request)
+        frame = request.query_params.get("frame")
+        if not frame:
+            raise invalid("frame", "frame (the keyframe's name) is required")
+        n = int(v["version"])
+        rec = next((f for f in v["frames"] if f["name"] == frame), None)
+        if rec is None:
+            raise ApiError("frame_not_found", f"version {n} of map {name!r} holds no keyframe "
+                           f"named {frame!r} (the map keeps images of keyframes only, not of "
+                           "rejected frames)", {"map": name, "version": n, "frame": frame})
+        data = await run_in_threadpool(self._frame_image, name, n, rec)
+        etag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
+        if etag in request.headers.get("if-none-match", ""):
+            return Response(status_code=304, headers={"ETag": etag})
+        media = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
+        return Response(data, media_type=media, headers={"ETag": etag})
+
+    def _frame_image(self, name: str, n: int, rec: dict[str, Any]) -> bytes:
+        """The bytes of a keyframe's stored image; ``version_gone`` when the mapper map of
+        version ``n`` no longer holds them. A keyframe no mapper map holds (the older mapper's
+        kept at its prior) has its image beside the version that added it
+        (``Store.kept_image``)."""
+        path: Path | None
+        if not rec.get("internal"):
+            kept = None if not rec.get("added_version") or not rec.get("sha256") else \
+                self.s.store.kept_image(name, int(rec["added_version"]), str(rec["sha256"]))
+            path = kept if kept is not None and kept.is_file() else None
+        else:
+            mapper = self.s.store.mapper_for(name, n)  # version_gone when it is no longer kept
+            path = None if mapper is None else stored_image(
+                mapper, str(rec["internal"]), lambda m: self._derived().read_map(m))
+        if path is None:
+            raise ApiError("version_gone", f"version {n} of map {name!r} no longer holds its "
+                           "stored images", {"map": name, "version": n,
+                                             "latest_version": self.s.store.latest(name)})
+        return path.read_bytes()
+
     async def post_update(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
         await run_in_threadpool(self.s.require_inference)
@@ -413,8 +512,8 @@ class Api:
             req = json.loads(parts["request"])
         except (ValueError, UnicodeDecodeError) as exc:
             raise invalid("request", f"the 'request' part is not JSON ({exc})") from exc
-        try:
-            schema.validate("UpdateRequest", req)
+        try:  # the frames' bodies are validated last, in ``update_work`` (api.md §4 Body links)
+            schema.validate("UpdateRequest", without_bodies(req))
         except ApiError as exc:
             # a label is refused as the field labels (api.md §3), never as a frame status
             if str(exc.details.get("field", "")).startswith("labels"):
@@ -453,6 +552,11 @@ class Api:
         job_id = request.path_params["id"]
         job = await run_in_threadpool(self.s.jobs.wait, job_id, wait) if wait else \
             self.s.jobs.get(job_id)
+        return JSONResponse(self.s.jobs.view(job))
+
+    async def delete_job(self, request: Request) -> Response:
+        """Cancel a job (map.md §3 Cancel), answered as it is then."""
+        job = self.s.jobs.cancel(request.path_params["id"])
         return JSONResponse(self.s.jobs.view(job))
 
     def _version(self, request: Request) -> tuple[str, dict[str, Any], dict[str, Any]]:
@@ -501,14 +605,18 @@ class Api:
         if "version" in request.query_params:
             raise invalid("version", "GET …/versions takes no ?version: it lists every kept "
                           "version, and latest_version names the newest")
-        meta = self.s.store.require(name)
-        versions = await run_in_threadpool(self.s.store.versions, name)
-        return body({"map": name, "latest_version": meta["latest_version"],
-                     "versions": versions})
+        # one version answers (high_level_spec.md §5): the latest, held so retention keeps it,
+        # and the versions kept up to it, never one a concurrent commit adds meanwhile
+        latest = self._hold(request, name, None)
+        versions = await run_in_threadpool(self.s.store.versions, name, latest)
+        return body({"map": name, "latest_version": latest, "versions": versions})
 
     async def post_revert(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
         self.s.store.require(name)
+        media = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if media != "application/json":  # a request without images (api.md §1)
+            raise invalid("body", f"the body must be application/json, got {media or 'none'}")
         data = await read_body(request, self.s.upload_cap)
         try:
             req = json.loads(data)
@@ -735,9 +843,12 @@ async def _http_error(request: Request, exc: Exception) -> Response:
     what = "no such endpoint" if exc.status_code == 404 else f"HTTP {exc.status_code}"
     if exc.status_code == 405:
         what = f"{request.method} is not allowed on {request.url.path}"
-    return error_response(ApiError("invalid_request", f"{what}: see /api/openapi.json",
+    resp = error_response(ApiError("invalid_request", f"{what}: see /api/openapi.json",
                                    {"field": "path", "path": request.url.path},
                                    status=exc.status_code))
+    if console.under_ui(request.url.path):  # every /ui/ answer carries them (ui.md §2)
+        console.stamp(resp)
+    return resp
 
 
 def create_app(service: Service) -> ASGIApp:
@@ -753,6 +864,6 @@ def create_app(service: Service) -> ASGIApp:
 
         derived.prepared.append(reads)
     routes = [Route(e.path, _wrap(getattr(api, e.handler)), methods=[e.method])
-              for e in ENDPOINTS]
+              for e in ENDPOINTS] + console.routes()
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
     return ServerTiming(app)

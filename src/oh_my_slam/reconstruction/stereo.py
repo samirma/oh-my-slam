@@ -164,18 +164,20 @@ def fit_scale(zm: Array, zt: Array, sig: Array) -> ScaleFit | None:
                     float(spread), int(ok.sum()))
 
 
-def sparse_dense(depth: NDArray[np.float32], uv: Array, zt: Array, sig: Array, spread: float
-                 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+def sparse_dense(depth: NDArray[np.float32], uv: Array, zt: Array, sig: Array, spread: float,
+                 zi: Array | None = None) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """The fitted ``depth`` corrected towards the triangulated points (``zt`` at grid pixels
     ``uv``, σ(ln z) ``sig``) and the local σ(ln z) left per pixel (module docstring; 0 where
     the depth is 0). The points below ``BASELINE_POINT_SIGMA_MAX`` with a depth at their pixel
-    take part; without any, the depth as it is and ``spread`` everywhere."""
+    take part; without any, the depth as it is and ``spread`` everywhere. ``zi``: the fitted
+    depth at the points as the fit sampled them (``stereo_depth``), so the correction and the
+    local sigma use the fit's own points (api.md §7); without it, ``depth`` sampled there."""
     from scipy.spatial import cKDTree
 
     d = np.asarray(depth, np.float32)
     valid = np.isfinite(d) & (d > 0)
     local = np.where(valid, np.float32(spread), np.float32(0.0)).astype(np.float32)
-    zi = sample(d, uv)
+    zi = sample(d, uv) if zi is None else np.asarray(zi, np.float64)
     with np.errstate(invalid="ignore"):
         ok = np.isfinite(zi) & np.isfinite(zt) & (zt > 0) & (sig < BASELINE_POINT_SIGMA_MAX)
     if not ok.any():
@@ -216,9 +218,14 @@ def stereo_depth(depth: NDArray[np.float32], uv: Array, zt: Array, sig: Array
                  ) -> StereoDepth | None:
     """The reference's monocular ``depth`` grid fitted to triangulated points (``zt`` at grid
     pixels ``uv``, σ(ln z) ``sig``: ``fit_scale`` on the depth sampled there) and corrected
-    towards them (``sparse_dense``); None without a fit."""
-    fit = fit_scale(sample(depth, uv), zt, sig)
+    towards the same points (``sparse_dense`` on the fitted samples: the fitted grid's own depth
+    edges never add or drop a point, api.md §7); None without a fit."""
+    zm = sample(depth, uv)
+    fit = fit_scale(zm, zt, sig)
     if fit is None:
         return None
-    out, local = sparse_dense(fit.apply(depth), uv, zt, sig, fit.spread)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        lm = np.log(zm)
+        zi = np.exp(lm + fit.a + fit.b * (lm - fit.c))
+    out, local = sparse_dense(fit.apply(depth), uv, zt, sig, fit.spread, zi)
     return StereoDepth(out, local, fit)

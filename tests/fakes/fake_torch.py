@@ -118,7 +118,7 @@ def _module(name: str, **attrs: Any) -> types.ModuleType:
     return mod
 
 
-def make_torch(mps_available: bool = False) -> types.ModuleType:
+def make_torch(mps_available: bool = False, cuda_available: bool = False) -> types.ModuleType:
     """A fresh fake ``torch``; ``torch.calls`` records the device-level calls in order."""
     calls: list[tuple[Any, ...]] = []
     state = {"inference_mode": False}
@@ -166,6 +166,7 @@ def make_torch(mps_available: bool = False) -> types.ModuleType:
     return _module("torch", Tensor=Tensor, device=Device, from_numpy=lambda a: Tensor(a),
                    tensor=tensor, rand=rand, inference_mode=inference_mode, no_grad=no_grad, mps=mps,
                    backends=backends, nn=_module("torch.nn", functional=functional),
+                   cuda=_module("torch.cuda", is_available=lambda: cuda_available),
                    calls=calls, state=state, memory=memory)
 
 

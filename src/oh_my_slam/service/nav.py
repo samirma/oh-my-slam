@@ -193,14 +193,16 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
     # the features at the volume's resolution,
     base = navgrid.layers(vol, floor, z_min, z_max, sigma, height_cap)
     walls = navgrid.inflate_walls(base)  # whatever cell size is asked, on the walls as seen
+    # the cells asked are marked on their own, from the grid before marking: a native cell's
+    # marks resampled would reach past the disc asked (finer cells), or free a second cell for
+    # one stand and keep a cell whose segment crosses a drop at the asked resolution (coarser
+    # cells; map.md §6 Blind disc extent)
+    lay = navgrid.resample(walls, cell)  # ``walls`` itself at the native cell
     navgrid.mark_stands(base, dv.stands, floor, footprint, disc)
-    navgrid.mark_stands(walls, dv.stands, floor, footprint, disc)
-    lay = navgrid.resample(walls, cell)
     if lay.state.size > MAX_GRID_CELLS:
         raise invalid("cell_m", f"cell_m {cell} gives {lay.state.size} cells (at most "
                       f"{MAX_GRID_CELLS}): ask for larger cells")
-    if lay is not walls:
-        navgrid.mark_stands(lay, dv.stands, floor, footprint, disc)
+    navgrid.mark_stands(lay, dv.stands, floor, footprint, disc)
     feat = navgrid.features(base, footprint, dv.meta.get("doors", []),
                             dv.meta.get("door_leaves", []))
     rid = ids.assign(dv.name, "regions", [(r.centroid, r.area_m2) for r in feat.regions])
@@ -208,15 +210,22 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
     fid = ids.assign(dv.name, "frontiers", [(f.centre, 0.0) for f in feat.frontiers])
     regions = [{"id": i, "area_m2": r.area_m2, "coverage_share": r.coverage_share,
                 "polygon_m": r.polygon} for i, r in zip(rid, feat.regions, strict=True)]
-    passages = [{"id": i, "centre_m": [_r(p.centre[0]), _r(p.centre[1])],
-                 "width_m": _r(p.width), "normal_deg": _r(p.normal_deg, 2),
-                 "regions": [rid[p.regions[0]],
-                             None if p.regions[1] is None else rid[p.regions[1]]],
-                 "frontier": None if p.frontier is None else fid[p.frontier],
-                 "kind": p.kind, "narrow": p.narrow,
-                 "jambs_m": [[_r(j[0]), _r(j[1])] for j in p.jambs],
-                 "leaves": p.leaves, "leaf": p.leaf}
-                for i, p in zip(pid, feat.passages, strict=True)]
+    # oms/2.20: each passage's sigmas (map.md §6), from the version's frames with depth and its
+    # scale sigma about the map origin
+    seen = observers(dv.record["frames"])
+    srel = float(dv.record["scale_sigma_rel"] or 0.0)
+    passages = []
+    for i, p in zip(pid, feat.passages, strict=True):
+        sc, sw, sj = navgrid.passage_sigmas(p, base, cell, seen, srel)
+        passages.append({"id": i, "centre_m": [_r(p.centre[0]), _r(p.centre[1])],
+                         "width_m": _r(p.width), "normal_deg": _r(p.normal_deg, 2),
+                         "regions": [rid[p.regions[0]],
+                                     None if p.regions[1] is None else rid[p.regions[1]]],
+                         "frontier": None if p.frontier is None else fid[p.frontier],
+                         "kind": p.kind, "narrow": p.narrow,
+                         "jambs_m": [[_r(j[0]), _r(j[1])] for j in p.jambs],
+                         "sigma_centre_m": _r(sc), "sigma_width_m": _r(sw),
+                         "sigma_jambs_m": _r(sj), "leaves": p.leaves, "leaf": p.leaf})
     frontiers = [{"id": i, "centre_m": [_r(f.centre[0]), _r(f.centre[1])],
                   "length_m": _r(f.length), "region": None if f.region is None else rid[f.region]}
                  for i, f in zip(fid, feat.frontiers, strict=True)]
@@ -234,6 +243,20 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
                    "floor_observed": binary(lay.floor_observed.astype(np.uint8))},
         "regions": regions, "passages": passages, "frontiers": frontiers}
     return GridAnswer(body, base, feat, rid)
+
+
+def observers(frames: list[dict[str, Any]]) -> list[navgrid.Observer]:
+    """The frames of a version record as the passages' sigmas see them (``passage_sigmas``):
+    those with depth (a frame of the older mapper records no ``depth_kind``: monocular), every
+    frame when none has; a depth image's noise for ``sensor``, monocular depth's otherwise."""
+    def one(f: dict[str, Any]) -> navgrid.Observer:
+        return navgrid.Observer(np.asarray(f["T_map_cam"], np.float64)[:2, 3],
+                                float(f.get("sigma_pos_m") or 0.0),
+                                navgrid.SENSOR_DEPTH_REL if f.get("depth_kind") == "sensor"
+                                else navgrid.MONO_DEPTH_REL)
+
+    out = [one(f) for f in frames if f.get("depth_kind") != "none"]
+    return out or [one(f) for f in frames]
 
 
 def object_regions(answer: GridAnswer, objects: list[dict[str, Any]],
@@ -285,15 +308,11 @@ class LocateFrame:
 def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str, bytes]
                   ) -> list[LocateFrame]:
     """The frames of a valid ``LocateRequest``; ``invalid_request`` or ``camera_conflict``."""
-    from oh_my_slam.service.app import _rotation_ok
+    from oh_my_slam.service.app import FileParts, _rotation_ok
 
     known = store.cameras(name)
     cams = dict(known)
-
-    def part(field: str, part_name: str) -> bytes:
-        if part_name not in parts:
-            raise invalid(field, f"{field}: no multipart part named {part_name!r}")
-        return parts[part_name]
+    part = FileParts(parts)
 
     cam_masks: dict[str, NDArray[np.bool_] | None] = {}
     for cid, cam in (req.get("cameras") or {}).items():
@@ -350,6 +369,7 @@ def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str,
                           "transform (orthonormal rotation, last row 0 0 0 1)")
         out.append(LocateFrame(f["name"], Camera.from_json(cam), rgb, mask, prior,
                                f.get("height_above_floor_m"), f.get("height_sigma_m"), depth))
+    part.unreferenced()  # last (api.md §1)
     return out
 
 
@@ -517,8 +537,11 @@ def _locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
             res["reason"] = "no_overlap"
             if o.nearest is not None:
                 kf, turn = relocalize.nearest_view(q, index, o.nearest)
+                # with that confirmed keyframe's committed sigmas (oms/2.20, api.md §6)
                 res["nearest_view"] = {"name": kf.name, "T_map_cam": np.round(kf.T, 6).tolist(),
-                                       "turn_deg": turn}
+                                       "turn_deg": turn,
+                                       "sigma_pos_m": round(kf.sigma_pos_m, 4),
+                                       "sigma_rot_deg": round(kf.sigma_rot_deg, 3)}
         out.append(res)
     return out
 

@@ -108,24 +108,34 @@ class Motion:
 
 @dataclass
 class Body:
-    """A frame's body record (``FrameBody`` resolved)."""
+    """A frame's body record (``FrameBody`` resolved), with the stamps it was sent with (map.md
+    §1 "Body links", Persistence: mount, stamps, standing, motion; None: not sent, or a record
+    stored before they were kept)."""
 
     name: str
     camera_id: str
     standing: bool
     mount: Mount | None
     motion: Motion | None
+    image_stamp_s: float | None = None
+    mount_stamp_s: float | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {"name": self.name, "camera_id": self.camera_id, "standing": self.standing,
                 "mount": None if self.mount is None else self.mount.to_json(),
-                "motion": None if self.motion is None else self.motion.to_json()}
+                "motion": None if self.motion is None else self.motion.to_json(),
+                "image_stamp_s": self.image_stamp_s, "mount_stamp_s": self.mount_stamp_s}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Body:
         return Body(d["name"], d["camera_id"], bool(d["standing"]),
                     None if d.get("mount") is None else Mount.from_json(d["mount"]),
-                    None if d.get("motion") is None else Motion.from_json(d["motion"]))
+                    None if d.get("motion") is None else Motion.from_json(d["motion"]),
+                    _stamp(d.get("image_stamp_s")), _stamp(d.get("mount_stamp_s")))
+
+
+def _stamp(v: Any) -> float | None:
+    return None if v is None else float(v)
 
 
 def mount_of(m: dict[str, Any], fixed: bool, fresh: bool = True) -> Mount:
@@ -159,9 +169,14 @@ def is_still(T: Array) -> bool:
 
 
 def motion_of(m: dict[str, Any]) -> Motion:
-    """A request's ``BodyMotion`` with its sigmas raised to their sources' floors."""
+    """A request's ``BodyMotion`` with its sigmas raised to their sources' floors. A ``none``
+    motion (the body did not move, ``is_still`` within its tolerance) is the identity: its
+    baseline is the camera's lever arm from the two mounts alone, with no body slip
+    (api.md §4, Body links)."""
     T = np.asarray(m["T_from_body"], np.float64)
     ys, ts = str(m["yaw_source"]), str(m["translation_source"])
+    if ys == ts == "none":
+        T = np.eye(4)
     still = "none" in (ys, ts)
     tilt = float(m.get("sigma_tilt_deg", NONE_TILT_DEG if still else TILT_DEFAULT_DEG))
     return Motion(str(m["from"]), T, ys, ts, max(float(m["sigma_yaw_deg"]), YAW_FLOOR_DEG[ys]),
@@ -183,7 +198,8 @@ def body_of(name: str, camera_id: str, b: dict[str, Any],
     elif camera_mount is not None:
         mount = mount_of(camera_mount, True)
     motion = None if b.get("motion") is None else motion_of(b["motion"])
-    return Body(name, camera_id, standing, mount, motion)
+    return Body(name, camera_id, standing, mount, motion, _stamp(b.get("image_stamp_s")),
+                _stamp(b.get("mount_stamp_s")))
 
 
 # -- paths ---------------------------------------------------------------------------------------

@@ -239,7 +239,8 @@ def test_latest_wins_skips_stored_keyframes_without_depth(tmp_path: Path) -> Non
     from types import SimpleNamespace
 
     new = SimpleNamespace(record=SimpleNamespace(stats={}, pose_source="multiview",
-                                                 K_grid=K_VIEW, T_map_cam=Pose.identity()),
+                                                 K_grid=K_VIEW, T_map_cam=Pose.identity(),
+                                                 update_id=2, index=3),
                           depth=np.full((60, 80), 5.0, np.float32),
                           frame=SimpleNamespace(valid=np.ones((60, 80), bool)))
     tx = _Tx(tmp_path)

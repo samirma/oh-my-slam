@@ -484,8 +484,9 @@ def test_a_failed_check_with_a_conflicting_image_pose_shows_the_conflict(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """api.md §4 (P30c): a frame kept for a failed check whose image-only pose conflicts with its
     prior (the conflict test, no measurable-pair threshold) keeps the check's reason with
-    ``detail`` ``conflict_unsupported``; without a conflict, or with a loose image pose
-    (``loose_image_pose`` keeps precedence), the detail is null."""
+    ``detail`` ``conflict_unsupported``; without a conflict the detail is null, and with a loose
+    image pose it is ``loose_image_pose``, whatever else the frame fails; its inliers are its
+    image pose's."""
     from tests.unit.test_anchored import frame, new_map, prior
 
     m = new_map(tmp_path)
@@ -497,9 +498,11 @@ def test_a_failed_check_with_a_conflicting_image_pose_shows_the_conflict(
         f = dataclasses.replace(frame("x", T, p=prior(P)), unconfirmed="blur")
         pl = m.place(f, an.features(f.rgb), None)
         assert (pl.status, pl.reason, pl.detail) == ("kept_at_prior", "blur", want)
+        assert pl.inliers >= an.MIN_INLIERS  # its image pose's (api.md §4 ``inliers``)
     monkeypatch.setattr(an, "CONFIRM_SIGMA_ROT_DEG", 0.0)  # every image pose loose
     f = dataclasses.replace(frame("y", T, p=prior(off)), unconfirmed="blur")
-    assert m.place(f, an.features(f.rgb), None).detail is None
+    pl = m.place(f, an.features(f.rgb), None)
+    assert (pl.reason, pl.detail) == ("blur", "loose_image_pose") and pl.inliers > 0
 
 
 def test_too_close_keeps_the_conflict_of_the_placement_it_demotes(tmp_path: Any) -> None:
@@ -517,20 +520,27 @@ def test_too_close_keeps_the_conflict_of_the_placement_it_demotes(tmp_path: Any)
                      (an.Placement("x", "kept_at_prior", "no_overlap",
                                    detail="conflict_unsupported"), "conflict_unsupported"),
                      (an.Placement("x", "kept_at_prior", "no_overlap",
-                                   detail="loose_image_pose"), None),
+                                   detail="loose_image_pose"), "loose_image_pose"),
+                     (an.Placement("x", "kept_at_prior", "no_overlap",
+                                   detail="no_image_pose"), None),
                      (an.Placement("x", "registered"), None)):
         got = m._too_close(f, pl, 0.2)
         assert (got.status, got.reason, got.detail) == ("kept_at_prior", "too_close", want)
     blur = dataclasses.replace(f, unconfirmed="blur")
     got = m._too_close(blur, an.Placement("x", "rejected", "prior_conflict"), 0.2)
     assert (got.reason, got.detail) == ("blur", "conflict_unsupported")
-    assert m.kept_at(f, "plain", 0, detail="loose_image_pose").detail is None
+    assert m.kept_at(f, "plain", 0, detail="loose_image_pose").detail == "loose_image_pose"
+    assert m.kept_at(f, "plain", 0, detail="no_image_pose").detail is None
     kf = an.Keyframe("k", "x", "cam", K, np.eye(4), 0.01, 0.1, "provisional",
                      {"trust": "metric"}, "sensor", reason="too_close")
     assert kf.too_close_exception()
     kf.conflict = True
     assert not kf.too_close_exception() and not kf.detects() and not kf.contributes()
     assert an.Keyframe.from_json(kf.to_json()).conflict
+    # a loose image pose kept it too: not kept only because it is too close (api.md §4)
+    kf.conflict, kf.loose = False, True
+    assert not kf.too_close_exception()
+    assert an.Keyframe.from_json(kf.to_json()).loose
 
 
 def _stands(c: Any) -> list[np.ndarray]:
@@ -583,7 +593,8 @@ def test_the_older_mapper_withholds_a_contradicted_prior(
     from oh_my_slam.service import update
     from tests.unit.test_service_api import CAMERA, frames_of
 
-    monkeypatch.setattr(update, "MEASURABLE_INLIERS", 10 ** 6)
+    # no reference alone gives the measurable-pair threshold (``update._measurable``)
+    monkeypatch.setitem(old.backend.stats, "ref_measurable", 0.0)
 
     def pr(i: int, T: np.ndarray) -> dict[str, Any]:
         P = T.copy()

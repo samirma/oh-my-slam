@@ -11,6 +11,8 @@ from typing import Any
 import numpy as np
 import pytest
 import replay_eval
+from rpl_episode import dump_layout
+from rpl_layout import LAYOUT
 
 from . import synth
 from .fake_server import ALL_CAPS, Config, Fake, Sim
@@ -53,21 +55,23 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
         locate_reject={name(syn, "r1/loc", 3)})
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "out" / "r.json", "--house",
-                  str(tmp_path / "house.json"), "--episode", "e041")
+                  str(tmp_path / "house.json"), "--episode", "e041", "--range-scans", "40")
         assert fake.accept_ifs and all(a == {"max_residual_m": 0.10, "max_gauge_shift_m": 0.05,
                                              "max_displacement_m": 0.10,
                                              "max_displacement_deg": 3,
                                              "max_rejected_share": 0.5}
                                        for a in fake.accept_ifs)
         priors = [p for p in fake.priors if p["trust"] != "none"]
-        # the base's odometry priors are drifting, sigma 10 % of the distance travelled
-        assert priors and {p["trust"] for p in priors} == {"drifting"}
+        # the base's views.json poses are metric priors (evaluation.md), sigma 10 % of the
+        # distance travelled
+        assert priors and {p["trust"] for p in priors} == {"metric"}
         sig = [p["sigma_pos_m"] for p in priors]
         assert min(sig) == 0.02 and sig[1] == pytest.approx(0.1 * 0.4 * synth.ODOM_SCALE)
         assert max(sig) > 0.5  # the whole r1 path, over-counted
         # locate frames carry the episode's prior in the prior replay, none in the other
         trusts = {p["trust"] for p in fake.locate_priors}
-        assert trusts == {"drifting", "none"}
+        assert trusts == {"metric", "none"}
+        labels = fake.analysed_labels
     ov = res["overall"]
     assert ov["gate.others_accepted"]["value"] == 1.0
     assert ov["diag.prior_residual_m"]["status"] == "info"
@@ -108,17 +112,26 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert ov["scale.error_camera_height"]["value"] == pytest.approx(0.05, abs=1e-9)
     assert ov["objects.centre_error"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["analysis.range_scan_error"]["value"] == pytest.approx(0.0, abs=1e-9)
+    # keyframes analysed with the truth labels of the objects in view, every match right
+    assert labels and all(x == sorted(set(x)) for x in labels)
+    assert ov["analysis.label_match"]["value"] == 1.0
     assert ov["grid.floor_plan_agreement"]["value"] > 0.95
     assert ov["grid.floor_height"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["gate.warping_rejected"]["status"] == "no_samples"  # no update slips 0.3 m
     assert ov["gate.others_accepted"]["value"] == 1.0
     assert ov["grid.floor_false_obstacles"]["status"] in ("pass", "fail")
     # latencies of the fake (milliseconds, noisy ratios) are not judged here
-    # the fake's camera-height map is 5 % off (above) against a smaller stated sigma, and its
-    # floor is not at z 0: judged, and failing
-    assert ov["scale.error_by_direction"]["status"] == "fail"
+    # scale.error_by_direction is judged only where all four directions are measured: the
+    # metric replay's keyframes span both rooms and pass; the camera-height replay's keyframes
+    # lie along the r1 line, so it is not measured there (its 5 % scale error along that line is
+    # never judged as a reduced one-direction result)
+    assert runs["metric"]["metrics"]["scale.error_by_direction"]["status"] == "pass"
+    assert len(runs["metric"]["info"]["scale_by_direction"]) == 4
+    assert runs["none"]["metrics"]["scale.error_by_direction"]["status"] == "no_samples"
+    assert "along a line" in runs["none"]["info"]["scale_by_direction"]
+    assert ov["scale.error_by_direction"]["status"] == "pass"
     fails = {k: m for k, m in ov.items() if m["status"] == "fail" and m["unit"] != "s"
-             and k not in ("locate.sigma_containment", "scale.error_by_direction",
+             and k not in ("locate.sigma_containment",
                            # the fake's fixed sigmas are not calibrated against its errors
                            "locate.sigma_tightness_bound", "update.sigma_tightness_bound")}
     # the fake locates some frames wrongly with a 1 cm sigma: never contained
@@ -139,20 +152,24 @@ def test_capabilities_missing_and_gate(base_episode: tuple[Path, synth.Synth],
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--priors", "metric", "--keep",
                   "--no-jsonschema", "--accept-if", "{}", "--passing", "e034",
-                  "--base-priors", "metric")
+                  "--base-priors", "drifting")
         assert any(m == "DELETE" for m, _ in fake.requests)
-        assert {p["trust"] for p in fake.priors} == {"metric"}
+        assert {p["trust"] for p in fake.priors} == {"drifting"}
         assert fake.accept_ifs and all(a == {} for a in fake.accept_ifs)
     ov = res["overall"]
     assert ov["gate.warping_rejected"]["status"] == "no_samples"  # no update slips 0.3 m
     assert ov["gate.others_accepted"]["value"] < 1.0  # the clean update the gate rejected
+    # drifting priors: their scale error is not the scale error with metric priors
+    assert ov["scale.error_metric"]["status"] == "no_samples"
+    assert ov["diag.scale_error_drifting"]["status"] == "info"
     assert ov["locate.recall"] == {**ov["locate.recall"],
                                              "status": "not_measurable",
                                              "missing": "capability O5"}
     assert ov["grid.floor_plan_agreement"]["missing"] == "capability O6"
     assert ov["contract.server_timing"]["value"] == 0.0
     assert res["client"]["jsonschema"] is False
-    assert res["episodes"]["e034"]["warnings"]  # no --house
+    assert any("no --house and no house JSON in the episode" in w
+               for w in res["episodes"]["e034"]["warnings"])
     jobs = res["episodes"]["e034"]["runs"]["metric"]["jobs"]
     assert [j["state"] for j in jobs].count("rejected") == 1
 
@@ -173,7 +190,7 @@ def test_humanoid_and_arm(tmp_path: Path) -> None:
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--house", str(houses))
     h, a = res["episodes"]["e017"], res["episodes"]["e044"]
-    assert list(h["runs"]) == ["none"] and list(a["runs"]) == ["metric"]
+    assert list(h["runs"]) == ["none"] and list(a["runs"]) == ["metric", "none"]
     assert h["floor_plan"] is True and a["floor_plan"] is False
     hm = h["runs"]["none"]["metrics"]
     assert hm["scale.error_camera_height"]["value"] == pytest.approx(0.1, abs=1e-6)
@@ -181,6 +198,21 @@ def test_humanoid_and_arm(tmp_path: Path) -> None:
     assert am["grid.floor_plan_agreement"]["status"] == "not_measurable"
     assert am["grid.floor_plan_agreement"]["missing"].startswith("floor plan")
     assert am["scale.error_metric"]["value"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_house_json_held_by_the_episode(tmp_path: Path) -> None:
+    root = tmp_path / "eps"
+    hum = synth.build(root, "e017", "ainex", image="png")
+    (hum.root / "house.json").write_text(json.dumps(synth.house()))
+    cfg = Config(truth=hum.truth, none_sim=Sim(0.9, -20.0, (1.0, 1.0, 0.0)))
+    with Fake(cfg) as fake:
+        res = run(fake, root, tmp_path / "r.json", "--priors", "none")
+    h = res["episodes"]["e017"]
+    assert h["floor_plan"] is True
+    assert not any("house" in w for w in h["warnings"])
+    assert dump_layout(hum.root, LAYOUT)["house"] == "house.json"
+    (hum.root / "truth.jsonl").unlink()
+    assert dump_layout(hum.root, LAYOUT)["house"] == "house.json"
 
 
 def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
@@ -194,12 +226,14 @@ def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
     cfg = base_config(syn, fail_route="/grid", busy_once=True)
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--house", str(houses), "--priors", "none",
-                  "--no-probes", "--no-height", rc=1)
+                  "--no-probes", "--no-height", "--machine", "m4max", rc=1)
     assert "unknown_bot" in res["episodes"]["e099"]["error"]
     run_ = res["episodes"]["e041"]["runs"]["none"]
     assert "internal" in run_["error"]
     assert any("no house JSON" in w for w in res["episodes"]["e041"]["warnings"])
     assert "e099: error" in replay_eval.summary_table(res)
+    assert res["machine"] == {"label": "m4max", "serving": False, "device": "mps"}
+    assert "m4max (not the serving machine" in replay_eval.summary_table(res)
     assert "e041 none: error" in replay_eval.summary_table(res)
 
 
@@ -220,6 +254,14 @@ def test_retry_timeout_and_monocular(base_episode: tuple[Path, synth.Synth],
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r2.json", "--priors", "metric", "--job-timeout-s",
                   "0.1", "--wait-s", "0.05", "--episode", "e041")
+    jobs = res["episodes"]["e041"]["runs"]["metric"]["jobs"]
+    assert jobs[0]["state"] == "cancelled" and "timed out" in jobs[0]["error"]
+    # a running job that answers its DELETE still running: the client polls until it ends
+    cfg = base_config(syn, durations=(0.0, 0.05, 30.0), cancel_lag=True)
+    with Fake(cfg) as fake:
+        res = run(fake, root, tmp_path / "r3.json", "--priors", "metric", "--job-timeout-s",
+                  "0.1", "--wait-s", "0.05", "--episode", "e041")
+        assert any(job.cancelled for job in fake.jobs.values())
     jobs = res["episodes"]["e041"]["runs"]["metric"]["jobs"]
     assert jobs[0]["state"] == "cancelled" and "timed out" in jobs[0]["error"]
 
@@ -294,3 +336,7 @@ def test_arm_floor_like_e044(tmp_path: Path) -> None:
         assert r["metrics"]["grid.floor_height"]["value"] == pytest.approx(want, abs=1e-6)
         assert r["info"]["floor_reference_m"] == pytest.approx(worktop)
         assert r["info"]["floor_z_world_m"] == pytest.approx(floor_world, abs=1e-6)
+        # the worktop's extent makes the room floor past it a truth drop: measured, with a
+        # blind_disc footprint grid read (the fake marks no drop and frees nothing by rule)
+        drops = r["metrics"]["grid.drops"]
+        assert drops["n"] > 0 and drops["value"] == {"marked": 0.0, "free_by_rule": 0.0}

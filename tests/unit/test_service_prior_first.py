@@ -26,7 +26,7 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, plain
+from tests.fakes.service import FakeBackend, FakeInference, named, plain
 from tests.synth.room import Room, base_pose, jpeg, png_depth, render
 from tests.unit.test_service_api import Client
 
@@ -104,7 +104,7 @@ def frames_for(c: Client, poses: list[np.ndarray], *, tag: str = "f", depth: boo
 
 
 def test_health_lists_o3_jobs(client: Client) -> None:
-    assert CAPABILITIES == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10"]
+    assert CAPABILITIES == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11"]
     assert client.get("/api/health", "Health")["capabilities"] == CAPABILITIES
 
 
@@ -206,6 +206,7 @@ def test_every_frame_with_a_prior_rejected_creates_no_map(client: Client) -> Non
     files["a1"] = b"not an image"
     fr[1] = {**fr[1], "prior": {"trust": "none"}}
     fr[0]["image"] = "a1"
+    files = named(fr, files)  # a request sends only the parts it names (api.md §1)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "rejected"
     assert "prior_frames_rejected" in job["quality"]["failed_checks"]
@@ -316,7 +317,8 @@ def test_an_all_rejected_job_on_an_anchored_map(client: Client) -> None:
     job = client.update("m", [{"name": "p", "image": "p", "camera_id": "cam"}],
                         {"p": plain(320, 240)})
     assert job["state"] == "rejected" and job["quality"]["failed_checks"] == ["hard_limit"]
-    assert job["quality"]["scale_ratio_vs_prev"] is None and job["scale_source"] is None
+    # a later job that changed no scale reports 1, rejected before any frame reached the engine
+    assert job["quality"]["scale_ratio_vs_prev"] == 1.0 and job["scale_source"] is None
     assert client.service.store.latest("m") == 1
 
 
@@ -330,6 +332,18 @@ def dry(c: Client, name: str, frames: list[dict[str, Any]], files: dict[str, byt
     assert r.status_code == 200, r.text
     out: dict[str, Any] = c.check(r, "DryRun")
     return out
+
+
+def test_a_dry_run_refuses_a_part_no_field_names(client: Client) -> None:
+    """api.md §1: a dry run as an update, a spare part refused on its name."""
+    from tests.fakes.service import multipart
+
+    fr, files = frames_for(client, [base_pose(0)], tag="a")
+    data, ctype = multipart({"frames": fr, "cameras": {"cam": CAM}}, {**files, "spare": b"x"})
+    r = client.http.post("/api/maps/m/updates?dry_run=1", content=data,
+                         headers={"content-type": ctype})
+    assert r.status_code == 400
+    assert client.check(r, None)["error"]["details"] == {"field": "spare"}
 
 
 def test_dry_run_of_a_new_map_writes_nothing(client: Client) -> None:
@@ -364,6 +378,7 @@ def test_dry_run_of_a_new_map_writes_nothing(client: Client) -> None:
     real = client.backend.infer
     client.backend.infer = lambda *a, **k: dataclasses.replace(  # type: ignore[method-assign]
         real(*a, **k), up_cam=None)
+    files = named(fr, files)
     assert dry(client, "m", fr, files, cameras={"cam": CAM})["quality"][
         "prior_gravity_deg"] is None  # no gravity estimate
     client.backend.infer = real  # type: ignore[method-assign]
@@ -574,7 +589,11 @@ def test_a_look_in_two_halves_with_a_dry_run_between(client: Client,
     f2, files2 = frames_for(client, second, tag="h2")
     t = time.monotonic()
     out = dry(client, "m", f2, files2)
-    assert time.monotonic() - t < 10 and not release.is_set()
+    # O10's test is the C12 latency target (high_level_spec.md §12): per frame of the request,
+    # within interactive.latency_under_load's absolute bound while fusion is held
+    c12 = json.loads((Path(__file__).resolve().parents[2] / "examples" / "targets.json")
+                     .read_text())["metrics"]["interactive.latency_under_load"]["parts"]["abs_s"]["value"]
+    assert (time.monotonic() - t) / len(f2) <= c12 and not release.is_set()
     assert out["base_version"] == 1  # the first half is not committed yet
     j2 = client.post_update("m", {"frames": f2}, files2)
     assert client.get(f"/api/jobs/{j2['job_id']}", "Job")["state"] == "queued"
@@ -797,7 +816,8 @@ def test_late_camera_only_frames_too_close(client: Client,
     monkeypatch.setattr(anchored, "TOO_CLOSE_INLIERS", 10 ** 9)
     monkeypatch.setenv("OH_MY_SLAM_NONE_ENGINE", "mapanything")
     client.backend.mono = 0.2
-    d = dry(client, "m", nf[:1], nfiles)  # predicted on the stored map: too close as well
+    # predicted on the stored map: too close as well
+    d = dry(client, "m", nf[:1], named(nf[:1], nfiles))
     assert (d["frames"][0]["predicted_status"], d["frames"][0]["predicted_reason"]) == (
         "rejected", "too_close")
     job = client.update("m", nf, nfiles)

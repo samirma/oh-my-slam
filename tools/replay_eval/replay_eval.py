@@ -24,10 +24,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from rpl_api import Api, ApiError, Log
 from rpl_episode import Episode, dump_layout, load_episode
-from rpl_floorplan import FloorPlan, Raster, load_house, rasterise
+from rpl_floorplan import FloorPlan, Raster, find_house, load_house, rasterise, scene_names
 from rpl_labels import LabelRule
 from rpl_layout import LayoutError, load_layout
-from rpl_metrics import Measure, Params, Samples, overall, run_metrics
+from rpl_metrics import Measure, Params, Samples, labels_in_view, overall, run_metrics
 from rpl_replay import GATE, Options, Record, Replayer
 from rpl_targets import DEFAULT_TARGETS, Targets
 from rpl_validate import DEFAULT_SCHEMA, Validator
@@ -38,16 +38,21 @@ MODES = ("metric", "none")
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="replay_eval.py", description=__doc__.splitlines()[0])
     p.add_argument("--server", help="service URL, e.g. http://192.168.0.106:9091")
+    p.add_argument("--machine", default="serving", help="the machine that serves --server: "
+                   "'serving' (default) is the serving machine where targets are measured "
+                   "(high_level_spec.md section 10); any other name (an M4 Max, a CUDA host) "
+                   "labels a result reported separately")
     p.add_argument("--episodes", type=Path, required=True, help="folder of e<NNN>/ episodes")
     p.add_argument("--house", type=Path, help="ProcTHOR house JSON, or a folder of them named "
-                   "after the episodes' scenes")
+                   "after the episodes' scenes (default: the house JSON each episode holds, "
+                   "layout files.house)")
     p.add_argument("--map-prefix", default="replay-", help="map name prefix")
     p.add_argument("--out", type=Path, help="result JSON file")
     p.add_argument("--episode", action="append", nargs="+", default=[],
                    help="only these episodes (e.g. e041)")
     p.add_argument("--priors", choices=["metric", "none", "both"], default="both",
-                   help="both: each robot's default replays (base: metric and none; humanoid: "
-                   "none; arm: metric)")
+                   help="both: each robot's default replays (base and arm: metric and none; "
+                   "humanoid: none)")
     p.add_argument("--keep", action="store_true", help="keep the maps (default: delete)")
     p.add_argument("--dump-layout", action="store_true",
                    help="print what each episode folder holds and exit")
@@ -67,9 +72,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--wait-s", type=float, default=10.0)
     p.add_argument("--probe-interval-s", type=float, default=0.5)
     p.add_argument("--no-probes", action="store_true", help="no reads while a job runs")
-    p.add_argument("--base-priors", choices=["drifting", "metric"], default="drifting",
-                   help="trust of the wheeled base's odometry priors in the metric replay "
-                   "(sigma: 10 %% of the distance travelled)")
+    p.add_argument("--base-priors", choices=["drifting", "metric"], default="metric",
+                   help="trust of the wheeled base's odometry priors in the prior replay "
+                   "(default metric, evaluation.md; sigma: 10 %% of the distance travelled); a "
+                   "drifting replay gives no scale.error_metric")
     p.add_argument("--camera", help="intrinsics JSON {fx, fy, cx, cy, width, height} for v2 runs "
                    "with neither calibrate_camera.json nor camera_info_<id>.json")
     p.add_argument("--no-depth", action="store_true", help="no v2 depth images in updates")
@@ -100,19 +106,26 @@ def select_episodes(root: Path, wanted: list[str]) -> list[Path]:
 
 def house_for(ep: Episode, house: Path | None, layout: dict[str, Any],
               warnings: list[str]) -> FloorPlan | None:
-    if house is None:
-        warnings.append("no --house: floor-plan metrics are not measurable")
-        return None
+    """The episode's floor plan: from --house when given, else the house JSON the episode holds
+    (evaluation.md: ProcTHOR episodes hold it)."""
     if any(ep.scene.startswith(px) for px in layout["no_floorplan_scene_prefixes"]):
         return None
-    path = house
-    if house.is_dir():
-        names = [ep.scene, ep.scene.replace(":", "_"), re.split(r"[:/]", ep.scene)[-1]]
-        found = [house / f"{n}.json" for n in names if n and (house / f"{n}.json").is_file()]
+    path: Path | None = None
+    if house is None:
+        path = find_house(ep.root, list(layout["files"]["house"]), ep.scene)
+        if path is None:
+            warnings.append("no --house and no house JSON in the episode: floor-plan metrics "
+                            "are not measurable")
+            return None
+    elif house.is_dir():
+        found = [house / f"{n}.json" for n in scene_names(ep.scene)
+                 if (house / f"{n}.json").is_file()]
         if not found:
             warnings.append(f"no house JSON for scene '{ep.scene}' in {house}")
             return None
         path = found[0]
+    else:
+        path = house
     return load_house(json.loads(path.read_text()), layout["container_types"], ep.floor_z,
                       str(layout["house_object_origin"]))
 
@@ -178,7 +191,10 @@ def value_text(v: Any) -> str:
 
 
 def summary_table(result: dict[str, Any]) -> str:
-    lines = [f"{'metric':32} {'value':>10} {'target':>12} {'n':>7}  status"]
+    mach = result.get("machine") or {"label": "serving", "serving": True}
+    lines = [f"machine: {mach['label']}" + ("" if mach["serving"] else
+                                         " (not the serving machine: reported separately)"),
+             f"{'metric':32} {'value':>10} {'target':>12} {'n':>7}  status"]
     for mid, m in result["overall"].items():
         t = m["target"]
         target = target_text(t)
@@ -210,13 +226,16 @@ def replay_run(args: argparse.Namespace, validator: Validator, ep: Episode, mode
     api = Api(args.server, validator, log, timeout_s=args.timeout_s, retries=args.retries,
               retry_wait_s=args.retry_wait_s)
     name = f"{args.map_prefix}{ep.id}-{mode}"
+    truth_objects = plan.objects if plan is not None and plan.objects \
+        else ep.truth_objects(layout)
+    replayer = Replayer(api, ep, mode, caps, name, options)
+    replayer.labels_for = lambda f: labels_in_view(f, ep.cameras.get(f.camera_id), truth_objects,
+                                                   params.labels, plan)
     try:
-        rec = Replayer(api, ep, mode, caps, name, options).run()
+        rec = replayer.run()
     except ApiError as e:
         return {"map": name, "error": str(e), "calls": call_stats(log),
                 "trace": traceback.format_exc(limit=5)}, None
-    truth_objects = plan.objects if plan is not None and plan.objects \
-        else ep.truth_objects(layout)
     samples = Measure(rec, ep, plan, raster, truth_objects, log, params).run()
     metrics = run_metrics(samples, set(caps), plan, mode, ep.id, params, targets)
     return {"map": name, "metrics": metrics, "info": samples.info, "timings_s": rec.timings_s,
@@ -256,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
                     locate_depth_share=targets.param("locate.median_pos_error",
                                                      "scene_depth_share", 0.01),
                     eta_tolerance=targets.param("jobs.eta_accuracy", "time_tolerance_rel", 0.3),
+                    intermediate_interval_s=targets.param("fusion.intermediate_interval",
+                                                          "value", 10.0),
                     heights=not args.no_height,
                     passing=None if args.passing is None
                     else tuple(e for e in args.passing.split(",") if e))
@@ -298,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
         "gate_parameters": json.loads(args.accept_if), "started_at": started,
         "finished_at": dt.datetime.now(dt.UTC).isoformat(), "server": args.server,
         "argv": sys.argv[1:] if argv is None else argv,
+        "machine": {"label": args.machine, "serving": args.machine == "serving",
+                    "device": (health.get("inference") or {}).get("device")},
         "health": {"start": health, "end": health_end},
         "client": {"host": platform.node(), "python": platform.python_version(),
                    "jsonschema": validator.full,

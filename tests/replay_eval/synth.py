@@ -285,7 +285,7 @@ def build(root: Path, eid: str = "e041", robot: str = "rosmaster_x3_plus",
         t_set += 2 * len(spec.poses) + 4
     hello = {"engine": "mujoco", "scene": scene, "floor_z": floor_z, "rtf": 1.0,
              "starting": True,
-             "worktop": {"name": "table", "z": worktop, "area_m2": 1.0,
+             "worktop": {"name": "table", "z": worktop, "area_m2": 4.0,
                          "centroid": [0.0, 0.0], "bounds": [[-1, -1], [1, 1]]}}
     meta: dict[str, Any] = {"kind": "meta", "t": T0 - 5, "t0": T0 - 5, "robot": robot,
                             "robot_row": 1, "cameras": [CAM[robot]], "objects": []}

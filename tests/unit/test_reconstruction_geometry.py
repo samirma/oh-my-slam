@@ -113,7 +113,7 @@ def test_consensus_reads_a_neighbours_depth_along_the_pixels_ray() -> None:
     s = sample_pixels(depth, depth > 0, K, 4)
     assert len(s.z) == 60 * 80 and np.allclose(s.cam[2], wall)
     views = Views.of([nb_depth, far_depth, nb_depth], [nb_depth > 0] * 3)
-    kk, on, along, thru = neighbour_views(s, view, views, [0, 1, 2], [K] * 3,
+    kk, on, along, thru, kt, beyond = neighbour_views(s, view, views, [0, 1, 2], [K] * 3,
                                           [back, back, away], np.array([True, True, True]),
                                           same=0.03, free=0.03)
     assert set(kk.tolist()) == {0} and len(on) > 0.9 * len(s.z)
@@ -123,7 +123,10 @@ def test_consensus_reads_a_neighbours_depth_along_the_pixels_ray() -> None:
     np.testing.assert_allclose(along, expected, rtol=1e-5)
     assert np.all(np.abs(along / wall - 1.0) > 0.019)  # 2 % deeper along the ray too
     assert len(thru) > 0.9 * len(s.z) and len(np.unique(thru)) == len(thru)  # the 6 % one
-    _, _, _, thru2 = neighbour_views(s, view, views, [1], [K], [back], np.array([False]),
+    assert set(kt.tolist()) == {1}  # each through's neighbour
+    # how far beyond: the 6 % deeper wall, 2.5 m from the neighbour
+    np.testing.assert_allclose(beyond, 0.06 * 2.5, rtol=0.05)
+    _, _, _, thru2, _, _ = neighbour_views(s, view, views, [1], [K], [back], np.array([False]),
                                      same=0.03, free=0.03)
     assert len(thru2) == 0
     # the median of the sample's own depth and its neighbours' (NaN: no view)

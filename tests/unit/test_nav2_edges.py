@@ -108,7 +108,7 @@ def test_a_1m_repeated_structure_is_a_rival_and_the_prior_picks() -> None:
         assert p.ambiguity["pos_m"] == pytest.approx(1.0, abs=0.05)
 
 
-def test_a_low_inlier_ratio_floors_the_sigmas() -> None:
+def test_a_low_inlier_ratio_floors_the_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:
     P, D = _scene()
     idx = rl.Index([_kf("a", A, P, D)])
     T = rooms.camera(0.05, 0.02, 1.0, -2.0, -10.0)
@@ -122,3 +122,6 @@ def test_a_low_inlier_ratio_floors_the_sigmas() -> None:
     assert o.located and o.inlier_ratio is not None and o.inlier_ratio < rl.LOW_RATIO
     assert o.sigma_pos_m is not None and o.sigma_pos_m >= rl.LOW_RATIO_SIGMA_POS_M
     assert o.sigma_rot_deg is not None and o.sigma_rot_deg >= rl.LOW_RATIO_SIGMA_ROT_DEG
+    monkeypatch.setenv("OH_MY_SLAM_WEAK_CONSENSUS_SIGMA", "[5, 40]")  # tunable (README "Locate")
+    tuned = rl.locate(q, idx)
+    assert (tuned.sigma_pos_m, tuned.sigma_rot_deg) == (5.0, 40.0)

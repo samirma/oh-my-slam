@@ -310,9 +310,10 @@ def _mapper_drift(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None
                   ) -> dict[str, Any] | None:
     """``quality.drift_correction`` the older mapper would report (``mapper_drift_correction``,
     the previous version's drift estimate)."""
-    from oh_my_slam.service.update import mapper_drift_correction
+    from oh_my_slam.service.update import job_epoch, mapper_drift_correction
 
-    return mapper_drift_correction(frames, up._previous_drift(prev)[0])
+    return mapper_drift_correction(frames, up._previous_drift(prev, frames)[0],
+                                   job_epoch(frames, prev)[0])
 
 
 def _engine(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None, workdir: Path
@@ -332,7 +333,9 @@ def _engine(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None, work
     origin = min([fr for fr in todo if fr.work.trust in ("metric", "drifting")] or todo,
                  key=_canonical) if prev is None and todo else None
     ins = [_frame_in_lazy(up, fr, fr is origin) for fr in todo]
-    pls = am.update(ins, lambda _: None) if ins else []
+    if not ins:  # the checks rejected every frame: their links still read the body records
+        am.set_bodies([])
+    pls = am.update(ins, lambda _: None, fuse=False) if ins else []  # no fusion (api.md §4)
     return am, {fr.work.index: pl for fr, pl in zip(todo, pls, strict=True)}, pairs
 
 

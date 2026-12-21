@@ -34,6 +34,19 @@ def test_calibration_adds_the_noise_floor_of_the_data_kind(monkeypatch: pytest.M
     assert sigmas.scale() == sigmas.SIGMA_SCALE
 
 
+def test_the_weak_consensus_minimum_is_a_tunable_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.md §6 "Weak consensus": 0.05 m and 1.0 deg are defaults, tunable (README "Locate")."""
+    monkeypatch.delenv(sigmas.WEAK_CONSENSUS_ENV, raising=False)
+    assert sigmas.weak_consensus() == sigmas.WEAK_CONSENSUS_SIGMA == (0.05, 1.0)
+    assert sigmas.LOW_RATIO == 0.4
+    monkeypatch.setenv(sigmas.WEAK_CONSENSUS_ENV, "[0.1, 2]")
+    assert sigmas.weak_consensus() == (0.1, 2.0)
+    for bad in ('{"m": 1}', "[1]", "[-1, 0]"):
+        monkeypatch.setenv(sigmas.WEAK_CONSENSUS_ENV, bad)
+        with pytest.raises(ValueError, match=r"expected \[m, deg\]"):
+            sigmas.weak_consensus()
+
+
 def test_the_conflict_bound_combines_prior_and_hypothesis() -> None:
     prior, hyp = (0.002, 0.05), (0.008, 1.25)
     assert sigmas.bounds(prior, hyp) == pytest.approx((3 * math.hypot(0.002, 0.008),

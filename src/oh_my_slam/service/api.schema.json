@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.18. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.20. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
       "pattern": "^oms/2\\.[0-9]+$",
-      "description": "Schema version of the body, oms/2.<minor>; minors are additive."
+      "description": "Schema version of the body, oms/2.<minor>; minors are additive except the single-client in-step meaning and narrowing changes recorded in high_level_spec.md section 7."
     },
     "Mat4": {
       "type": "array",
@@ -372,7 +372,7 @@
         "unusable_image",
         "depth_inconsistent"
       ],
-      "description": "unusable_image: the image does not decode or its size is not the camera's; the only rejection for a frame with a prior whose image fails a check (plain, blur, few_features make it kept_at_prior). duplicate: a name the map or request already holds, or a pose duplicate (within 0.02 m and 2 deg of a stored confirmed keyframe or another frame registered in the job (the later-named frame of a pair is the duplicate), same camera) whose image also agrees (>= 90 % features re-matched; no detection is run); duplicate_of names that frame. prior_conflict: the images confirm a pose farther than 3 x sqrt(sigma_prior^2 + sigma_hypothesis^2) from the prior (position and rotation separately) and no supported hypothesis lies within that bound; sigma_hypothesis is the image-only calibrated sigma, before fusion with the prior and without rival inflation; for a drifting prior, sigma_prior is the drift-grown sigma. A frame with a prior that fails a check or is too close stays kept_at_prior with that reason even when its image strongly conflicts with its prior; the check wins the reason only: such a conflict (evaluated only when an image-only pose exists) is shown by detail conflict_unsupported and the frame contributes nothing. prior_conflict also: a drifting-prior frame left out of the robust drift fit, or unsupporting a refused drift change (when its image-only pose meets the measurable-pair threshold; otherwise kept_at_prior, conflict_unsupported). In an update, a frame failing its prior checks is rejected prior_conflict only when its image-only pose meets the measurable-pair threshold (>= 100 inliers and >= 10 % overlap, both with the same confirmed or registered reference); a frame failing a looseness test is kept_at_prior with loose_image_pose, whatever else it fails; otherwise it is kept_at_prior with detail conflict_unsupported. depth_inconsistent (oms/2.16, rejected only): the frame's committed view contradicts the sensor depth of a stored keyframe (or of another new frame, when no frame contradicts a stored one), or its registration rested only on frames rejected so (a frame of any depth kind); the job registers again without it and the rest commits (map.md section 4, Depth consistency); depth_inconsistent_with names the frames."
+      "description": "Why a frame is rejected or kept_at_prior (api.md section 4, Choosing a status). unusable_image: the image does not decode or its size is not the camera's. duplicate: a name the map or request already holds, or a pose duplicate whose image also agrees; duplicate_of names that frame. prior_conflict: the images confirm a pose that conflicts with the prior. plain, blur, few_features, too_close: a failed check, the first in that order; a frame with a prior is then kept_at_prior, not rejected. no_overlap: the images give the frame no confirmed pose. depth_inconsistent (oms/2.16, rejected only): the frame's committed view contradicts the sensor depth of other frames, or its registration rested only on frames rejected so (map.md section 4, Depth consistency); depth_inconsistent_with names the frames."
     },
     "InputStatus": {
       "type": "object",
@@ -399,7 +399,7 @@
             "kept_at_prior",
             "rejected"
           ],
-          "description": "provisional: registered, not yet fused (O3 two-phase). kept_at_prior: a frame with a prior its images did not confirm (or whose image failed a check: reason the first of plain, blur, few_features, too_close); with a metric prior its pose and sigmas are the prior's; with a drifting prior its pose is the prior mapped through the current drift estimate, its sigmas drift-grown: root sum of squares of the prior's (or 0.20 m / 5 deg) and the drift estimate's own sigma at that pose, which grows away from the supporting frames; prior residuals 0; it counts only for free-by-rule grid cells until registered (no occupancy, heights, cloud or objects), except a frame kept only for too_close with a metric prior, whose detections and in-range depth contribute at the prior pose (never scale evidence), and except a frame kept with detail conflict_unsupported (its images contradict the prior, whatever its reason; the prior is what is in doubt), which counts for nothing, free-by-rule cells included, until a later job's images confirm it (the too_close exception then does not apply to it); locate never uses it as a reference."
+          "description": "provisional: registered, not yet fused (O3 two-phase). kept_at_prior: a frame with a prior its images did not confirm, or whose image failed a check; its pose is its prior as placed (or its linked pose), its prior residuals are 0, and locate never uses it as a reference (api.md section 4, Kept at prior). What it contributes to the map is defined in map.md section 2 (What a frame contributes)."
         },
         "reason": {
           "oneOf": [
@@ -501,7 +501,7 @@
         },
         "duplicate_of": {
           "type": "string",
-          "description": "With reason duplicate: the frame it duplicates. A name duplicate (a name the map or request already holds) is always rejected. A pose duplicate (registered pose within 0.02 m and 2 deg, defaults configurable below 0.05 m / 5 deg, of a stored confirmed keyframe or another frame registered in the job (one pass after the registration fixed point, in canonical name order; the later-named frame of a pair is the duplicate), same camera) is rejected only when its image also agrees: >= 90 % of features re-matched (no detection is run); otherwise it is registered. A duplicate is always rejected, never kept_at_prior. Kept even if the partner ends differently when the fixed point is re-run (at most once per job)."
+          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
         },
         "depth_inconsistent_with": {
           "type": "array",
@@ -524,7 +524,7 @@
               "type": "null"
             }
           ],
-          "description": "For a kept_at_prior frame whose images did not confirm it: why (no image pose; image pose too loose; conflicting image pose without enough support to reject). Null otherwise, including a frame kept for a failed check whose images show no conflict with its prior. loose_image_pose wins whatever else the frame fails. conflict_unsupported: beyond the conflict bound without meeting the measurable-pair threshold (>= 100 inliers and >= 10 % overlap with the same confirmed or registered reference), or, on a frame kept for a failed check (reason plain, blur, few_features or too_close), whose image-only pose conflicts with its prior beyond the bound (a conflict is evaluated only when an image-only pose exists); the frame contributes nothing to the map whatever its reason (no detections, no depth, no free-by-rule grid cells), because the prior is exactly what is in doubt, until a later job's images confirm it; the too_close/metric content exception does not apply to it. oms/2.5: floor_not_judged, only on a registered or provisional monocular frame: the floor check (map.md section 2) did not judge it because its own depth scale lay beyond the monocular scale bound; it keeps the map's scale k, has no depth_scale and is not rejected, but its content is excluded (no cloud points, no grid evidence, no objects, and its depth gives no scale evidence; its sent camera height constrains only its own camera pose and is never combined with its own depth or floor plane into a scale estimate, camera-height evidence or k; its pose is trusted and still counts for free-by-rule cells), so the client can retake the view. The first three values occur only with kept_at_prior; floor_not_judged never does."
+          "description": "For a kept_at_prior frame kept for a failed check (reason plain, blur, few_features or too_close): loose_image_pose if it fails a looseness test (that detail wins whatever else it fails, while reason stays the check's), else conflict_unsupported if its image-only pose conflicts beyond the conflict bound, else null — including when the images give no pose. For another kept_at_prior frame: no_image_pose, loose_image_pose or conflict_unsupported as its images showed. conflict_unsupported contributes nothing, free-by-rule cells included. floor_not_judged (oms/2.5), only on a registered or provisional monocular frame: the floor check did not judge it; it has no depth_scale, keeps its pose, and its content is excluded (map.md section 2, Floor check). Null for every other frame. See api.md section 4, Kept at prior and Choosing a status."
         },
         "body_link": {
           "$ref": "#/$defs/BodyLink",
@@ -730,6 +730,7 @@
             "properties": {
               "detail": {
                 "enum": [
+                  "loose_image_pose",
                   "conflict_unsupported",
                   null
                 ]
@@ -902,7 +903,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Largest translation, over the update's new frames, between the committed pose and the prior as sent (frames with a prior; a drifting prior as placed through the drift estimate) or the image-only pose (frames without a prior; those unconstrained in translation, two-view parallax below 1 px against every reference, are left out); kept_at_prior and rejected frames excluded; null when there is none."
+          "description": "Largest translation, over the update's new frames, between the committed pose and the prior as placed (frames with a prior) or the image-only pose (frames without a prior; those unconstrained in translation, two-view parallax below 1 px against every reference, are left out); kept_at_prior and rejected frames excluded; null when there is none (map.md section 1, New-frame displacement)."
         },
         "max_displacement_deg": {
           "type": [
@@ -910,7 +911,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Largest rotation, over the same frames (frames without a prior unconstrained in translation included), between the committed pose and the prior as sent or the image-only pose; null when there is none."
+          "description": "Largest rotation, over the same frames (frames without a prior unconstrained in translation included), between the committed pose and the prior as placed or the image-only pose; null when there is none."
         },
         "prior_residuals": {
           "oneOf": [
@@ -977,7 +978,7 @@
               "depth_inconsistent"
             ]
           },
-          "description": "prior_frames_rejected: every prior-carrying frame of a map's first update was rejected; no version is committed and no map created. An engine that cannot tie kept frames to the priors' frame, when no prior-carrying frame of the first update registers, may also reject with it. rotation_inconsistent (updates without priors only, every engine): committed relative rotations of overlapping neighbours disagree with the image-measured ones by more than 3 deg in median over the pairs, or more than 10 deg on any pair. Pair limits are measured on registered frames only, over measurable pairs (>= 100 epipolar inliers of a pose confirmed by the pair's depth images where both frames carry depth, and consistent with the chain of stronger pairs); with no measurable pair, every pair limit passes. depth_inconsistent (oms/2.6; every update whose frames carry sensor depth images, with or without priors; every engine but the older mapper; jobs and dry runs): two committed views contradict each other's depth images, mapped under their committed relative pose. The pairs are the update's registered frames with each other and with the stored image-confirmed keyframes, where both carry sensor depth images and can share a view; a frame kept at its prior without image confirmation is not paired, and a monocular frame is not tested. A point is a contradiction only when the other view would see through it by more than the depth tolerance plus 3 x the two frames' combined committed position sigma; a pair fails when, in either direction, at least the depth confirmation's minimum count of points agree or contradict and fewer than its agreement threshold of them agree. It uses the committed poses and depth images only. Since oms/2.16 a contradiction rejects the new frames in it (reason depth_inconsistent) or marks a stored keyframe suspect (suspect_keyframes), and the rest commits; depth_inconsistent rejects the update only when the frames rejected depth_inconsistent (for a contradiction or as dependents, any depth kind) are more than half of its frames registered in its first registration, of any depth kind, or a failing pair remains after the re-runs (a one-frame update whose frame fails included). hard_limit fails only an update that registers nothing and keeps nothing."
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing and keeps nothing. prior_frames_rejected: every prior-carrying frame of a map's first update was rejected (map.md section 1). rotation_inconsistent: updates without priors only (map.md section 4, Rotation consistency). depth_inconsistent (oms/2.6): committed views contradict each other's sensor depth and no consistent part of the update remains (map.md section 4, Depth consistency)."
         },
         "reregistered": {
           "type": "array",
@@ -1002,7 +1003,7 @@
               }
             }
           },
-          "description": "One entry per stored kept_at_prior frame this job's images confirmed (the service re-runs the registration of stored kept frames that the new frames overlap): how far confirmation moved it from its prior-placed pose. This movement is excluded from previous_residuals and gauge_shift. Empty when none; a dry run predicts it with the same test. Eligible with at least 10 % 8x8 inlier-cell coverage of the kept frame's image by a new registered frame and at least the registration minimum of inliers; confirmed by images only, never depth, and only when its fitted pose passes the prior checks. The dry-run prediction is approximate. An engine that cannot re-register reports an empty list."
+          "description": "One entry per stored kept_at_prior frame this job's images confirmed (map.md section 2, Re-registration): how far confirmation moved it from its prior-placed pose. This movement is excluded from previous_residuals and gauge_shift. Empty when none, and on an engine that cannot re-register; a dry run predicts it, approximately."
         },
         "height_inconsistent": {
           "type": "array",
@@ -1016,7 +1017,7 @@
           "items": {
             "type": "string"
           },
-          "description": "oms/2.4. Names of frames the floor check excluded from content (no cloud, grid evidence or objects; status, pose and sigmas unchanged): the frame's own floor height h_f differs from the sent height H by more than 3 x sqrt(height_sigma^2 + (depth_sigma x H)^2 + sigma_z^2) (sensor depth), (sensor depth frames only). A monocular frame is never listed: one whose own depth scale k x H / h_f was applied gives depth_scale in its input status, and one whose scale lies beyond the monocular scale bound is not judged and keeps k, but its content is excluded too (its input status has detail floor_not_judged; it is not listed here). Empty when none."
+          "description": "oms/2.4. Names of the sensor-depth frames the floor check excluded from content (map.md section 2, Floor check); their status, pose and sigmas are unchanged. A monocular frame is never listed: its input status has depth_scale, or detail floor_not_judged. Empty when none."
         },
         "drift_correction": {
           "oneOf": [
@@ -1195,7 +1196,7 @@
               }
             }
           },
-          "description": "oms/2.16. The stored keyframes this job marked suspect (map.md section 4, Depth consistency): contradicted by at least 3 new frames, each anchored in the stored map (a registration reference among the stored keyframes agrees with it), agreeing with a stored keyframe it was not registered against, contradicting no other stored keyframe, and no two of them failing their pair with each other (an unevaluated pair counts as agreement). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the committed version. Empty when none; dry runs predict it."
+          "description": "oms/2.16. The stored keyframes this job marked suspect (map.md section 4, Depth consistency, Suspect stored keyframes). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the committed version. Empty when none; dry runs predict it."
         },
         "scale_check": {
           "type": [
@@ -1234,7 +1235,7 @@
             "evidence_count"
           ],
           "additionalProperties": false,
-          "description": "oms/2.18. The map's one prior scale after the job (map.md section 1, Prior scale): the odometry's error in counting travel, map metres per metre of the priors' travel, shared by metric and drifting priors, measured on depth-image baselines (a registered frame against its main reference, both priors of one trust). While applied, a metric prior is placed with its horizontal position scaled about the origin's prior centre and a drifting prior through the drift estimate, whose odo_scale it is. On a dry run, what the job would leave; the older mapper reports value 1, sigma null, applied false, evidence_count 0.",
+          "description": "oms/2.18. The map's one prior scale after the job (map.md section 1, Prior scale): map metres per metre of the priors' travel, shared by metric and drifting priors. On a dry run, what the job would leave; the older mapper reports value 1, sigma null, applied false, evidence_count 0.",
           "properties": {
             "value": {
               "type": "number",
@@ -1512,7 +1513,7 @@
         },
         "duplicate_of": {
           "type": "string",
-          "description": "With reason duplicate: the frame it duplicates. A name duplicate (a name the map or request already holds) is always rejected. A pose duplicate (registered pose within 0.02 m and 2 deg, defaults configurable below 0.05 m / 5 deg, of a stored confirmed keyframe or another frame registered in the job (one pass after the registration fixed point, in canonical name order; the later-named frame of a pair is the duplicate), same camera) is rejected only when its image also agrees: >= 90 % of features re-matched (no detection is run); otherwise it is registered. A duplicate is always rejected, never kept_at_prior. Kept even if the partner ends differently when the fixed point is re-run (at most once per job)."
+          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
         },
         "depth_inconsistent_with": {
           "type": "array",
@@ -1859,7 +1860,7 @@
             "fused",
             "kept_at_prior"
           ],
-          "description": "provisional: registered, not yet fused. kept_at_prior: the prior, unconfirmed by the images; counts only for free-by-rule grid cells (except a frame kept only for too_close with a metric prior and no detail conflict_unsupported: its detections and in-range depth contribute; and a frame kept with detail conflict_unsupported, whatever its reason, which counts for nothing, free-by-rule cells included) until a later job's images confirm it, when it becomes a registered pose in that version; never a locate reference."
+          "description": "provisional: registered, not yet fused. kept_at_prior: the prior, unconfirmed by the images, until a later job's images confirm it, when it becomes a registered pose in that version; never a locate reference. What a kept frame contributes to the map is defined in map.md section 2 (What a frame contributes)."
         },
         "added_version": {
           "type": "integer"
@@ -1897,7 +1898,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/FrameRecord"
-          }
+          },
+          "description": "In the map's order of addition (map.md section 3; stated since oms/2.20): the keyframes of an earlier job before a later one's, and within a job in request order."
         }
       }
     },
@@ -2118,7 +2120,7 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Frames that gave this label over image-confirmed frames whose view frustum contains the box centre, detected or not, plus every confirmed frame that detected the object (kept_at_prior excluded, except frames kept only for too_close with a metric prior); for older-mapper maps, that mapper's per-label vote counts over its observing frames."
+                "description": "Frames that gave this label over image-confirmed frames whose view frustum contains the box centre, detected or not, plus every confirmed frame that detected the object (kept_at_prior excluded, except frames kept only for too_close with a metric prior and detail null, with neither looseness nor conflict); for older-mapper maps, that mapper's per-label vote counts over its observing frames."
               }
             }
           },
@@ -2328,6 +2330,21 @@
             "$ref": "#/$defs/Vec2"
           },
           "description": "End points of the free gap at floor level."
+        },
+        "sigma_centre_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "oms/2.20. One-sigma uncertainty of centre_m as a horizontal 2-D RMS (sqrt of trace of xy covariance), metres. Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
+        },
+        "sigma_width_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "oms/2.20. One-sigma standard deviation of width_m in metres (along-gap jamb position uncertainty, with common-mode terms and map scale uncertainty). Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
+        },
+        "sigma_jambs_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "oms/2.20. The larger of the two jamb points' horizontal 2-D RMS position sigmas, metres, so it bounds either jamb point. Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
         },
         "leaf": {
           "oneOf": [
@@ -2703,7 +2720,7 @@
               "type": "null"
             }
           ],
-          "description": "depth_inconsistent (oms/2.17, only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave (a changed scene, a near obstacle; locating it again without depth gives the images' answer). few_features: fewer keypoints than a pose needs inliers (README constant, currently 15). no_overlap: enough keypoints but no pose; carries nearest_view when the frame has a prior. prior_conflict: with a prior, no hypothesis of support >= 0.25 lies within 3 x sqrt(sigma_prior^2 + sigma_hypothesis^2) of the prior, position and rotation tested separately (defaults for a prior without sigmas: metric 0.05 m / 2 deg, drifting 0.20 m / 5 deg). With a map floor (oms/2.13), a fit whose off-floor inliers are fewer than that minimum is no pose: no_overlap when no other hypothesis has enough."
+          "description": "depth_inconsistent (oms/2.17, only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave. few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists); carries nearest_view when the frame has a prior. prior_conflict: with a prior, no supported hypothesis lies within the conflict bound of the prior. See api.md section 6."
         },
         "T_map_cam": {
           "oneOf": [
@@ -2721,14 +2738,14 @@
             "number",
             "null"
           ],
-          "description": "From the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Combined with the reference keyframe's map sigma only while locate.sigma_containment and locate.sigma_tightness_bound hold. 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
+          "description": "Image term from the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Reference keyframe map sigmas are composed in quadrature only when the deployment switch OH_MY_SLAM_LOCATE_MAP_SIGMA is on (default off), set by the operator after replay passes locate.sigma_containment and locate.sigma_tightness_bound under targets.json; never switched per frame from reports or online errors (api.md section 6). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
         },
         "sigma_rot_deg": {
           "type": [
             "number",
             "null"
           ],
-          "description": "From the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Combined with the reference keyframe's map sigma only while locate.sigma_containment and locate.sigma_tightness_bound hold. 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
+          "description": "Image term from the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Reference keyframe map sigmas are composed in quadrature only when the deployment switch OH_MY_SLAM_LOCATE_MAP_SIGMA is on (default off), set by the operator after replay passes locate.sigma_containment and locate.sigma_tightness_bound under targets.json; never switched per frame from reports or online errors (api.md section 6). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
         },
         "inlier_ratio": {
           "type": [
@@ -2807,7 +2824,7 @@
             "boolean",
             "null"
           ],
-          "description": "When the map's scale_source is camera_height: false when |z_located - z_expected| > 3 x sqrt(height_sigma^2 + sigma_z^2), sigma_z = sigma_rel / sqrt(3); z_expected is the floor height plus the locate frame's height_above_floor_m, else the camera's registered height; height_sigma is, in order: the locate frame's height_sigma_m; else the median height_sigma_m the answer's reference keyframes carried when sent; else the median sigma_pos_m / sqrt(3) of the registered (image-confirmed) reference keyframes, kept references skipped; else the README default. The reported position sigma is hypot(sigma_rel, |z_located - z_expected|). Such a hypothesis ranks below any height-consistent rival. Null without any height (sigma = sigma_rel) or another scale source."
+          "description": "When the map's scale_source is camera_height: whether the located camera height agrees with the expected one within 3 sigma (api.md section 6, Camera-height scale). A hypothesis that does not ranks below any height-consistent rival. Null without any height, or with another scale source."
         },
         "prior_residual_m": {
           "type": [
@@ -2860,6 +2877,16 @@
                     "null"
                   ],
                   "description": "Signed turn (CCW positive) from the frame's prior heading toward that keyframe's view; null without a prior."
+                },
+                "sigma_pos_m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "oms/2.20. The keyframe's committed position sigma (3-D RMS, metres). Optional in the schema so earlier minors' bodies validate; present on every non-null nearest_view from oms/2.20."
+                },
+                "sigma_rot_deg": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "oms/2.20. The keyframe's committed rotation sigma (3-D RMS, degrees). Optional in the schema so earlier minors' bodies validate; present on every non-null nearest_view from oms/2.20."
                 }
               }
             }
@@ -3563,10 +3590,11 @@
               "O8",
               "O9",
               "O10",
+              "O11",
               "O3-jobs"
             ]
           },
-          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) without the two-phase provisional commit, cancel or lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion."
+          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional and intermediate fusing versions, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list, the frame image)."
         },
         "timings": {
           "type": "object",
@@ -3618,6 +3646,7 @@
             "camera_conflict",
             "map_not_found",
             "job_not_found",
+            "frame_not_found",
             "version_gone",
             "no_pose",
             "map_busy",
@@ -3626,7 +3655,7 @@
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405)."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). frame_not_found (oms/2.20, HTTP 404): the version holds no keyframe of the name the frame image read asked for."
         },
         "message": {
           "type": "string"
@@ -3735,6 +3764,16 @@
         },
         "area_m2": {
           "type": "number"
+        },
+        "sigma_height_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "oms/2.20. One-sigma standard deviation of height_m in map metres (plane median uncertainty including point spread, observing pose/depth and scale systematic terms; model in README.md). Required on surfaces estimated from oms/2.20 onward; older stored estimates may lack it."
+        },
+        "sigma_polygon_m": {
+          "type": "number",
+          "minimum": 0,
+          "description": "oms/2.20. Largest horizontal 2-D RMS position sigma (sqrt of trace of xy covariance, metres) among polygon_m vertices, including point/pose/scale terms and contour cell discretisation floor; bounds each vertex. Required on surfaces estimated from oms/2.20 onward; older stored estimates may lack it."
         }
       }
     },
@@ -3825,7 +3864,7 @@
         "dead_reckoning",
         "none"
       ],
-      "description": "oms/2.15. The sensor a body motion component comes from: imu (gyro or absolute IMU heading), odometry (wheel or leg encoders), lidar_match (scan matching), dead_reckoning (a gait or command model), none (the body did not move: both sources none, T_from_body the identity within 0.001 m and 0.1 deg, both frames standing, else invalid_request; a head pan or tilt with the body still). Each source has its own sigma floor (README.md); the sigma sent is raised to it: dead_reckoning translation max(0.010 m, 0.001 m per degree turned), odometry hypot(0.005 m, 0.10 |t|), none 0.001 m / 0.1 deg."
+      "description": "oms/2.15. The sensor a body motion component comes from: imu (gyro or absolute IMU heading), odometry (wheel or leg encoders), lidar_match (scan matching), dead_reckoning (a gait or command model), none (the body did not move: a head pan or tilt with the body still). Each source has its own sigma floor, and a sent sigma is raised to it (api.md section 4, Body links, Units, sigmas and sources)."
     },
     "BodyMount": {
       "type": "object",
@@ -3887,7 +3926,7 @@
         "sigma_tilt_deg": {
           "type": "number",
           "minimum": 0,
-          "description": "1-sigma of the relative pitch and roll over this motion (each axis). Default 1 deg."
+          "description": "1-sigma of the relative pitch and roll over this motion (each axis). Optional: default 1 deg, or 0.1 deg for a none motion (both sources none), which is also raised to a 0.1 deg floor."
         },
         "translation_source": {
           "$ref": "#/$defs/MotionSource"
@@ -4015,6 +4054,265 @@
         }
       },
       "description": "oms/2.15. The fate of a frame's body motion link (api.md section 4, Body links)."
+    },
+    "MapEntry": {
+      "type": "object",
+      "required": [
+        "name",
+        "latest_version",
+        "created_at",
+        "updated_at",
+        "frames",
+        "objects",
+        "kept_versions",
+        "running_job",
+        "active_jobs"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "latest_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When the map was created, as its summary's created_at."
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When latest_version was committed."
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Keyframes of latest_version, as its VersionInfo's frames."
+        },
+        "objects": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Object records of latest_version, as its VersionInfo's objects."
+        },
+        "kept_versions": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many versions the versions read lists."
+        },
+        "running_job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "As the map summary's running_job."
+        },
+        "active_jobs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The map's queued and running jobs."
+        }
+      },
+      "description": "oms/2.20 (O11). One map of the map list (api.md section 10). It carries no map-frame metres, so no scale: the map summary has it."
+    },
+    "Maps": {
+      "type": "object",
+      "required": [
+        "schema",
+        "maps"
+      ],
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "maps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MapEntry"
+          },
+          "description": "Every map with a committed version, ascending by name; empty when there is none."
+        }
+      },
+      "description": "oms/2.20 (O11). GET /api/maps: the maps of the service's data folder, for the operator console; answered from the store's index, no version read."
+    },
+    "JobEntry": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "map",
+        "state",
+        "progress",
+        "eta_s",
+        "created_at",
+        "ended_at",
+        "base_version",
+        "provisional_version",
+        "result_version",
+        "latest_version",
+        "frames",
+        "statuses",
+        "accepted",
+        "failed_checks",
+        "error_code"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "map": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "registering",
+            "fusing",
+            "committed",
+            "rejected",
+            "cancelled",
+            "failed"
+          ]
+        },
+        "progress": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "eta_s": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "base_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "As the Job's."
+        },
+        "provisional_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "As the Job's."
+        },
+        "result_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "As the Job's."
+        },
+        "latest_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "As the Job's."
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Frames the request sent."
+        },
+        "statuses": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "registered",
+                "provisional",
+                "kept_at_prior",
+                "rejected"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "registered": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "provisional": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kept_at_prior": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "rejected": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          ],
+          "description": "How many of the Job's inputs have each status; null while the Job's inputs is null. The counts sum to frames."
+        },
+        "accepted": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The Job's quality.accepted; null while quality is null."
+        },
+        "failed_checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The Job's quality.failed_checks; empty while quality is null."
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The Job's error.code; null without an error."
+        }
+      },
+      "description": "oms/2.20 (O11). A job of the job list (api.md section 10): the Job without inputs, quality and timings, which GET /api/jobs/{id} gives."
+    },
+    "Jobs": {
+      "type": "object",
+      "required": [
+        "schema",
+        "jobs",
+        "truncated"
+      ],
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobEntry"
+          },
+          "description": "The kept jobs, queued and running ones included, newest created_at first; at most limit of them."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when more kept jobs matched than limit."
+        }
+      },
+      "description": "oms/2.20 (O11). GET /api/jobs: the jobs the service still keeps, of every map or of the map named by ?map."
     }
   }
 }

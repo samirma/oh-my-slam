@@ -6,6 +6,7 @@ moved), carving, stable ids, persistence."""
 from __future__ import annotations
 
 import functools
+import math
 from pathlib import Path
 from typing import Any
 
@@ -186,6 +187,31 @@ def test_a_miss_keeps_a_single_detection_unlisted(tmp_path: Path) -> None:
     # a second detection lists it
     om.update([view("c", EYES[2], sc)], 2, 0.0)
     assert om.objects[0].published and om.records()["objects"][0]["first_seen_version"] == 1
+
+
+def test_a_masked_view_does_not_count_toward_listing(tmp_path: Path) -> None:
+    """map.md §5 "Ignored pixels": a view where the object lies mostly in ignored pixels enters
+    no view count, so its sighting is not one of the two keyframes that list an untrusted
+    detection; a view of it is."""
+    sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
+    om = ObjectMap(tmp_path)
+
+    def low(kid: str, eye: tuple[float, float, float]) -> View:
+        v = view(kid, eye, sc)
+        v.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in v.dets]
+        return v
+
+    om.update([low("a", EYES[0])], 1, 0.0)
+    assert len(om.objects) == 1 and not om.objects[0].published  # one untrusted detection
+    om.objects[0].masked = {"a"}  # its view is no view of it
+    om.save()  # and stays none after a reload (a later job's map)
+    om = ObjectMap.load(tmp_path)
+    assert om.objects[0].masked == {"a"}
+    om.update([low("c", EYES[2])], 2, 0.0)
+    assert len(om.objects[0].sightings) == 2 and not om.objects[0].published
+    om.objects[0].masked = []
+    om.update([low("d", EYES[1])], 3, 0.0)
+    assert om.objects[0].published
 
 
 def test_the_floor_named_as_an_object_is_dropped(tmp_path: Path) -> None:
@@ -468,6 +494,36 @@ def test_relations_prefer_object_tops_and_containers(tmp_path: Path) -> None:
     assert cup.supported_by is None
 
 
+def test_surface_sigmas_keep_the_common_mode_terms() -> None:
+    """map.md §5 (oms/2.20): ``sigma_height_m`` holds the observers' pose and depth terms and the
+    scale's over the height above the floor, never only the points' spread;
+    ``sigma_polygon_m`` at least the contour cell's discretisation, growing with the vertices'
+    offset from the scale origin."""
+    sf = ao.Surface(TOP, [[0.0, 0.0], [1.2, 0.0], [1.2, 0.8], [0.0, 0.8]], 0.96, [0.6, 0.4],
+                    [0.0, 0.0, 1.2, 0.8], 1, height_se=0.0001)
+    cell = ao.SURFACE_CELL_M * math.sqrt(2.0 / 12.0)
+    h, xy = ao.surface_sigmas(sf, [], 0.0, 0.0)  # no observer, no scale sigma
+    assert h == ao.MIN_SIGMA_M and xy == pytest.approx(cell)  # its floor, not the points' 0.1 mm
+    seeing = ao.Observer(look_at(EYES[0], TARGET), K_TABLE, 0.03, ao.SENSOR_DEPTH_REL)
+    away = ao.Observer(look_at(EYES[0], (5.0, -9.0, 1.5)), K_TABLE, 0.3, ao.MONO_DEPTH_REL)
+    assert seeing.sees(np.array([[0.6, 0.4, TOP]])) and not away.sees(np.array([[0.6, 0.4, TOP]]))
+    h1, xy1 = ao.surface_sigmas(sf, [seeing, away], 0.0, 0.0)
+    assert h1 > 0.03 / math.sqrt(3) and xy1 > math.sqrt(2) * 0.03 / math.sqrt(3)
+    h_away, _ = ao.surface_sigmas(sf, [away], 0.0, 0.0)  # none sees it: every observer counts
+    assert h_away > h1
+    h2, xy2 = ao.surface_sigmas(sf, [seeing], 0.02, 0.0)
+    assert h2 == pytest.approx(math.hypot(h1, 0.02 * TOP))
+    assert xy2 == pytest.approx(math.hypot(xy1, 0.02 * math.hypot(1.2, 0.8)))
+    _, xy3 = ao.surface_sigmas(sf, [seeing], 0.02, 0.0, (1.2, 0.8))
+    assert xy3 == pytest.approx(math.hypot(xy1, 0.02 * math.hypot(1.2, 0.8)))
+    h4, _ = ao.surface_sigmas(sf, [seeing], 0.02, None)  # no floor: above the map origin
+    assert h4 == pytest.approx(h2)
+    assert sf.body().keys() == {"id", "height_m", "polygon_m", "area_m2"}  # not yet measured
+    rec, _ = _first()
+    assert all(s["sigma_height_m"] > 0 and s["sigma_polygon_m"] >= round(cell, 4)
+               for s in rec["surfaces"])
+
+
 def test_load_without_state_and_save_roundtrip(tmp_path: Path) -> None:
     om = ObjectMap.load(tmp_path / "none")
     assert om.objects == [] and om.next_id == 1
@@ -525,6 +581,14 @@ def test_spread_counts_while_an_axis_is_partial() -> None:
                    Sighting("b", 1, [0.4, 0, 0], 2.0, 100, cut, [0.0, 1.0, 0.0], [0, -2, 0],
                             0.01, [1.0, 1, 1], "shelf", 0.9)]
     assert ao.sigma_centre(o) > 0.1
+    # a masked view (map.md §5 "Ignored pixels") counts in no view count: one view left, no
+    # spread over views; every sighting masked keeps them all
+    both = ao.sigma_centre(o)
+    o.masked = {"b"}
+    one = ao.sigma_centre(o)
+    assert one < 0.1 and one != both
+    o.masked = {"a", "b"}
+    assert ao.sigma_centre(o) == both
 
 
 def test_find_surfaces_without_flat_cells() -> None:
@@ -799,7 +863,7 @@ def test_detection_votes_over_the_frames_that_see_the_centre() -> None:
                         0.01, [1.0, 2.0, 3.0], label, 0.5)
 
     o.sightings = [sight("a", "cup"), sight("b", "cup"), sight("b", "cup"), sight("c", "mug")]
-    assert ao.detection_votes(o, []) == [{"label": "cup", "share": 0.6667},
+    assert ao.detection_votes(o, []) == [{"label": "cup", "share": 0.6666},
                                          {"label": "mug", "share": 0.3333}]
     o.box = Box(np.zeros(3), np.ones(3) * 0.1, 0.0)
     looking = look_at((-1.0, 0.0, 0.0), (0.0, 0.0, 0.0))

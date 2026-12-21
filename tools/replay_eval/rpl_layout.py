@@ -18,8 +18,15 @@ LAYOUT: dict[str, Any] = {
         "truth": "truth.jsonl",
         "requests": "oms/agent_requests.jsonl",  # a shell-command log: only counted by the dump
         "meta": "meta.json",
+        # the episode's camera calibration, prose (evaluation.md): intrinsics read from it first
+        "calibration": "robot_control/*/calibration.md",
         "runs": "agent_files/runs",  # runs/<run>/<set>/ holds one frame set
         "views": "views.json",  # beside the frames of a set
+        # the ProcTHOR house JSON the episode holds (evaluation.md), when --house names none:
+        # globs relative to e<NNN>/, tried in order ({scene}: the meta scene, as is, with ':' as
+        # '_', and its last token); the first file that reads as a house (rooms with
+        # floorPolygon) is used
+        "house": ["house.json", "{scene}.json", "house/*.json", "*.json"],
         "frame_suffixes": [".jpg", ".jpeg", ".png"],
     },
     # a date-time anywhere in a frame's file name (not every name has one, nor -NN); the agents
@@ -68,6 +75,10 @@ LAYOUT: dict[str, Any] = {
         "floor_z": "floor_z",
         "worktop": "worktop",
         "worktop_z": "z",
+        "worktop_bounds": "bounds",  # [[x_min, y_min], [x_max, y_max]] of the worktop's top
+        # the same hello block's own checks of the bounds (rpl_episode.worktop_issue)
+        "worktop_centroid": "centroid",  # [x, y] of the top: inside the bounds
+        "worktop_area": "area_m2",  # the top's area: the bounds' area for a rectangular top
         # robot lines: {bodies, cams, kind, pos, quat, sim_time, t} (+ joints on the arm)
         "pos": "pos",
         "quat": "quat",
@@ -97,9 +108,10 @@ LAYOUT: dict[str, Any] = {
                            "cx": 319.5, "cy": 239.5},
         },
     },
-    # the replays each robot kind gets with --priors both (evaluation.md: metric priors for the
-    # base and the arm, trust none for camera-only robots; the arm replays with priors only)
-    "default_modes": {"base": ["metric", "none"], "humanoid": ["none"], "arm": ["metric"]},
+    # the replays each robot kind gets with --priors both (evaluation.md: each episode twice,
+    # with its views.json poses as metric priors for the base and the arm, and with trust none
+    # as for camera-only robots; the humanoid, a camera-only robot, with trust none only)
+    "default_modes": {"base": ["metric", "none"], "humanoid": ["none"], "arm": ["metric", "none"]},
     # robots standing on the floor: height above floor = views pose[2][3] (start frame on the floor)
     "floor_robots": ["base", "humanoid"],
     # a meta.placement that puts the robot on a worktop: the floor reference is the worktop
@@ -123,10 +135,11 @@ LAYOUT: dict[str, Any] = {
     # views odometry against the truth base track at the frames' name times, not the base quat
     "odometry_fit": ["base"],
     "odometry_fit_min_spread_m": 0.3,
-    # the prior trust of the `metric` replay per robot kind (default metric): the base's
-    # odometry over-counts by 5-10 %, so its priors are drifting, with sigma_pos_m the larger of
-    # prior_sigma_pos_m and this share of the distance travelled since the run's start
-    "prior_trust": {"base": "drifting"},
+    # the prior trust of the `metric` replay per robot kind (default metric, evaluation.md; the
+    # base's --base-priors drifting opts into drifting); the base's odometry over-counts by
+    # 5-10 %, so its sigma_pos_m is the larger of prior_sigma_pos_m and this share of the
+    # distance travelled since the run's start
+    "prior_trust": {},
     "prior_sigma_travel_share": {"base": 0.10},
     # odometry matching of the base: cost = hypot(position error m, yaw_weight_m x yaw error rad)
     "odometry_yaw_weight_m": 0.5,

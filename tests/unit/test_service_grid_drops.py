@@ -47,7 +47,7 @@ def _cell(g: dict[str, Any], x: float, y: float) -> tuple[int, int]:
 
 def test_the_room_floor_past_the_top_is_occupied_as_a_drop(top_map: Nav) -> None:
     g = top_map.get("/api/maps/top/grid", "Grid")
-    assert g["schema"] == schema.SCHEMA_VERSION == "oms/2.18"
+    assert g["schema"] == schema.SCHEMA_VERSION == "oms/2.20"
     assert g["blind_disc"] == "full"  # the default, echoed
     assert g["floor_z_m"] == pytest.approx(0.0, abs=0.01)  # the top: where the priors' origin is
     state, floor, height, past = _layers(g)
@@ -123,6 +123,26 @@ def test_blind_disc_limits_the_cells_free_by_rule(nav: Nav) -> None:  # noqa: F8
                           g["origin_m"][1] + (rows + 0.5) * 0.05])
     reach = np.min(np.linalg.norm(xy[:, None] - cams[None], axis=-1), axis=1)
     assert reach.max() <= 0.2 + 1e-6  # the footprint's disc, no farther
+    # on finer cells too: each fine cell free by rule lies within the disc asked (its own
+    # cell for none), never a native cell's mark copied past it
+    for q, limit in (("blind_disc=footprint&footprint_radius_m=0.2", 0.2),
+                     ("blind_disc=none", 0.025 / np.sqrt(2))):
+        fine = nav.get(f"/api/maps/part/grid?cell_m=0.025&{q}", "Grid")
+        _, ff, _, _ = _layers(fine)
+        rows, cols = np.nonzero(ff == BY_RULE)
+        assert rows.size
+        xy = np.column_stack([fine["origin_m"][0] + (cols + 0.5) * 0.025,
+                              fine["origin_m"][1] + (rows + 0.5) * 0.025])
+        reach = np.min(np.linalg.norm(xy[:, None] - cams[None], axis=-1), axis=1)
+        assert reach.max() <= limit + 1e-6
+    # on coarser cells, not a multiple of the native ones: ``none`` frees the cells that hold a
+    # camera and no other (marked on the cells asked, never a native mark resampled)
+    for cell in (0.12, 0.16):
+        coarse = nav.get(f"/api/maps/part/grid?cell_m={cell}&blind_disc=none", "Grid")
+        _, fc, _, _ = _layers(coarse)
+        own = {_cell(coarse, float(x), float(y)) for x, y in cams}
+        got = set(zip(*(v.tolist() for v in np.nonzero(fc == BY_RULE)), strict=True))
+        assert got and got <= own
     # the footprint's passage flag is unchanged by the disc, and features follow the cells
     assert len(g["regions"]) >= 1 and g["passages"] == []
 

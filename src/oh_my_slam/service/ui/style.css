@@ -1,0 +1,132 @@
+/* The operator console (ui.md §10): a dark page on #1d2027, the background the objects'
+   display colours are defined against; the palette is recorded in README.md. */
+
+:root {
+  --bg: #1d2027;
+  --panel: #252932;
+  --line: #3a404c;
+  --text: #e6e8ec;
+  --muted: #a9b0bb;
+  --accent: #5ad1ff;
+  --weak: #ffb020;
+  --bad: #ff6b6b;
+  --focus: #ffcf5c;
+  --control: #6b7382; /* control borders and legend mark edges: 3.4:1 on --bg, 3.0:1 on --panel */
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+button, select, input {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--control);
+  border-radius: 4px;
+  padding: 3px 8px;
+}
+
+button:hover { border-color: var(--text); }
+button[aria-pressed="true"], button.on { background: #3b4458; border-color: var(--accent); }
+/* a disabled control keeps a 3:1 border, told apart by its dash */
+button:disabled, select:disabled, input:disabled { color: var(--muted); border-style: dashed; }
+
+a { color: var(--accent); }
+
+header#top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  padding: 6px 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  align-items: center;
+}
+
+.pickers { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pickers .error, .status .error { color: var(--bad); }
+#map-picker { max-width: 36em; }
+
+.status { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+.status .name { font-size: 1.15em; font-weight: 600; }
+.status .scale { font-size: 1.15em; font-weight: 600; }
+.status .weak { color: var(--weak); }
+.status .muted, .muted { color: var(--muted); }
+/* stale is marked, never dimmed: dimming would take text below 4.5:1 (ui.md §10 Theme) */
+.stale { font-style: italic; text-decoration: underline dashed var(--weak); text-underline-offset: 3px; }
+.stale-mark { color: var(--weak); font-size: 0.9em; }
+
+.banner { background: #4a2a12; color: var(--text); padding: 6px 10px; border-bottom: 1px solid var(--weak); }
+.banner button { margin-left: 10px; }
+
+.tabs { display: flex; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+
+.main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; padding: 10px; }
+@media (max-width: 1279px) { .main { grid-template-columns: minmax(0, 1fr); } }
+
+.view, .side { min-width: 0; }
+.side { display: flex; flex-direction: column; gap: 10px; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
+.toolbar fieldset { border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; margin: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.toolbar legend { color: var(--muted); padding: 0 4px; }
+.toolbar input[type="number"] { width: 6em; }
+
+.stage { position: relative; width: 100%; height: 70vh; min-height: 420px; border: 1px solid var(--line); background: var(--bg); }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.stage canvas.labels { pointer-events: none; }
+
+.readout { font-variant-numeric: tabular-nums; color: var(--muted); min-height: 1.4em; margin-top: 4px; }
+.readout .error { color: var(--bad); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--muted); }
+.legend .item { display: inline-flex; gap: 5px; align-items: center; }
+.legend canvas { width: 28px; height: 14px; border: 1px solid var(--control); }
+.legend canvas.bar { width: 120px; }
+
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.panel h2 { font-size: 1em; margin: 0 0 6px; display: flex; justify-content: space-between; gap: 8px; }
+.panel h2 .version { color: var(--muted); font-weight: normal; }
+.panel .error { color: var(--bad); }
+.panel .loading { color: var(--muted); }
+.empty { color: var(--muted); font-style: italic; }
+
+.list { max-height: 30vh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.list li button { width: 100%; text-align: left; border: 0; border-radius: 0; background: transparent; padding: 2px 4px; }
+.list li button.selected { background: #3b4458; outline: 1px solid var(--accent); }
+
+dl.fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 0; }
+dl.fields dt { color: var(--muted); }
+dl.fields dt.unknown { font-style: italic; }
+dl.fields dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+table.grid { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+table.grid th, table.grid td { border-bottom: 1px solid var(--line); padding: 2px 6px; text-align: left; vertical-align: top; }
+table.grid th { color: var(--muted); font-weight: normal; }
+table.grid tr.flag td { background: #3a2a1f; }
+.scroll { overflow: auto; max-height: 60vh; }
+
+.swatch { display: inline-block; width: 1em; height: 1em; vertical-align: middle; border: 1px solid var(--text); margin-right: 4px; }
+.frame-image { max-width: 100%; display: block; border: 1px solid var(--line); margin-top: 6px; }
+
+details.raw summary { cursor: pointer; color: var(--muted); margin-top: 6px; }
+details.raw pre { max-height: 30vh; overflow: auto; font-size: 12px; background: var(--bg); padding: 6px; }
+
+.words { color: var(--muted); }
+
+/* while the service does not answer, what is on the screen stays, marked stale (ui.md §3) */
+.main.stale { outline: 2px dashed var(--weak); outline-offset: -2px; }
+table.grid th.unknown { font-style: italic; }
+.sources { display: flex; flex-direction: column; gap: 10px; }
+.sources details > summary, details.panel > summary { cursor: pointer; }

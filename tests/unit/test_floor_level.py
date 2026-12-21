@@ -289,24 +289,31 @@ def _level_floor(n: int, rng: np.random.Generator, half: float = 1.5) -> np.ndar
     return np.column_stack([xy, rng.normal(0.0, 0.003, n)])
 
 
-def test_the_floor_sigma_is_taken_under_the_robot(tmp_path: Path) -> None:
-    """map.md §6 "Floor sigma": where priors fixed the frame, the floor's spread is that of the
-    points under the robot at the floor's level (within ``FLOOR_SPREAD_M``); walls and counters
-    within 0.12 m of z 0 but farther than ``FLOOR_NEAR_M`` from every camera do not widen it. A
-    camera-only map takes its spread over all the cloud's points at the floor's level."""
+@pytest.mark.parametrize("created", ["metric", "none"])
+def test_the_floor_sigma_is_taken_under_the_robot(tmp_path: Path, created: str) -> None:
+    """map.md §6 "Floor sigma": on every map, the floor's spread is that of the points under
+    the robot at the floor's level (within ``FLOOR_SPREAD_M``); walls and counters within
+    0.12 m of z 0 but farther than ``FLOOR_NEAR_M`` from every camera do not widen it, on a
+    camera-only map either."""
     rng = np.random.default_rng(5)
     floor = _level_floor(6000, rng, an.FLOOR_NEAR_M * 0.9)
     far = np.column_stack([AT[0] + rng.uniform(2.5, 3.0, 6000), AT[1] + rng.uniform(-1, 1, 6000),
                            rng.uniform(-0.12, 0.12, 6000)])
     assert (np.hypot(far[:, 0] - AT[0], far[:, 1] - AT[1]) > an.FLOOR_NEAR_M).all()
     cloud = np.vstack([floor, far])
-    z, sigma = _map_with(tmp_path, cloud, "metric", 0.37)._floor_estimate()
-    assert z == 0.0 and sigma == pytest.approx(0.003, abs=0.001)  # the floor's noise only
-    m = _map_with(tmp_path, cloud, "none", 0.37)
-    z, every = m._floor_estimate()
+    m = _map_with(tmp_path, cloud, created, 0.37)
+    z, sigma = m._floor_estimate()
     assert z == pytest.approx(0.0, abs=0.01)
-    assert every == an.floor_spread(m.cloud.points()[:, 2], z)  # every point at its level
-    assert every > 2.5 * sigma  # the far points widen it where they are not left out
+    assert sigma == pytest.approx(0.003, abs=0.001)  # the floor's noise only
+    every = an.floor_spread(m.cloud.points()[:, 2], z)
+    assert every > 2.5 * sigma  # the far points would widen it
+
+
+def test_priors_and_no_points_put_the_floor_at_z0(tmp_path: Path) -> None:
+    """map.md §6 floor_z_m: with priors and no plane, the lowest dense layer under the robot,
+    else z 0: a priors map without a single point has its floor at z 0."""
+    m = _map_with(tmp_path, np.zeros((0, 3)), "metric", 0.37)
+    assert m._floor_estimate() == (0.0, an.FLOOR_SIGMA_DEFAULT_M)
 
 
 def test_a_camera_only_map_takes_no_sliver_below_its_floor(tmp_path: Path) -> None:

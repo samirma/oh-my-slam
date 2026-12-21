@@ -156,6 +156,30 @@ def test_house_reader() -> None:
     assert fp.ray_cast(p, np.array([2.0, 0.5]), 0.0, max_m=1.0) is None
 
 
+def test_find_house_in_an_episode(tmp_path: Path) -> None:
+    patterns = rpl_layout.LAYOUT["files"]["house"]
+    assert fp.scene_names("procthor:7") == ["procthor:7", "procthor_7", "7"]
+    assert fp.scene_names("7") == ["7"]
+    assert fp.find_house(tmp_path, patterns, "procthor:7") is None
+    # files that are not a house are passed over: broken JSON, a list, rooms without polygons
+    (tmp_path / "meta.json").write_text(json.dumps({"verdict": "pass"}))
+    (tmp_path / "broken.json").write_text("{")
+    (tmp_path / "list.json").write_text("[1]")
+    (tmp_path / "rooms.json").write_text(json.dumps({"rooms": [{"id": 1}]}))
+    (tmp_path / "empty.json").write_text(json.dumps({"rooms": []}))
+    (tmp_path / "bin.json").write_bytes(b"\xff\xfe")
+    assert not fp.is_house(tmp_path / "missing.json")
+    assert fp.find_house(tmp_path, patterns, "procthor:7") is None
+    (tmp_path / "house").mkdir()
+    (tmp_path / "house" / "a.json").write_text(json.dumps(synth.house()))
+    assert fp.find_house(tmp_path, patterns, "procthor:7") == tmp_path / "house" / "a.json"
+    (tmp_path / "procthor_7.json").write_text(json.dumps(synth.house()))
+    assert fp.find_house(tmp_path, patterns, "procthor:7") == tmp_path / "procthor_7.json"
+    (tmp_path / "house.json").mkdir()  # a folder of that name is not the file
+    assert fp.find_house(tmp_path, patterns, "procthor:7") == tmp_path / "procthor_7.json"
+    assert fp.find_house(tmp_path, ["*.json"], "") == tmp_path / "procthor_7.json"
+
+
 def test_house_variants_and_errors() -> None:
     walls = [{"id": "wall|1|0.00|0.00|2.00|0.00"},  # no polygon: ends from the id
              {"id": "w2", "polygon": [synth.thor(0, 0), synth.thor(0, 0, 2), synth.thor(0, 2)]}]

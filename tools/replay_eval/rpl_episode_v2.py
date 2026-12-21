@@ -31,12 +31,15 @@ from rpl_episode import (
     Event,
     Frame,
     FrameSet,
+    calibration_md,
     hello_of,
     orient,
     read_jsonl,
     read_track,
     read_verdict,
     start_pose,
+    worktop_bounds,
+    worktop_issue,
 )
 from rpl_geometry import Arr, make_T, mat4, umeyama
 from rpl_images import ImageError, image_size
@@ -250,7 +253,9 @@ def key_tree(obj: Any, depth: int = 6) -> Any:
 def run_camera(run_dir: Path, camera_id: str, size: tuple[int, int], layout: dict[str, Any],
                sources: dict[str, str]) -> dict[str, Any]:
     """The intrinsics of one camera of a run, in the order calibrate_camera.json (when its size
-    matches the frames), camera_info_<id>.json, --camera; an error lists what was tried."""
+    matches the frames), camera_info_<id>.json, the episode's robot_control calibration.json,
+    then its calibration.md (prose stating one camera's intrinsics, at the frames' size or with
+    none stated), --camera; an error lists what was tried."""
     v2 = layout["v2"]
     cal = run_dir / v2["calibrate"]
     info = run_dir / v2["camera_info"].format(camera_id=camera_id)
@@ -263,13 +268,21 @@ def run_camera(run_dir: Path, camera_id: str, size: tuple[int, int], layout: dic
         found = camera_from_robot_control(robot_dir, camera_id, size)
         if found is not None:
             cam, source = found
+    if cam is None:
+        for path in sorted(robot_dir.glob("*/calibration.md")):
+            md = calibration_md(path.read_text(errors="replace"))
+            if md is not None and (md.get("width", size[0]), md.get("height", size[1])) == size:
+                cam, source = {"fx": md["fx"], "fy": md["fy"], "cx": md["cx"], "cy": md["cy"],
+                               "width": size[0], "height": size[1]}, str(path)
+                break
     if cam is None and layout.get("camera_override"):
         cam, source = dict(layout["camera_override"]), "--camera"
     if cam is None:
         raise LayoutError(f"run {run_dir.name}, camera '{camera_id}' ({size[0]}x{size[1]}): no "
                           f"intrinsics: {cal} is missing or another size, {info} is missing, "
                           f"no {robot_dir}/<robot>/calibration.json lists '{camera_id}' with "
-                          f"intrinsics, and no --camera was given")
+                          f"intrinsics, no calibration.md there states them at that size, and "
+                          f"no --camera was given")
     sources[camera_id] = source
     return cam
 
@@ -417,7 +430,8 @@ def load_v2(root: Path, layout: dict[str, Any]) -> Episode:
         track=read_track(lines, str(spec["camera"]), keys),
         objects_lines=[x for x in lines if x.get(keys["kind"]) == keys["kind_objects"]],
         start_poses={}, warnings=warnings, passed=read_verdict(root, layout),
-        placement=str(meta.get(keys["meta_placement"]) or ""), version=2)
+        placement=str(meta.get(keys["meta_placement"]) or ""), version=2,
+        worktop_bounds=worktop_bounds(worktop, keys), worktop_issue=worktop_issue(worktop, keys))
     ep.meta = {**meta, "camera_sources": sources}
     truth_v2(ep, layout)
     return ep

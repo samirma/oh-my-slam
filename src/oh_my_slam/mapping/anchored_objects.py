@@ -56,7 +56,14 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   ``SURFACE_CELL_M`` whose points concentrate (``FLAT_SHARE``) in a slab of ``SLAB_BINS`` bins either side at a
   height that many cells share; their connected areas over ``SURFACE_MIN_AREA_M2``. Ids are
   stable across versions (``assign_surface_ids``: height within ``SURFACE_ID_DZ`` and overlapping
-  extent).
+  extent). Their sigmas (oms/2.20, ``surface_sigmas``): ``sigma_height_m`` from the plane
+  points' median standard error and the common-mode terms of the confirmed keyframes that see
+  it (their position sigmas, their depth noise over its distance) and the map scale's sigma over
+  its height above the floor; ``sigma_polygon_m``, each vertex's horizontal 2-D RMS from the same
+  pose and depth terms, the scale's sigma over its offset from the map origin (the scale
+  origin: with metric priors the start pose, map.md §1), and at least the
+  contour cell's discretisation (``SURFACE_CELL_M`` / √12 per axis), the largest over the
+  vertices.
 * **Relations.** ``supported_by``: the surface or the top of an object within
   ``SUPPORT_TOL_M`` of the box's bottom under its centre (a surface when both fit, unless the
   object's top is clearly nearer and it is no furniture top; of surfaces as near, the largest;
@@ -87,7 +94,7 @@ import json
 import math
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -165,6 +172,8 @@ DEPTH_NOISE_REL = 0.02
 SENSOR_DEPTH_REL = 0.01  # a depth image's relative noise
 MONO_DEPTH_REL = 0.05  # monocular depth's, once brought onto the map
 MIN_SIGMA_M = 0.005
+MAD_SIGMA = 1.4826  # a normal sample's sigma over its median absolute deviation
+MEDIAN_SE = 1.2533  # a median's standard error over sigma / sqrt(n), normal samples
 ACROSS_COS = 0.8
 # a view sees an object's top from above when its ray's z is below minus this (the same |ray z|
 # threshold as a side view's, ``ACROSS_COS``; map.md §5 ``extent_seen``, P21)
@@ -393,7 +402,8 @@ class MapObject:
     # (``Detection.alternatives``), summed: label -> score
     others: dict[str, float] = field(default_factory=dict)
     # the keyframes whose view is no view of it (``masked_by``: it lies mostly on their ignored
-    # pixels), set on its box as fitted (``ObjectMap.finish``); not stored
+    # pixels), set on its box as fitted (``ObjectMap.finish``); stored, so that a later job's
+    # publication and strikes count no earlier masked sighting either (map.md §5)
     masked: set[str] = field(default_factory=set)
 
     @property
@@ -445,7 +455,7 @@ class MapObject:
                 "misses": self.misses, "supported_by": self.supported_by,
                 "inside_of": self.inside_of, "struck_version": self.struck_version,
                 "contradicted": self.contradicted, "last_verdict": self.last_verdict,
-                "others": self.others}
+                "others": self.others, "masked": sorted(self.masked)}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> MapObject:
@@ -460,7 +470,8 @@ class MapObject:
                          struck_version=d["struck_version"],
                          contradicted=int(d.get("contradicted", 0)),
                          last_verdict=d.get("last_verdict"),
-                         others={k: float(v) for k, v in d.get("others", {}).items()})
+                         others={k: float(v) for k, v in d.get("others", {}).items()},
+                         masked=set(d.get("masked", [])))
 
 
 @dataclass
@@ -734,6 +745,11 @@ class Surface:
     centre: list[float]
     bbox: list[float]  # x0, y0, x1, y1
     id: int = 0
+    # the plane points' median standard error (m), the point term of ``sigma_height_m``
+    height_se: float = 0.0
+    # oms/2.20 (``surface_sigmas``); None until ``ObjectMap.finish`` measured them
+    sigma_height_m: float | None = None
+    sigma_polygon_m: float | None = None
 
     def contains(self, xy: Array) -> bool:
         """Whether a point's x, y lies within the outline (a cell's width of margin)."""
@@ -742,8 +758,60 @@ class Surface:
         return bool(d >= -SURFACE_CELL_M)
 
     def body(self) -> dict[str, Any]:
-        return {"id": self.id, "height_m": round(self.height_m, 4), "polygon_m": self.polygon,
-                "area_m2": round(self.area_m2, 4)}
+        out: dict[str, Any] = {"id": self.id, "height_m": round(self.height_m, 4),
+                               "polygon_m": self.polygon, "area_m2": round(self.area_m2, 4)}
+        if self.sigma_height_m is not None and self.sigma_polygon_m is not None:
+            out["sigma_height_m"] = round(self.sigma_height_m, 4)
+            out["sigma_polygon_m"] = round(self.sigma_polygon_m, 4)
+        return out
+
+
+@dataclass
+class Observer:
+    """A confirmed keyframe as a surface's sigmas see it: its camera (``T_map_cam``, its
+    intrinsics), its committed position sigma (3-D RMS) and its depth's relative noise."""
+
+    T: Array
+    K: Intrinsics
+    sigma_pos_m: float
+    depth_rel: float
+
+    def sees(self, X: Array) -> bool:
+        """Whether any of the map points ``X`` lies in its image, in front of it."""
+        uv, z = project((np.asarray(X, np.float64) - self.T[:3, 3]) @ self.T[:3, :3], self.K.K())
+        ok = (z > 0.05) & (uv[:, 0] >= 0) & (uv[:, 0] < self.K.width) & (uv[:, 1] >= 0) \
+            & (uv[:, 1] < self.K.height)
+        return bool(ok.any())
+
+
+def surface_sigmas(s: Surface, observers: list[Observer], scale_sigma_rel: float,
+                   floor_z: float | None, origin: tuple[float, float] = (0.0, 0.0)
+                   ) -> tuple[float, float]:
+    """(``sigma_height_m``, ``sigma_polygon_m``) of a surface (map.md §5, oms/2.20; the model in
+    README.md). The observers are the confirmed keyframes that see its outline or centre (all of
+    them when none does); their position sigma (per axis: the RMS over √3) and depth noise (each
+    one's relative noise times its distance, RMS over them, over the root of their number) are
+    common to every point of the plane, so averaging many points never removes them.
+    ``sigma_height_m`` adds the points' median standard error and the scale sigma over the
+    height above the floor (above the map origin without one), at least ``MIN_SIGMA_M``;
+    ``sigma_polygon_m`` the scale sigma over each vertex's horizontal offset from the scale
+    origin (``origin``, by default the map origin) and the contour cell's
+    discretisation (``SURFACE_CELL_M`` / √12 per axis), the largest over the vertices."""
+    h = s.height_m
+    pts = np.array([[x, y, h] for x, y in s.polygon] + [[s.centre[0], s.centre[1], h]])
+    seen = [o for o in observers if o.sees(pts)] or list(observers)
+    pose2 = depth2 = 0.0
+    if seen:
+        centre = pts[-1]
+        pose2 = float(np.mean([o.sigma_pos_m ** 2 for o in seen])) / 3.0
+        depth2 = float(np.mean([(o.depth_rel * float(np.linalg.norm(o.T[:3, 3] - centre))) ** 2
+                                for o in seen])) / len(seen)
+    scale_h = scale_sigma_rel * abs(h - (floor_z if floor_z is not None else 0.0))
+    sigma_h = max(MIN_SIGMA_M, math.sqrt(s.height_se ** 2 + pose2 + depth2 + scale_h ** 2))
+    cell2 = 2.0 * SURFACE_CELL_M ** 2 / 12.0
+    far = max(math.hypot(x - origin[0], y - origin[1]) for x, y in s.polygon)
+    sigma_xy = math.sqrt(2.0 * pose2 + depth2 + (scale_sigma_rel * far) ** 2 + cell2)
+    return sigma_h, sigma_xy
 
 
 def _polygon(mask: NDArray[np.bool_], x0: int, y0: int) -> list[list[float]]:
@@ -827,6 +895,8 @@ def find_surfaces(xyz: NDArray[Any], top_z: float | None = None,
             comp_cells = (rr + y0) * W + (cc + x0)
             pt = np.isin(cell, comp_cells) & (np.abs(izp - b) <= SLAB_BINS)
             height = float(np.median(p[pt, 2]))
+            mad = float(np.median(np.abs(p[pt, 2] - height)))
+            se = MEDIAN_SE * MAD_SIGMA * mad / math.sqrt(int(pt.sum()))
             gx, gy = cc + x0 + lo[0], rr + y0 + lo[1]
             out.append(Surface(height, _polygon(comp, x0 + int(lo[0]), y0 + int(lo[1])),
                                float(comp.sum()) * SURFACE_CELL_M ** 2,
@@ -835,7 +905,7 @@ def find_surfaces(xyz: NDArray[Any], top_z: float | None = None,
                                [float(gx.min()) * SURFACE_CELL_M,
                                 float(gy.min()) * SURFACE_CELL_M,
                                 float(gx.max() + 1) * SURFACE_CELL_M,
-                                float(gy.max() + 1) * SURFACE_CELL_M]))
+                                float(gy.max() + 1) * SURFACE_CELL_M], height_se=se))
     out = [s for s in out if top_z is None or s.height_m <= top_z]
     return sorted(out, key=lambda s: (s.height_m, s.centre))
 
@@ -917,7 +987,9 @@ class ObjectMap:
         m.next_surface_id = int(d["next_surface_id"])
         m.version = int(d["version"])
         m.surfaces = [Surface(s["height_m"], s["polygon_m"], s["area_m2"], s["centre"],
-                              s["bbox"], s["id"]) for s in d["surfaces"]]
+                              s["bbox"], s["id"], float(s.get("height_se", 0.0)),
+                              s.get("sigma_height_m"), s.get("sigma_polygon_m"))
+                      for s in d["surfaces"]]
         z = root / OBJECTS_NPZ
         if z.exists():
             with np.load(z) as arrays:
@@ -938,8 +1010,8 @@ class ObjectMap:
             "objects": [o.to_json() for o in self.objects], "next_id": self.next_id,
             "surface_ids": self.surface_ids, "next_surface_id": self.next_surface_id,
             "version": self.version,
-            "surfaces": [{**s.body(), "centre": s.centre, "bbox": s.bbox}
-                         for s in self.surfaces]})
+            "surfaces": [{**s.body(), "centre": s.centre, "bbox": s.bbox,
+                          "height_se": s.height_se} for s in self.surfaces]})
 
     def by_id(self) -> dict[int, MapObject]:
         return {o.id: o for o in self.objects}
@@ -989,7 +1061,13 @@ class ObjectMap:
                         events.setdefault(o.id, []).append((*verdict, view))
         struck: list[tuple[MapObject, list[View]]] = []
         dropped: set[int] = set()
+        cameras = [(v.kid, v.T, v.K, v.ignore) for v in views]
         for o in self.objects:
+            # its sightings from the views that are views of it (map.md §5 "Ignored pixels":
+            # a view where it lies mostly in ignored pixels enters no view count): the
+            # publication's
+            hidden = set(o.masked) | masked_by(o, cameras)
+            viewed = [x for x in o.sightings if x.kid not in hidden]
             ev = events.get(o.id, [])
             log.debug("object %d %s: %s", o.id, o.label,
                       [(e[0], round(e[1], 2), e[2].kid) for e in ev])
@@ -1002,7 +1080,7 @@ class ObjectMap:
             alone = len(gone) == 1 and gone[0][1] >= GONE_ALONE and \
                 gone[0][2].depth_rel <= SENSOR_DEPTH_REL
             if gone and len(gone) > place and (len(gone) >= 2 or alone):
-                if not o.published and len(o.sightings) < 2:
+                if not o.published and len(viewed) < 2:
                     dropped.add(o.id)  # a single detection seen gone was never there
                 else:
                     o.published = True  # seen twice, then gone: listed once, as struck
@@ -1012,9 +1090,9 @@ class ObjectMap:
                 o.state, o.moved_from = "confirmed", None  # seen again where it is
             # one sighting lists an object only whole in the image (no fragment at its border)
             # and trusted (TRUSTED_SCORE); below that, two keyframes must detect it
-            if not o.published and last >= 0 and (len(o.sightings) >= 2 or (
-                    o.misses == 0 and not o.sightings[0].truncated
-                    and o.sightings[0].score >= TRUSTED_SCORE)):
+            if not o.published and last >= 0 and (len(viewed) >= 2 or (
+                    o.misses == 0 and len(viewed) == 1 and not viewed[0].truncated
+                    and viewed[0].score >= TRUSTED_SCORE)):
                 o.published = True
         self.objects = [o for o in self.objects if o.id not in dropped]
         self._moves([o for o, _ in struck], created, version)
@@ -1120,12 +1198,19 @@ class ObjectMap:
     def finish(self, xyz: Array, top_z: float | None, version: int,
                viewpoints: Array | None = None, floor_z: float | None = None,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
-               = None) -> None:
-        """Surfaces from the fused cloud (the points facing up, seen from ``viewpoints``), then
-        every listed object's relations, on its box as fitted (it rests on its support anew).
-        ``cameras``: the map's image-confirmed keyframes, which ``detection_votes`` counts."""
+               = None, observers: list[Observer] | None = None,
+               scale_sigma_rel: float = 0.0) -> None:
+        """Surfaces from the fused cloud (the points facing up, seen from ``viewpoints``) with
+        their sigmas (``surface_sigmas`` over ``observers``, the confirmed keyframes, and the
+        map's ``scale_sigma_rel`` about the map origin), then every listed object's relations,
+        on its box as fitted (it rests on its support anew). ``cameras``: the map's
+        image-confirmed keyframes, which ``detection_votes`` counts."""
         self.cameras = list(cameras or [])
         self.surfaces = find_surfaces(xyz, top_z, viewpoints)
+        ref = self.floor_z if floor_z is None else floor_z
+        for sf in self.surfaces:
+            sf.sigma_height_m, sf.sigma_polygon_m = surface_sigmas(
+                sf, list(observers or []), scale_sigma_rel, ref)
         self.surface_ids, self.next_surface_id = assign_surface_ids(
             self.surfaces, self.surface_ids, self.next_surface_id)
         for o in self.objects:
@@ -1254,38 +1339,35 @@ def listed(o: MapObject) -> bool:
         and (o.label != DOOR_LABEL or door_leaf(o.box.size))
 
 
-def in_view(X: Array, T: Array, K: Intrinsics, ignore: NDArray[np.bool_] | None = None
-            ) -> bool:
+def in_view(X: Array, T: Array, K: Intrinsics) -> bool:
     """Whether the camera ``T`` (``T_map_cam``) with intrinsics ``K`` has the map point ``X``
-    in its view frustum: in front of it and inside its image, not on its ignored pixels
-    (``ignore``, any grid of the image: map.md §2, they give no vote)."""
+    in its view frustum: in front of it and inside its image. Ignored pixels do not narrow the
+    frustum: whether the view is one of the object is ``masked_by``'s (map.md §5, a view where
+    the object lies mostly in ignored pixels), not where its centre falls."""
     pc = (np.asarray(X, np.float64) - T[:3, 3]) @ T[:3, :3]
     if pc[2] <= VIEW_NEAR_M:
         return False
     u, v = K.fx * pc[0] / pc[2] + K.cx, K.fy * pc[1] / pc[2] + K.cy
-    if not (0.0 <= u < K.width and 0.0 <= v < K.height):
-        return False
-    if ignore is None:
-        return True
-    h, w = ignore.shape[:2]
-    return not bool(ignore[min(int(v * h / K.height), h - 1), min(int(u * w / K.width), w - 1)])
+    return bool(0.0 <= u < K.width and 0.0 <= v < K.height)
 
 
 def unignored(dets: list[Detection], ignore: NDArray[np.bool_] | None) -> list[Detection]:
     """The detections of a view (masks on the grid of ``ignore``) without those lying mostly
     on its ignored pixels: more than ``IGNORED_DETECTION_MAX_SHARE`` of the mask (of the box
-    without one) inside them (map.md §2 "Ignored pixels"). The rest lose those pixels when they
-    are lifted (``observe``: ``valid``)."""
+    without one) inside them (map.md §2 "Ignored pixels"). The rest lose those pixels: their
+    masks keep only the pixels outside ``ignore`` (no colour, area, border, pixel ownership or
+    sighting evidence from them), and their depth is lifted without them (``observe``:
+    ``valid``)."""
     if ignore is None:
         return dets
     out = []
     for d in dets:
-        area = d.mask if d.mask.shape == ignore.shape and d.mask.any() \
-            else _box_mask(d.box, ignore.shape)
+        has_mask = d.mask.shape == ignore.shape and bool(d.mask.any())
+        area = d.mask if has_mask else _box_mask(d.box, ignore.shape)
         n = int(area.sum())
         if n and float((area & ignore).sum()) / n > IGNORED_DETECTION_MAX_SHARE:
             continue
-        out.append(d)
+        out.append(replace(d, mask=d.mask & ~ignore) if has_mask else d)
     return out
 
 
@@ -1311,10 +1393,10 @@ def detection_votes(o: MapObject,
             frames.setdefault(s.label, set()).add(s.kid)
     seen = set().union(*frames.values()) if frames else set()
     if o.box is not None:
-        seen |= {kid for kid, T, K, ign in cameras
-                 if kid not in masked and in_view(o.box.centre, T, K, ign)}
+        seen |= {kid for kid, T, K, _ign in cameras
+                 if kid not in masked and in_view(o.box.centre, T, K)}
     n = max(len(seen), 1)
-    out = [{"label": k, "share": round(min(len(v) / n, 1.0), 4)} for k, v in frames.items()]
+    out = [{"label": k, "share": vote_share(len(v), n)} for k, v in frames.items()]
     return sorted(out, key=lambda e: (-e["share"], e["label"]))
 
 
@@ -1354,8 +1436,10 @@ def mean_rgb(o: MapObject) -> list[float]:
 def sigma_centre(o: MapObject) -> float:
     """One sigma of the centre: each sighting's pose sigma and depth noise, over their number;
     while a box axis is seen only in part, also the spread of the sightings' centres (each sees
-    another part of it) over their number."""
-    s = o.sightings
+    another part of it) over their number. A masked view (``MapObject.masked``, map.md §5
+    "Ignored pixels") is no view of it and counts in neither; an object whose every sighting is
+    masked keeps them all (no view would claim a sigma of 0)."""
+    s = [x for x in o.sightings if x.kid not in o.masked] or o.sightings
     if not s:
         return 0.0
     noise = float(np.sqrt(np.mean([x.sigma_pos_m ** 2 + (x.depth_rel * x.distance) ** 2
@@ -1365,6 +1449,13 @@ def sigma_centre(o: MapObject) -> float:
         C = np.array([x.centre for x in s])
         spread = float(np.sqrt(np.sum((C - C.mean(0)) ** 2) / (len(s) - 1) / len(s)))
     return max(MIN_SIGMA_M, math.hypot(spread, noise))
+
+
+def vote_share(count: float, n: float) -> float:
+    """A ``detection_votes`` share, ``count`` votes over ``n`` frames, in 0–1 and rounded down
+    to 4 decimals: a record's shares, which sum to at most 1, still do once rounded, and so do
+    the ``label_scores`` taken from them (map.md §5)."""
+    return min(max(math.floor(count / n * 1e4 + 1e-9) / 1e4, 0.0), 1.0)
 
 
 def masked_by(o: MapObject,
@@ -1506,5 +1597,8 @@ def fuse_objects(am: AnchoredMap,
     top = max((float(k.centre[2]) for k in confirmed), default=None)
     om.finish(am.cloud.points(), top, version,
               np.array([k.centre for k in confirmed]).reshape(-1, 3), floor,
-              [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()])
+              [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()],
+              [Observer(k.T, k.K, k.sigma_pos_m,
+                        SENSOR_DEPTH_REL if k.depth_kind == "sensor" else MONO_DEPTH_REL)
+               for k in confirmed], am.scale_summary()[1])
     return om, len(om.records()["objects"])

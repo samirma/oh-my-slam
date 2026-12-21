@@ -75,6 +75,10 @@ class InternalMap:
     ignore: Callable[[str], NDArray[np.bool_] | None] = field(default=lambda name: None)
     # the older mapper's count of its updates, the id of its latest (None: another engine)
     update_id: int | None = None
+    # the older mapper's latest update's object changes (``mapping.objects`` summary): the ids
+    # ``_moves`` moved (each surviving at its new place) and those ``_absence`` removed (map.md
+    # §5 "Movement and removal on every engine"); empty: none, or another engine
+    object_changes: dict[str, list[int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -163,6 +167,20 @@ def is_anchored(mapper_dir: Path) -> bool:
     from oh_my_slam.mapping.anchored import STATE_JSON
 
     return (mapper_dir / STATE_JSON).exists()
+
+
+def stored_image(mapper_dir: Path, internal: str, read: Callable[[Path], InternalMap]
+                 ) -> Path | None:
+    """A keyframe's stored colour image (the frame image read, api.md §10; README "Operator
+    console"), None when the mapper map no longer holds it: a prior-first map's canonical JPEG,
+    found without reading the map; another mapper map's through ``read`` (its frame records)."""
+    if is_anchored(mapper_dir):
+        from oh_my_slam.mapping.anchored import KF_DIR
+
+        path: Path | None = mapper_dir / KF_DIR / f"{internal}.jpg"
+    else:
+        path = read(mapper_dir).image(internal)
+    return path if path is not None and path.is_file() else None
 
 
 def read_anchored(mapper_dir: Path) -> InternalMap:
@@ -460,9 +478,12 @@ class MapperBackend:
 
         floor = reader.meta.get("floor_z")
         count = reader.meta.get("update_count")
+        changes = (updates[-1].get("objects") or {}) if updates else {}
         return InternalMap(frames, None if floor is None else float(floor), bounds, rebuilt, depth,
                            points_z, image, cloud, objects, ignore,
-                           None if count is None else int(count))
+                           None if count is None else int(count),
+                           {k: [int(i) for i in changes.get(k) or []]
+                            for k in ("moved", "removed")})
 
     def terminate(self) -> None:
         with self._lock:

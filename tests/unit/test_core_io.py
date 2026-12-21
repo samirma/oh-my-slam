@@ -201,6 +201,16 @@ def test_paths_short_socket(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert paths.scratch_dir().is_dir()
 
 
+def test_cache_dir_per_platform(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(paths.sys, "platform", "darwin")
+    assert paths.cache_dir() == Path.home() / "Library" / "Caches" / "oh-my-slam"
+    monkeypatch.setattr(paths.sys, "platform", "linux")  # a CUDA host
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert paths.cache_dir() == tmp_path / "oh-my-slam"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert paths.cache_dir() == Path.home() / ".cache" / "oh-my-slam"
+
+
 def test_error_codes() -> None:
     err = ServerUnavailableError("no socket")
     assert err.exit_code == ExitCode.SERVER_UNAVAILABLE == 3

@@ -352,6 +352,27 @@ def test_locate_reports_the_off_floor_fit_and_the_alias_as_a_rival() -> None:
     assert o.floor_share is None
 
 
+def test_a_failed_pooled_solve_still_tries_the_off_floor_fit(monkeypatch: pytest.MonkeyPatch
+                                                             ) -> None:
+    """api.md §6 "Floor points": the hypotheses include the off-floor fit even when the pooled
+    solve on every correspondence finds no pose."""
+    real, calls = rl.pnp, [0]
+
+    def pooled_fails(*a: Any, **k: Any) -> Any:
+        calls[0] += 1
+        return None if calls[0] == 1 else real(*a, **k)
+
+    monkeypatch.setattr(rl, "pnp", pooled_fails)
+    idx, q = _index(np.random.default_rng(5))
+    o = rl.locate(q, idx)
+    assert o.located and o.T is not None and np.linalg.norm(o.T[:3, 3] - A[:3, 3]) < 0.03
+    assert o.floor_share is not None and o.floor_share < 0.2
+    for wall, floor in ((0, True), (40, False)):  # nothing off the floor; no floor to leave
+        calls[0] = 0
+        idx, q = _index(np.random.default_rng(5), wall=wall, floor=floor)
+        assert not rl.locate(q, idx).located
+
+
 def test_locate_on_the_floor_alone_is_no_pose() -> None:
     idx, q = _index(np.random.default_rng(6), wall=0)
     o = rl.locate(q, idx)
@@ -426,6 +447,29 @@ def test_three_independent_views_move_it(tmp_path: Path) -> None:
     assert m2.drift_rule() == {"held": False, "agreeing_frames": []}
 
 
+def test_a_kept_conflict_view_counts_among_the_agreeing_views(tmp_path: Path) -> None:
+    """map.md §1 "No correction from one view": the views are the fit's candidate-pool frames
+    with an image-only pose; a frame kept ``conflict_unsupported`` (method ``prior``) keeps its
+    independent image-only pose, so it is one of the three agreeing views."""
+    m = mapper(tmp_path)
+    m.created_with = "drifting"
+    specs = [("a", (2.0, 0.0, 0.5), 0.0), ("b", (3.0, 0.0, 0.5), 0.0), ("c", (4.0, 0.0, 0.5), 0.0)]
+    frames, out = [], {}
+    for i, (name, c, yaw) in enumerate(specs):
+        f, pl = _drift_frame(name, c, SHIFT, yaw)
+        frames.append(f)
+        out[i] = pl
+    V = out[2].align_T
+    out[2] = Placement("c", "kept_at_prior", "no_overlap", cam((4.0, 0.0, 0.5)), 0.3, 5.0, 200,
+                       "prior", (0.0, 0.0), align_T=V, image_sigmas=(0.05, 0.5),
+                       inlier_share=0.5, inlier_floor_share=0.9, detail="conflict_unsupported",
+                       kept_image_method="pnp")
+    assert out[2].image_method() == "pnp" and out[0].image_method() == "pnp"
+    got, outliers = m._fit_drift(frames, out, m.drift)
+    assert got is not None and not outliers
+    assert m.drift_rule() == {"held": False, "agreeing_frames": ["a", "b", "c"]}
+
+
 def test_views_from_one_place_count_once_unless_they_look_apart(tmp_path: Path) -> None:
     m = mapper(tmp_path)
     m.created_with = "drifting"
@@ -497,6 +541,22 @@ def test_a_change_without_robust_support_is_still_refused(tmp_path: Path) -> Non
     assert got is None and sorted(outliers) == [0, 1] and not m.drift_rule()["held"]
 
 
+def test_a_first_estimate_needs_support_on_a_map_its_drifting_priors_created(
+        tmp_path: Path) -> None:
+    """map.md §1 "Drift estimate": a first estimate, when the map has none yet, needs min(3, n)
+    supporting frames and never one alone, whatever trust created the map. A lone frame whose
+    image pose (far looser than its prior) makes a small correction, within the fit's own
+    sigma, on a map its drifting priors created, makes no estimate: the identity stays."""
+    m = mapper(tmp_path)
+    m.created_with = "drifting"
+    assert m.drift.ref_T is None
+    f, pl = _drift_frame("a", (2.0, 0.0, 0.5), np.array([2.0, 0.0, 0.0]), sp=0.1)
+    pl.image_sigmas = (0.5, 0.5)
+    got, outliers = m._fit_drift([f], {0: pl}, m.drift)
+    assert not m.drift_rule()["held"]  # the one-view rule moves it less than its sigma
+    assert got is None and sorted(outliers) == [0]
+
+
 def test_the_rule_tests_positions_not_rotations(tmp_path: Path) -> None:
     """Repeated texture aliases where a camera is: a rotation the images measure (a robot's yaw
     27 deg off its odometry at its start look) is the conflict bound's, never held alone."""
@@ -547,7 +607,8 @@ def test_input_rows_carry_the_sent_residual_and_floor_share() -> None:
     validate("InputStatus", row)
     row = input_row("f", "rejected", "prior_conflict", 40, None, None, None, (0.1, 1.0), None,
                     sent=sent, floor_share=0.25)
-    assert row["prior_residual_sent_m"] is None and row["inlier_floor_share"] is None
+    # a rejected frame's image pose still has its floor share (api.md §4 ``inlier_floor_share``)
+    assert row["prior_residual_sent_m"] is None and row["inlier_floor_share"] == 0.25
     validate("InputStatus", row)
 
 

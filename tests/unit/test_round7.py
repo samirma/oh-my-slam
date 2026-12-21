@@ -104,11 +104,12 @@ def _drifting(name: str, T: np.ndarray, P: np.ndarray, index: int, inliers: int)
     from oh_my_slam.service.backend import InternalFrame
 
     return SimpleNamespace(
-        work=SimpleNamespace(name=name, index=index, trust="drifting",
+        work=SimpleNamespace(name=name, index=index, trust="drifting", camera_id="cam",
                              prior={"trust": "drifting", "T_map_cam": P.tolist(),
                                     "sigma_pos_m": 0.02, "sigma_rot_deg": 0.5}),
-        internal=InternalFrame(name, name, T, 160.0, {"observations": inliers}),
-        prior_residual=None)
+        internal=InternalFrame(name, name, T, 160.0, {"observations": inliers,
+                                                      "ref_overlap": 0.5}),
+        prior_residual=None, scene_m=None, depth_m=None, drift_outlier=False)
 
 
 def test_the_older_mapper_s_drift_grows_away_from_its_support() -> None:
@@ -272,3 +273,41 @@ def test_an_older_mapper_kept_too_close_frame_feeds_the_grid(nav: Any) -> None: 
     vol = navgrid.Volume.from_bytes(
         (nav.service.derived.dir("m") / "2" / "volume.npz").read_bytes())
     assert "near" in vol.frames  # its depth integrated at its prior
+
+
+def test_the_older_mapper_s_drift_fit_uses_the_combined_bound() -> None:
+    """map.md §1 "Drift estimate" on the older mapper: each image-only pose weighs by its
+    calibrated sigma against its prior's own, so the fit keeps a frame within
+    3 x sqrt(sigma_prior^2 + sigma_hyp^2) of its prior (beyond 3 x sigma_prior alone) and leaves
+    out one beyond it, a prior conflict (``Updater._conflicts``) only when it also lies beyond
+    the drift-grown combined bound of the post-check (api.md §4)."""
+    from oh_my_slam.mapping.anchor import Sim3
+    from oh_my_slam.service.update import Updater, _Anchored
+
+    shift = np.eye(4)
+    shift[0, 3] = 0.5
+    poses = [base_pose(20 * k) for k in range(7)]
+    off = [0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 1.0]  # 0.3 m: beyond 3 x 0.02, within the combined
+    frames = []
+    for k, (T, d) in enumerate(zip(poses, off, strict=True)):
+        P = shift @ T
+        P[1, 3] += d
+        frames.append(_drifting(f"d{k}", T, P, k, 500))
+    sim, sig, support, kept = Updater._drift_estimate(frames, Sim3(), None)  # type: ignore[arg-type]
+    assert sim is not None and sig is not None and support is not None and not kept
+    assert len(support) == 6  # the near frame is in the fit, the far one is not
+    assert [f.drift_outlier for f in frames] == [False] * 6 + [True]
+    # the fit's own sigma is its inliers' prior sigmas over sqrt(n), not the combined ones
+    assert sig[0] == pytest.approx(0.02 / math.sqrt(6))
+    anchored = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_sim=sim, drift_sigma=sig,
+                         drift_support=support)
+    assert Updater._conflicts(frames[6], anchored, None)  # type: ignore[arg-type]
+    assert not Updater._conflicts(frames[5], anchored, None)  # type: ignore[arg-type]
+    # leaving the fit is no conflict by itself: within the drift-grown combined bound it is
+    # none (api.md §4, map.md §1 "Drift estimate", R0863)
+    frames[5].drift_outlier = True
+    assert not Updater._conflicts(frames[5], anchored, None)  # type: ignore[arg-type]
+    # a refused estimate (none can support it): no frame is a fit outlier
+    weak = [_drifting(f"w{k}", T, shift @ T, k, 10) for k, T in enumerate(poses)]
+    Updater._drift_estimate(weak, Sim3(), None)  # type: ignore[arg-type]
+    assert not any(f.drift_outlier for f in weak)

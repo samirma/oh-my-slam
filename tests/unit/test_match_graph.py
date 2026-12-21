@@ -197,3 +197,16 @@ def test_the_height_gate_in_the_job_and_the_version(client: Client) -> None:  # 
     rows = {r["name"]: r for r in client.service.store.version("m")["frames"]}
     assert rows["a2"]["height_inconsistent"] and not _occupies(rows["a2"])
     assert not rows["a0"]["height_inconsistent"] and _occupies(rows["a0"])
+
+
+def test_names_alike_as_numbers_still_have_one_order() -> None:
+    """map.md §2 match graph, step 7: frames are taken in canonical name order, never by request
+    order: ``f2`` and ``f02`` (alike as numbers) are told apart by the name itself, whichever
+    comes first in the request; digit runs still order as numbers."""
+    from oh_my_slam.mapping.anchored import natural_key
+
+    names = ["f10", "f2", "f02", "f1a", "f1"]
+    want = ["f1", "f1a", "f02", "f2", "f10"]
+    assert sorted(names, key=natural_key) == want
+    assert sorted(reversed(names), key=natural_key) == want
+    assert natural_key("f2") != natural_key("f02")

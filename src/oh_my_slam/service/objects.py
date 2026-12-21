@@ -15,7 +15,10 @@ versions from the mapper's update ids, translated by the version record's ``upda
 (each update id of the version's line and the version that committed it: a version with no
 mapper update and a revert do not shift them, ``update.update_versions``). That mapper does not record which views bound a box, so
 every extent is ``partial`` (not seen in full). An object without those records, or without
-points in the cloud, is not listed: the read never makes a field up.
+points in the cloud, is not listed: the read never makes a field up. Its ``state`` and
+``moved_from_m`` come from that mapper's moves and removals that the version record commits,
+against its base version's answer (``_tracked``): a removed object is listed ``struck`` once,
+from that committed record.
 
 Each record of a version whose label vocabulary holds client labels (map.md §5, oms/2.4) carries
 ``label_scores`` (``label_scores``): its label first, then the other labels of its
@@ -25,16 +28,18 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
 
 from oh_my_slam.core.atomic import atomic_write_json
-from oh_my_slam.mapping.anchored_objects import extent_from
+from oh_my_slam.mapping.anchored_objects import extent_from, vote_share, yaw_deg
 from oh_my_slam.segmentation.api import color_for_id
 from oh_my_slam.segmentation.detect import PASSAGE_LABELS, door_leaf, normalize_label
 from oh_my_slam.service import nav
 from oh_my_slam.service.derived import Derived, DerivedVersion
+from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.store import Store
 
 CACHE = "objects.json"
@@ -44,13 +49,13 @@ LABEL_SCORES = 3  # map.md §5 ``label_scores``: at most this many candidates
 def label_scores(o: dict[str, Any]) -> list[dict[str, Any]]:
     """An object record's ``label_scores`` (map.md §5, oms/2.4): its ``label`` first, then the
     other labels of its ``detection_votes`` with a share, highest first (ties as the votes list
-    them: by label), at most ``LABEL_SCORES``, each scored by its ``detection_votes`` share (its
-    label's own: 0 when it got no vote)."""
+    them: by label), at most ``LABEL_SCORES``, each scored by its ``detection_votes`` share. A
+    label with no share is no candidate, its own included (a record without votes lists
+    none)."""
     shares = {e["label"]: float(e["share"]) for e in o.get("detection_votes") or []}
-    rest = [e["label"] for e in o.get("detection_votes") or []
-            if e["label"] != o["label"] and float(e["share"]) > 0.0]
-    return [{"label": lab, "score": shares.get(lab, 0.0)}
-            for lab in [o["label"], *rest][:LABEL_SCORES]]
+    rest = [e["label"] for e in o.get("detection_votes") or [] if e["label"] != o["label"]]
+    return [{"label": lab, "score": shares[lab]}
+            for lab in [o["label"], *rest] if shares.get(lab, 0.0) > 0.0][:LABEL_SCORES]
 
 
 # map.md §5 "Label choice" (oms/2.4): a client label beats a default label whose vote share
@@ -63,6 +68,17 @@ CLIENT_LABEL_MARGIN = 0.15
 def _share(votes: list[dict[str, Any]], label: str) -> float:
     """A label's ``detection_votes`` share (0 without an entry)."""
     return max((float(e["share"]) for e in votes if e["label"] == label), default=0.0)
+
+
+def _fits(label: str, o: dict[str, Any]) -> bool:
+    """Whether a record may carry ``label`` (map.md §5 "Doorways"): an opening is never an
+    object, and ``door`` only on a leaf's box (``door_leaf``); a record without a size, any
+    label but an opening."""
+    lab = normalize_label(label)
+    if lab in PASSAGE_LABELS:
+        return False
+    size = o.get("size_m")
+    return lab != "door" or size is None or door_leaf(size)
 
 
 def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
@@ -78,9 +94,13 @@ def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
        share (``L`` itself when it is one), applied once against ``L``.
     4. Else ``E``.
 
+    Only the labels the record's shape can carry take part (``_fits``, map.md §5 "Doorways").
+
     A record without votes keeps its label (no ``L``)."""
-    votes = o.get("detection_votes") or []
     engine = o["label"]
+    # a label the record's shape cannot carry is never chosen (map.md §5 "Doorways": a door
+    # object is a leaf; an opening is no object): the engine's own label passed that test
+    votes = [e for e in o.get("detection_votes") or [] if _fits(str(e["label"]), o)]
     if not votes:
         return str(engine)
     best = max(votes, key=lambda e: float(e["share"]))  # the first of the highest share
@@ -115,8 +135,16 @@ def with_label_scores(answer: dict[str, Any], vocabulary: list[str]) -> dict[str
     return {**answer, "objects": out}
 
 
-def _mapper_records(dv: DerivedVersion) -> dict[str, Any]:
-    """The objects of a map of the older mapper, from what it records."""
+# the ``Objects`` answer of a version of the map by its number, None when it cannot be read
+Base = Callable[[int], dict[str, Any] | None]
+# what an answer adds to a record (``compute``, ``with_label_scores``): a base version's record
+# taken again gets the version's own
+ANSWER_KEYS = ("color", "region", "label_scores")
+
+
+def _mapper_records(dv: DerivedVersion, base: Base | None = None) -> dict[str, Any]:
+    """The objects of a map of the older mapper, from what it records; their ``state`` and
+    ``moved_from_m`` against the base version's committed records (``_tracked``)."""
     cloud = dv.cloud()
     sig = [float(f["sigma_pos_m"]) for f in dv.record["frames"] if f.get("sigma_pos_m")]
     pose_sigma = float(np.median(sig)) if sig else 0.0
@@ -140,33 +168,89 @@ def _mapper_records(dv: DerivedVersion) -> dict[str, Any]:
         mine = cloud["object_id"] == oid
         if not mine.any():
             continue
-        rgb = np.median(cloud["rgb"][mine].astype(np.float64), axis=0)
+        # its sightings' observed colour (map.md §5 ``mean_rgb``); a legacy record whose
+        # sightings carry none: its cloud points' median
+        rgb = np.asarray(o["mean_rgb"], np.float64) if o.get("mean_rgb") is not None \
+            else np.median(cloud["rgb"][mine].astype(np.float64), axis=0)
         xyz = cloud["xyz"][mine].astype(np.float64)
         spread = float(np.sqrt(((xyz - xyz.mean(0)) ** 2).sum(1).mean()))
-        n = max(int(o.get("observations") or 1), 1)
+        # its views but the masked ones (map.md §5 "Ignored pixels": no view count)
+        n = max(int(o.get("view_observations", o.get("observations")) or 1), 1)
         votes = o.get("label_votes") or {}
         labels = sorted(votes, key=lambda k: (-float(votes[k]), k)) or [o["label"]]
         # that mapper's per-label votes over its observing frames (map.md §5), but its masked
         # views' (``view_votes``: no vote, no denominator, "Ignored pixels")
         shown = o.get("view_votes", votes)
         m = max(int(o.get("view_observations", n)), 1)
-        shares = [{"label": k, "share": round(min(max(float(shown[k]) / m, 0.0), 1.0), 4)}
-                  for k in shown]
+        # its votes are score sums, and one frame may give several (two detections merged, two
+        # labels): scaled to at most one per observing frame, so the shares sum to at most 1
+        # (map.md §5 ``detection_votes``, ``label_scores``)
+        cast = sum(float(v) for v in shown.values())
+        over = m / cast if cast > m else 1.0
+        shares = [{"label": k, "share": vote_share(float(shown[k]) * over, m)} for k in shown]
         first = min(max(as_version(int(o["created_update"])), 1), dv.version)
         last = min(max(as_version(int(o.get("last_seen_update") or o["created_update"])),
                        first), dv.version)
         out.append({"id": oid, "label": o["label"], "detected_as": labels,
                     "score": round(min(max(float(o["score"]), 0.0), 1.0), 4),
                     "centre_m": o["centre_m"], "size_m": o["size_m"],
-                    "yaw_deg": round(float(o["yaw_deg"]), 3),
+                    # in (-90, 90] once rounded: -89.9999 rounds to 90, never to -90
+                    "yaw_deg": yaw_deg(float(o["yaw_deg"])),
                     "sigma_centre_m": round(math.hypot(pose_sigma, spread / math.sqrt(n)), 4),
                     "extent_seen": _mapper_extent(o, cams),
                     "mean_rgb": [round(c) for c in rgb],
                     "detection_votes": sorted(shares, key=lambda e: (-e["share"], e["label"])),
                     "state": "confirmed", "moved_from_m": None,
                     "first_seen_version": first, "last_seen_version": last,
-                    "supported_by": None, "inside_of": None, "seen_from": []})
-    return {"objects": out, "surfaces": []}
+                    "supported_by": None, "inside_of": None,
+                    # the map x, y of the keyframes that saw it: an object on a wall belongs to
+                    # the region it was seen from (map.md §5 ``region``)
+                    "seen_from": sorted({(round(float(cams[v["frame"]][0]), 3),
+                                          round(float(cams[v["frame"]][1]), 3))
+                                         for v in o.get("views", []) if v["frame"] in cams})})
+    return {"objects": _tracked(dv, out, base), "surfaces": []}
+
+
+
+def _tracked(dv: DerivedVersion, out: list[dict[str, Any]], base: Base | None
+             ) -> list[dict[str, Any]]:
+    """The older mapper's object records ``out`` with their movement and removal (map.md §5
+    "Movement and removal on every engine"), from the changes the version record commits
+    (``object_changes``: the ids that mapper's ``_moves`` moved and its ``_absence`` removed in
+    the version's update) against its base version's committed records (``objects_base``,
+    read through ``base``):
+
+    * an object of the base version that this version moved is ``moved``, ``moved_from_m`` its
+      base record's ``centre_m``;
+    * one ``moved`` in the base version stays so, with the same ``moved_from_m``, until an
+      update sees it again (``last_seen_version`` this version's): then ``confirmed``;
+    * an object of the base version this version removed is listed ``struck``: the base
+      version's record (its ``last_seen_version`` not advanced), ``moved_from_m`` null.
+
+    A record without a base version (a first version, or one recorded before this) is
+    ``confirmed``; a ``struck`` record is never carried into a later version."""
+    b = dv.record.get("objects_base")
+    was = None if b is None or base is None else base(int(b))
+    if was is None:
+        return out
+    before = {int(o["id"]): o for o in was["objects"] if o.get("state") != "struck"}
+    changes = dv.record.get("object_changes") or {}
+    moved = {int(i) for i in changes.get("moved") or []}
+    for o in out:
+        old = before.get(int(o["id"]))
+        if old is None:
+            continue
+        if o["id"] in moved:
+            o["state"], o["moved_from_m"] = "moved", old["centre_m"]
+        elif old.get("state") == "moved" and o["last_seen_version"] < dv.version:
+            o["state"], o["moved_from_m"] = "moved", old["moved_from_m"]
+    listed = {int(o["id"]) for o in out}
+    for i in changes.get("struck") or []:
+        old = before.get(int(i))
+        if old is not None and int(i) not in listed:
+            out.append({**{k: v for k, v in old.items() if k not in ANSWER_KEYS},
+                        "state": "struck", "moved_from_m": None, "seen_from": []})
+    return out
 
 
 def _mapper_extent(o: dict[str, Any], cams: dict[str, Any]) -> dict[str, str]:
@@ -191,13 +275,14 @@ def _mapper_extent(o: dict[str, Any], cams: dict[str, Any]) -> dict[str, str]:
 
 
 def compute(store: Store, ids: nav.Ids, dv: DerivedVersion,
-            files: dict[str, Any] | None = None) -> dict[str, Any]:
+            files: dict[str, Any] | None = None, base: Base | None = None) -> dict[str, Any]:
     """The ``Objects`` body of a derived version (without ``schema``), from its committed
-    records (``files``, before it is published; else the store's)."""
+    records (``files``, before it is published; else the store's); an older mapper's against
+    its base version's answer (``base``, ``_tracked``)."""
     p = store.version_file(dv.name, dv.version, CACHE)
     data = (files or {}).get(CACHE)
     if data is None:
-        data = json.loads(p.read_text()) if p.exists() else _mapper_records(dv)
+        data = json.loads(p.read_text()) if p.exists() else _mapper_records(dv, base)
     objects = data["objects"]
     regions: dict[int, int | None] = {}
     if objects:
@@ -218,6 +303,14 @@ def body(store: Store, derived: Derived, ids: nav.Ids, dv: DerivedVersion,
          files: dict[str, Any] | None = None) -> dict[str, Any]:
     """The answer of a version: computed once (``prepare``'s hook, with its ``files``), kept
     on disk and in memory."""
+    def base(n: int) -> dict[str, Any] | None:
+        """An earlier version's answer (an older mapper's base version, ``_tracked``): None when
+        it is gone."""
+        try:
+            return body(store, derived, ids, derived.get(dv.name, n))
+        except ApiError:
+            return None
+
     def load() -> dict[str, Any]:
         path = derived.dir(dv.name) / str(dv.version) / CACHE
         if path.exists():
@@ -226,7 +319,7 @@ def body(store: Store, derived: Derived, ids: nav.Ids, dv: DerivedVersion,
             cached = {**json.loads(path.read_text()), "scale_source": dv.record["scale_source"],
                       "scale_sigma_rel": dv.record["scale_sigma_rel"]}
             return with_label_scores(cached, dv.record.get("labels") or [])
-        out = compute(store, ids, dv, files)
+        out = compute(store, ids, dv, files, base)
         atomic_write_json(path, out)
         return out
 

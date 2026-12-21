@@ -110,6 +110,40 @@ def test_a_frame_the_checks_reject_still_reports_its_link(client: Client) -> Non
     assert ins["q0"]["body_link"]["reason"] == "from_unconfirmed"
 
 
+def test_links_of_a_job_the_checks_wholly_reject(client: Client) -> None:  # noqa: F811
+    """Every frame fails the checks, so none reaches the mapper: each link is still reported
+    from the request and the stored body records alone, the dry run as the update (api.md §4)."""
+    from tests.fakes.service import plain
+
+    cams = {"cam": {**CAM, "body_mount": mount()}}
+    files = {"p": plain(320, 240)}
+    fr = [{"name": "p0", "image": "p", "camera_id": "cam", "body": fbody()},
+          {"name": "p1", "image": "p", "camera_id": "cam", "body": fbody("p0")}]
+    link = 2 * 0.1 * math.sin(math.radians(7.5))  # the fixed mount's lever over the turn
+
+    def both(name: str, frames: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+        pred = {r["name"]: r for r in dry(client, name, frames, files, **extra)["frames"]}
+        job = client.update(name, frames, files, **extra)
+        ins = {r["name"]: r for r in job["inputs"]}
+        assert all(r["status"] == "rejected" for r in ins.values())
+        for n, row in ins.items():
+            assert row.get("body_link") == pred[n].get("body_link")
+        return ins
+
+    # a new map: the link from a frame of the request, which is unconfirmed
+    got = both("m", fr, cameras=cams)["p1"]["body_link"]
+    assert got["reason"] == "from_unconfirmed" and got["baseline_m"] == pytest.approx(
+        link, rel=1e-3) and got["sigma_m"] is not None
+    # a stored map: the link from a stored keyframe, read from its body record
+    ok, okfiles = frames_for(client, [base_pose(0)], tag="s")
+    ok[0]["body"] = fbody()
+    client.update("n", ok, okfiles, cameras=cams)
+    got = both("n", [{"name": "p2", "image": "p", "camera_id": "cam",
+                      "body": fbody("s0")}])["p2"]["body_link"]
+    assert got["from"] == "s0" and got["reason"] == "no_match"
+    assert got["baseline_m"] == pytest.approx(link, rel=1e-3)
+
+
 def bad(fr: list[dict[str, Any]], files: dict[str, bytes], cams: dict[str, Any] | None,
         c: Client, field: str) -> None:
     req: dict[str, Any] = {"frames": fr}
@@ -177,6 +211,45 @@ def test_invalid_bodies_name_the_failing_field(client: Client) -> None:  # noqa:
     assert job["inputs"][1]["body_link"]["from"] == "f0"
 
 
+def test_a_body_schema_error_never_precedes_another_frame_field(client: Client  # noqa: F811
+                                                                 ) -> None:
+    """api.md §4 Body links (R499): the bodies are validated after every other field of the
+    request's frames, their schema included, so a camera, image, depth or mask error keeps its
+    precedence, in that frame and in a later one."""
+    poses = [base_pose(0), base_pose(15)]
+    cams = {"cam": CAM}
+    broken = {"standing": True}  # image_stamp_s missing: a schema error of the body
+    fr, files = frames_for(client, poses, tag="f")
+    fr[0]["body"] = broken
+    bad(fr, files, cams, client, "frames[0].body")  # alone: the body (its required field)
+    fr[1]["camera_id"] = "nocam"  # a later frame's unknown camera
+    bad(fr, files, cams, client, "frames[1].camera_id")
+    fr, files = frames_for(client, poses, tag="f")
+    fr[0]["body"] = broken
+    fr[0]["image"] = "missing"  # the same frame's image part
+    bad(fr, files, cams, client, "frames[0].image")
+    fr, files = frames_for(client, poses, tag="f")
+    fr[0]["body"] = {**fbody(), "standing": "yes"}
+    fr[1]["depth"] = "nodepth"  # a later frame's depth part
+    bad(fr, files, cams, client, "frames[1].depth")
+    fr, files = frames_for(client, poses, tag="f")
+    fr[1]["body"] = broken
+    fr[0]["ignore_mask"] = "nomask"  # an earlier frame's mask part
+    bad(fr, files, cams, client, "frames[0].ignore_mask")
+    fr, files = frames_for(client, poses, tag="f")
+    fr[0]["body"] = broken
+    fr[1]["height_sigma_m"] = -1.0  # another field's schema error comes first
+    bad(fr, files, cams, client, "frames[1].height_sigma_m")
+
+
+def test_without_bodies_leaves_malformed_requests_to_the_schema() -> None:
+    from oh_my_slam.service.app import without_bodies
+
+    assert without_bodies([1]) == [1] and without_bodies({"frames": 3}) == {"frames": 3}
+    assert without_bodies({"frames": [1, {"name": "a", "body": {}}]}) == {
+        "frames": [1, {"name": "a"}]}
+
+
 def test_check_bodies_against_stored_and_queued_frames() -> None:
     cams = {"cam": {**CAM, "body_mount": mount()}, "c2": CAM}
 
@@ -197,8 +270,11 @@ def test_check_bodies_against_stored_and_queued_frames() -> None:
     with pytest.raises(ApiError):
         check_bodies(req({"body": still}), cams, {}, {"q": queued})
     queued.body = None
-    with pytest.raises(ApiError):
+    with pytest.raises(ApiError):  # a none motion: a frame without body is not standing
         check_bodies(req({"body": still}), cams, {}, {"q": queued})
+    # any other motion may name a queued frame without body (api.md §4: only a request frame
+    # without body is refused); the link is judged when the job runs
+    assert check_bodies(req({"body": fbody("q")}), cams, {}, {"q": queued})[0].motion is not None
     # a stored frame of unknown camera (an older record): accepted, judged when the job runs
     assert check_bodies(req({"body": fbody("s")}), cams, {"s": ""}, {})
 

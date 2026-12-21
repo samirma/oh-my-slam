@@ -18,11 +18,15 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+from rpl_labels import LabelRule
 
 from .synth import DOOR_Y, house
 
-ALL_CAPS = [f"O{i}" for i in range(1, 11)]
+ALL_CAPS = [f"O{i}" for i in range(1, 12)]
 NOW = "2026-11-09T10:00:00Z"
+PAGE = b"<!DOCTYPE html>\n<html><head><title>console</title></head><body></body></html>\n"
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16  # the magic is all a client checks
+TERMINAL = ("committed", "rejected", "cancelled", "failed")
 
 
 @dataclass
@@ -72,6 +76,13 @@ class Config:
     busy_once: bool = False  # the first revert answers map_busy (retryable)
     eta: float | None = 0.19
     floor_world_z: float = 0.0  # the world z of the plane the grid reports as floor_z_m
+    # analyse with labels: labels answered with no object, and labels whose object is placed
+    # this far off (world m, x) in centre_m (``"cam:<label>"``: in centre_cam_m only)
+    label_none: set[str] = field(default_factory=set)
+    label_offset: dict[str, float] = field(default_factory=dict)
+    # DELETE of a running job answers it still running; it ends cancelled at the next read
+    # (api.md §4: the client polls GET /api/jobs/{id} for the terminal state)
+    cancel_lag: bool = False
 
 
 @dataclass
@@ -108,8 +119,10 @@ class Fake:
         self.accept_ifs: list[Any] = []
         self.priors: list[Any] = []
         self.locate_priors: list[Any] = []
+        self.analysed_labels: list[list[str]] = []  # the labels of each analyse request
         self.depths: list[str] = []
         self.heights: list[float] = []
+        self.images: dict[str, bytes] = {}  # stored keyframe images by frame name
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -137,6 +150,9 @@ class Fake:
     def advance(self, job: Job) -> None:
         """Move a job through its states by elapsed time, committing its versions."""
         if job.state in ("committed", "rejected", "cancelled", "failed"):
+            return
+        if job.cancelled:  # its next checkpoint
+            job.state = "cancelled"
             return
         q, r, f = self.cfg.durations
         age = time.monotonic() - job.created
@@ -209,6 +225,49 @@ class Fake:
                 "timings_s": {"registration": 0.05}, "error": None,
                 "latest_version": job.result or job.provisional,
                 "ended_at": NOW if job.state in ("committed", "rejected", "cancelled") else None}
+
+    def job_entry(self, job: Job) -> dict[str, Any]:
+        """A JobEntry of the job list (O11)."""
+        b = self.job_body(job)
+        counts = None if b["inputs"] is None else {
+            k: sum(i["status"] == k for i in b["inputs"])
+            for k in ("registered", "provisional", "kept_at_prior", "rejected")}
+        return {**{k: b[k] for k in ("job_id", "map", "state", "progress", "eta_s",
+                                     "created_at", "ended_at", "base_version",
+                                     "provisional_version", "result_version",
+                                     "latest_version")},
+                "frames": len(job.names), "statuses": counts, "accepted": None,
+                "failed_checks": [], "error_code": None}
+
+    def map_list(self) -> dict[str, Any]:
+        """The map list (O11)."""
+        return {"schema": "oms/2.20", "maps": [
+            {"name": n, "latest_version": len(m.versions), "created_at": NOW,
+             "updated_at": NOW, "frames": len(m.versions[-1]["frames"]), "objects": 4,
+             "kept_versions": len(m.versions), "running_job": None,
+             "active_jobs": sum(j.map == n and j.state not in TERMINAL
+                                for j in self.jobs.values())}
+            for n, m in sorted(self.maps.items()) if m.versions]}
+
+    def points(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
+        v = self.version_of(name, q)
+
+        def empty(dtype: str, cols: int | None) -> dict[str, Any]:
+            return {"dtype": dtype, "shape": [0] if cols is None else [0, cols], "data": ""}
+
+        return {"schema": "oms/2.20", "map": name, "map_version": v["version"],
+                "box_min_m": [float(x) for x in q["min"][0].split(",")],
+                "box_max_m": [float(x) for x in q["max"][0].split(",")],
+                "voxel_m": float(q.get("voxel_m", ["0.01"])[0]), "truncated": False,
+                "xyz": empty("float32", 3), "object_id": empty("uint32", None),
+                "rgb": empty("uint8", 3), **self.scale(name)}
+
+    def frame_image(self, name: str, q: dict[str, list[str]]) -> bytes:
+        v = self.version_of(name, q)
+        frame = q.get("frame", [""])[0]
+        if frame not in {r["name"] for r in v["frames"]} or frame not in self.images:
+            raise FakeError(404, "frame_not_found", f"no keyframe {frame}")
+        return self.images[frame]
 
     # ---- answers ----------------------------------------------------------------------------
     def health(self) -> dict[str, Any]:
@@ -294,6 +353,7 @@ class Fake:
                 "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
                 "z_band_m": band, "floor_z_m": float(m.sim.to_map([0.0, 0.0, self.cfg.floor_world_z])[2]),
                 "floor_sigma_m": 0.01, "height_cap_m": float(band[1]),
+                **({"blind_disc": q["blind_disc"][0]} if "blind_disc" in q else {}),
                 **self.scale(name),
                 "layers": {"state": b64(state), "observations": b64(observed),
                            "height_m": b64(np.full((rows, cols), np.nan, np.float32)),
@@ -403,7 +463,36 @@ class Fake:
             beams.append({"bearing_deg": b_map, "range_m": min(hits) / m.sim.s,
                           "kind": "obstacle"})
         beams.append({"bearing_deg": 0.0, "range_m": None, "kind": "unseen"})
-        return {**body, "frame": "map", "range_scan": beams}
+        out = {**body, "frame": "map", "range_scan": beams}
+        if req.get("labels"):
+            self.analysed_labels.append(list(req["labels"]))
+            out.update(self.label_matches(m, T, req["labels"]))
+        return out
+
+    def label_matches(self, m: Any, T: np.ndarray, labels: list[str]) -> dict[str, Any]:
+        """api.md §7 Matches: per client label, the detection of the truth object of that label
+        (its map centre, and its centre in the camera through T), or null."""
+        rule = LabelRule()
+        truth = {"DiningTable": [2.0, 2.5, 0.4], "Mug": [2.0, 2.5, 0.85], "Bowl": [2.3, 2.5, 0.83],
+                 "Apple": [2.3, 2.5, 0.86], "Sofa": [6.0, 2.5, 0.4], "Chair": [5.0, 0.5, 0.4]}
+        objects, matches = [], []
+        for k, label in enumerate(labels):
+            w = next((np.array(c, dtype=float) for n, c in truth.items()
+                      if rule.canon(n) == rule.canon(label)), None)
+            if w is None or label in self.cfg.label_none:
+                matches.append({"label": label, "object_id": None, "score": None})
+                continue
+            c = m.sim.to_map(w + [self.cfg.label_offset.get(label, 0.0), 0, 0])
+            cam_c = m.sim.to_map(w + [self.cfg.label_offset.get("cam:" + label, 0.0), 0, 0])
+            cam = (np.linalg.inv(T) @ np.append(cam_c, 1.0))[:3]
+            objects.append({
+                "id": 1_000_000 + k, "label": label, "detected_as": [label], "score": 0.8,
+                "centre_m": c.tolist(), "size_m": [0.1, 0.1, 0.1], "yaw_deg": 0.0,
+                "sigma_centre_m": 0.02, "extent_seen": {"x": "full", "y": "full", "z": "full"},
+                "mean_rgb": [1, 2, 3], "color": [1, 2, 3], "bbox_px": [1, 2, 30, 40],
+                "centre_cam_m": cam.tolist()})
+            matches.append({"label": label, "object_id": 1_000_000 + k, "score": 0.8})
+        return {"objects": objects, "matches": matches}
 
     # ---- HTTP -------------------------------------------------------------------------------
     def handler(self) -> type[BaseHTTPRequestHandler]:
@@ -416,9 +505,14 @@ class Fake:
                 pass
 
             def send(self, status: int, body: Any = None) -> None:
-                data = b"" if body is None else json.dumps(body).encode()
+                raw = isinstance(body, bytes)  # a file: the console's page or an image
+                data = body if raw else b"" if body is None else json.dumps(body).encode()
                 self.send_response(status)
-                if body is not None:
+                if raw:
+                    self.send_header("Content-Type", "text/html" if data.startswith(b"<!")
+                                     else "image/png" if data.startswith(b"\x89PNG")
+                                     else "image/jpeg")
+                elif body is not None:
                     self.send_header("Content-Type", "application/json")
                 if not fake.cfg.no_server_timing:
                     self.send_header("Server-Timing", "total;dur=1")
@@ -478,6 +572,18 @@ class Fake:
         parts = path.strip("/").split("/")
         if path == "/api/health":
             return 200, self.health()
+        if path == "/ui/":
+            return 200, PAGE
+        if path == "/api/maps":
+            with self.lock:
+                return 200, self.map_list()
+        if path == "/api/jobs":
+            with self.lock:
+                jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
+                limit = int(q.get("limit", ["50"])[0])
+                return 200, {"schema": "oms/2.20", "jobs": [self.job_entry(j)
+                                                             for j in jobs[:limit]],
+                             "truncated": len(jobs) > limit}
         if path == "/api/frames/analyse":
             req, _ = h.body()
             with self.lock:
@@ -490,7 +596,10 @@ class Fake:
                 if job is None:
                     raise FakeError(404, "job_not_found", "no job")
                 if method == "DELETE":
-                    job.state = "cancelled"
+                    if self.cfg.cancel_lag and job.state != "queued":
+                        job.cancelled = True
+                    else:
+                        job.state = "cancelled"
                     return 200, self.job_body(job)
             wait = min(30.0, float(q.get("wait_s", ["0"])[0]))
             time.sleep(min(wait, self.next_change(job)))
@@ -511,8 +620,17 @@ class Fake:
                 return 204, None
             if tail == "":
                 return 200, self.summary(name)
+            if tail == "frames" and parts[4:] == ["image"]:
+                return 200, self.frame_image(name, q)
             if tail == "frames":
                 return 200, self.frames(name, q)
+            if tail == "birdseye.png":
+                self.version_of(name, q)
+                return 200, PNG
+            if tail == "points":
+                return 200, self.points(name, q)
+            if tail == "pose":
+                raise FakeError(404, "no_pose", "no pose recorded")
             if tail == "grid":
                 return 200, self.grid(name, q)
             if tail == "objects":
@@ -597,6 +715,7 @@ class Fake:
                                 if "height_above_floor_m" in f)
             self.depths.extend(f["depth"] for f in req["frames"]
                                if "depth" in f and f["depth"] in files)
+            self.images.update({f["name"]: files[f["image"]] for f in req["frames"]})
             if name in self.maps:
                 self.maps[name].cameras.update(req.get("cameras", {}))
             job = Job(uuid.uuid4().hex[:8], name, [f["name"] for f in req["frames"]], inputs,

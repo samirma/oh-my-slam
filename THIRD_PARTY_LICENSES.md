@@ -14,6 +14,10 @@ re-check every row below. These matter most:
 
 * 10 of the 19 palette colours and the 11 viridis samples in `segmentation/colors.py`
 * the label list in `segmentation/data/default_labels.txt`
+* none in the operator console (`service/ui/`, specs/ui.md §2): it vendors no third-party code,
+  so `service/ui/vendor/` does not exist; its two colour scales use five of the viridis samples
+  above. A file vendored there later gets a row here with its version and licence
+  (`tests/unit/test_service_console.py` fails otherwise).
 
 Every other component is installed by `uv sync`, by Homebrew, or on the first server start.
 
@@ -30,7 +34,8 @@ fails when a package of `uv.lock` has no row here.
 * `formulae.brew.sh`
 
 The contents of binary wheels were read from the installed files. Every licence below has been
-confirmed; none is left unverified.
+confirmed; none is left unverified, except the CUDA-host packages (*CUDA hosts only*), which
+are not installed on this machine and say how theirs were read.
 
 ## Models and weights (loaded by the inference server)
 
@@ -248,6 +253,47 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 | widgetsnbextension | 4.0.16 | BSD 3-Clause License | ipywidgets |
 | zipp | 4.1.1 | MIT | importlib-metadata |
 
+### CUDA hosts only (Linux x86_64)
+
+`uv.lock` also resolves the environment of the Linux x86_64 CUDA hosts that must run the service
+(high_level_spec.md §10). There the PyPI torch wheel pulls in NVIDIA's CUDA libraries and Triton;
+none is installed on the serving machine (Apple silicon). Licences from the packages' PyPI
+metadata (`license_expression`, else `license`), read on 2026-12-20; the five packages whose
+metadata states none carry NVIDIA's licence for that library, as named in the row (not read
+from an installed wheel: no CUDA host was at hand). NVIDIA's proprietary licences permit use
+and redistribution of these runtime libraries with an application; they are neither copyleft
+nor non-commercial.
+
+Open verification on the first install on a CUDA host (README, *Install*): read the licences of
+cuda-toolkit, nvidia-cuda-runtime, nvidia-cudnn-cu13, nvidia-nccl-cu13 and nvidia-nvshmem-cu13
+from the installed wheels' dist-info (`.venv/lib/python3.12/site-packages/<package>-<version>.dist-info/`:
+`METADATA` and its licence files) and correct this table where they differ; confirm there too
+that `uv sync` completed, git dependencies and compiled extensions included. Until then the rows
+below are PyPI metadata only. A first install on the M4 Max needs no re-check: it adds no
+package.
+
+| Package | Version | Licence (PyPI metadata) | Required by |
+|---|---|---|---|
+| cuda-bindings | 13.5.1 | Apache-2.0 | torch |
+| cuda-pathfinder | 1.10.1 | Apache-2.0 | cuda-bindings |
+| cuda-toolkit | 13.0.3.0 | none in the metadata; a metapackage of the NVIDIA CUDA libraries below (NVIDIA CUDA Toolkit EULA) | torch (its CUDA extras) |
+| nvidia-cublas | 13.1.1.3 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit, nvidia-cudnn-cu13, nvidia-cusolver |
+| nvidia-cuda-cupti | 13.0.85 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit |
+| nvidia-cuda-nvrtc | 13.0.88 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit, nvidia-cublas |
+| nvidia-cuda-runtime | 13.0.96 | none in the metadata; NVIDIA CUDA Toolkit EULA | cuda-toolkit |
+| nvidia-cudnn-cu13 | 9.24.0.43 | none in the metadata; NVIDIA cuDNN Software License Agreement | torch |
+| nvidia-cufft | 12.0.0.61 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit |
+| nvidia-cufile | 1.15.1.6 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit |
+| nvidia-curand | 10.4.0.35 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit |
+| nvidia-cusolver | 12.0.4.66 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit |
+| nvidia-cusparse | 12.6.3.3 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit, nvidia-cusolver |
+| nvidia-cusparselt-cu13 | 0.8.1 | NVIDIA Proprietary Software | torch |
+| nvidia-nccl-cu13 | 2.30.7 | none in the metadata; BSD-3-Clause (NCCL's `LICENSE.txt`) | torch |
+| nvidia-nvjitlink | 13.5.79 | LicenseRef-NVIDIA-Proprietary | cuda-toolkit, nvidia-cufft, nvidia-cusolver, nvidia-cusparse |
+| nvidia-nvshmem-cu13 | 3.4.5 | none in the metadata; NVIDIA NVSHMEM Software License | torch |
+| nvidia-nvtx | 13.0.85 | Apache 2.0 (`license`; its classifier says Other/Proprietary License) | cuda-toolkit |
+| triton | 3.8.0 | MIT | torch |
+
 ## External tools (not in `.venv`)
 
 | Component | Version | Used for | Licence |
@@ -255,7 +301,7 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 | COLMAP (Homebrew `colmap`) | 4.2.0 | SIFT feature extraction and matching CLI (LightGlue on a video's weak links through its ONNX Runtime); GLOMAP is part of COLMAP 4.2 | BSD-3-Clause (COLMAP, GLOMAP). COLMAP's licence notes that its dependencies may change the licence of the built binary. The Homebrew formula depends on CGAL 6.2.1 (GPL-3.0-or-later), Qt 6 `qtbase` (LGPL-3.0 / GPL), SuiteSparse (mixed, including GPL and LGPL) and ONNX Runtime 1.30.0 (MIT), so the Homebrew binary should be treated as GPL-3.0-or-later. |
 | LightGlue for SIFT (`sift-lightglue.onnx`) | COLMAP release asset 3.13.0, sha256 `e0500228…096e`; the `colmap` CLI downloads it into `~/.cache/colmap` on first use | Matching the SIFT keypoints of a video's weak links again (`mapping/sfm.py`) | Apache-2.0 (code and pre-trained weights, `cvg/LightGlue` README, checked 2026-10-02); the ONNX export is COLMAP's (BSD-3-Clause) |
 | uv | 0.9.18 (installed) | Environment and dependency manager | MIT OR Apache-2.0 |
-| FFmpeg CLI (Homebrew `ffmpeg`) | 9.0.1 (installed) | One unit test writes a rotated video with it (`tests/unit/test_video.py`; skipped without it); development only, not bundled | LGPL-2.1-or-later source; the Homebrew build is configured `--enable-gpl --enable-version3` with libx264 and libx265, so the binary is GPL-3.0-or-later |
+| Node.js (`node`) | 20.19.6 (installed through nvm; 20 or later required) | Runs the console's logic tests with its built-in test runner (`node --test tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`; skipped without `node` 20 or later); development only, not bundled, nothing installed from npm | MIT (Node.js); its bundled dependencies (V8, libuv, OpenSSL, ICU and others) carry their own permissive licences, listed in the distribution's `LICENSE` file |
 
 ## Data, specifications and design assets
 
@@ -295,3 +341,25 @@ pygments and typing-extensions are runtime packages too.
 | ruff | 0.16.10 | MIT | oh-my-slam (dev, direct) | |
 | typing-extensions | 4.16.0 | PSF-2.0 | import-linter, mypy, pyee | Also a runtime package |
 | hatchling (build backend, `>=1.25`, not locked) | — | MIT | `[build-system]` | |
+
+## Opt-in browser tests (`[dependency-groups] browser`)
+
+The packages `uv.lock` resolves for the opt-in `browser` group (2 packages), installed only by
+`uv run --group browser pytest -m browser` (never by the default `uv sync` nor the offline gate).
+Licences from the packages' PyPI metadata (`license_expression`). The Playwright wheel bundles its
+own Node.js driver; no browser is downloaded (`playwright install` is never run: the test launches
+the installed Edge or Chrome by channel).
+
+| Package | Version | Licence (PyPI metadata) | Required by | Notes |
+|---|---|---|---|---|
+| greenlet | 3.5.6 | MIT AND PSF-2.0 | playwright | |
+| playwright | 1.66.1 | Apache-2.0 | oh-my-slam (browser, direct) | tests/browser only |
+
+The browsers the test drives are installed by the user, not by this repository (none is
+bundled or downloaded); `tests/browser/test_console_browser.py` tries them in this order:
+
+| Component | Version | Used for | Licence |
+|---|---|---|---|
+| Microsoft Edge (Playwright channel `msedge`) | 159.0.4402.72 (installed) | Driving the operator console in the opt-in browser test | Proprietary: Microsoft Software License Terms (freeware); its Chromium open-source components carry their own licences (BSD-3-Clause and others), listed at `edge://credits` |
+| Google Chrome (Playwright channel `chrome`) | 159.0.8154.112 (installed) | The same, when Edge is not installed | Proprietary: Google Chrome Terms of Service (freeware); its Chromium open-source components carry their own licences (BSD-3-Clause and others), listed at `chrome://credits` |
+| Chromium (Playwright's own build) | the revision `playwright` pins, only if `playwright install chromium` was run by hand | The same, when neither is installed (else the test is skipped) | BSD-3-Clause (Chromium) and the licences of its third-party components |

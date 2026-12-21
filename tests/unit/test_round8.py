@@ -78,6 +78,32 @@ def test_the_measurable_pair_threshold_is_one_reference_s() -> None:
     assert not an.measurable_pose(uv[:, :] * [0.05, 0.05], np.zeros(len(uv), np.intp), K)
 
 
+def test_overlap_is_the_reference_image_s_coverage() -> None:
+    """map.md §1 "Overlap": a check that names a reference takes the coverage of the reference's
+    image. The inliers' pixels in their reference keyframe (``ref_pixels``, from their world
+    directions) are its keypoints; a new frame whose inliers spread over its own image but meet
+    one small patch of the reference's has little overlap with it."""
+    from oh_my_slam.core.types import Intrinsics
+    from oh_my_slam.mapping.anchored import Keyframe
+
+    K2 = Intrinsics(150.0, 150.0, 80.0, 60.0, 160, 120)
+    T = base_pose(0)
+    kfs = [Keyframe("k1", "a", "cam", K, T, 0.01, 0.1, "fused", None, "sensor"),
+           Keyframe("k2", "b", "cam", K2, base_pose(40), 0.01, 0.1, "fused", None, "sensor")]
+    xs, ys = np.meshgrid(np.linspace(5, 315, 20), np.linspace(5, 235, 6))
+    spread = np.stack([xs.ravel(), ys.ravel()], axis=1)
+    patch = np.full_like(spread, 50.0) + (np.arange(len(spread)) % 3)[:, None]  # one cell
+    for k, uv in zip(kfs, (spread, patch * 0.5), strict=True):
+        d = an.unit(an.rays(k.K, uv) @ k.T[:3, :3].T)
+        back = an.ref_pixels(d, np.zeros(len(d), np.intp), [k])
+        np.testing.assert_allclose(back, uv, atol=1e-6)
+    d = an.unit(an.rays(K, patch) @ T[:3, :3].T)
+    on = an.ref_pixels(d, np.zeros(len(d), np.intp), kfs)
+    assert an.measurable_pose(spread, np.zeros(len(spread), np.intp), K)  # the new image's
+    assert not an.measurable_pose(on, np.zeros(len(on), np.intp), [k.K for k in kfs])
+    assert an.ref_share(on, np.zeros(len(on), np.intp), [k.K for k in kfs]) == 1 / 64
+
+
 # -- SI-13: prior conflicts on every engine ------------------------------------------------------
 
 
@@ -86,9 +112,8 @@ def test_the_older_mapper_keeps_a_conflict_below_the_measurable_threshold(
     """api.md §4 (P16) on the older mapper: a conflicting frame whose mapper inliers fall short
     of the measurable-pair threshold is kept at its prior, ``conflict_unsupported``, and the
     mapper runs again without it."""
-    from oh_my_slam.service import update
-
-    monkeypatch.setattr(update, "MEASURABLE_INLIERS", 10 ** 6)
+    # no reference alone gives the measurable-pair threshold (``update._measurable``)
+    monkeypatch.setitem(old.backend.stats, "ref_measurable", 0.0)
 
     def pr(i: int, T: np.ndarray) -> dict[str, Any]:
         P = T.copy()
@@ -193,13 +218,16 @@ def test_a_re_registered_stored_keyframe_is_a_frame_of_the_job_for_the_pass(tmp_
                  w.depth, K, "sensor", None)  # type: ignore[arg-type]
     m.begin_job()  # w is stored now
     assert not kept.usable()
-    before = (kept.T.copy(), kept.state)
+    before = (kept.T.copy(), kept.state, kept.own_sp, dict(kept.placed or {}))
     m._rereg_state[kept.id] = (kept.T.copy(), kept.sigma_pos_m, kept.sigma_rot_deg, kept.state,
                                kept.method, kept.inliers, kept.rgb, kept.reason, kept.height_ok,
                                kept.seed, kept.seed_sigma,
                                (kept.floor_ok, kept.grid_scale, kept.floor_factor,
-                                kept.floor_unjudged))
+                                kept.floor_unjudged), (kept.own_sp, dict(kept.placed or {})))
     kept.state, kept.reason = "fused", None
+    # its re-registration placed it again: a new placement record (``set_pose``)
+    kept.own_sp, kept.placed = 0.5, {"lever": [0.0, 0.0, 0.0], "scale": 1.0, "share": 0.25,
+                                     "ref": "a0", "drift": False}
     m.reregistered = [{"name": "w", "keyframe": kept.id, "displacement_m": 0.0,
                        "displacement_deg": 0.0, "content": False, "objects": False}]
     v = frame("v", base_pose(15))
@@ -211,6 +239,8 @@ def test_a_re_registered_stored_keyframe_is_a_frame_of_the_job_for_the_pass(tmp_
     dups, _ = m.end_job([pl], False)
     assert dups == {}  # the job frame v is no duplicate of the stored one
     assert m.reregistered == [] and kept.state == before[1] and np.allclose(kept.T, before[0])
+    # its placement record as stored, too (map.md §2 step 6: it stays kept as stored)
+    assert kept.own_sp == before[2] and (kept.placed or {}) == before[3]
     assert {k.name for k in m.keyframes} == {"a0", "w", "v"}
 
 

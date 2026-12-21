@@ -14,7 +14,9 @@ def test_skill_md_is_current() -> None:
     text = skill.FILE.read_text("utf-8")
     assert text == skill.render(), "SKILL.md is stale: run python -m oh_my_slam.service.skill"
     for e in ENDPOINTS:
-        assert f"`{e.method} {e.path}`" in text
+        # the operator reads (O11) are not the skill's: SKILL.md lists the console's link only
+        assert (f"`{e.method} {e.path}`" in text) is not e.operator
+    assert "http://HOST:9091/ui/#map=<name>&version=<n>" in text
 
 
 def test_the_generator_writes_the_file(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -23,3 +25,28 @@ def test_the_generator_writes_the_file(tmp_path: Path, monkeypatch) -> None:  # 
     r = subprocess.run([sys.executable, "-m", "oh_my_slam.service.skill"], capture_output=True,
                        timeout=60)
     assert r.returncode == 0
+
+
+def test_every_endpoint_carries_the_groups_api_md_names() -> None:
+    """api.md §2 names each endpoint's capability group or groups (base: in none); the endpoint
+    definitions carry the same, so SKILL.md's Groups column and the OpenAPI tags show them, and
+    every endpoint served belongs to a group ``capabilities`` lists (or is base)."""
+    import re
+
+    from oh_my_slam.service.app import CAPABILITIES
+    from oh_my_slam.service.openapi import build
+
+    text = (Path(__file__).resolve().parents[2] / "specs" / "api.md").read_text("utf-8")
+    section = text.split("\n## 2. Endpoints\n", 1)[1].split("\n## 3.", 1)[0]
+    named: dict[tuple[str, str], set[str]] = {}
+    for m in re.finditer(r"^\| `(GET|POST|DELETE) ([^`?]+)(?:\?[^`]*)?` \| ([^|]+) \|", section,
+                         re.MULTILINE):
+        groups = set(re.findall(r"\bO\d+(?:-jobs)?\b", m.group(3)))
+        named.setdefault((m.group(1), m.group(2)), set()).update(groups)
+    assert {(e.method, e.path): set(e.groups) for e in ENDPOINTS} == named
+    for e in ENDPOINTS:
+        assert not e.groups or set(e.groups) & set(CAPABILITIES), e.path
+    doc = build("test")
+    assert doc["paths"]["/api/health"]["get"]["tags"] == ["base"]
+    assert doc["paths"]["/api/jobs/{id}"]["delete"]["tags"] == ["O3", "O3-jobs"]
+    assert "| `GET /api/maps/{name}/frames` | O1 |" in skill.render()

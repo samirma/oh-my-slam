@@ -99,7 +99,9 @@ class FakeBackend:
     points_z: np.ndarray | None = None  # the cloud's heights (world), for a mapper without floor
     nothing: bool = False
     stats: dict[str, Any] = field(default_factory=lambda: {"observations": 400.0,
-                                                           "reproj_error": 0.6})
+                                                           "reproj_error": 0.6,
+                                                           "ref_overlap": 0.5,
+                                                           "ref_measurable": 1.0})
     mono_depth: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> true z-depth
     mono_scale: float = 1.0
     descriptors: dict[str, np.ndarray] = field(default_factory=dict)
@@ -108,6 +110,8 @@ class FakeBackend:
     depth_maps: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> depth (world m)
     cloud_world: Cloud | None = None  # the fused cloud (world frame)
     objects_world: list[dict[str, Any]] = field(default_factory=list)  # center/R/size (world)
+    # the latest update's object changes (``InternalMap.object_changes``: moved, removed ids)
+    object_changes: dict[str, list[int]] = field(default_factory=dict)
     # MapAnything (``geometry_views``): each image's pose (sha -> T_world_cam, else ``truth``,
     # else the identity) relative to the call's first view, its depth ``mono_depth`` (else a
     # flat 2 m), both times ``mv_scale``; out of memory above ``mv_oom`` views. An image whose
@@ -320,7 +324,8 @@ class FakeBackend:
         hi = gauge.point(np.array([3.0, 3.0, 2.0]))
         pz = None if self.points_z is None else self.points_z * gauge.s + gauge.t[2]
         return InternalMap(frames, floor, (np.minimum(lo, hi).tolist(), np.maximum(lo, hi).tolist()),
-                           bool(state.get("rebuilt")), depth, pz, image, cloud, objects)
+                           bool(state.get("rebuilt")), depth, pz, image, cloud, objects,
+                           object_changes=dict(self.object_changes))
 
     def terminate(self) -> None:
         pass
@@ -350,3 +355,23 @@ def multipart(request: dict[str, Any], files: dict[str, bytes],
         out.write(b"\r\n")
     out.write(f"--{boundary}--\r\n".encode())
     return out.getvalue(), f"multipart/form-data; boundary={boundary}"
+
+
+def named(request: Any, files: dict[str, bytes]) -> dict[str, bytes]:
+    """The files a request's ``PartName`` fields (``image``, ``depth``, ``ignore_mask``, at any
+    depth) name: a request sends no other part (api.md §1)."""
+    names: set[str] = set()
+
+    def walk(x: Any) -> None:
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("image", "depth", "ignore_mask") and isinstance(v, str):
+                    names.add(v)
+                else:
+                    walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+
+    walk(request)
+    return {k: v for k, v in files.items() if k in names}

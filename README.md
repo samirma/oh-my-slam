@@ -15,6 +15,25 @@ uv sync                        # Python 3.12 environment in .venv, dev tools inc
 ./server.sh                    # 0.0.0.0:9091; starts the inference server (the first start downloads the weights)
 ```
 
+On a Linux x86_64 CUDA host (high_level_spec.md §10: it must also run the service, its numbers
+reported separately) the same `uv sync` installs from the same `uv.lock`, which resolves that
+platform too: there the PyPI torch wheel brings its CUDA libraries (`THIRD_PARTY_LICENSES.md`,
+*CUDA hosts only*), and the inference server picks CUDA (`select_device`). The `colmap` 4.2.x
+CLI comes from the distribution or a source build of COLMAP 4.2 instead of Homebrew, on the
+`PATH`. Other platforms are not in the lock (`[tool.uv] environments` in `pyproject.toml`).
+"CUDA hosts" means Linux x86_64 with an NVIDIA GPU; no other CUDA platform is required, and the
+M4 Max (darwin arm64) installs as the serving machine does. No CUDA host was at hand, so the
+first install on one has these open verifications (not failures):
+
+1. `uv sync` completes there, the git dependencies and compiled extensions included.
+2. A `colmap` 4.2.x CLI is on the `PATH` (distribution or source build), the same 4.2.x as the
+   `pycolmap` wheel.
+3. The licences of cuda-toolkit, nvidia-cuda-runtime, nvidia-cudnn-cu13, nvidia-nccl-cu13 and
+   nvidia-nvshmem-cu13 are read from the installed wheels' dist-info, and
+   `THIRD_PARTY_LICENSES.md` (*CUDA hosts only*) is corrected where they differ.
+4. The numbers measured there are reported separately from the serving machine's (the
+   evaluators' `--machine`, *The evaluators*).
+
 The `pycolmap` wheel in `.venv` is 4.2.x, and the `colmap` CLI must be 4.2.x too: the mapper
 checks both before it maps. `server.sh` is a thin wrapper that runs
 `.venv/bin/python -m oh_my_slam.service.main` and exits 2 if `.venv` is missing.
@@ -31,13 +50,13 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.14) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/2.20) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
 list, revert and retention: *Versions and revert*, below), **O3-jobs**
-(asynchronous jobs: 202, then poll; no provisional phase, cancel or lanes), **O4** (per-input
+(asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
 status), **O5** (locate with uncertainty), **O6** (navigation grid, points near a place),
 **O7** (frame analysis: *Frame analysis*, below),
-**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate) and **O10** (dry run), with the service plumbing
+**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run) and **O11** (the read-only operator console at `/ui/` and its reads: *Operator console*, below), with the service plumbing
 they need. New maps take the *prior-first registration* (below).
 
 ```sh
@@ -73,21 +92,33 @@ they need. New maps take the *prior-first registration* (below).
   `derived/`, what the grid, points, objects, bird's-eye and locate reads use per version
   (below); `pose.json`, the recorded pose),
   `jobs/<id>.json` and the scratch folders `work/` and `trash/`.
-* **Endpoints.** `GET /api/health`, `GET /api/openapi.json`, `POST /api/maps/{name}/updates`,
-  `GET /api/jobs/{id}` (`?wait_s` ≤ 30), `GET /api/maps/{name}` and `/frames` (`?version=`),
-  `GET /api/maps/{name}/grid`, `/points`, `/objects`, `/birdseye.png` and `/birdseye`,
-  `POST /api/maps/{name}/locate`, `GET /api/maps/{name}/pose`, `DELETE /api/maps/{name}`, and
-  `?dry_run=1` (O10, *Dry run*), `GET /api/maps/{name}/versions` and
-  `POST /api/maps/{name}/revert` (O2, *Versions and revert*), and
-  `POST /api/frames/analyse` (O7, *Frame analysis*).
-  The other endpoints of api.md come with their group (O3).
-  `routes.ENDPOINTS` defines them once: the router and `/api/openapi.json` (OpenAPI 3.1, its
-  `components.schemas` the `$defs` of `specs/api.schema.json`) both derive from it.
+* **Endpoints.** Base (every implementation, in no group): `GET /api/health` and
+  `GET /api/openapi.json`. `POST /api/maps/{name}/updates` (O1, with O4 statuses in `inputs[]`;
+  its job O3, served here by O3-jobs; `accept_if` O9; `?dry_run=1` O10, *Dry run*),
+  `GET /api/jobs/{id}` (`?wait_s` ≤ 30) and `DELETE /api/jobs/{id}` (cancel) (O3, served in full
+  by O3-jobs), `GET /api/maps/{name}` and `/frames` (`?version=`; O1),
+  `/birdseye.png` and `/birdseye` (O1), `GET /api/maps/{name}/grid` and `/points` (O6),
+  `/objects` (O8), `POST /api/maps/{name}/locate` and `GET /api/maps/{name}/pose` (O5),
+  `DELETE /api/maps/{name}`, `GET /api/maps/{name}/versions` and
+  `POST /api/maps/{name}/revert` (O2, *Versions and revert*),
+  `POST /api/frames/analyse` (O7, *Frame analysis*), and the operator reads `GET /api/maps`,
+  `GET /api/jobs` and `GET /api/maps/{name}/frames/image` (O11, *Operator console*): every
+  endpoint of api.md §2, with the groups it names there.
+  `routes.ENDPOINTS` defines them once, each with its groups (`Endpoint.groups`, empty for
+  base): the router, `/api/openapi.json` (OpenAPI 3.1, its `components.schemas` the `$defs` of
+  `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
+  column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.14; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.20; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field. An unknown route or method is `invalid_request` with HTTP 404 or 405.
+* **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
+  (oms/2.20), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
+  it). A minor only adds fields or enum values, or changes no schema shape, except the
+  single-client in-step narrowings and meaning changes that §7's changelog records (oms/2.2,
+  oms/2.5), each shipped with the robot-guide client's update in the same step. A change that
+  removes or renames a field would raise the major version (oms/3); none has.
 * **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
 * **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit.
@@ -200,14 +231,24 @@ camera's size, or whose name is repeated, is no error: it is the input `rejected
 with `inference_unavailable` when the inference server is not ready, and
 answers `202` with the job (`queued`, `Location: /api/jobs/{id}`). One worker runs the jobs one at
 a time, in arrival order: `queued` → `registering` → `committed`, or `rejected` (the gate or a
-hard limit: nothing committed), or `failed` (`error`). A job commits one version;
+hard limit: nothing committed), `cancelled` or `failed` (`error`). A job commits one version;
 `provisional_version` stays null until O3; a committed pose is `fused`, or `kept_at_prior` for a
 frame its images did not confirm (`pose_state`; no frame is `provisional` before O3, and a
 version written before oms/2.2 that named such frames `provisional` is read as `kept_at_prior`,
 `store.POSE_STATES`). A stored `kept_at_prior` frame becomes `fused` in the version of a later
 job whose images confirm it (*Re-registration*, below; the anchored engine only). A client
 disconnect never touches a job; a job still running when the service stops is `failed` at the
-next start. Jobs are kept one hour after they end (`jobs/<id>.json`).
+next start. Jobs are kept 24 hours after they end (`jobs/<id>.json`, `jobs.JOB_KEEP_S`), and
+longer while a version they committed is kept (its `job_id`, read from the map's index:
+`Store.kept_job_ids`); an expired job is deleted at the next submit or start.
+
+**Cancel** (`DELETE /api/jobs/{id}`, map.md §3) answers the job as it then is. A queued job ends
+`cancelled` at once. A registering one is asked to stop: it ends `cancelled` at its next
+checkpoint (each progress or state change, and just before its commit, `Job.checkpoint`),
+committing nothing, so a cancel takes effect within one mapper step, not at once. A cancel that
+arrives once the job has passed its last checkpoint, or after it ended, changes nothing: the job
+ends as it would have. With one phase (`O3-jobs`) there is no fusion phase to stop, so a
+cancelled job never leaves a provisional version.
 
 **Cameras** are known to a map once a version that brought them is committed: a job records its
 new cameras (and their ignore masks) with the version it commits, so a rejected or failed job
@@ -268,9 +309,14 @@ the version. A rejected or failed job leaves the map as it was.
   * **detections and votes**: a detection with more than **`IGNORED_DETECTION_MAX_SHARE` = 0.5**
     of its mask (its box when the mask is empty) on the ignored pixels is dropped
     (`anchored_objects.unignored`, `mapping.api._ignore_pixels`); the others lose those pixels
-    when lifted. On the prior-first engine a keyframe whose view of an object's centre falls on
-    its ignored pixels does not count among the keyframes seeing it (`anchored_objects.in_view`,
-    `detection_votes`), and a re-registered stored keyframe's detections use its stored mask.
+    when lifted. Where an object's centre falls (on ignored pixels or not) does not decide
+    whether a keyframe sees it: only the masked-view rule below does (`anchored_objects.in_view`
+    is the image's whole frustum, `detection_votes`), and a re-registered stored keyframe's
+    detections use its stored mask.
+  * **frame quality checks** (`plain`, `blur`, `few_features`): `checks.measure` takes its
+    keypoints, texture and sharpness on the unignored pixels only, the sharpness as the
+    Laplacian's variance at both scales over the pixels whose 3 × 3 kernel reads no ignored
+    one (a coarse pixel counts when its whole 4 × 4 block is unignored);
   * **masked views** (map.md §2, §5, oms/2.4 P21): on every engine a keyframe whose view holds
     an object mostly on its ignored pixels — its box's eight corners projected into that view,
     their bounding rectangle clipped to the image, more than `IGNORED_DETECTION_MAX_SHARE` on
@@ -321,7 +367,8 @@ the version. A rejected or failed job leaves the map as it was.
   previous gauge, `A = S_new ∘ S_prev⁻¹`: `translation_m` the median displacement it gives the
   stored frames, `rotation_deg` its angle, `scale_ratio` its scale (≈ 1 for an extension; a rebuild
   shows its own gauge). `scale_ratio_vs_prev` is the spread of the stored frames' new map-frame
-  centres over their previous spread. `prior_residuals` (against every metric prior) and
+  centres over their previous spread; 1 on a later job that changed no scale (frames all kept at
+  their priors, or none reaching the mapper), null on a map's first update only. `prior_residuals` (against every metric prior) and
   `previous_residuals` (stored frames against the previous version), `rebuilt` (the mapper rebuilt
   the map), `prior_gravity_deg` (first update with priors: the angle between the priors' +z and
   the mapper's gravity-aligned +z).
@@ -345,8 +392,12 @@ than the registration minimum of 15 inliers, `MIN_INLIERS`, to every reference),
 `conflict_unsupported` (beyond the conflict bound, its image-only pose short of the measurable-pair
 threshold, oms/2.2 P16); those three are kept
 with reason `no_overlap` whatever the frame's feature count (oms/2.2 P12: in updates
-`few_features` is only the checks' verdict; it, every other failed check and `too_close` carry a
-null `detail`). Null on every other status. The mapper's engine sets `no_image_pose` on a frame
+`few_features` is only the checks' verdict). A frame kept for a failed check or `too_close`
+carries `conflict_unsupported` when its image pose conflicts with its prior, `loose_image_pose`
+when its image pose is too loose (whatever else it fails, api.md §4; such a `too_close` frame is
+not kept only for distance, so it has no too-close exception), else a null `detail`; its
+`inliers` and `inlier_floor_share` are its image pose's. A kept frame with a `metric` prior
+reports the prior's sigmas exactly as sent (no reporting floor). Null on every other status. The mapper's engine sets `no_image_pose` on a frame
 it did not register.
 
 | Reason | When (`mapping.checks`, `service.update`) |
@@ -354,11 +405,11 @@ it did not register.
 | `unusable_image` | The image does not decode as an 8-bit JPEG/PNG, or is not its camera's size. |
 | `duplicate` | A name the map or the request already holds (whatever the image; `duplicate_of` that name), or, after registration, a *pose duplicate*: a registered pose within 0.02 m and 2° of a stored image-confirmed keyframe (stored `kept_at_prior` ones do not count) or of another frame registered in the same job (one pass after the registration fixed point, in canonical name order: of a pair the later-named frame is the duplicate), of the same camera, whose image agrees with that frame's (`duplicate_of` that frame; `mapping.anchored.duplicate_among`, one test for every engine and the dry run). The image agrees when at least 90 % of its SIFT features re-match in that frame's (`DUPLICATE_REMATCH`, ratio test, `images_agree`); no detection is run for it. A view whose scene changed re-matches less (on the synthetic room a 0.2° turn already re-matches 64 %). A pose duplicate whose image does not agree is `registered`: the later observation wins (map.md §3). A frame that does not register is a duplicate by name only; a duplicate is always `rejected`. The limits are `OH_MY_SLAM_DUPLICATE_M` (default 0.02) and `OH_MY_SLAM_DUPLICATE_DEG` (default 2): each may be raised up to, not reaching, 0.05 m and 5° (a value outside (0, cap) fails the job's registration with a `ValueError`). |
 | `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`): from the depth PNG, the monocular depth model for a *suspicious* frame (< 150 SIFT features or texture < 0.05), or the mapper's aligned depth — unless the frame registers with ≥ 300 image feature inliers (`TOO_CLOSE_INLIERS`; depth-alignment correspondences never count, so depth never overrides `too_close`): decided after registration. A frame without a prior known to be that close that also fails a quality check is rejected `too_close` before mapping. A frame with a prior that is too close is `kept_at_prior`: its reason the first failing check in the order `plain`, `blur`, `few_features`, `too_close` (api.md §4), with the distance fields when it is `too_close`. |
-| `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px. Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
+| `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer SIFT keypoints at ≤ 1024 px than the registration minimum, 15 (`core.constants.REGISTRATION_MIN`: one constant for the check, registration and locate): the checks' verdict only (api.md §4), never given after registration. |
 | `no_overlap` | Not placed by the mapper or engine (no verified link to the map), whatever its feature count. |
-| `prior_conflict` | Registered farther than 3 × sqrt(σ_prior² + σ_image²) from its metric prior, or from its drifting prior after the mapper's drift estimate, position and rotation separately (`mapping.sigmas.conflicts`; σ_prior floored at 1 cm and 0.5°, σ_image the frame's calibrated sigma proxy before the anchoring); the mapper gives one hypothesis, so none lies nearer the prior. A conflicting frame with fewer than 100 mapper inliers (this engine's measurable-pair threshold, as for its drift support) is kept at its prior instead, `detail` `conflict_unsupported`, and the mapper runs again without it (oms/2.2 P16). A frame that is too close is kept at its prior first (a failed check wins, api.md §4). The mapper's drift estimate (map.md §1 "Every engine", oms/2.2 P12; `Updater._drifting_residuals`) is robust across versions: the similarity that best brings the job's aligned poses onto their drifting priors (`anchor.fit`, its inliers), against the previous version's (`drift_sim` and `drift_sigma` of its record; none yet: the identity). A first estimate, or a change larger than 3 × the fit's own sigma (the RMS of its inliers' prior sigmas over √n), needs min(3, n) supporting inliers, n the drifting frames with ≥ 100 mapper inliers, ≥ 50 % of those and never one alone; without it a change keeps the previous estimate and a refused first estimate leaves the drift at the identity (priors as sent, with their sigmas; no estimate recorded), the frames it does not predict are `prior_conflict`, and the mapper runs once more without them. A drifting frame kept at its prior is placed through that estimate, its sigmas drift-grown (oms/2.2 P13, `update.drift_grown`): the root sum of squares of the prior's and the estimate's own at its pose, which is the fit's sigma and its extrapolation away from the supporting frames (`drift_support` of the record: their prior centres), `DRIFT_POS_REL` × the distance from the frame's prior position to the nearest in position and `DRIFT_ROT_DEG_PER_M` per metre of it in rotation (oms/2.2 P16, the prior-first engine's rule too); a drifting prior's σ_prior in the conflict test is that drift-grown sigma. A frame kept only because it is too close, with a metric prior and a depth image, is the too-close exception on this engine too (row `content: true`; its depth image committed with the version as `kept_depth.json`, 16-bit PNG millimetres, read by `service.derived` for occupancy and heights, not for the cloud, which is this engine's own fused cloud: oms/2.2 P16). Its detections and votes do not yet reach this engine's objects, which the mapper process builds itself (a known gap). The older mapper stays exempt from static-content exclusion, standpoint grouping and the match graph. |
+| `prior_conflict` | Registered farther than 3 × sqrt(σ_prior² + σ_image²) from its metric prior, or from its drifting prior after the mapper's drift estimate, position and rotation separately (`mapping.sigmas.conflicts`; σ_prior floored at 1 cm and 0.5°, σ_image the frame's calibrated sigma proxy before the anchoring); the mapper gives one hypothesis, so none lies nearer the prior. A conflicting frame is rejected only when its image-only pose meets the measurable-pair threshold, the prior-first engine's per-reference rule (api.md §4, `update._measurable`): one single other registered image shares at least 100 of its mapper inliers, and those cover at least 10 % of its 8 × 8 cells (the mapper's `ref_measurable`, `sfm.SfmModel.image_stats`; a frame without it, as one placed by its pose matches, never meets it). Otherwise, 100 inliers spread over several references or covering under 10 % of the cells included, it is kept at its prior instead, `detail` `conflict_unsupported`, and the mapper runs again without it (oms/2.2 P16); this holds for the drift estimate's unsupported or left-out frames too, which reach the same test on the re-run. The drift support rule below (`update._can_support`) is a different rule and counts the inliers across references. A frame that is too close is kept at its prior first (a failed check wins, api.md §4). The mapper's drift estimate (map.md §1 "Every engine", oms/2.2 P12; `Updater._drifting_residuals`) is robust across versions: the similarity that best brings the job's aligned poses onto their drifting priors (`anchor.fit`, its inliers; each anchor's noise the root sum of squares of its prior's sigma and its image pose's calibrated sigma proxy, `pose_sigmas`, so a frame within 3 × sqrt(σ_prior² + σ_image²) stays in the fit, and one the new estimate in force leaves out is a prior conflict, `_Frame.drift_outlier`; the residuals, in map metres, against the prior as placed through the estimate), against the previous version's (`drift_sim` and `drift_sigma` of its record; none yet: the identity). A first estimate, or a change larger than 3 × the fit's own sigma (the RMS of its inliers' prior sigmas over √n), needs min(3, n) supporting inliers, n the drifting frames that can support it (`update._can_support`, map.md §1 "Drift estimate": ≥ 100 mapper inliers across their references and an 8 × 8 overlap of ≥ 10 % with one of them, `MEASURABLE_OVERLAP`: the mapper's `ref_overlap`, the best cell coverage of the frame's image by the observations it shares with one other registered image, `sfm.SfmModel.image_stats`; a frame without it supports nothing; a frame the post-checks keep too close is in neither the fit nor n), ≥ 50 % of those and never one alone. On the re-run, each drifting frame the first attempt set aside as a prior conflict (`prior_conflict`, or kept `conflict_unsupported`) that can support keeps its image-only pose aligned in the map frame and its calibrated sigma proxy from that attempt (`_Frame.drift_obs`) in the fit and in n, in canonical name order (map.md §1 "Across reruns, older mapper included"), never a bare count; its status stays as it is. Without support a change keeps the previous estimate and a refused first estimate leaves the drift at the identity (priors as sent, with their sigmas; no estimate recorded), the frames it does not predict are `prior_conflict`, and the mapper runs once more without them. A drifting frame kept at its prior is placed through that estimate, its sigmas drift-grown (oms/2.2 P13, `update.drift_grown`): the root sum of squares of the prior's and the estimate's own at its pose, which is the fit's sigma and its extrapolation away from the supporting frames (`drift_support` of the record: their prior centres), `DRIFT_POS_REL` × the distance from the frame's prior position to the nearest in position and `DRIFT_ROT_DEG_PER_M` per metre of it in rotation (oms/2.2 P16, the prior-first engine's rule too); a drifting prior's σ_prior in the conflict test is that drift-grown sigma. A frame kept only because it is too close, with a metric prior and a depth image, is the too-close exception on this engine too (row `content: true`; its depth image committed with the version as `kept_depth.json`, 16-bit PNG millimetres, read by `service.derived` for occupancy and heights, not for the cloud, which is this engine's own fused cloud: oms/2.2 P16). On this engine the exception covers depth only (map.md §2): its detections reach neither this engine's object records nor its `detection_votes`, which the mapper process builds from its own keyframes (map.md §5); a documented limit, not a gap. The older mapper stays exempt from static-content exclusion, standpoint grouping and the match graph. |
 
 `plain`, `blur` and `few_features` reject a frame without a prior before mapping; a frame with a
 metric or drifting prior is instead `kept_at_prior` with that reason (api.md §4), and so is one
@@ -369,8 +420,10 @@ not in the version). The hard limit on content (map.md §4) fails only an update
 nothing and keeps nothing (`failed_checks: ["hard_limit"]`): an update whose frames are all
 `kept_at_prior` is accepted and stores them, on every engine (map.md §1 "Every engine", oms/2.2
 P12): when the mapper registers nothing on a later update, the version takes the previous one's
-record and mapper map unchanged plus the kept frames' rows (`Updater._kept_only`). Only a first
-update needs a registration on the mapper's engine (its engine exemption, map.md §1).
+record and mapper map unchanged plus the kept frames' rows (`Updater._kept_only`). On a first
+update where no prior-carrying frame registers, the mapper's engine cannot tie kept frames to the
+priors' frame: it rejects the update `prior_frames_rejected` (map.md §1 "With priors" allows it),
+never the hard limit, since kept frames are content.
 `low_confidence_share` counts registered frames with `sigma_pos_m` > 0.10 m or the mapper's
 low-confidence flag, over the registered frames.
 
@@ -392,7 +445,7 @@ only when given:
 | --- | --- |
 | `max_residual_m` | `previous_residuals.max_m` (the stored keyframes' movement) exceeds it. Prior residuals and new-frame displacement never fail it. |
 | `max_gauge_shift_m` | `gauge_shift.translation_m` exceeds it. |
-| `max_displacement_m`, `max_displacement_deg` | `quality.max_displacement_m` / `_deg` exceeds it (map.md §1 "New-frame displacement": a frame with a prior, its committed pose against the prior as sent, a drifting prior as placed through the drift estimate — its prior residual —; a frame without one, against its image-only pose); null (no measurable frame) passes. |
+| `max_displacement_m`, `max_displacement_deg` | `quality.max_displacement_m` / `_deg` exceeds it (map.md §1 "New-frame displacement": a frame with a prior, its committed pose against the prior as placed (through the prior scale; a drifting prior through the drift estimate) — its prior residual —; a frame without one, against its image-only pose); null (no measurable frame) passes. |
 | `max_prior_disagreement_deg` | `quality.prior_disagreement_deg` exceeds it. |
 | `max_rejected_share` | `rejected_share` (rejected over sent; `kept_at_prior` is not rejected) exceeds it. |
 
@@ -404,8 +457,9 @@ with their request images, against the version's other fused frames, `Updater._r
 `standpoint.views_inconsistent`; the mapper is exempt from standpoint grouping only). Pair
 limits are measured on registered frames only; with no measurable pair every pair limit passes.
 On the mapper's engine a registered frame's committed pose is its aligned image pose, so
-`max_displacement_*` are its frames' prior residuals (0 for a frame without a prior; null without
-a registered frame), and `prior_disagreement_deg` is the
+`max_displacement_*` are its frames' prior residuals (0 for a frame without a prior, measured
+without a parallax test: map.md §1 exempts this engine from the unconstrained-translation omission,
+its prior-less residual being 0 by construction; null without a registered frame), and `prior_disagreement_deg` is the
 largest angle, over pairs of registered frames with priors that overlap by ≥ 50 % (*Overlap*
 below: the smaller of the two coverages of their request images), between the mapper's relative
 rotation and the priors': the mapper's rotations are the images' own.
@@ -429,8 +483,12 @@ observations: `σ_rot = √3 a √(2/n)`, `σ_pos = √3 d a √(8/n)` with `d` 
 low-confidence keyframe, combined with the anchoring's RMS residual, then
 calibrated (*Calibrated sigmas* below), floored at 1 cm and 0.1°. The version records the proxy
 before calibration too (`anchor_sigmas`): the next version's fit weighs the stored poses by it
-(the noise floors would leave a rebuild's scale unobservable). Anchored maps (below) report
-their own sigmas, calibrated the same way.
+(the noise floors would leave a rebuild's scale unobservable). They carry no oms/2.18 Reference
+sigma composition (map.md §1 "Every engine" exempts this engine: its frames are solved jointly in
+COLMAP's bundle adjustment and stored frames re-estimated with them, so its references are neither
+fixed nor independent of the new pose's error and there is no fixed-reference prior share); its
+alignment term and noise floors stay in. Anchored maps (below) report their own sigmas,
+calibrated the same way.
 
 **Sigma convention** (api.md §6). Every `sigma_pos_m` / `sigma_rot_deg` is 3-D RMS, σ² the
 trace of the position or rotation covariance, for update and locate and every engine: the
@@ -458,9 +516,14 @@ located pose's sigma comes from the images alone, σ_rel = hypot(scale × covari
 floor[depth kind / none]); the prior only ranks and gates, it never changes the sigma, so a
 client fusing the answer with its prior does not count it twice). Combining σ_rel with the
 reference keyframes' map sigmas (their inlier-weighted RMS) is a switch,
-`OH_MY_SLAM_LOCATE_MAP_SIGMA=1`, off by default: the spec allows it only while
-`locate.sigma_containment` and `locate.sigma_tightness_bound` both hold, which only a replay run
-can show, so the default reports σ_rel alone. The floors are a documented model from that evidence, tunable without code:
+`OH_MY_SLAM_LOCATE_MAP_SIGMA`, a process-wide deployment switch (`1`/`true`/`yes`/`on`; unset,
+`0`/`false`/`no`/`off`: off, the default; anything else a configuration error at the first
+locate). On, σ_rel (after its reference-scale term) becomes hypot(σ_rel, that RMS) for position
+and rotation; off, σ_rel alone. The operator turns it on only after a replay run with it on
+passes `locate.sigma_containment` and `locate.sigma_tightness_bound` (`pos` and `rot`, thresholds
+from `examples/targets.json`) for the deployment's maps, scale sources and sensors, and off again
+(then re-verifies) after a failing replay; the service never reads a report, nor switches it
+per frame, request or map. The floors are a documented model from that evidence, tunable without code:
 `OH_MY_SLAM_SIGMA_FLOORS` (JSON `{"depth/metric": [m, deg], ...}`) and `OH_MY_SLAM_SIGMA_SCALE`
 (default 1). They are calibrated against the client's measurements only: whether
 `update.sigma_containment` / `locate.sigma_containment` ≥ 0.99 and the tightness bounds
@@ -594,8 +657,13 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   (`Drift.support`, map.md §1 "Supporting frames", oms/2.2 P17: the inliers of the fit that
   produced the estimate and every drifting frame the images confirmed under it since, each
   once and with no count bound; it resets to the new fit's inliers whenever a fit changes the
-  estimate; on the older mapper `drift_support`, its kept estimate taking the job's registered
-  drifting frames, `Updater._confirmed_support`). A confirmed frame joins the support only from
+  estimate; on the older mapper `drift_support`, the estimate in force, kept or changed, taking
+  the job's registered drifting frames, fit inliers or not, `Updater._confirmed_support`). A
+  pose placed at its prior without an independent image-only pose (the origin or a component
+  seed, `anchored.PRIOR_PLACED`, and a linked-only pose) is no observation of the fit
+  (`_drift_evidence`), no confirmation, reference or supporting frame (`_close_drift`): the map
+  gauge is fixed by the map frame and the committed poses, never by that pose put into the fit
+  at minimum sigmas (map.md §1 "Drift estimate"). A confirmed frame joins the support only from
   the commit of the version that registered it, never within its own job (oms/2.3 P19, every
   engine, also when the job's drift change was refused): the prior-first engine marks the job's
   confirmations `Drift.fresh`, which `Drift.predict` leaves out (the cross-engine retry, the
@@ -637,8 +705,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   do not allow is not made. After the job (`_close_drift`) the estimate's reference is that
   weighted fit over the job's registered drifting frames at the last one's prior, never its
   committed pose alone, so image errors no longer ratchet from job to job. A change larger than 3 × its own sigma (the RMS of its inliers'
-  combined sigmas over √n), and a first estimate (a map whose frame no drifting prior fixed,
-  before its first), need robust support (oms/2.2 P12): min(3, n) supporting inliers, n the
+  combined sigmas over √n), and a first estimate (the map has none yet: the identity, on a map
+  its drifting priors created or after an epoch restart too), need robust support (oms/2.2 P12): min(3, n) supporting inliers, n the
   job's drifting-prior frames that *can* support an estimate, whatever their final status, at
   least 50 % of those n, and never one frame alone (`DRIFT_MIN_SUPPORT`, `DRIFT_SUPPORT_SHARE`,
   `DRIFT_NEVER_ALONE`). A frame can support one when its image-only pose has ≥ 100 inliers
@@ -722,8 +790,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   monocular detection; its depth never reaches the cloud. It is never scale evidence and never
   a reference. A `too_close` frame with a `drifting` prior and a frame kept for any other reason
   contribute nothing. Re-registered later, its depth is not fused a second time
-  and its detections are not asked again. The mapper's engine has no such exception: its kept
-  frames are not in its mapper map.
+  and its detections are not asked again. On the older mapper's engine the exception is depth
+  only (occupancy and heights; *Per-input status*, row `prior_conflict`): its kept frames are not in its
+  mapper map, so they reach neither its cloud nor its objects and votes.
 * **Re-registration** (map.md §2, `AnchoredMap.reregister`). After each round of the match graph
   (*Match graph* above), each stored `kept_at_prior` keyframe that a newly registered keyframe
   makes eligible is placed again: the two match with at least the registration minimum of 15
@@ -1188,7 +1257,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     view's keypoints, descriptors, intrinsics and depth presence (`View.digest`), and pruned to
     the keyframes the map still holds; a dry run reads it and writes nothing. The seconds of the
     fits not found there are the job's `timings_s.stored_pairs`. The older mapper's stored
-    frames have no keyframe store: its stored pairs are measured on each job (not cached).
+    frames have no keyframe store: its cache is a version file (`update.STORED_PAIRS`,
+    `versions/<n>.stored_pairs.json`) keyed by frame name and the same digest, read from the
+    previous version, pruned to the frames the version holds and committed with it.
   * *Outside the pair limits* (P28a, P28b, `standpoint.outside`). Each frame of a measurable
     pair gives it a verdict over its own measurable pairs of the check (after the rule; stored
     keyframes too, the stored-to-stored pairs a chain needed are no pair of the check): a frame
@@ -1316,9 +1387,13 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   in the rotation check (map.md §1 "Priors against images"), the disagreement's yaw and tilt
   each against the two priors' combined sigmas. A reported rotation sigma of such a prior (kept
   at its prior, the origin) is the RMS of the three axes' sigmas. The mapper's engine applies it
-  to its anchors' χ (`anchor.chi`) and its prior-conflict test; its anchoring Procrustes still
-  weighs each anchor's rotation by one sigma (`sigma_rot_deg`), as it fits one similarity for
-  the whole map.
+  to its anchors' χ (`anchor.chi`), its prior-conflict test, its anchoring Procrustes and its
+  drift fit (`anchor._refine`); the prior-first engine's drift refinement (`_refined_drift`)
+  likewise. Both weigh a rotation term tr(Rᵀ W Rᵢ) with W = diag(a, a, b) in the map frame
+  (`sigmas.axis_weights`): a the yaw weight, b = 2 × the tilt weight − a (negative for a tilt
+  sigma looser than √2 × the yaw's: the term still peaks at Rᵢ and the SVD solutions maximise
+  it exactly), so a small yaw and a small tilt each cost their own weight, however loose the
+  tilt.
 * **Bare walls with depth.** A frame with a metric or drifting prior is not rejected `plain`,
   `blur` or `few_features` by the checks: it is kept at its prior, and its depth image never
   confirms it (api.md §4). Since oms/2.2 P10 a frame the images do not place is kept too, depth or
@@ -1422,8 +1497,10 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     depth grid at their committed poses with the same rule; a frame it fails is left out of the
     grid's evidence and listed, but the mapper's own cloud and objects (built in its process)
     still hold it (a monocular frame it does not judge is left out of the grid's evidence in
-    the same way, unlisted: `_Frame.floor_unjudged`), its floor spread is the mapper's cloud's,
-    and a monocular frame within the bound is not rescaled (the mapper fits each keyframe's
+    the same way, unlisted: `_Frame.floor_unjudged`). Its `floor_sigma_m` is taken from the
+    depth of the fused frames the check kept, at their committed poses, under the robot
+    (within `FLOOR_NEAR_M` of a fused camera: `update.kept_floor_sigma`), not from the mapper's
+    cloud; and a monocular frame within the bound is not rescaled (the mapper fits each keyframe's
     depth scale itself). It has no scale evidence of its own to withhold (the mapper fits its
     scales in its process).
   * **`quality.scale_check`** (oms/2.8, api.md §4) reports what the check measures, for every
@@ -1530,12 +1607,15 @@ place with hundreds of inliers. map.md §1-§2 and api.md §6 define three guard
   at the map's k while the floor check gave it its own scale (`floor_factor`) has its floor at
   c_z + (floor − c_z) × (k / k_used) / floor_factor (`AnchoredMap._floor_ratio`). A fit with fewer
   than 15 off-floor inliers is fitted again on the off-floor correspondences; locate adds that
-  fit as a hypothesis and reports only hypotheses with 15 off-floor inliers. No map floor (a
-  first update, a version record without `floor_z_m`): no floor points.
+  fit as a hypothesis, also when the pooled solve on every correspondence finds no pose, and
+  reports only hypotheses with 15 off-floor inliers. No map floor (a
+  first update, a version record without `floor_z_m`): no floor points. Not the older mapper's
+  poses, which are no points fits (map.md §1 "Every engine", *Known limitations*).
 * **A floor fit may confirm a prior, never move it** (`AnchoredMap._confirms_prior`,
   `relocalize.confirms`): a fit with fewer than 15 off-floor inliers stands when its position
   lies within min(the prior's position sigma as placed, 3 × its calibrated image-only position
-  sigma) of the prior as placed; its rotation is left to the conflict bound.
+  sigma) of the prior as placed; its rotation is left to the conflict bound. Not the older
+  mapper's (no floor points there).
 * **One view never moves the drift** (map.md §1, `AnchoredMap._one_view_rule`): a frame's
   position move (its image-only position residual against the prior as placed times
   σ_placed² / (σ_placed² + σ_image²)) beyond its prior's position sigma as sent needs `DRIFT_AGREE_MIN` = **3** independent agreeing views:
@@ -1546,7 +1626,9 @@ place with hundreds of inliers. map.md §1-§2 and api.md §6 define three guard
   suffices when it has at least `MEASURABLE_INLIERS` (100) off-floor inliers and no rival
   (`AnchoredMap._rival_fit`: the lifted matches it leaves unexplained hold no second PnP fit with
   at least `SUPPORT_MIN` 0.25 of its inliers farther than `RIVAL_POS_M` 0.10 m or `RIVAL_ROT_DEG`
-  5°, locate's rival distances).
+  5°, locate's rival distances). The prior-first engine's only: the older mapper is exempt from
+  the one-view rule (map.md §1 "Every engine"; its drift estimate keeps the robust fit and its
+  support rule, *Per-input status*, row `prior_conflict`).
 
   Off-floor inliers of the known fits (current floor classification):
 
@@ -1680,7 +1762,10 @@ map.md §1 "Keyframe depth scale" and §2 Floor check; `AnchoredMap._measure_sca
 `_measure_scale`, `_odo_sigma_rel`, `_near`; `mapping.motion.pair_scale` and `keyframe_scale`;
 `Keyframe.stereo_scale` / `stereo_sigma` / `stereo_pairs` / `stereo_judged` in `state.json`
 (absent on older maps: none, as before); input status and dry run `stereo_scale`
-(`service.prior_first.stereo_scale`).
+(`service.prior_first.stereo_scale`). The keyframes measured are the image-confirmed monocular
+ones; their neighbours are any image-confirmed keyframes of the camera with a prior of the same
+trust and odometry epoch (or a body-link path), whatever their depth: a neighbour gives only its
+features and its prior.
 
 Decisions:
 
@@ -1775,7 +1860,11 @@ pose and its sigmas), `AnchoredMap.set_bodies`, `link_report`, `_linked`, `_plac
 `_finish_link`, `_link_kept` (every kept path at the end of a registration), `job_bodies`
 (every request frame's record, those the checks reject included), `_scale_neighbours` (link pairs first), `ScaleState.link_votes`, `_links_allowed`;
 validation `service.app.check_bodies` (after every other frame field, so earlier errors keep
-their precedence); reports `service.prior_first.body_link`.
+their precedence: the request is first validated without its frames' bodies,
+`app.without_bodies`, and the bodies' schema is checked only after every camera, image, depth and
+mask part); reports `service.prior_first.body_link`. The older mapper accepts body links and
+uses none (map.md §1 "Every engine", a documented limit): each frame with a motion record
+reports `body_link` `{"state": "unused", "reason": "engine"}` (`service.update.Updater._input`).
 
 Why. A monocular robot turning in place has no prior baseline (oms/2.14 replays: e305's look had
 prior steps of 4-16 cm across 17-109° turns with client fixes between them, so 0 of 13 keyframes
@@ -1824,7 +1913,9 @@ Decisions:
   one vote for k (`ScaleState.link_votes`: `LINK_SCALE_MIN` such keyframes, more than half
   agreeing), pooled with the camera heights by inverse variance, never an override, and never on
   a map whose scale comes from metric priors or depth images (`_links_allowed`, the first two
-  branches of `scale_summary`). The source is `baseline` only when the link vote weighs more.
+  branches of `scale_summary`). The source is `baseline` only when the link vote weighs more;
+  a pooled sigma whose source stays `camera_height` is never below the median relative sigma of
+  the heights that anchor the vote (map.md §1 "Scale").
   Lifting a keyframe at its own measured scale stays refused (oms/2.14).
 * **The motion floors are the client's** (its answers, 2026-11-17): a stepping body slides about
   0.08 m per 90° turned on the spot and 0.02-0.04 m per 30-40° step, so dead reckoning's
@@ -1917,9 +2008,10 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
   0.4-0.9 m "off" their sent priors, and residual reports that measured kept frames against the
   scaled prior and registered ones against the sent one.
 * **One scale, both trusts.** `prior_bias` is gone. The baselines are now taken against every
-  reference of a points fit that holds at least `MIN_INLIERS` of its matches, carries a sensor
-  depth image and a prior of the frame's trust and odometry epoch, the image baseline refitted on
-  that reference's own points (`refine_pose` with the reference's scale fixed): a pose on several
+  reference of a points fit that holds at least `MIN_INLIERS` of the fit's inliers (matches the
+  pose does not explain count for nothing), carries a sensor depth image and a prior of the
+  frame's trust and odometry epoch, the image baseline refitted on that reference's own inliers
+  (`refine_pose` with the reference's scale fixed): a pose on several
   references mixes their placements, which priors pulled. On the synthetic 10 % over-count
   (`test_metric_priors_with_a_scale_bias`) the mixed baseline gave 0.934 against 0.909; the
   per-reference one 0.904. Monocular references give none (a keyframe's own scale spreads by up
@@ -1955,17 +2047,33 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
   against the prior as placed (`ref = T0`), and `prior_residual_sent_*` against the prior as sent.
 * **Reference sigma.** `_composed`: hypot(σ_fused, (1 − a) σ_refs), σ_refs the root of the
   inlier-weighted mean of the references' committed variances; skipped when every reference is in
-  a seeded component (the seed floor already composes it). `Placement.own_sigmas` keep the frame's
+  a seeded component (the seed floor already composes it). A linked pose composes its partner's
+  sigma the same way: without a prior through `_Link.absolute` (a = 0), with one after its fusion
+  with the prior (`_place_linked`, σ_refs the partner's committed sigma; skipped for a seeded
+  partner), both through `_with_refs`. A MapAnything placement composes its call's anchors'
+  sigmas (`AnchoredMap.composed_with_refs`, `service.prior_first`): the anchors weigh alike,
+  since MapAnything gives no feature inliers, a = 0 (it has no prior), skipped without a known
+  anchor or when every anchor is in a seeded component. A frame without a prior joined to a
+  stored keyframe's standpoint (`standpoint.join_standpoint`) takes that keyframe's centre and,
+  as its position sigma, the calibrated spread in place of the image pose's own, its references'
+  term kept: hypot(the spread, the σ_refs `_composed` gave its image pose; none when they all lie
+  in a seeded component). Its rotation sigma stays the image pose's, that term already in. (Its
+  position sigma was the spread alone, which dropped the references: a frame on a 0.4 m
+  reference reported centimetres. Composing the standpoint keyframe's own sigma instead
+  compounded along a chain of joined frames, each joining the previous one, and moved the
+  2 m room's lattice turn of `test_round17` onto other hypotheses.) `Placement.own_sigmas` keep the frame's
   own; the height gate, the floor check and `refine_scale` use them (also on re-registration:
   `Keyframe.own_sp`), so the monocular maps' gates are unchanged. The rev9_x3_b trace (
   k69 at σ 0.186 on 41 inliers at 4.8 m, its children 0.04-0.05) is this. Down-weighting far
   lifted depth was not done: the 0.186 was honest.
 * **Odometry epochs.** `Prior.odometry_epoch` (default 0). A job whose drifting priors name a newer
   epoch restarts the drift estimate (`_new_epoch`); priors of another epoch than the estimate's are
-  placed as sent. The prior scale is pooled across epochs (each baseline is within one epoch; the
+  placed as sent, with their own sigmas when kept (`kept_at`), and report no drift move
+  (`drift_moves`). The prior scale is pooled across epochs (each baseline is within one epoch; the
   error is the wheels'). Unsignalled re-anchor (`_reanchor`): at least `DRIFT_MIN_SUPPORT` 3 of the
-  job's supporting frames, more than half, within the conflict bound of their priors as sent and
-  beyond it as placed: the fit returns the identity as an accepted change (the job is registered
+  job's supporting-eligible frames, and more than half of all of them (rotation-only ones counted,
+  though only a points fit can be a hit), within the conflict bound of their priors as sent and
+  beyond it as placed (the tilt by its tilt sigma): the fit returns the identity as an accepted change (the job is registered
   again under it) and `drift_correction.restarted` is `detected`.
 * **Follow-up of the spec audit.** A drifting prior of another epoch than the estimate's gives
   no drift evidence (not a fit observation, reference, supporter, one of the n, a view, nor a
@@ -2187,6 +2295,15 @@ called by `service.prior_first` after the engine placed and fused the update's k
   similar size (×1.6) and colour (60 sRGB) appearing in the same update is that object moved:
   `moved`, `moved_from_m`. An object is listed from two detections, or one that no keyframe
   contradicted by seeing its place without detecting it.
+* **Latest wins in the cloud** (map.md §3 "What a later observation does"; `AnchoredMap._carve`).
+  Before a keyframe's depth is fused, the cloud's voxels it sees through are removed: those that
+  project inside its view in front of the surface it measures along their ray (the smallest
+  depth of the 3 × 3 pixels around, over its usable, unignored pixels, so an edge or a masked
+  person carves nothing) by more than `CARVE_SIGMAS` (3) × (√(depth noise² + `scale_sigma_rel`²)
+  × that depth + its position sigma), never less than `CARVE_MIN_VOXELS` (3) voxels of 2 cm;
+  the depth noise is 1 % on a depth image, 5 % on monocular depth. Voxels at its surface are
+  averaged with its samples, those behind it (occluded) or outside its view stay. On a monocular
+  map (`scale_sigma_rel` 0.65) the tolerance is wide enough that only a gross change carves.
 * **See-through objects.** Monocular depth looks past glass and foliage, and per detection it
   shows no sign of it (the depth inside a globe's or a window's mask matched its own points within
   1-7 % on `office_sequence`). So an object is treated as see-through by its history: a keyframe
@@ -2241,7 +2358,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
   luminance) of the 3 sightings that saw it best (uncut masks first, then largest). `color`: the
   id's display colour. `sigma_centre_m`: the sightings' pose sigma and depth noise (1 % sensor,
   5 % monocular, of the distance) over their number, plus the spread of their centres while an
-  axis is only partly seen. `extent_seen`: an axis is `full` when an uncut sighting sees it across
+  axis is only partly seen; a masked view's sighting counts in neither (map.md §5 "Ignored
+  pixels"), unless every sighting is masked. `extent_seen`: an axis is `full` when an uncut sighting sees it across
   (|cos| ≤ 0.8 to the ray, `ACROSS_COS`) or sightings from both ends see it; `z` when one sees
   top and bottom uncut from the side (|ray z| ≤ 0.8), or (oms/2.4 P21) when a sighting that no
   border cuts sees the top from above — ray z below −`TOP_VIEW_COS` = −0.8, the same |ray z|
@@ -2260,6 +2378,24 @@ called by `service.prior_first` after the engine placed and fused the update's k
   of ±10 cm) in a ±2 cm slab at a height many cells share; connected areas of at least 0.06 m²
   with a core (no lines of wall cells), up to the highest camera. `height_m` is the median of
   their points; ids are stable (same height within 4 cm and overlapping extent).
+* **Surface sigmas** (oms/2.20, map.md §5; `anchored_objects.surface_sigmas`). The *observers*
+  are the version's image-confirmed keyframes whose image holds the surface's outline or centre
+  in front of the camera (all confirmed keyframes when none does). With σ_p² the mean of their
+  committed `sigma_pos_m`² over 3 (per axis: a 3-D RMS over √3) and D² the mean of (depth noise ×
+  distance to the surface's centre)² over the observers, divided by their number (depth noise 1 %
+  for a depth image, 5 % monocular, `SENSOR_DEPTH_REL` / `MONO_DEPTH_REL`):
+  * `sigma_height_m` = max(0.005 m, √(SE² + σ_p² + D² + (s × |height_m − floor_z_m|)²)): SE the
+    plane points' median standard error, 1.2533 × 1.4826 × MAD / √n (`MEDIAN_SE`, `MAD_SIGMA`),
+    and s the map's `scale_sigma_rel` (as the version's mapper map reports it when the objects are
+    fused) over the height above the version's floor (above z = 0 without one). The pose and
+    depth terms are common to every point of the plane, so many averaged points never bring the
+    sigma to 0; the floor reference adds no term of its own (heights are map z, not measured
+    from the floor, and the floor surface carries its own `sigma_height_m`; `floor_sigma_m` is a
+    point-spread statistic, not used here). 0.005 m (`MIN_SIGMA_M`) is the floor.
+  * `sigma_polygon_m` = √(2 σ_p² + D² + (s × r)² + 2 × 0.05² / 12), r the largest horizontal
+    distance of a vertex from the scale origin (the map origin: with metric priors the robot's
+    start pose, map.md §1), the last term the 5 cm contour cell's discretisation (`SURFACE_CELL_M`
+    / √12 per axis): the largest vertex 2-D RMS. `area_m2` has no sigma of its own.
 * **Relations.** `supported_by`: the surface or object top within 5 cm of the box's bottom under
   its centre — the surface when both fit unless the object's top is nearer by 1 cm and it is no
   table-like top; of surfaces as near, the largest; a support object is at least as large as the
@@ -2285,7 +2421,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
   keeps them), `mean_rgb` the
   median colour of its points in the version's cloud, `sigma_centre_m`
   `√(σ_pose² + (spread / √n)²)` (σ_pose the version's median keyframe `sigma_pos_m`, spread the
-  RMS distance of its points from their mean, n its observations), and `first_seen_version` /
+  RMS distance of its points from their mean, n its observations but its masked views,
+  `view_observations`, as map.md §5 "Ignored pixels" asks of every view count), and `first_seen_version` /
   `last_seen_version` its first and last mapper update ids translated into versions of the
   history: each version record keeps `update_versions` (each update id of its line and the
   version that committed it, `update.update_versions`), so a version whose frames were all kept
@@ -2299,8 +2436,24 @@ called by `service.prior_first` after the engine placed and fused the update's k
   (`objects.support_level`, its `support_z`, recorded as `supported`) completing a top view.
   Only a version derived before the views were read reports
   `partial` on every axis (its builder's views never reached it).
-  `state` is `confirmed`; no surfaces or relations. An object without those records, or without
-  points in the cloud, is not listed.
+  That mapper drops the floor named as an object by the same floor band (map.md §5, every
+  engine; `mapping.objects.map_floor_band`): a floor-standing class with more than 75 % of its
+  points within max(0.06 m, 3 × the floor's height sigma) of the map's floor, above or below it,
+  the sigma `floor_sigma_m`'s estimator (`anchored.floor_spread`) over the update's confidently
+  placed keyframes' points in that mapper's frame (before, the floor peak's own half width, with no
+  0.06 m minimum).
+  `state` and `moved_from_m` come from that mapper's own tracking (map.md §5, "Movement and
+  removal on every engine"; `service.objects._tracked`): each version record commits the ids its
+  update's `_moves` moved and its `_absence` removed (`object_changes`, read from the mapper
+  update's object summary, `InternalMap.object_changes`) and its base version
+  (`objects_base`). An object of the base version that the update moved is `moved`, its
+  `moved_from_m` the base record's `centre_m`; it stays `moved` until an update sees it again
+  (its `last_seen_version` the version's), then `confirmed`. An object of the base version that
+  the update removed is listed once, `struck`, as the base version's record (its
+  `last_seen_version` not advanced, `moved_from_m` null), and omitted from later versions; a
+  version whose frames were all kept at their priors moves and strikes nothing. No surfaces or
+  relations. An object without those records, or without points in the cloud, is not listed
+  (but a `struck` one, from its committed record).
 
 Measured on the serving machine (M3 Pro), 2026-11-10, in-process service with the shared
 inference server, `examples/office_sequence` downscaled to 1280 × 960, trust `none`:
@@ -2436,15 +2589,20 @@ server.
   out. Without enough correspondences
   (< 15 inliers), a frame whose matched keyframes were taken from one spot (centres within
   max(5 cm, 2 % of the depth)) is placed at their centre with the rotation that turns its rays onto
-  theirs (the turn fit of `mapping.locate`, ≥ 15 inliers that are ≥ 25 % of the matches); its
-  height is the floor plus the frame's `height_above_floor_m` (else the camera's) when given.
+  theirs (the turn fit of `mapping.locate`, ≥ 15 inliers that are ≥ 25 % of the matches), its
+  height included: the frame's `height_above_floor_m` does not move it (api.md §6), it only
+  tests it (`height_consistent`).
 * **Sigmas.** The chosen hypothesis's own only (api.md §6), never the spread of its rivals or
   the distance to the prior: `√(fit² + keyframes²)`, calibrated (*Calibrated sigmas*); *fit* is the covariance of
   that refinement (scaled by its RMS whitened residual when above 1), as the 3-D RMS of the
   centre (m) and of the rotation (deg); *keyframes* the matched keyframes' own sigmas from the
   version (RMS weighted by the inliers on each: a pose is no better placed than the keyframes it
   is measured against). With an `inlier_ratio` below 0.4, at least 5 cm and 1° (the chosen
-  hypothesis explains few of its matches).
+  hypothesis explains few of its matches), for a point fit and a turn fit alike (a turn's rays
+  can stand at 25-40 %); a turn's rivals keep their own sigmas. These weak-consensus minimums are
+  defaults (`sigmas.WEAK_CONSENSUS_SIGMA`), tunable without code:
+  `OH_MY_SLAM_WEAK_CONSENSUS_SIGMA` (JSON `[m, deg]`, both ≥ 0; read at each locate, set in the
+  service's environment; a malformed value raises `ValueError`, as `OH_MY_SLAM_SIGMA_FLOORS` does).
   * **Reference scale** (api.md §6, oms/2.12; `relocalize.reference_scale`). The position sigma
     of every hypothesis (the reported one's and those the prior's conflict bound tests) is
     hypot(σ_rel, s × d): s the mean over its inlier correspondences of their keyframe's depth
@@ -2481,7 +2639,8 @@ server.
   a frame with a prior always carries one. `turn_deg` from the frame's prior heading toward where
   the keyframe looks (the mean of its keypoints' map points) seen from the prior's position,
   counter-clockwise positive, in (−180, 180]; null without a prior. Without a prior,
-  `nearest_view` is null when no keyframe has a vote.
+  `nearest_view` is null when no keyframe has a vote. From oms/2.20 it carries that keyframe's
+  committed `sigma_pos_m` and `sigma_rot_deg` (its version record's, 3-D RMS) as they are.
 * **Query depth** (api.md §6, oms/2.17; `relocalize.depth_verdicts`). A locate frame may send
   `depth` as an update frame does: a 16-bit PNG of the image's size, registered to it, read with
   the camera's `depth_scale_m` (default 1 mm), 0 no value, rectified with the image (nearest) and
@@ -2574,15 +2733,16 @@ server.
   voxel centre; `Volume.hit_dz`, each frame's mean per voxel weighted as its hit count;
   `Volume.surface_z`), so the band does not depend on where the floor falls on the 5 cm lattice
   (before, a floor at +0.055 m lay in the voxel centred at 0.075 m, outside a 0.06 m band, and
-  became an obstacle); a volume derived before it (no `hit_dz`) keeps its voxel centres until a
-  stale frame rebuilds it. Walls — occupied structures ≥ 1.5 m long — grow by one cell
+  became an obstacle); a volume derived before it (no `hit_dz`) keeps its voxel centres for its
+  own version's reads, and the next version derived does not extend it but rebuilds its volume
+  from all its frames (`Derived._base_volume`). Walls — occupied structures ≥ 1.5 m long — grow by one cell
   where they are less than 4 cells thick (`navgrid.inflate_walls`): a wall's face lies anywhere
   in its cell, and a thin wall seen from both sides sits on a cell boundary. Passages and regions
-  use the grid before that growth. A cell is `occupied` when a surface voxel's centre
-  lies in `[floor + z_min, floor + z_max]`, `free` when not occupied and a ray passed through it in
+  use the grid before that growth. A cell is `occupied` when a surface voxel's surface height
+  (its hits' mean, as the floor band reads it) lies in `[floor + z_min, floor + z_max]`, `free` when not occupied and a ray passed through it in
   the band (or its floor was seen), else `unknown`; an overhang above `z_max` never makes a cell
-  occupied. `height_m` is the highest surface or floor voxel's centre at or below the height
-  cap, relative to the floor: the request's `height_cap_m`, else its `z_max` when it gives one,
+  occupied. `height_m` is the highest surface or floor voxel's surface height at or below the
+  height cap, relative to the floor: the request's `height_cap_m`, else its `z_max` when it gives one,
   else 2.0 m (`navgrid.HEIGHT_CAP_M`), echoed as `height_cap_m`; a ceiling above it is left out.
   `floor_observed` 1 for a floor-like voxel in the column, 2 for a cell free by rule (below) whose
   floor was not seen, 3 for a drop (next), else 0.
@@ -2590,8 +2750,8 @@ server.
   candidate when it holds no floor-like voxel and a surface voxel — the evidence of an occupied
   cell, `hit ≥ 0.2 (hit + free)` — whose surface height (its hits' mean, as the floor band
   classifies) lies below `floor_z_m − max(0.06 m, 3 × floor_sigma_m)`. A drop is `occupied`
-  whatever the band, `floor_observed` 3, and `height_m` is the centre of its highest voxel below
-  the band, relative to the floor (negative; of several surfaces below the band the highest, as
+  whatever the band, `floor_observed` 3, and `height_m` is the surface height of its highest
+  voxel below the band, relative to the floor (negative; of several surfaces below the band the highest, as
   the layer's rule is). A candidate where an obstacle of the requested band stands above the
   floor is no drop: it reads as that obstacle, as before oms/2.9 (occupied, `floor_observed`
   0, `height_m` the obstacle's) — a wall that rises from the lower floor, and a wall's foot
@@ -2663,8 +2823,8 @@ server.
     frames' own rule, and not only those with half the best one's points; each is taken at its
     own level, the mean height of the points it was fitted on (`horizontal_plane`,
     `floor_candidates(level=True)`), never its distance to the map's origin. Without such a
-    plane, the lowest dense layer of those points; without that, z 0. `floor_sigma_m` is the
-    spread of those points too. Before (the client's maps and the worktop scene, 2026-11-14):
+    plane, the lowest dense layer of those points; without that (no point at all included),
+    z 0. `floor_sigma_m` is the spread of those points too. Before (the client's maps and the worktop scene, 2026-11-14):
     * the planes were those of the whole cloud holding half the best one's sampled points, and
       a plane's height its distance to the map's origin. On `dev_ainex_loop2`, cameras 2.6 m
       from the origin of the priors' frame and the first frame's floor tilted by 2.5°, that read
@@ -2703,14 +2863,14 @@ server.
   `floor_sigma_m` is a robust standard deviation of the floor's own points' heights
   (`anchored.floor_spread`, oms/2.4 P26: 1.4826 × their median absolute deviation, over the
   points within `FLOOR_SPREAD_M` = 0.12 m of the floor's level, the tolerance map.md §6 "Floor
-  sigma" leaves to this README, under the robot when priors fixed the frame (within
-  `FLOOR_NEAR_M` of a confirmed camera: walls and counters away from it at the floor's level
-  do not count), above; before, the half width at half maximum of
+  sigma" leaves to this README, under the robot on every map (within `FLOOR_NEAR_M` of a
+  confirmed camera: walls and counters away from it at the floor's level do not count, on a
+  camera-only map too, whose floor level is still chosen on the whole cloud), above; before, the half width at half maximum of
   their peak as a normal sigma, which a floor made of a few bad frames' sheets underestimated),
   over the kept frames' points after the floor check (above), so the floor band holds the floor's
   noise and drift; 0.02 m
   (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. The older mapper's records take the
-  same spread of its cloud. A version recorded before oms/2.2 (no `floor_sigma_m`) keeps the
+  same spread of its kept frames' depth points under the robot (`update.kept_floor_sigma`). A version recorded before oms/2.2 (no `floor_sigma_m`) keeps the
   earlier rule: of the peaks of the volume's flat points (1 cm bins, smoothed over 3) below the
   lowest camera (by 5 cm) holding ≥ 50 % of the highest, the one within 0.10 m of the version's
   floor, else the lowest, its height the mean of the points within 3 cm; else the version's
@@ -2735,10 +2895,11 @@ server.
   the camera's own cell alone, not the footprint either, which still decides `narrow`. Another
   word is `invalid_request` (`details.field` `blind_disc`). It is echoed in the header, is part
   of the answer's cache key, and the features are computed on the cells it frees.
-  **Never over or past a drop** (`navgrid._past_drop`): from the camera, rays half a cell apart
-  at the farthest cell and stepped by half a cell (`DROP_SIGHT_STEP`) give each direction's
-  distance to its first drop cell; a cell whose centre is at least that far along its direction
-  is not freed (a cell is judged along a line a quarter cell beside its centre at most). This
+  **Never over or past a drop** (`navgrid._past_drop`): a cell is not freed when it is a drop
+  cell or the straight segment from the camera to its centre crosses the square of a drop cell,
+  tested exactly against every drop cell in the disc's bounding box (a segment that only
+  touches a square's edge or corner does not cross it; before, binned rays half a cell apart
+  could miss a short corner crossing). This
   holds for the camera's own cell and its footprint too: a camera over a drop cell (an arm's,
   past the worktop's edge) frees no cell. Unlike the straight-sight test removed above, it is
   against drop cells only. A disc cell before the first drop cell is still free by rule: with
@@ -2812,6 +2973,21 @@ server.
   gap, in a connected piece spanning ≥ 0.3 m — as its rectangle, else the object's box
   footprint; `intrudes` when it reaches between the jambs. An open leaf the grid shows that no
   door object names is no leaf. `leaf` (deprecated) is `leaves[0]` or null.
+* **Passage sigmas** (oms/2.20, map.md §6; `navgrid.passage_sigmas`). Each jamb's covariance is
+  an own part, independent between the jambs, plus two correlated parts. *Own*, per axis: c² / 12
+  (c the answer's `cell_m`, at least the 5 cm the features are computed on) + D² / (2 n) +, when
+  no occupied cell within one cell of the jamb was observed (n = 0), one more c² (`JAMB_UNSUPPORTED_CELLS`);
+  D² the mean of (depth noise × horizontal distance to the jamb)² over the *observers* within
+  6 m of it (`MAX_RANGE_M`; every observer when none is that near), n the largest
+  `observations` count of the occupied cells within one cell of it. *Common* (both jambs, fully
+  correlated): σ_p², the mean of the observers' committed `sigma_pos_m`² over 3. *Scale*: s² a aᵀ,
+  s the version's `scale_sigma_rel` and a the jamb's offset from the map origin (rank one,
+  correlated between the jambs). The observers are the version's frames with depth (no
+  `depth_kind` recorded, the older mapper: counted, as monocular), every frame when none has;
+  depth noise 1 % for `sensor`, 5 % otherwise. `sigma_jambs_m` is the larger jamb √trace;
+  `sigma_centre_m` √trace of (Σ₁₁ + Σ₂₂ + Σ₁₂ + Σ₂₁) / 4; `sigma_width_m` √(uᵀ(Σ₁₁ + Σ₂₂ − Σ₁₂ −
+  Σ₂₁)u), u along the gap from jamb to jamb: the common part cancels, the scale's gives
+  s × the jamb distance.
 * **To a never-observed side.** A chord with a region on one side only — beyond it a sliver
   smaller than a region, then unknown — is a passage `regions [a, null]` when a frontier has a
   cell within 1 m of its centre (`PASSAGE_FRONTIER_M`), not more than 0.1 m behind the jamb line;
@@ -2829,13 +3005,14 @@ server.
   `coverage_share` its cells with `floor_observed` 1 over its free cells plus the unknown cells its
   boundary encloses (holes filled).
 * **Frontiers.** Free cells next to an unknown cell (or the grid's edge), in 8-connected runs of
-  ≥ 0.3 m; `region` the region most of its cells belong to (cells on a cut: the nearest region).
+  more than 0.3 m; `region` the region most of its cells belong to (cells on a cut: the nearest region).
 * **Ids.** `derived/ids.json` registers every region, passage and frontier answered; a new one
   takes the id of the registered one of its kind whose centre lies within 0.75 m (regions, area
   within a factor 2), 0.3 m (passages) or 0.5 m (frontiers), else the next id.
 * **Objects.** `nav.object_regions` is the hook the objects read (O8) calls: the region an
-  object's footprint (plus one cell) overlaps most, else the region of the cameras that saw it,
-  else null.
+  object's footprint overlaps most; one overlapping none but on a region's boundary, the region
+  its footprint plus one cell overlaps most; else the region of the cameras that saw it, else
+  null.
 * **Points.** The fused cloud in the map frame (with its object ids and colours) inside the box,
   one point per `voxel_m` voxel (`core.geometry.voxel_downsample_indices`), then, above
   `max_points`, the budget grid of `core.geometry.budget_voxel_indices` (`truncated: true`).
@@ -3369,8 +3546,169 @@ cameras as discs with a tick where they look.
 `GET /api/maps/{name}/birdseye` [`Birdseye`] gives `width`, `height` and `pixel_to_map`, which
 maps a pixel's centre, by its column and row indices `(u, v)`, to map `(x, y) = A (u, v, 1)`. The
 PNG's text metadata records the same `map`, `map_version`, `pixel_to_map` and its inverse
-`map_to_pixel`, plus `Description`, `metres_per_pixel`, `ceiling_cut_z` and a `legend`. Both are
-drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`).
+`map_to_pixel`, the version's `scale_source` and `scale_sigma_rel` (a JSON number or `null`; C2:
+every metric output carries its scale), plus `Description`, `metres_per_pixel`, `ceiling_cut_z`
+and a `legend`. Both are drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`).
+
+### Operator console (O11, oms/2.20)
+
+Specified in `specs/ui.md` and `specs/api.md` §10, and served: `capabilities` lists `O11`;
+`/ui/` answers the console's files (`service/ui/`, served by `service/console.py`; `GET /` and
+`GET /ui` redirect there with 307), and `GET /api/maps`, `GET /api/jobs` and
+`GET …/frames/image` are served. The console is plain ES modules (`service/ui/js/*.mjs`, served
+as `text/javascript`), its texts in `service/ui/texts.json`; its logic is tested by Node's
+runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, skipped without
+`node`). What the spec defers to this file, decided for the implementation:
+
+* **Stored keyframe image** (api.md §10). Both engines keep one JPEG per keyframe in the mapper
+  map of its version (`mapping.anchored`: `<keyframe id>.jpg`, its canonical image; the older
+  mapper: `frames/fNNNNNN.jpg`, an upright copy). The frame image read answers that file, so
+  its type is `image/jpeg` (`image/png` when the stored bytes are a PNG); a version whose mapper
+  map is gone, or no longer holds the file, answers `version_gone`, as a first derivation of it
+  does (*Versions and revert*). A prior-first map's image is found by its keyframe id without
+  reading the map (`backend.stored_image`). The older mapper's keyframes kept at their priors
+  are in no mapper map: their canonical JPEG is stored beside the version that added them,
+  `versions/<n>.images/<sha256 of the sent image>` (`Store.kept_image`), kept while a kept
+  version lists such a keyframe. The `ETag` is a hash of the bytes; a matching
+  `If-None-Match` answers 304.
+* **Keyframe image in the page** (ui.md §9). Read when a keyframe's panel opens, at the version
+  shown then, and kept per keyframe (`main.mjs` `App.frameImage`), never per version: a new
+  version shown, followed or pinned, does not read it again. The page keeps the last 20 images
+  (the oldest dropped first); a failed read is tried again when the panel opens again; a read
+  dropped before it was sent, or answered `version_gone`, is asked at the version shown next.
+* **Palette** (ui.md §10), on the page background `#1d2027`. Contrast is WCAG's.
+
+  | Use | Colour | Told apart also by |
+  |---|---|---|
+  | Page text; secondary text | `#e6e8ec` (13.3:1); `#a9b0bb` (7.5:1) | |
+  | Grid: unknown | `#2b2f3a` | |
+  | Grid: free, floor observed | `#f1f3f6` (12.0:1 against unknown) | plain |
+  | Grid: free by rule (`floor_observed` 2) | `#f1f3f6` | dots |
+  | Grid: free, floor not observed (0) | `#f1f3f6` | diagonal hatch |
+  | Grid: occupied | `#e5484d` (3.5:1 against free, 3.4:1 against unknown) | |
+  | Grid: drop (`floor_observed` 3) | `#845ef7` (3.8:1 against free, 3.1:1 against unknown) | cross hatch |
+  | Keyframe: `fused` | `#ffffff` | filled |
+  | Keyframe: `provisional` | `#ffcf5c` | filled, smaller |
+  | Keyframe: `kept_at_prior` | `#ff9d6b` | hollow |
+  | Keyframe: depth suspect | its state's colour | a cross over the mark |
+  | Last recorded pose | `#5ad1ff` | a ring with a tick |
+  | Weak scale in the status bar | `#ffb020` (8.9:1) | the word "weak" |
+  | Control borders, legend mark edges | `#6b7382` (3.4:1; 3.0:1 on panels `#252932`) | |
+
+  Every mark over a base layer has a 1 px `#1d2027` edge. The two colour scales (`height_m`,
+  `observations`) interpolate in sRGB between `#440154`, `#3b528b`, `#21918c`, `#5ec962` and
+  `#fde725`, low to high; a drop cell in the height layer is the drop colour with the state
+  layer's cross hatch (`geom.mjs` `dropTexel`), so it is told apart from the scale's violet low
+  end by more than hue.
+* **Polls** (ui.md §9). Every poll goes through one `PollSet` (`load.mjs`), which keeps each
+  read's last start and period by name across a stop: a part closed and opened again (the jobs
+  view left and entered, the last-pose overlay off and on) still sends its read at most once
+  every 2 s. A watched job (ui.md §7 *Active jobs*) stops being polled only when its last body
+  holds a terminal state or a read answers `job_not_found`; any other failed read keeps it
+  polled with the back-off, and its panel shows the error above the last answer
+  (`fields.mjs` `jobEnded`).
+* **Feedback** (ui.md §10). A read's in-progress state is set in the task that sends it and
+  drawn at the next animation frame; a failed read shows its code and message in its part: the
+  map list beside the map picker, health in the status bar and the service view, the job list
+  above the list last read, the last pose in the plan view's notes.
+* **Constants the spec fixes** (ui.md), listed here for reference: poll period 2 s, back-off
+  to 30 s, heavy reads again at most every 5 s and points every 30 s, 4 requests in flight, the
+  overview `voxel_m` L / 250 within 0.01–0.10 m, the closer look a 1 m cube at 0.01 m, the clip
+  at the highest camera + 0.3 m, the weak-scale bound 0.10, and the file budget 2 MiB.
+* **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
+  vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
+  for the console. Points are drawn as 2 px points, cameras as 0.25 m frustums: a provisional
+  keyframe's 0.15 m, a `kept_at_prior` one open (its image rectangle and one ray), a
+  depth-suspect one with its rectangle crossed. Objects are boxes in their display colour: a
+  struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
+  0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels ending "(struck)" or
+  "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`). Both points reads,
+  the overview and the closer look, move to a new version at most every 30 s while following
+  (`load.mjs` `VersionHold`); until then they show the earlier version's points, marked stale.
+  The overview's box is the summary's `bounds_m`, so after the views move to a new version its
+  read waits for that version's summary (`view3d.mjs` `boxReady`): the previous version's
+  bounds are never read for it, and a new version with new bounds makes one read, not two.
+* **Grid layers.** A grid layer is drawn unsmoothed as a texture of K × K pixels per cell, K 4
+  up to 250 000 cells, 3 up to 1.5 million, else 2 (`geom.mjs` `layerScale`), so the state
+  layer's dots, hatch and cross show at every grid size (`stateTexel`).
+* **Raw body and later minors** (ui.md §3). Every panel has a *Raw body*: the JSON it was drawn
+  from, `schema` included (a detail panel: its record, then the whole body), written only when
+  opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400
+  characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`); no
+  other value (a message, a name, a label) is ever shortened. The plan and 3-D views list their other bodies (map summary, last pose, grid header,
+  bird's-eye metadata, points reads), each with every field, its `map_version` in its title and,
+  while it is a previous version's body (the summary until the version shown's answers, a
+  grid, image or points read until the new one's), "(stale)" there and a stale note inside; the
+  camera panel, drawn from the summary, likewise. Fields the console does not know are rows or
+  table columns of their own, by name, in italics, with their raw value (a string as it is,
+  anything else as its JSON: never rounded or given a unit by the name's suffix,
+  `fields.mjs` `rawValue`). A body's own top-level fields are kept likewise in the panel drawn
+  from its lists: the keyframes (frames body), the objects (objects body), the versions view,
+  the jobs view, the service view for the map list, and each map's line of the map picker for
+  its entry (`panels.mjs` `unknownFields`, `main.mjs` `entryExtra`). A field removed from a body
+  removes its row or column, and a part that still cannot be drawn says so in that part while
+  the rest of the page works. In the two views a removed list (a grid's `passages`, `frontiers`
+  or `regions`, `surfaces`, a versions body's `versions`) is read as empty, and a record that
+  lacks a field it needs is left out of the drawing and of the picks, the rest drawn and
+  pickable; a summary without `bounds_m` fits the plan view to a 10 m square, has no 3-D floor
+  squares and no overview points read; an object without `color` is drawn in the fused-keyframe
+  white (`fields.mjs` `listOf`, `boundsOf`, `colourOf`; `view3d.mjs` `lineArrays`).
+* **Keyboard** (ui.md §10). Every control is a button, link, select, input or summary, reached
+  by Tab with a 2 px `#ffcf5c` focus ring (3:1 or more on every background). The two views'
+  canvases take the focus too: in the plan view the arrows pan by 50 px, + and - zoom about the
+  centre, 0 fits the map, and Enter or Space acts at the centre as a click there (a selection,
+  or, while measuring, a point, the centre then marked by a cross); in the 3-D view the arrows
+  orbit by 5°, Shift with an arrow pans by a tenth of the distance, + and - zoom
+  (`geom.mjs` `planKey`, `mat.mjs` `orbitKey`). Items of the views are also chosen from the side
+  lists.
+* **Service not answering.** When the health poll gets no answer, a banner gives the time since
+  when, the status bar says so, and the views keep what they show, marked by a dashed `#ffb020`
+  outline, until the next answer. Nothing is dimmed (no opacity): a stale part keeps the
+  contrasts of ui.md §10, and a stale version in the status bar is italic and dash-underlined.
+  A disabled control keeps its `#6b7382` border, dashed.
+* **Job list.** Reading it deletes no job: a job past its keep time is left out of the list
+  until the next submit removes it.
+* **Uncertainty beside its estimate** (ui.md §3-§6). A panel writes `centre_m ± sigma_centre_m`,
+  `floor_z_m ± floor_sigma_m`, `height_above_floor_m ± height_sigma_m` and
+  `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a keyframe's position and height
+  carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
+  height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
+* **Browser tests** (ui.md §11): `tests/browser/test_console_browser.py` (marker `browser`),
+  through Playwright with Edge, else Chrome, else Playwright's Chromium, against the service with
+  its offline mapper double on an ephemeral loopback port; skipped when Playwright or a browser
+  is missing. Playwright is not a dependency of the package nor of the default `dev` group: it is
+  the opt-in dependency group `browser` (the Python package only; never `playwright install`,
+  the test launches the Edge or Chrome already in `/Applications` by channel), run as
+  `uv run --group browser pytest -m browser`. The offline gate does not run it. Until that run
+  has happened, the rows of ui.md §11 that only a browser can show are checked by hand (in a
+  browser pane against the service), not tested. ui.md §10 "Time to first view" is its test on a
+  synthetic house-sized map (module fixture `big_house`): 540 frames on a 12 m square, 0.5 m
+  apart and turning, committed in one update through the mapper double (at least 500 kept), with
+  24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
+  drawn with all keyframes and objects takes at most 3 s. The older mapper's rotation-consistency
+  check is off while that map is built: it pairs every two close frames (about 5 minutes for
+  500), and these random textures share no feature, so it would reject none of them. Run on
+  2026-12-20 on the serving machine through `uv run --with playwright pytest -m browser` (the
+  package in an ephemeral overlay, the project's venv untouched): all its tests pass, the first
+  view of that map drawn about 0.1 s after the navigation's start on the loopback.
+* **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
+  api.md §10 (the requirements themselves are stated there; this table only records why):
+
+  | # | Decision | Reason |
+  | --- | --- | --- |
+  | D1 | The operator is a second audience, not a second client. The console is one more consumer of the public API. | The operator then checks exactly what the skill's scripts read, and the scope test stays one question: which contract row needs it. |
+  | D2 | Read-only: no revert, delete, cancel, update or locate from the console. | The service has no authentication, and the skill stores positions and version numbers: a click that commits or deletes a version behind the running skill breaks what it holds. Revert is the skill's own decision (C5), with its gate. The operator stops the robot through the skill. |
+  | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
+  | D4 | A job list, and jobs kept as long as the versions they committed. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. A kept version must be explainable by its per-frame statuses. |
+  | D5 | A frame image read, of the stored bytes. | A pose or a rejection is judged by looking at the picture. Serving the stored file costs no image processing. |
+  | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
+  | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
+  | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
+  | D9 | The 3-D view uses the existing points read with a coarse voxel, and a 1 m box for a closer look. | There is no whole-map cloud read and none is added: the cap bounds the service's work and the page's memory. |
+  | D10 | Polling at 2 s, heavy reads one at a time and kept per version, no `wait_s`, no model work. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; reads of immutable versions need asking once. |
+  | D11 | The scripts are tested by Node's built-in runner with no package, plus optional browser tests; no coverage threshold for them. | The coordinate arithmetic is where such a page goes wrong, and it is testable without a browser. Node 20, on the serving machine, has no coverage threshold flag, and a package manager is excluded by D7. |
+  | D12 | The console shows unknown fields raw and tolerates missing ones; pruning follows the skill alone. | The console must not freeze the API: a field no skill script reads can still be removed. |
+  | D13 | A rejected frame's image is not kept, so it cannot be shown. | Keeping every upload is a storage decision of its own; statuses with their numbers explain a rejection in most cases. A candidate for a later minor. |
 
 ### Live check
 
@@ -3484,9 +3822,20 @@ which replaces most files, widens that window.
   objects that it sees through. Within an update a later keyframe wins over an earlier one, in
   input order: after the objects are judged (below) and before the cloud is fused, each keyframe,
   from the latest back, loses the pixels that the update's later keyframes contradict by the
-  same test, the later keyframes that are well registered and not low confidence judging as one
+  same test, the later keyframes that are well registered and not low confidence judging
   with what they still hold; the cloud is then drawn from the later keyframes there, so no hole
-  is left. A later keyframe's colour wins where its local colour
+  is left. The judging keyframes are taken in request order (update, then input order) and the
+  latest observation of a cell wins, never a majority (`validity.contradicted_cells`): a cell is
+  contradicted by the keyframes that contradict it after the last one that re-observed it
+  within the margin — two of them, or one beyond 1.5 times the margin, and only one beyond 1.5
+  times the margin once any of them re-observed it (a static scene's occlusion edges give pairs
+  of plain votes behind re-observations; on the mapping room a majority used to hide them) —
+  and an earlier keyframe that re-observed the cell never keeps it against such a later
+  contradiction. The fusion's consensus (`geometry.consensus_depths`) follows the same order:
+  of the later updates' keyframes that see a pixel or see through it by more than the same
+  margin max(15 cm, 10 %), the latest decides; one that sees through it by less gives no verdict
+  (monocular depth of a removed cup's empty place disagrees by up to 12 % between the latest
+  views, `test_mapping_latest_wins.py`). A later keyframe's colour wins where its local colour
   contradicts an earlier one's (above). Capture timestamps are never read.
   * **Which keyframes judge an object.** Every object of the map (every confirmed one: a
     candidate that later keyframes see through is one whose depth nothing confirmed, and it stays
@@ -3926,7 +4275,7 @@ of a video in maps an earlier tool built from one (a keyframe whose source is `<
      1370 px prior). A new map's SfM model whose focal length is off the camera's prior (the
      keyframes' monocular estimates) by more than a factor of 2 (an EXIF one by more than 1.15,
      above) is not accepted
-     (`updates[].notes.sfm_focal_rejected`; the office photos and street2 stay within 1.1), so
+     (`updates[].notes.sfm_focal_rejected`; the office photos stayed within 1.1), so
      such input takes this path. A focal length within that factor does not make the model right:
      on the camera's first 9 frames alone the global mapper fitted 1398–1515 px and spread the
      centres of the camera turning in place 3.5–8 m apart, its rotations 20–30° off. So an
@@ -4364,21 +4713,76 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
 
 * `tools/replay_eval/replay_eval.py` replays recorded episodes against the simulator truth
   (`tools/replay_eval/README.md`).
-* `grid.drops` (oms/2.9) is listed by both and measured by neither yet (`no_samples` in the
-  replay, `not_measured` in the reference run): an episode's truth gives a worktop's height,
-  not a drop's extent, and evaluation.md does not say which truth-drop cells a keyframe
-  observed (the strip an edge hides, *Drops* above). `grid.camera_cells_free` still asks the
-  whole blind ring to be free, drop cells included.
+* `grid.drops` (oms/2.9) is measured by the replay on episodes whose robot stands on a worktop
+  whose hello block gives its extent (`worktop.bounds`); the reference run reports it
+  `not_measured` (`tools/replay_eval/README.md`). `analysis.label_match` is measured by the
+  replay only: keyframes are analysed with the truth labels of the objects in view.
+* **Machines.** Both evaluators take `--machine NAME`: `serving` (the default) is the serving
+  machine where targets are measured (high_level_spec.md §10); any other name (an M4 Max, a
+  CUDA host) labels the result (`machine` in the result, and the summary's first line) as
+  reported separately. The reference evaluator compares a run only with a baseline of the same
+  machine: by default `baseline_reference.json` for `serving`,
+  `baseline_reference-<machine>.json` for the others, and a baseline of another machine is
+  not compared (an error says so). The service runs on CUDA hosts (Linux x86_64, installed by
+  `uv sync` from the same lock: *Install*): the inference server picks
+  MPS, else CUDA, else the CPU (`select_device`), and off macOS its runtime files and weights
+  are under `$XDG_CACHE_HOME/oh-my-slam` (by default `~/.cache/oh-my-slam`) instead of
+  `~/Library/Caches/oh-my-slam`.
 * `tools/evaluate/evaluate.py` runs the reference captures camera-only, each in one job and split
   (`halves`, `interleaved`: three jobs dealt round-robin, `per_frame`, and `truth`:
   office_sequence's ground-truth splits). Cameras: office_sequence from its EXIF 35 mm focal
-  length; ainex-captures 640×480, fx 270; camera 1920×1080 taken as a 110° pinhole (override with
-  `--cameras`). Without truth it measures latencies, `reads.atomic`, `frame.shift`,
+  length; ainex-captures 640×480, fx 270; camera 1920×1080 through its wide-angle lens, the one
+  capture that sends a `distortion` (high_level_spec.md §11: it covers the camera model's
+  distortion for C1 and C8): fx 1392 px and OpenCV's rational model fitted to the lens the mapper
+  found (division coefficient −0.524, *Lens distortion of a new multi-view map*; within 0.001 px
+  of it to the image corners). No calibration of that lens exists; a calibrated one replaces it
+  through `--cameras`. Without truth it measures latencies, `reads.atomic`, `frame.shift`,
   `jobs.eta_accuracy`, `grid.id_stability`, `features.region_set`, `grid.camera_cells_free`,
   locate recall on the keyframes' own images, object id stability, label and centre agreement of
   the split runs with the one-job run, and `update.later_wins`; every other metric is reported
-  `not_measured` with its reason. Its baseline is
-  `~/oh-my-slam-data/evaluations/baseline_reference.json` unless `--baseline` names one.
+  `not_measured` with its reason. On `ainex-captures` it measures turning in place against the
+  headings of the file names (*The `ainex-captures` file names*; a name off the grammar ends the
+  capture's part with an error): each run's latest keyframes' map yaws (the optical axis's) less
+  their commanded headings, less one offset (the circular mean of those differences), give the
+  run's `headings` entry in the result (`median_error_deg`, `max_error_deg`, and per
+  same-heading pair the wrapped yaw difference of its two keyframes, null unless both are
+  keyframes) and a *Turning in place* table in the summary; no metric id or target holds it. On a service that claims `O11` it also checks the console
+  contracts of evaluation.md (`GET /ui/` answers an HTML page, `GET /api/maps` lists each run's
+  map, every kept version's `job_id` is answered by `GET /api/jobs/{id}`, every keyframe of the
+  latest version has an image) and measures `operator.console_load`: two console sessions
+  (`tools/replay_eval/rpl_console.py`, the reference session of ui.md §9 replayed request by
+  request at its periods, each following the latest version, on its own client and thread) run
+  on each split run's map (a map of several updates; the run's `console_load` entry in the
+  result states its `map_version` and `keyframes`); from the moment the sessions start
+  (`--console-warmup-s`, default 0, so their opening heavy reads fall inside the measurement)
+  the locate of up to 8 of its keyframes and its objects and grid reads are timed five times,
+  against the same timed five times just before the sessions started (`ratio`: the larger of
+  the locate and read ratios of the medians; `locate_s`, `reads_s`: absolute). The last update of each split run also runs beside two sessions, and the
+  locates timed during it give that update's own `interactive.latency_under_load` ratio sample
+  (their median over the run's idle median; the run's other updates give one pooled ratio), so
+  the metric's `max` judges it on its own. Its `abs_s` is grouped the same way: the p90 over
+  the locates of the updates without sessions (all runs together) and, on its own, the p90 of
+  each update beside the sessions; the larger is judged against the one `abs_s` target. When
+  that update timed no locate, it gives no sample and the pooled value stands. The run's
+  `update_beside_sessions` entry states that update's `locates`, `median_s`, `p90_s` and `ratio`
+  (null without idle locates). Every frame image the
+  contract reads is timed for `operator.frame_image_latency` (the captures' maps standing for
+  the house-sized one). `operator.lists_latency`: after the runs, with their maps still in
+  place, the data folder is topped up to `--lists-maps` (50) maps with one-frame updates of the
+  first capture's first frame as fresh maps, and to `--lists-jobs` (100) kept jobs with updates
+  cancelled at once (a cancelled job is kept); then `GET /api/maps` and `GET /api/jobs?limit=100`
+  are timed five times each, and the filler maps are deleted with the runs' (unless `--keep`).
+  The result's `operator_lists` states the counts the lists answered, the run's largest map
+  (`house_map`, standing for the house-sized one) and its keyframes (`house_map_keyframes`).
+  With fewer than 50 maps or 100 jobs in the lists the timings are not samples: the metric is
+  reported `not_measured` with the counts as its reason; `--lists-maps 0 --lists-jobs 0` skips
+  the measurement (reason: switched off). The console sessions are a measurement parameter, like the gate parameters
+  (evaluation.md): `rpl_console.PARAMETERS` (2 sessions; light reads every 2 s, heavy reads at
+  most every 5 s, points every 30 s with `max_points` 200 000, a frame image every 10 s, the
+  job list's `limit` 50), overridable with `--console-session JSON` and recorded in the result
+  as `console_sessions`; `targets.json` never holds them. Its baseline is
+  `~/oh-my-slam-data/evaluations/baseline_reference.json` unless `--baseline` names one (another
+  `--machine` has its own, above).
 
 ### The `ainex-captures` file names
 
@@ -4423,6 +4827,32 @@ above it.
 
 ## Known limitations
 
+* **The older mapper's documented limits** (map.md §1 "Every engine"). No new map uses the
+  older mapper engine (the service builds every new map with the prior-first engine); it serves
+  maps created before it. It is exempt from exactly these, each a documented limit:
+  * *Static-content exclusion, standpoint grouping and the match graph* (map.md §2): its
+    registrations are its own internal solve (*Per-input status*, row `prior_conflict`).
+  * *The texture-aliasing guards* (map.md §2, oms/2.13: depth consistency, and floor points
+    with their rule that a floor fit may confirm a prior but never move it,
+    `AnchoredMap._confirms_prior`): they test the prior-first engine's points fits, and the
+    older mapper's poses are none (*Texture-aliasing guards*).
+  * *The one-view drift rule* (map.md §1 "Drift estimate", No correction from one view,
+    oms/2.13): its drift estimate is the robust fit with the support rule only
+    (`Updater._drift_estimate`; `quality.drift_correction` has no one-view part on it).
+  * *Body links* (oms/2.15, api.md §4): it accepts them and uses none; each linked frame's
+    input status reports `body_link.state` `unused`, `reason` `engine` (`Updater._input`).
+  * *The detections of the too-close exception* (map.md §2): its too-close kept frames give
+    their depth to occupancy and heights only; their detections reach neither its object
+    records nor its `detection_votes`, which its process builds from its own keyframes.
+  * *Depth gating of its registrations* (next bullet).
+
+  Everything else that map.md §1 "Every engine" lists applies to it: calibrated sigmas, the
+  `rotation_inconsistent` limit, the robust drift estimate with its support rule (≥ 100 inliers
+  across a frame's references and an 8 × 8 overlap of ≥ 10 % with one of them,
+  `update._can_support`) and drift-grown sigmas, the conflict bound with the measurable-pair
+  threshold on one single reference (≥ 100 inliers covering ≥ 10 % of the 8 × 8 cells,
+  `update._measurable`; else `conflict_unsupported`), acceptance of all-kept updates and the
+  too-close content exception for depth.
 * **The older mapper's registrations are not depth-gated** (map.md §1 "Every engine", §2 step
   2, P24: a documented limit). Its registrations come from its own internal solve (COLMAP's
   incremental registration), which the service does not re-test against the frames' depth
@@ -4473,7 +4903,7 @@ above it.
   5 % size floor) find the doorway, a light switch and the hanging bunting, so 25 of the 27
   frames, but they also add about 20 false labels on `ainex-captures` (a person on a book cover,
   light switches and a thermostat on door-handle plates, rugs on bare floor, shelves on
-  drawers), at least one on `restaurant.jpg` (a bowl on a pendant lamp) and many on
+  drawers), at least one on a single restaurant photo, an example since removed (a bowl on a pendant lamp), and many on
   `examples/camera`, so they are not used.
 * **Label flicker.** When the detector names one object differently from keyframe to keyframe,
   the map keeps one object with the best-supported label and lists the others in `detected_as`.

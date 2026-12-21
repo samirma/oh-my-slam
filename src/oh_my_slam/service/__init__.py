@@ -2,7 +2,8 @@
 
 One long-lived Starlette process serves ``/api/``. It owns no model: mapping runs through the
 mapping, reconstruction and segmentation APIs, which reach the inference server. Every JSON body
-follows ``api.schema.json`` (a copy of ``specs/api.schema.json``, schema version ``oms/2.0``).
+follows ``api.schema.json`` (a copy of ``specs/api.schema.json``; its version
+``schema.SCHEMA_VERSION``, a minor of ``oms/2``).
 
 Modules:
 

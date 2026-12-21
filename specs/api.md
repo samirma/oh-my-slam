@@ -23,50 +23,89 @@ server.sh --status | --stop
 * **`--status`** prints `GET /api/health` on stdout.
 * **`--stop`** stops the service and the inference server it started.
 * **Request bodies.**
-  * Requests that carry images are `multipart/form-data`. A part named `request` holds the
-    JSON body, and every other part is a file, referenced from the JSON by its part name.
+  * Requests that carry images (`updates`, `locate` and `analyse`, dry runs included) are
+    `multipart/form-data`. A part named `request` holds the JSON body, and every other part is a
+    file, referenced from the JSON by its part name. Every part other than `request` must be
+    referenced by at least one file field of that JSON (`PartName` fields: `image`, `depth` or
+    `ignore_mask`); an unreferenced part is `invalid_request` with `details.field` equal to that
+    part's name (the first unreferenced part in multipart order), on updates (`dry_run` 0 or 1),
+    locate and analyse alike, once `request` and the parts it references have been checked.
+    Parts are identified by their multipart `name`: a `filename` parameter in
+    `Content-Disposition` is not required on a file part and, when present, is transport metadata
+    whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
   * Every JSON response carries `schema` (the schema version, e.g. `"oms/2.9"`), except
     `/api/openapi.json`, which is an OpenAPI document.
-  * Every response carries per-stage timings in a `Server-Timing` header.
-  * No information is carried only in headers.
+  * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
+    diagnostic request telemetry for operators and profilers, and is the stated exception to
+    the rule below: a per-request HTTP stage such as `upload`, `validate` or `total` need not
+    have a body field. Where a body reports durations too, each body field keeps its own scope
+    (`Job.timings_s` the job's execution stages, `Health.timings` rolling summaries,
+    `DryRun.predicted_s` predictions); a header figure that measures the same stage is the same
+    measurement in the header's unit, not an independent timing, and no client-decision fact or
+    estimate is taken from the header.
+  * No information the client acts on or uses to interpret an answer — a map or version id, job
+    id or state, pose, scale, object, grid value, status, uncertainty or error fact — is carried
+    only in headers. Other headers serve transport (`Location`, which duplicates `job_id` in
+    the body, `ETag` and cache headers) or the diagnostic `Server-Timing` above.
 * **Access.** Requests from the LAN are accepted without authentication: the service is meant
   for a trusted network. Upload caps are recorded in `README.md`.
+* **Console** (O11, oms/2.20). The same service serves the operator console at `/ui/`, and
+  `GET /` redirects to it ([ui.md](ui.md) §2). The console is not part of the API: its
+  responses are files, with no `schema`, and `/api/openapi.json` does not describe them.
 
 ## 2. Endpoints
 
-Health, timings (§8) and errors (§9) are base: every implementation serves them, in no group.
-Each other endpoint belongs to the group named in its section, or in map.md.
+Health, `GET /api/openapi.json`, timings (§8) and errors (§9) are base: every implementation
+serves them, in no group. Each other endpoint's group or groups are named below or in map.md.
 
 | Method and path | Purpose | Body → response |
 | --- | --- | --- |
 | `GET /api/health` | Service, inference server and lane states | → [`Health`] |
-| `GET /api/openapi.json` | This API, generated from its definitions | → OpenAPI 3.1 |
-| `POST /api/maps/{name}/updates` | Start an update job (creates the map) | [`UpdateRequest`] → 202 [`Job`] |
-| `POST /api/maps/{name}/updates?dry_run=1` | Check frames, write nothing | [`UpdateRequest`] → 200 [`DryRun`] |
-| `GET /api/jobs/{id}` | Job state and result | → [`Job`] |
-| `DELETE /api/jobs/{id}` | Cancel a job | → [`Job`] |
-| `GET /api/maps/{name}` | Map summary, with the version's label vocabulary | → [`MapSummary`] |
+| `GET /api/openapi.json` | This API, generated from its definitions (base) | → OpenAPI 3.1 |
+| `GET /api/maps` | The maps of the data folder (O11) | → [`Maps`] |
+| `GET /api/jobs` | The jobs still kept (O11) | → [`Jobs`] |
+| `POST /api/maps/{name}/updates` | Start an update job (creates the map) (O1, O4; job and gate groups below) | [`UpdateRequest`] → 202 [`Job`] |
+| `POST /api/maps/{name}/updates?dry_run=1` | Check frames, write nothing (O10) | [`UpdateRequest`] → 200 [`DryRun`] |
+| `GET /api/jobs/{id}` | Job state and result (O3, or O3-jobs) | → [`Job`] |
+| `DELETE /api/jobs/{id}` | Cancel a job (O3, or O3-jobs) | → [`Job`] |
+| `GET /api/maps/{name}` | Map summary, with the version's label vocabulary (O1) | → [`MapSummary`] |
 | `GET /api/maps/{name}/versions` | Kept versions (O2) | → [`Versions`] |
 | `POST /api/maps/{name}/revert` | Commit a copy of a kept version (O2) | [`RevertRequest`] → [`MapSummary`] |
-| `GET /api/maps/{name}/frames` | Keyframes and their poses | → [`Frames`] |
-| `GET /api/maps/{name}/objects` | Object records | → [`Objects`] |
+| `GET /api/maps/{name}/frames` | Keyframes and their poses (O1) | → [`Frames`] |
+| `GET /api/maps/{name}/frames/image` | A keyframe's stored image (O11) | → `image/jpeg` or `image/png` |
+| `GET /api/maps/{name}/objects` | Object records (O8) | → [`Objects`] |
 | `GET /api/maps/{name}/grid` | Navigation grid (O6) | → [`Grid`] |
 | `GET /api/maps/{name}/points` | Fused points inside a box (O6) | → [`Points`] |
 | `GET /api/maps/{name}/birdseye.png` | Bird's-eye image (O1) | → `image/png` |
 | `GET /api/maps/{name}/birdseye` | Its metadata (O1) | → [`Birdseye`] |
 | `POST /api/maps/{name}/locate` | Locate frames in the map (O5) | [`LocateRequest`] → [`Locate`] |
 | `GET /api/maps/{name}/pose` | Last recorded pose (O5) | → [`Pose`] |
-| `DELETE /api/maps/{name}` | Delete the map and its versions | → 204 |
-| `POST /api/frames/analyse` | Analyse one frame, no map change | [`AnalyseRequest`] → [`Analysis`] |
+| `DELETE /api/maps/{name}` | Delete the map and its versions (O2) | → 204 |
+| `POST /api/frames/analyse` | Analyse one frame, no map change (O7) | [`AnalyseRequest`] → [`Analysis`] |
+
+Groups of §4's endpoints: non-dry-run `POST /api/maps/{name}/updates` is the `O1` update of the
+anchored map and returns `O4` per-input statuses in `inputs[]`. When it runs an asynchronous job,
+that behaviour belongs to `O3`, or to its part `O3-jobs` (high_level_spec.md §12); `capabilities`
+lists `O3-jobs` instead of `O3` for that subset, and either entry serves `GET /api/jobs/{id}`,
+`DELETE /api/jobs/{id}` and polling the update. With neither `O3` nor `O3-jobs` an update commits
+one version and blocks fusion before answering `202` with that job (§12), so its `inputs[]` are in
+the `202` body. `accept_if` is `O9` (map.md §4), and `?dry_run=1` is `O10`. `O4` is per-input
+status in update and dry-run results, not the standalone `GET …/frames` keyframe read, which is
+`O1`; map deletion and retention are `O2` (§5, map.md §2).
 
 Every `GET` under `/api/maps/{name}`, except `/pose` and `/versions`, accepts `?version=<n>` and
 names its version in `map_version`. `GET …/pose` takes no `?version`: the recorded pose lives
 outside the versions, and its `map_version` is the version it was located in (§6).
 `GET …/versions` takes no `?version` either: it lists every kept version (§5), so its response
 has no `map_version` (its `latest_version` names the newest). A `?version` sent to either
-answers 400 `invalid_request` with `details.field: "version"`.
+answers 400 `invalid_request` with `details.field: "version"`. `GET …/frames/image` accepts
+`?version` and, being an image, names no version: a keyframe's image is the same in every
+version that holds the keyframe (§10).
+
+`GET /api/maps` and `GET /api/jobs` are not reads of one map: they take no `?version` and name
+no `map_version`.
 
 An unknown route answers HTTP 404 and a known route with another method HTTP 405, both with the
 error code `invalid_request` (§9).
@@ -89,13 +128,10 @@ error code `invalid_request` (§9).
   * an optional `prior` [`Prior`]. A prior without sigmas takes fixed defaults: `metric`
     0.05 m / 2°, `drifting` 0.20 m / 5°. Clients should always send sigmas. A prior may also
     give `sigma_tilt_deg` (oms/2.4), the 1-σ uncertainty of its pitch and roll, known from
-    gravity, independent of `sigma_rot_deg`; when given, pitch and roll are weighted by it and
-    yaw by `sigma_rot_deg` (map.md §1). Since oms/2.18 it may give `odometry_epoch`, an
-    integer (default 0) the client increments whenever it re-anchors the odometry its priors
-    come from (a reset, a relocalisation that jumps its odometry frame): a newer epoch restarts
-    the drift estimate, and no odometry baseline straddles two epochs (map.md §1, Odometry
-    epochs). A client that re-anchors should send it: an unsignalled re-anchor is detected only
-    once most of a job's frames show it;
+    gravity, independent of `sigma_rot_deg` (map.md §1, Prior rotation sigma), and
+    `odometry_epoch` (oms/2.18), an integer (default 0) that the client increments whenever
+    it re-anchors the odometry its priors come from: a reset, or a relocalisation that jumps
+    its odometry frame (map.md §1, Odometry epochs);
   * an optional `height_above_floor_m` with `height_sigma_m`, overriding the camera's;
   * an optional `depth`, a part name: a 16-bit single-channel PNG of the colour image's size,
     pixel-aligned with it (registered depth); a value times the camera's `depth_scale_m` (default
@@ -103,9 +139,8 @@ error code `invalid_request` (§9).
     is not a 16-bit PNG, refuses the request with `invalid_request` (`details.field`
     `frames[i].depth`). The ignore masks remove its pixels as they remove the image's. A locate
     frame may carry one too since oms/2.17 (§6, Query depth);
-  * an optional `ignore_mask`, a part name, combined with the camera's mask. A pixel in the
-    union of the two masks contributes nothing anywhere, on every engine, in every use (map.md §2,
-    Ignored pixels): the models see the image unaltered and their outputs drop those pixels;
+  * an optional `ignore_mask`, a part name, combined with the camera's mask: a pixel in the
+    union of the two masks contributes nothing anywhere (map.md §2, Ignored pixels);
   * an optional `body` (oms/2.15, [`FrameBody`]): the camera's mount on the robot's body at the
     exposure and the body's motion since an earlier frame, a metric relative prior (§4, Body
     links).
@@ -120,6 +155,10 @@ error code `invalid_request` (§9).
 
 ## 4. Updates (O3, O4, O9, O10)
 
+Only `O3` itself requires two phases, provisional frames and versions, and intermediate
+`fusing` versions (map.md §3). With `O3-jobs`, `provisional_version` stays null and
+`latest_version` equals `result_version`, both null until the single commit after fusion.
+
 * **Starting a job.** `POST /api/maps/{name}/updates` creates the map if it does not exist. It
   answers `202` with the [`Job`] in state `queued`, and a `Location: /api/jobs/{id}` header that
   duplicates `job_id`.
@@ -132,118 +171,84 @@ error code `invalid_request` (§9).
     versions included, or null before any;
   * `created_at` and `ended_at`. Once registration has run, the job also carries
   `inputs[]` and `quality`.
-  * `timings_s`, the seconds the job spent per stage, a map of stage name to seconds. Stages
-    are additive and a consumer ignores those it does not know. `stored_pairs` (oms/2.4) is the
-    time spent measuring stored-to-stored pairs for the cycle rule (map.md §1, Measurable
-    pair); it is 0 when no such pair was measured, and cached pairs cost nothing.
+  * `timings_s`, the seconds the job spent per execution stage, a map of stage name to seconds.
+    Stages are additive and a consumer ignores those it does not know. `stored_pairs` (oms/2.4)
+    is the time spent measuring stored-to-stored pairs for the cycle rule (map.md §1, Measurable
+    pair); it is 0 when no such pair was measured, and cached pairs cost nothing. An HTTP
+    request's `upload` and `validate` stages run before the job is submitted, and its request
+    `total` spans the HTTP request: neither is a job execution stage, so they are not added to
+    `timings_s` or folded into its `total` (they are reported in `Server-Timing`, §1, for the
+    requests that measure them).
   * An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
     passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
     answers at once, whatever `wait_s`.
-  * Jobs are kept for at least one hour after they end.
+  * Jobs are kept for at least 24 hours after they end. A job that committed a version is
+    also kept as long as any version it committed is kept (oms/2.20), so the `job_id` of a
+    kept version ([`VersionInfo`], §5) always names a job that can be read.
+* **Cancelling a job.** `DELETE /api/jobs/{id}` answers `200` with the [`Job`] as it is at
+  that moment, at once: it never waits for the job to end (map.md §3, Cancel).
+  * A `queued` job is `cancelled` in that answer.
+  * A running job is asked to stop and may still be in its running state in the answer. It
+    ends `cancelled` at its next checkpoint, within one step of its work; the client polls
+    `GET /api/jobs/{id}` for the terminal state.
+  * A cancel that arrives after the job's last checkpoint, or after the job ended, changes
+    nothing and is no error: the answer is the job, in the state it ended or will end in. A
+    client may therefore repeat a cancel, and reads `state` to learn what became of the job.
+  * An id the service does not keep is `job_not_found`.
 * **Inputs.** `inputs[]` has one [`InputStatus`] per frame sent, in request order:
 
   | Field | Meaning |
   | --- | --- |
   | `name` | The frame's name. |
-  | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state), `kept_at_prior` or `rejected`. A `kept_at_prior` frame whose `detail` is `conflict_unsupported` contributes nothing to the map, whatever its `reason`; every other kept frame counts for free-by-rule cells only (Kept at prior, below). |
+  | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state), `kept_at_prior` or `rejected` (Kept at prior and Choosing a status, below). |
   | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; since oms/2.16 also `depth_inconsistent`, for `rejected` only (Depth consistency, below). |
   | `inliers` | Number of inliers. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. For the frames of a job the gate rejected (`accept_if`, map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
   | `depth_scale` | Optional (oms/2.4). Present when the frame's monocular depth got its own scale from the floor check (map.md §2): the factor applied to its raw depth, in map metres, in place of the map's; since oms/2.14 also for a frame judged about its measured scale (`stereo_scale.judged`). Absent otherwise, also for a frame the floor check did not judge (`detail` `floor_not_judged`). |
   | `body_link` | Optional (oms/2.15). Present when the frame sent `body.motion`: what became of its link to its `from` frame, `{from, state, reason, baseline_m, sigma_m, rotation_deg, rotation_residual_deg}` (Body links, below). |
-  | `stereo_scale` | Optional (oms/2.14). Present when the frame is an image-confirmed monocular keyframe with a `metric` or `drifting` prior, or since oms/2.15 a used body link path to a neighbour (map.md §1, Keyframe depth scale; `link_neighbours` names those neighbours), whose own depth scale was measured by motion stereo at the job's end (map.md §1, Keyframe depth scale): `{scale, sigma_rel, neighbours, judged}`, `scale` the factor from its raw depth to map metres (comparable to `depth_scale`), `sigma_rel` its relative sigma, `neighbours` the names of the keyframes whose pairs gave it, `judged` whether it decided the floor check (map.md §2: the frame's own floor-check scale lay beyond the monocular bound about k but within it about this scale, so the frame has `depth_scale` and its content instead of `detail` `floor_not_judged`). Absent when nothing was measured: no neighbour within the pair limits (a turning look before the robot's first straight move; a move shorter than its translation sigma allows, map.md §1), pairs that disagree, or a depth image. It never changes the frame's registration or pose. |
-  | `prior_residual_m`, `prior_residual_deg` | The residual between the committed pose and the frame's prior as placed (since oms/2.18 through the prior scale for both trusts, and a `drifting` prior through the drift estimate, map.md §1 Prior scale), for every status with a pose: registered, provisional and kept frames alike; null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is `quality.max_displacement_m` / `max_displacement_deg`, frames without a prior aside: those are measured against their image-only pose (map.md §1). |
+  | `stereo_scale` | Optional (oms/2.14). Present when the frame's own depth scale was measured by motion stereo at the job's end (map.md §1, Keyframe depth scale): `{scale, sigma_rel, neighbours, judged}`, with `link_neighbours` (oms/2.15). `scale` is the factor from its raw depth to map metres (comparable to `depth_scale`), `sigma_rel` its relative sigma, `neighbours` the names of the keyframes whose pairs gave it, `link_neighbours` those of them whose pair's baseline was a body link path, and `judged` whether it decided the floor check (map.md §2, Floor check, About a measured scale: the frame then has `depth_scale` and its content instead of `detail` `floor_not_judged`). Absent when nothing was measured. It never changes the frame's registration or pose. |
+  | `prior_residual_m`, `prior_residual_deg` | The residual between the committed pose and the frame's prior as placed (map.md §1, The prior as placed), for every status with a pose: registered, provisional and kept frames alike; null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is `quality.max_displacement_m` / `max_displacement_deg`, frames without a prior aside: those are measured against their image-only pose (map.md §1). |
   | `prior_residual_sent_m`, `prior_residual_sent_deg` | Optional (oms/2.13). The residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior **as sent**, before any prior scale or drift estimate placed it, for every status with a pose (a kept frame's included: its distance from what it sent); null without a prior or a pose. With `prior_residual_*` (against the prior as placed) and `quality.drift_correction`, a client separates what the drift estimate moved from what the images moved. |
   | `inlier_floor_share` | Optional (oms/2.13). The share of the frame's image pose's inliers that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no image pose, a rotation-only fit, the older mapper) or the map has no floor. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
   | `depth_inconsistent_with` | With reason `depth_inconsistent` only (oms/2.16): the names of the frames whose sensor depth its committed view contradicts (failing pairs, map.md §4), or, for a frame rejected because its registration rested only on rejected frames, the names of those frames; in canonical order. |
-  | `detail` | For a `kept_at_prior` frame whose images did not confirm it, why: `no_image_pose` (the images give no pose), `loose_image_pose` (the image pose is too loose to confirm the prior) or `conflict_unsupported` (the image pose conflicts with the prior without enough support to reject it: the frame contributes nothing, not even free-by-rule cells, since the prior is what is in doubt; the frame's `reason` may then be a failed check too, below). For a `registered` or `provisional` monocular frame the floor check did not judge (oms/2.5, map.md §2): `floor_not_judged` (its own depth scale lay beyond the monocular scale bound: it keeps the map's scale, has no `depth_scale`, is not rejected and keeps its pose, but its content is excluded: no cloud points, occupancy, `height_m` or objects from it, and its depth gives no scale evidence, only free-by-rule cells from its trusted pose; the client can retake the view; its sent camera height constrains only its own camera pose, and is never combined with its own depth or floor plane into a scale estimate (map.md §2); the keyframe stays a registration reference for image matching and pose; its depth lifts later frames' points fits for their pose only (oms/2.13), never their alignment, depth confirmation or scale evidence, and nothing in locate (map.md §2, §6 below))). A frame kept for a failed check (`reason` `plain`, `blur`, `few_features` or `too_close`) has `detail` `conflict_unsupported` when its images show a conflict with its prior beyond the conflict bound (Kept at prior, below), so that its reason does not hide that it contributes nothing; null when they show none. Null otherwise. |
+  | `detail` | For a `kept_at_prior` frame kept for a failed check (`reason` `plain`, `blur`, `few_features` or `too_close`): `loose_image_pose` when its image pose fails a looseness test (that detail wins whatever else it fails, while `reason` stays the check's), else `conflict_unsupported` when its image-only pose conflicts with the prior beyond the conflict bound (it contributes nothing, free-by-rule cells included), and **null otherwise — including when the images give no pose at all**. For another `kept_at_prior` frame: `no_image_pose` (the images give no pose), `loose_image_pose` or `conflict_unsupported`, as its images showed. For a `registered` or `provisional` monocular frame the floor check did not judge (oms/2.5; map.md §2, Floor check): `floor_not_judged`; the frame has no `depth_scale`, keeps its pose, and its content is excluded. Null for every other frame. |
 
   **Kept at prior.** `kept_at_prior` is a frame with a prior that its images did not confirm.
-  `reason` says why. Its prior residuals are 0, measured against the prior as placed (through
-  the prior scale, map.md §1, and for a `drifting` prior through the drift estimate); its
-  `prior_residual_sent_*` are its distance from the prior as sent. It is stored, but locate never
-  uses it as a reference (§6), nor does registration of new frames: a `kept_at_prior` frame of
-  an earlier version, or a frame that ends the job kept, is never a registration reference
-  (map.md §2, match graph). Occupancy, heights, the
-  cloud, object records and scale evidence come only from image-confirmed frames, with one
-  exception below: a `kept_at_prior` frame counts only for free-by-rule cells (its camera stand
-  and near blind disc, map.md §6) until a later job's images confirm it; its pose then becomes a
-  registered one in that version (map.md §2), and the job reports it in
-  `quality.reregistered`; from then on it counts normally. A registered or provisional monocular
-  frame with `detail` `floor_not_judged` is not a `kept_at_prior` frame, but its content is
-  excluded likewise (map.md §2); it counts for free-by-rule cells, its pose being trusted, and
-  its depth gives no scale evidence, and its sent camera height constrains only its own camera
-  pose: it is never combined with that frame's own depth or floor plane into a scale estimate
-  (camera-height evidence or the monocular scale k), since that depth is the out-of-bound part;
-  the height may still count where camera-height evidence is formed from poses and other frames'
-  floor (map.md §1, §2). It stays a registration reference for image matching and pose, with
-  its features used and its depth not: that depth lifts no later frame and gives it no depth
-  confirmation or scale evidence (map.md §2). A sensor-depth frame excluded by the floor check or the height gate
-  is likewise a frame whose content is withheld, whose pose is trusted and which counts for
-  free-by-rule cells.
-  * **Conflicting prior exception.** A `kept_at_prior` frame whose images show a conflict with
-    its prior beyond the conflict bound (the bound of Choosing a status, below: 3 ×
-    sqrt(σ_prior² + σ_image²), position and rotation tested separately) contributes nothing
-    until a later job's images confirm it: no detections, no depth (no cloud points, no
-    occupancy, no `height_m`, no free space from its depth), no objects and no free-by-rule
-    cells either (no camera stand, no near blind disc, so no `floor_observed` 2 from it). The
-    prior is exactly what is in doubt: content never enters the map at a pose the images
-    contradict. This holds **whatever the frame's `reason`**: a frame with no failed check
-    (`reason` `no_overlap`, `detail` `conflict_unsupported`: its images contradict the prior
-    without enough support to reject it) and a frame kept for a failed check (`plain`, `blur`,
-    `few_features`, `too_close`) whose image pose still conflicts, where the failed check wins
-    the `reason`. A conflict is evaluated only when an image-only pose exists for the frame: a
-    frame the images give no pose (`no_image_pose`) has none, and nothing is withheld from it
-    on this ground. If a later job's images confirm the frame, it counts normally from then on.
-    The other `kept_at_prior` frames (no image pose, a loose image pose, a failed check whose
-    image pose shows no conflict) are unchanged: they keep counting for free-by-rule cells, and
-    the too-close exception below applies to them.
-  * **How the client sees it.** On every such frame `detail` is `conflict_unsupported` (an
-    existing value), and `reason` is whatever won: `prior_conflict`'s kept form (`no_overlap`,
-    or the first failed check). A kept frame whose `detail` is null, or `no_image_pose` or
-    `loose_image_pose`, had no conflict evaluated or none found. No other field is needed.
-  * **Too-close exception** (every engine, the older mapper included). A frame that is
-    `kept_at_prior` only because it is `too_close`, has a `metric` prior and whose images show no
-    conflict with it (`detail` null; with `conflict_unsupported` the exception does not apply),
-    still contributes
-    at its prior pose: its detections, to object records and `detection_votes`; its depth
-    points, to the cloud, occupancy and heights. On the older mapper engine its depth reaches
-    occupancy and heights but not the cloud, which is that engine's own fused cloud. Depth
-    points count only from a depth image, inside its valid range (`README.md`). Without a depth
-    image, its detections and `detection_votes` still count at the prior pose, placed like any
-    monocular detection. It never contributes scale evidence: scale stays confirmed-only.
-  * Every other `kept_at_prior` frame, apart from a `conflict_unsupported` one above,
-    contributes nothing but free-by-rule cells until its images confirm it, including a
-    `too_close` frame with a `drifting` prior and a frame kept
-    for any other failed check.
-  * A client tells the kept frames that carried content by their `reason` `too_close` with a
-    null `detail` (every kept frame carries a reason: the schema requires one for
-    `kept_at_prior`); `too_close` with `conflict_unsupported` carried none.
-  * With a `metric` prior, its pose is the prior as placed (the prior itself while no prior
-    scale is in force; under one, its horizontal position scaled about the origin, map.md §1
-    Prior scale) and its sigmas are the prior's.
-  * With a used body link to a confirmed frame (oms/2.15, Body links below), its pose is the
-    linked pose with the composed sigmas, whatever its prior (map.md §1, Body links).
-  * With a `drifting` prior, its pose is the prior mapped into the map frame through the
-    current drift estimate. Its sigmas are drift-grown: the root sum of squares of the prior's
-    sigma (or the 0.20 m / 5° default, §3) and the drift estimate's own sigma at that pose,
-    which grows with distance from the frames that supported the estimate (map.md §1). This
-    holds on every engine.
+  `reason` says why it is kept, and `detail` follows the table above and the rules below.
+  * **Pose.**
+    * With a `metric` prior, its pose is the prior as placed (the prior itself while no prior
+      scale is in force; map.md §1, Prior scale) and its sigmas are the prior's.
+    * With a `drifting` prior, its pose is the prior placed through the current drift estimate,
+      with the drift-grown sigmas (map.md §1, Drift-grown sigma; a prior without sigmas takes
+      the 0.20 m / 5° default of §3). This holds on every engine.
+    * With a used body link to a confirmed frame (oms/2.15, Body links below), its pose is the
+      linked pose with the composed sigmas, whatever its prior (map.md §1, Body links).
+  * **Residuals.** Its `prior_residual_*` are 0, measured against the prior as placed; its
+    `prior_residual_sent_*` are its distance from the prior as sent.
+  * **References.** It is stored, but neither locate (§6) nor the registration of new frames
+    (map.md §2) uses it as a reference.
+  * **Content.** What it contributes to the map is defined in map.md §2 (What a frame
+    contributes). A client reads it from the frame's `reason` and `detail`:
+    * `detail` `conflict_unsupported` (the `reason` is `no_overlap`, or the failed check that
+      won it): nothing, free-by-rule cells included;
+    * **Too-close exception:** `reason` `too_close` with a null `detail` (kept for distance
+      alone: neither loose nor conflicting), on a frame sent with a `metric` prior: its
+      detections and its in-range depth, at the prior pose;
+    * every other kept frame (including any `detail` `loose_image_pose`): free-by-rule cells
+      only.
 
-  **Choosing a status.** Registration is order-independent and runs over the job's match graph
-  (map.md §2). An edge needs the registration minimum of inliers (the `README.md` constant,
-  currently 15, behind `few_features`, §6) and counts only if the frame's fitted pose passes
-  the prior checks. Each connected component of new frames registers as a whole, and the
-  checks below apply frame by frame to its fitted poses, iterating to a fixed point. A lone
-  frame with a prior and no edge is `kept_at_prior`, `no_overlap`, `detail` `no_image_pose`.
-  A used body link (oms/2.15, Body links below) whose two frames match is an edge as well, a
-  linked edge: it confirms the frame by its images' relative rotation and places it at the link's
-  metric offset from its partner, and a points fit that conflicts with that linked pose is no
-  placement (map.md §2, Match graph). A frame with no prior placed by a linked edge is
-  `registered` like any frame its images place.
-  The outcome does not depend on frame order, and a dry run predicts the same statuses.
+    A later job whose images confirm the frame lists it in `quality.reregistered` (map.md §2,
+    Re-registration); from then on it counts normally.
+  * A registered or provisional frame with `detail` `floor_not_judged` is not a `kept_at_prior`
+    frame: its pose is trusted and its content is withheld (map.md §2, Floor check).
+
+  **Choosing a status.** Registration runs over the job's match graph (map.md §2, Match graph),
+  which gives each frame its fitted pose, or none. The outcome does not depend on frame order,
+  and a dry run predicts the same statuses. A frame with no prior placed by a linked edge
+  (oms/2.15, map.md §2) is `registered` like any frame its images place. These rules give the
+  status:
   * A hypothesis's support is its inlier count over the best image hypothesis's inlier count;
     it is supported at 0.25 or more (the same definition as locate, §6).
   * **Conflict with the prior.** A hypothesis conflicts with the prior when its distance from
@@ -255,9 +260,11 @@ error code `invalid_request` (§9).
     prior, and no supported hypothesis lies within that bound. The images confirm a pose when its
     image-only pose meets the measurable-pair threshold (at least 100 inliers and 10 % overlap, both
     with the same confirmed or registered reference; map.md §1, Measurable pair). A frame that fails
-    a looseness test is `kept_at_prior`, `detail` `loose_image_pose`, whatever else it fails;
+    a looseness test is `kept_at_prior`, `detail` `loose_image_pose`, whatever else it fails (when it
+    also fails a check, that check still supplies `reason`, while `detail` stays `loose_image_pose`);
     otherwise a frame beyond the conflict bound that does not meet the threshold is `kept_at_prior`,
-    `detail` `conflict_unsupported`.
+    `detail` `conflict_unsupported` (on a non-check `no_overlap` frame; a failed check's `reason`
+    again stays the check's, below).
   * A frame whose images merely fail to confirm it is `kept_at_prior`, not rejected.
   * In updates, `few_features` is only the checks' verdict: fewer keypoints than the
     registration minimum (§6); one `README.md` constant serves both (currently 15). A frame
@@ -274,33 +281,38 @@ error code `invalid_request` (§9).
     decode, or its size is not the camera's). This wins over `prior_conflict`: a frame that
     fails a check, or is too close, and whose image also strongly conflicts with its prior, is
     `kept_at_prior` with that check's reason. Depth agreement alone never confirms a frame with
-    a prior that failed a check: it stays `kept_at_prior`. The check's reason wins the `reason`
-    only: when the frame's image-only pose conflicts with its prior (the conflict test above,
-    which needs an image-only pose; no measurable-pair threshold is applied, since the frame is
-    kept either way), the frame's `detail` is `conflict_unsupported` and it contributes nothing,
-    free-by-rule cells included (Kept at prior, above).
+    a prior that failed a check: it stays `kept_at_prior`. The check's reason wins the `reason`,
+    not the `detail`: when the frame's image-only pose conflicts with its prior (the conflict
+    test above, which needs an image-only pose; no measurable-pair threshold is applied, since
+    the frame is kept either way), the frame's `detail` is `conflict_unsupported` and it
+    contributes nothing, free-by-rule cells included (Kept at prior, above). When its image
+    pose fails a looseness test instead, `detail` is `loose_image_pose` (which wins whatever
+    else it fails, above) and it has free-by-rule cells only. When its images give no image-only
+    pose at all, or give one that is neither loose nor conflicting, `detail` is **null** —
+    never `no_image_pose` on one of these four `reason` values. For `too_close` with a `metric`
+    prior, that null `detail` keeps the too-close exception because the frame is kept for
+    distance alone; `loose_image_pose` or `conflict_unsupported` withdraws it.
   * This holds for an origin frame too: a frame of a map's first update whose image fails a
-    quality check is `kept_at_prior` and still defines the map frame (map.md §1). An engine that
-    cannot tie kept frames to the priors' frame, when no prior-carrying frame registers, may
-    reject the first update with `prior_frames_rejected` (map.md §1).
+    quality check is `kept_at_prior` and still defines the map frame (map.md §1).
   * `duplicate`: a name duplicate, or a pose duplicate whose image agrees. `duplicate_of` names
     the frame it duplicates. A duplicate is always `rejected`, never `kept_at_prior`.
     * A name duplicate holds a name the map or the request already holds (§3). It is always
       rejected.
     * A pose duplicate lies within 0.02 m and 2° of a stored confirmed keyframe of the same camera,
-      or of another frame registered in the same job with the same camera. There is one
-      pose-duplicate pass, after the registration fixed point, over all frames registered in the job
-      in canonical name order; of a pair, the later-named frame is the duplicate (map.md §2, match
-      graph). A stored kept keyframe re-registered in this job counts as a frame of this job for the
-      pass. If a rejected duplicate served as a reference, as the drift reference, as scale evidence
-      or for a re-registration, the registration fixed point runs once more without it: at most once
-      per job (a duplicate found in that run is rejected without a further run); a rejected
-      duplicate keeps its first `duplicate_of`; and if the later member is a stored kept keyframe
-      the job re-registered, its re-registration is undone and the second run skips it. The pose
-      test uses the frame's registered pose: a frame that does not register can be a duplicate only
-      by name. A pose duplicate is rejected only when its image also agrees with that keyframe: at
-      least 90 % of its features re-matched. No detection is run for it. Otherwise it is
-      `registered`, and the later observation wins (map.md §3, C13).
+      or of another frame registered in the same job with the same camera. The one
+      pose-duplicate pass, and the single re-run that may follow it, are defined in map.md §2
+      (Match graph, step 6). The pose test uses the frame's registered pose: a frame that does
+      not register can be a duplicate only by name. A pose duplicate is rejected only when its
+      image also agrees with that keyframe: at least 90 % of its features re-matched. That
+      agreement test uses feature re-matches alone and runs no object detection of its own. The
+      job's object detection may run earlier and overlap registration and this pass; a frame
+      rejected as a duplicate has any such detections discarded, and they never enter object
+      records, `detection_votes`, object ids or content, consume no persistent object id, and
+      change neither its `rejected` status nor its first `duplicate_of`. A name duplicate or
+      unusable image already rejected before detection is not detected for the map. The
+      committed result is the same whether detection ran early or after the pass, and lane
+      rules (inference.md) apply. Otherwise it is `registered`, and the later observation wins
+      (map.md §3, C13).
     * Stored `kept_at_prior` keyframes do not count for this test. 0.02 m and 2° are defaults;
       `README.md` may raise them up to, but not reaching, 0.05 m and 5°, so a frame 0.05 m or
       5° away is never a duplicate. A view the map already has, beyond those limits, is
@@ -309,42 +321,26 @@ error code `invalid_request` (§9).
     `scene_distance_m`. Depth never overrides it.
   * A frame with at least 300 image feature inliers to neighbouring keyframes is never rejected
     for distance alone. Depth correspondences never count toward these 300.
-  * A frame kept for a failed check is eligible for re-registration by a later job (map.md §2),
-    but only its images can confirm it, never depth. When they do not, it stays
-    `kept_at_prior` and is not listed in `quality.reregistered`.
 
   **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`, here and in [`Frames`]) include the
   image-registration noise, calibrated so that the containment targets
   (`update.sigma_containment`, evaluation.md) are met. Since oms/2.18 a registered frame's
-  sigmas also carry its references' own (map.md §2, Reference sigma): a frame resting on a
-  loosely placed keyframe reports that looseness. They are 3-D RMS (§6), and mean the same
-  for every engine.
+  sigmas on the prior-first engine (points fits, MapAnything, linked and standpoint placements,
+  map.md §2 Reference sigma) also carry its references' own: a frame resting on a loosely
+  placed keyframe reports that looseness. The older mapper is exempt from that fixed-reference
+  composition (map.md §1, Every engine, and §2 Reference sigma): its poses come from joint
+  bundle adjustment, and its sigmas carry its alignment term and the same containment
+  calibration. All sigmas are 3-D RMS (§6) and mean the same for every engine.
 
   **Drift correction** (oms/2.5). `quality.drift_correction` reports what the drift estimate did
-  to the job's `drifting` priors: `{translation_m, rotation_deg, odo_scale}`, defined in map.md §4.
-  A job's inputs' `prior_residual_*` are measured from the prior as placed, so with it a client
-  sees how much of a frame's distance from the prior it sent is the estimate and how much the
-  images; `prior_residual_sent_*` (oms/2.13) gives that distance directly. Null when the job has
-  no `drifting` prior. It carries (oms/2.13) `held`, whether the one-view rule (map.md §1, No
-  correction from one view) held a frame of the job, and `agreeing_frames`, the views that agreed
-  on the largest correction it tested, and (oms/2.18) `restarted`: `signalled` when the job's
-  priors named a newer `odometry_epoch`, `detected` when its frames showed an unsignalled
-  re-anchor, null otherwise (map.md §1, Odometry epochs); it is in every update response that carries a quality
-  report: the job's, and the dry run's predicted one.
+  to the job's `drifting` priors: `{translation_m, rotation_deg, odo_scale, held,
+  agreeing_frames, restarted}`, defined in map.md §4; null when the job has no `drifting`
+  prior.
 
   **Prior scale** (oms/2.18). `quality.prior_scale` `{value, sigma, applied, evidence_count}`
-  reports the map's one scale for its priors (map.md §1, Prior scale): the odometry's error in
-  counting travel, measured on depth-image baselines and shared by `metric` and `drifting`
-  priors. While `applied`, every prior is placed with it (a `metric` prior's horizontal
-  position scaled about the origin, a `drifting` prior through the drift estimate, whose
-  `odo_scale` it then is), and `prior_residual_*` are measured from that placement while
-  `prior_residual_sent_*` keep the distance from what was sent: a client whose odometry
-  over-counts by 10 % sees `value` about 0.91 and small placed residuals, instead of residuals
-  growing with the distance from the start. `quality.replaced[]`, `{name, displacement_m}`,
-  lists the keyframes a change of the applied scale moved (map.md §1, Re-placement): the region
-  placed before the scale was known, now where the images and the scaled priors agree. A
-  stored keyframe's re-placement is not in `previous_residuals` or `gauge_shift`. Both are in
-  every update response that carries a quality report, the dry run's predicted one included.
+  reports the map's one scale for its priors, and `quality.replaced[]` `{name,
+  displacement_m}` the keyframes that a change of the applied scale moved; both are defined in
+  map.md §4 (the rules in map.md §1, Prior scale).
 
   **Scale check** (oms/2.8). `quality.scale_check` compares the camera heights the client sent
   with what the frames' own depth measures: `{median_ratio, spread, frames}`, over the job's
@@ -360,12 +356,11 @@ error code `invalid_request` (§9).
   deviation over `median_ratio`, `frames` their count. Null when no frame qualifies. A ratio far
   from 1 means the sent height and the depth disagree: a wrong height, or a wrong depth scale.
 
-* **Body links** (oms/2.15). A robot that knows where its camera sits on its body (its model
-  and mount joints) and how its body moved between two exposures (an IMU's yaw, odometry, scan
-  matching or a gait model) sends both in a frame's `body`. Composed, they give the
-  camera-to-camera relative pose with a metric baseline, even for a turn in place: the camera's
-  lever arm about the turn axis moves the camera by a few centimetres. It is a relative camera
-  prior; the frame's `prior` keeps its meaning and is still sent.
+* **Body links** (oms/2.15). A frame's `body` carries where its camera sits on the robot's
+  body and how the body moved since an earlier frame. Composed, they give the camera-to-camera
+  relative pose with a metric baseline, even for a turn in place. It is a relative camera
+  prior; the frame's `prior` keeps its meaning and is still sent, and the two are never counted
+  twice for one pair (map.md §1, Body links, One relative pose per pair).
   * **Frames.**
     * The **body frame** is fixed to the robot's body: z up (along gravity when the body stands
       level), x forward, y left; its origin any point fixed on the body (typically the point the
@@ -387,33 +382,17 @@ error code `invalid_request` (§9).
     | `standing` | Required. The body stood still at the exposure and the mount joints did not move between the joint reading and the exposure. |
     | `mount` | [`BodyMount`] `{T_body_cam, source, sigma_pos_m, sigma_rot_deg}`: this frame's mount, from its joint reading. Overrides the camera's `body_mount`; required when the camera has none. `source` `measured` (calibration, or joints read back) or `commanded` (joints commanded, no readback). |
     | `mount_stamp_s` | The time of the joint reading `mount` was computed from, same clock. Required with `mount`, and only with it. |
-    | `motion` | [`BodyMotion`] `{from, T_from_body, yaw_source, sigma_yaw_deg, sigma_tilt_deg, translation_source, sigma_pos_m}`: the body's motion since the frame named `from`. Absent on the first frame of a chain (the robot's first view, or after its odometry was reset). |
+    | `motion` | [`BodyMotion`] `{from, T_from_body, yaw_source, sigma_yaw_deg, sigma_tilt_deg?, translation_source, sigma_pos_m}` (`sigma_tilt_deg` optional): the body's motion since the frame named `from`. Absent on the first frame of a chain (the robot's first view, or after its odometry was reset). |
 
-    **Why per frame and per camera.** A mount moved by joints (a pan-tilt head, an arm) changes
-    with every frame and is read at a stamp; a fixed mount is a camera value, sent once and
-    immutable like the intrinsics (`camera_conflict` otherwise). A frame's own mount overrides
-    the camera's, as `height_above_floor_m` does.
-
-    **Why a motion from a named frame.** The client measures the body's motion between two
-    exposures, and that motion's own sigma (an IMU's yaw change over one turn, a gait model over
-    one step), directly. A body pose in an odometry frame would lose it: two absolute odometry
-    poses share their error since the last fix, so their relative sigma is no combination of
-    their sigmas (oms/2.14 had to bound it from the priors' sigmas, map.md §1). A name rather
-    than "the previous frame of the request" keeps the outcome independent of request order and
-    lets a robot that sends one keyframe per job link to a frame the map already stores. The
-    usual `from` is the frame captured just before.
-
-    **No double counting.** The client's `drifting` or `metric` prior usually comes from the
-    same odometry. Where two frames are joined by links, the mapper takes their relative pose
-    from the links only, never also from the two priors' difference (map.md §1, Body links);
-    the priors keep every absolute use (placing frames, the conflict bound, the drift
-    estimate) unchanged.
   * **Units, sigmas and sources.** Metres, degrees, seconds. `sigma_pos_m` and `sigma_rot_deg`
-    are 3-D RMS (§6); `sigma_yaw_deg` is the 1-σ of the yaw about body z, `sigma_tilt_deg` of
-    pitch and roll, each axis (default 1°). The motion's sigmas are the motion's alone, not
-    accumulated since any start, and are required: for a turn in place `sigma_pos_m` is the body
-    origin's slip over the turn (a stepping robot's feet), never 0. A sent sigma below its floor
-    is raised to it: the floors are `README.md` constants per mount source and per motion
+    are 3-D RMS (§6); `sigma_yaw_deg` is the 1-σ of the yaw about body z, and optional
+    `sigma_tilt_deg` that of pitch and roll, each axis. **`sigma_tilt_deg` defaults to 1°, or to
+    0.1° for a `none` motion** (both `yaw_source` and `translation_source` `none`); a `none`
+    motion's tilt sigma is also raised to a 0.1° floor (the floor is 0° for other motions). The
+    motion's sigmas are the motion's alone, not accumulated since any start, and `sigma_yaw_deg`
+    and `sigma_pos_m` are required: for a turn in place `sigma_pos_m` is the body origin's slip
+    over the turn (a stepping robot's feet), never 0. A sent sigma below its floor is raised to
+    it: the floors are `README.md` constants per mount source and per motion
     source (`imu`, `odometry`, `lidar_match`, `dead_reckoning`, `none`; `yaw_source` and
     `translation_source` are named separately):
 
@@ -470,8 +449,8 @@ error code `invalid_request` (§9).
     error (a camera, an image, a depth or mask part) keeps its precedence. At run time a link
     may still be unusable; that is its `body_link` report, below.
   * **Report.** Every frame that sent `motion` has `inputs[].body_link` ([`BodyLink`]):
-    `state` `used` (its linked edge took part in registration, map.md §2, and its paths are
-    baseline candidates for the keyframe scale; or it gave the kept frame its pose, map.md §1,
+    `state` `used` (its linked edge took part in registration, map.md §2,
+    or it gave the kept frame its pose, map.md §1,
     Body links, kept frames; a frame that ends `rejected`, `prior_conflict` against its linked
     pose or `too_close`, may carry `used` too, its link having taken part) or `unused` with
     `reason`: `from_unknown` (the
@@ -486,79 +465,37 @@ error code `invalid_request` (§9).
     `sigma_m` and `rotation_deg` are the link's camera translation length, its 1-σ and its
     rotation angle (null when a mount is missing or stale or `from` is unknown);
     `rotation_residual_deg` the angle between the images' relative rotation and the link's when
-    the pair was matched, from which a client calibrates its yaw sigma. `stereo_scale` names in
+    the pair was matched, from which a client calibrates its yaw sigma. Path eligibility for
+    keyframe scale is independent of `state`; choosing a path does not change it. `stereo_scale` names in
     `link_neighbours` the pairs whose baseline was a link path.
-  * **What the mapper does** (map.md §1, Body links, and §2, Match graph): a frame joined to an
-    image-confirmed frame by a used link is placed by a **linked edge**, its relative rotation
-    measured on their matches with the link as prior and its translation the link's, so a
-    turning view lands next to its `from` frame without a points fit lifted at a monocular
-    scale, and a points fit that conflicts with the linked pose is no placement; a frame kept
-    at its prior with a usable link to a confirmed frame is kept at the linked pose instead; a
-    link path is the baseline of the keyframe depth scale (map.md §1), so a turning look measures
-    its keyframes' scales; and link-measured scales are a vote for the monocular depth scale k,
-    pooled with camera heights by inverse variance, never on a map whose scale comes from
-    `metric` priors or depth images (`scale_source` `baseline` only when the links weigh
-    more).
-  * **Planning a usable baseline.** A turn in place by Δψ with the camera at horizontal
-    distance r from the body's z axis gives |t| ≈ 2 r sin(Δψ / 2) plus the body's own
-    translation, with σ_t ≈ hypot(`sigma_pos_m`, r · σ_yaw, the mount terms of map.md §1) (σ_yaw
-    in radians). The pair is a scale baseline when σ_t / |t| ≤ `KEYFRAME_BASELINE_REL_MAX`
-    (0.20) and it triangulates 30 points (map.md §1). For example r = 0.08 m and Δψ = 40° give
-    |t| = 0.055 m; with σ_yaw 2° and `sigma_pos_m` 0.008 m, σ_t ≈ 0.009 m (0.16): usable; with
-    `sigma_pos_m` 0.02 m, 0.37: not. A stepping body's slip makes turn pairs unusable (the
-    `dead_reckoning` floor is 0.04 m for a 40° turn); a head pan with the body still (`none`)
-    has no slip: a pan of ±30° about an axis 0.03 m behind a camera with a measured mount gives
-    |t| = 0.03 m with σ_t ≈ 0.003 m (0.10). A dry run reports the frame's `body_link` before it
-    is sent.
-  * **Other clients.** A depth-image (RGB-D) robot may send `body`: its links place frames
-    (linked edges) and its scale stays its sensor's (no keyframe scale is measured on depth
-    images). Locate takes no `body` in oms/2.15 (§6). The older mapper accepts it and uses
-    none (`engine`).
+  * **What the mapper does** with body links is defined in map.md §1 (Body links; Keyframe
+    depth scale; Scale, item 3) and §2 (Match graph, Linked edge): it places a frame by a linked
+    edge, gives a kept frame its pose, is the baseline of the keyframe depth scale, and votes
+    for the monocular depth scale k.
+  * **Depth-image frames.** A frame with a depth image may send `body`: its links place frames
+    (linked edges), and no keyframe scale is measured on depth images.
 
-* **Gate.** `accept_if` ([`AcceptIf`]) gates the job (map.md §4). The job's `quality` (and a
-  dry run's) lists in `rotation_pairs` every measurable pair the rotation check evaluated, with
-  its measured, committed and difference angles, so a client can see which pairs drove
-  `rotation_inconsistent` (map.md §4). `quality.depth_pairs` (oms/2.6) lists every pair the
-  depth-consistency limit evaluated, `{a, b, agree_ratio_ab, agree_ratio_ba, fails, outcome}`,
-  on jobs and dry runs.
-* **Depth consistency** (oms/2.16; map.md §4). Committed views whose sensor depth images
-  contradict each other no longer cost the whole update:
-  * A new frame whose view contradicts a stored keyframe is `rejected` with reason
-    `depth_inconsistent` and `depth_inconsistent_with` naming the frames it contradicts; two
-    new frames that contradict each other (with no frame contradicting the stored map) are
-    both rejected; a frame of any depth kind (monocular too) registered only through rejected
-    frames is rejected with them. The job registers again without them, and the rest commits
-    when it passes every limit.
-  * The update is rejected whole (`failed_checks` `depth_inconsistent`, as before oms/2.16)
-    only when the frames rejected `depth_inconsistent` (for a contradiction or as
-    dependents) are more than half of its frames registered in its first registration, of any
-    depth kind (a lattice-registered sequence is most of its update), or a contradiction
-    remains after the re-runs. A one-frame
-    update whose frame contradicts is rejected whole. The last round's decision is still
-    reported, flagged `applied: false` on its `depth_pairs` rows and `suspect_keyframes`
-    entries.
-  * A stored keyframe contradicted by at least 3 new frames that are anchored in the stored
-    map, agree with a stored keyframe they were not registered against, contradict no other
-    stored keyframe, and no two of which fail their pair with each other (an unevaluated pair
-    counts as agreement) is marked suspect instead
-    (`quality.suspect_keyframes[]`, `{name, contradicted_by[{name, agree_ratio_keyframe,
-    agree_ratio_frame}]}`): those frames commit, and the keyframe keeps its pose and content but
-    is no longer paired nor a registration or locate reference. Frames reads show the mark as
-    `depth_suspect_version`.
-  * `quality.depth_pairs[].outcome` tells what each failing pair did: `frame_rejected`,
-    `keyframe_suspect` or `update_rejected` (null for a pair that passes); pairs of rejected
-    frames stay listed.
-  * What a client does: drop or retake the frames rejected `depth_inconsistent` (a view seen
-    through glass or past a thin structure from another standpoint is the usual cause); retake
-    the view of a suspect keyframe when it matters (it is never a pose duplicate of it). A
-    single probe cannot mark a keyframe suspect: send a look (3 frames or more) of the place.
+* **Gate.** `accept_if` ([`AcceptIf`]) gates the job. The quality report and the gate are
+  defined in map.md §4.
+* **Depth consistency** (oms/2.16). The rules are in map.md §4 (Depth consistency). A client
+  sees them as:
+  * a frame `rejected` with reason `depth_inconsistent`, its `depth_inconsistent_with` naming
+    the frames it contradicts or depended on;
+  * `quality.suspect_keyframes[]`, `{name, contradicted_by[{name, agree_ratio_keyframe,
+    agree_ratio_frame}]}`: the stored keyframes the job marked suspect. Frames reads show the
+    mark as `depth_suspect_version`;
+  * `quality.depth_pairs[]`, `{a, b, agree_ratio_ab, agree_ratio_ba, fails, outcome}`, on jobs
+    and dry runs: `outcome` is `frame_rejected`, `keyframe_suspect` or `update_rejected` for a
+    failing pair, and null for a pair that passes;
+  * `failed_checks` holding `depth_inconsistent` when the whole update is rejected. The last
+    round's decision is then reported with `applied: false` on its `depth_pairs` rows and
+    `suspect_keyframes` entries.
 * **Dry run.** `?dry_run=1` answers synchronously with a [`DryRun`] and writes nothing. It never
-  waits behind fusion: it runs on the interactive lane, or ahead of fusion on a service with a
-  single worker (inference.md). Documented limit: a job registers frames that carry depth
-  images with the geometric engine, as the dry run does, and may place monocular frames and
-  frames the geometric engine leaves unplaced with the MapAnything engine (map.md §2, Match
-  graph). For those frames the dry run predicts with geometric registration, so their statuses
-  and poses can differ from the update's.
+  waits behind fusion: it runs on the interactive lane (required once `O3` is claimed), or
+  ahead of fusion on a single worker before `O3` (inference.md). It predicts with the
+  procedure of map.md §2 (Match graph,
+  steps 7 and 8), within the limit documented there for the frames a job places with the
+  MapAnything engine.
   Per frame it gives:
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered`,
@@ -571,20 +508,13 @@ error code `invalid_request` (§9).
   * with `predicted_reason` `too_close`: `min_distance_m` and `scene_distance_m`, as in
     `inputs[]`;
   * `stereo_scale` (oms/2.14): the keyframe depth scale the update would measure for the frame,
-    as in `inputs[]`, absent when it would measure none. A client reads it before it sends: a
-    monocular frame predicted `registered` without `stereo_scale` has no baseline yet, so its
-    depth keeps the map's k and, beyond the monocular bound, would be `floor_not_judged`; one
-    more straight move (map.md §1, Keyframe depth scale) gives it one. Whether a view will be
-    kept at its prior for lack of a baseline cannot be predicted beyond this: registration
-    depends on the matches, and its `predicted_status` and `predicted_reason` are the
-    prediction;
+    as in `inputs[]`, absent when it would measure none;
   * `body_link` (oms/2.15): the frame's link as the update would use it, as in `inputs[]`, for
     every frame that sends `body.motion`. Its `baseline_m` and `sigma_m` follow from the request
-    and the stored body records alone, so a client sees before sending whether a turn gives a
-    usable baseline (σ / |t| ≤ 0.20, Body links above); `state`, `reason` and
-    `rotation_residual_deg` come from the dry run's own matching, and its linked edges enter
-    the predicted statuses (map.md §2, Match graph). A dry run without the prior-first engine
-    (a map of the older mapper) reports every link `unused` with reason `engine`.
+    and the stored body records alone; `state`, `reason` and `rotation_residual_deg` come from
+    the dry run's own matching, and its linked edges enter the predicted statuses (map.md §2,
+    Match graph). A dry run without the prior-first engine (a map of the older mapper) reports
+    every link `unused` with reason `engine`.
 
   It also gives a predicted `quality`, without fusion (`drift_correction` included, map.md §4),
   and `scale_source` and `scale_sigma_rel`. It accepts `labels` and reports in `labels` the vocabulary it would use
@@ -592,33 +522,28 @@ error code `invalid_request` (§9).
 
 ## 5. Versions and revert (O2)
 
-The versions read, revert and `--keep-versions` are O2.
-
 * `GET /api/maps/{name}/versions` lists the kept versions [`VersionInfo`]: `version`,
   `created_at`, `kind` (`update`, `provisional`, `fusing`, `revert`), `job_id`, `frames` and
-  `objects`.
+  `objects`. Only `O3` requires publishing `provisional` and `fusing` versions; an
+  `O3-jobs` update publishes only its final `update` version.
 * `POST /api/maps/{name}/revert {to_version}` commits a new version equal to `to_version`, and
   answers with the new summary.
   * It is refused with `map_busy` while a job of that map is registering or fusing. While only
     queued jobs exist (none running), it proceeds.
   * A queued job then starts from the reverted version, and its `base_version` reports the
     version it actually ran on.
-  * A revert reuses the target's derived reads and keeps the camera registry and the object ids
-    (map.md §2), so `revert.latency` (evaluation.md) holds.
+  * What a revert keeps and reuses is in map.md §2 (Revert).
 * `DELETE /api/maps/{name}` is refused with `map_busy` while a job of that map is queued,
   registering or fusing: it never cancels a job. Unlike a revert, it is refused even while only
   queued jobs exist.
-* A job holds its base version, and every read holds the version it answers from, a dry run or
-  a locate with `version` included; retention treats held versions as map.md §2 says.
+* Retention and the versions a job or a read holds are in map.md §2 (Retention).
 
 ## 6. Locate (O5)
 
 * **Request.** `POST /api/maps/{name}/locate {frames[], record, version?}` registers each frame
-  against one version without changing the map. A locate frame takes no `body` in oms/2.15
-  (§4, Body links): it is refused with `invalid_request` like any field outside its schema.
-  Locate gains from body links only through the keyframes they register and scale. A locate
-  frame may carry a `depth` part since oms/2.17, with the conventions and validation of an
-  update frame's (§3): see Query depth, below.
+  against one version without changing the map. A locate frame takes no `body` (§4, Body
+  links, Validation). It may carry a `depth` part (oms/2.17), with the conventions and
+  validation of an update frame's (§3): see Query depth, below.
 * **Response.** [`Locate`] gives `map_version`, `scale_source`, `scale_sigma_rel`, and one entry
   per frame:
 
@@ -645,12 +570,12 @@ The versions read, revert and `--keep-versions` are O2.
   the conflict bound of §4 qualify: 3 × sqrt(σ_prior² + σ_hypothesis²), tested separately for
   position and rotation. When none does, the frame is `rejected` with `prior_conflict`, not
   located with `consistent_with_prior: false`; so a located frame with a prior always has
-  `consistent_with_prior: true`. A prior without sigmas takes the fixed defaults of §3
-  (`metric` 0.05 m / 2°, `drifting` 0.20 m / 5°). Clients should always send sigmas.
+  `consistent_with_prior: true`. A prior without sigmas takes the fixed defaults of §3.
 * **Sigma convention.** `sigma_pos_m` and `sigma_rot_deg` are 3-D RMS, for update and locate
   alike: σ² is the trace of the position or rotation covariance.
-* **Locate sigmas.** A located pose's sigmas come from the images alone, with trust class
-  `none`. The prior only ranks and gates (`prior_conflict`); it never changes the sigmas, so a
+* **Locate sigmas.** A located pose's image term comes from the images alone, with trust class
+  `none` (the optional reference map-sigma term below is a deployment setting, never a prior).
+  The prior only ranks and gates (`prior_conflict`); it never changes the sigmas, so a
   client that fuses the answer with its own prior does not count the prior twice.
   * σ_rel = hypot(scale × covariance σ, floor[depth kind / none]), for position and rotation
     separately: the registration covariance sigma in map metres, and the noise floor below.
@@ -659,11 +584,33 @@ The versions read, revert and `--keep-versions` are O2.
     s × d), with s the `scale_sigma_rel` of the depth those points came from (the map's, or a
     monocular keyframe's own; over the pose's inliers, the mean, a triangulated point or a depth
     point rescaled to triangulated ones counting 0) and d the median distance from the located
-    camera to its inlier points. A pose on triangulated points only has no such term.
-  * σ_rel is combined with the reference keyframe's map sigma only while
-    `locate.sigma_containment` and `locate.sigma_tightness_bound` (evaluation.md) both hold.
-    If the combined sigma is too loose (tightness below the lower bound), σ_rel is reported
-    alone.
+    camera to its inlier points. A pose on triangulated points only has no such term. After this
+    bullet and the map-sigma bullet below, σ_rel denotes the updated position and rotation
+    sigmas, so weak consensus and camera-height scale below apply to them.
+  * **Reference map sigmas** (`OH_MY_SLAM_LOCATE_MAP_SIGMA`, a deployment switch). For a
+    points-fit pose, the reference map-sigma term is the inlier-count-weighted root mean square
+    of the matched reference keyframes' committed sigmas (their inliers' counts weighting each
+    keyframe, position and rotation separately). When the switch is on, σ_rel becomes
+    hypot(σ_rel, that term) for position and for rotation; when it is off, that term is 0 and
+    σ_rel is unchanged. The switch is process-wide configuration read from the environment:
+    `1` (also `true`, `yes`, `on`) turns it on, `0` (also `false`, `no`, `off`) or an unset
+    variable turns it off (**default off**); an invalid value is a configuration error.
+    * The operator turns it on only after the replay evaluator, run with the switch on, passes
+      both `locate.sigma_containment` and `locate.sigma_tightness_bound` (both `pos` and `rot`
+      parts, evaluation.md's monocular lower-bound exemption applied, thresholds from
+      `examples/targets.json`) for the deployment's maps, scale sources and sensor setup. When
+      those metrics have not been shown to pass, or a later replay fails them, the operator
+      sets the switch off (`σ_rel` alone) and re-verifies before enabling it again.
+    * The service never reads replay or evaluation report files (no per-map or per-machine
+      metrics JSON is a source of truth at runtime), never infers ground-truth tightness or
+      containment online, and never turns the switch on or off per frame, per request or per
+      map. Tightness and containment are aggregate replay metrics, not per-pose quantities;
+      there is no per-pose "tightness below lower bound" fallback. Ground-truth metrics belong
+      to client-side evaluators (high_level_spec.md §11), which the service never depends on.
+  * **Weak consensus.** When the located pose explains less than 40 % of the frame's matched
+    keypoints (`inlier_ratio` below 0.4), most matches are unexplained and the covariance of
+    the inliers alone is not trusted: the reported sigmas are then at least 0.05 m and 1.0°.
+    These are defaults, tunable in `README.md`.
   * **Camera-height scale.** When the map's `scale_source` is `camera_height`, the reported
     position sigma is hypot(σ_rel, |z_located − z_expected|).
     * z_expected is the floor height plus the locate frame's `height_above_floor_m`, or else
@@ -695,9 +642,7 @@ The versions read, revert and `--keep-versions` are O2.
   the map's drift estimate (its odometry scale, its epoch: a prior of another epoch as sent)
   with the drift-grown sigma of map.md §1. That placed prior and its sigmas are what the
   conflict bound (§4: for a `drifting` prior σ_prior is the drift-grown sigma), the rivals'
-  `outside_prior`, `consistent_with_prior` and the hypotheses' prior choice use. Before
-  oms/2.18 locate took a drifting prior as sent with its sent sigma: a map whose drift estimate
-  had absorbed the client's odometry error rejected correct locates `prior_conflict`.
+  `outside_prior`, `consistent_with_prior` and the hypotheses' prior choice use.
   `prior_residual_*` stay against the prior as sent; `prior_residual_placed_*` are against the
   prior as placed. A version without an anchored mapper map (the older mapper) uses priors as
   sent.
@@ -721,13 +666,11 @@ The versions read, revert and `--keep-versions` are O2.
     contradicting; a way measuring fewer is left out, so a reference that measures neither way
     of the hypothesis is out of its score, which is over the references that do measure it; with
     none it has no score and is kept), and one whose agreement falls short of the best score by more
-    than a margin (`README.md`, 0.05) is refused too. On a tiled wall the twin
-    shifted by one tile agrees at about 0.9, the true pose at 1.0;
+    than a margin (`README.md`, 0.05) is refused too;
   * a refused hypothesis is no hypothesis: it is neither the reported pose nor a rival, nor the
     best hypothesis that support is counted against. When every hypothesis is refused the frame
     is `rejected` with `depth_inconsistent`: its depth contradicts the map at every pose its
-    images give (a changed scene, an obstacle close to the camera). Locating it again without
-    depth gives the images' answer;
+    images give;
   * a reference without a sensor depth image (a monocular keyframe, whose depth scale is
     estimated) tests nothing: the query depth measures no reference's scale, and locate never
     changes the map. A scene symmetric in depth too (a translational twin along a plain wall
@@ -735,9 +678,8 @@ The versions read, revert and `--keep-versions` are O2.
     the accepted degenerate case of map.md §4;
   * the query depth does not change the located pose, its sigmas (they keep the `none` column
     and the calibration of `locate.sigma_containment`), the floor points rule below or a turn
-    fit (placed at its keyframes' own centre, reported `untested`); in oms/2.17 it only tests
-    hypotheses;
-  * `depth_check` reports it; a frame without depth is answered exactly as before.
+    fit (placed at its keyframes' own centre, reported `untested`): it only tests hypotheses;
+  * `depth_check` reports it.
 * **Floor points** (oms/2.13). The depth-consistency guard of registration (map.md §2,
   Texture-aliasing guards: each inlier against the frame's own depth) does not apply to a locate
   frame, even one that sends depth (Query depth tests whole hypotheses instead); the floor guard
@@ -775,8 +717,6 @@ The versions read, revert and `--keep-versions` are O2.
   * `rivals` lists every supported rival with its distance and support, strongest first;
     `ambiguity` repeats its first entry. Rivals within 0.10 m and 5° of each other are one
     rival: only the strongest of them is listed.
-  * So a supported rival 0.2 m away is never silent, nor is the 90° flip of a symmetric room.
-    The client then asks for a second frame.
   * **Outside the prior** (oms/2.17). For a frame sent with a prior, each `rivals` entry (and
     `ambiguity`) carries `outside_prior`: true when the rival lies outside the prior's conflict
     bound, the bound of a prior conflict in updates (§4, Choosing a status) and of the reported
@@ -790,29 +730,28 @@ The versions read, revert and `--keep-versions` are O2.
   * `depth_inconsistent` (oms/2.17): the frame's depth refused every hypothesis (Query depth).
   * `few_features`: the frame has fewer keypoints than a pose needs inliers, counted as
     registration extracts them (oms/2.13: SIFT at registration's contrast threshold, outside the
-    ignored pixels, `README.md`). That minimum is an
-    implementation constant recorded in `README.md` (currently 15), the registration minimum;
-    the `few_features` check uses it, one constant for both. In updates `few_features` is only
-    the checks' verdict (§4).
+    ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
+    constant recorded in `README.md` (currently 15).
   * `no_overlap`: the frame has enough keypoints but gets no pose; see `nearest_view` below.
 * **Out of the mapped area.** A frame rejected with `no_overlap` carries `nearest_view`. It is
   guaranteed when the frame has a prior. Without a prior it is allowed, with `turn_deg` null,
   when the service can estimate one; otherwise null:
-  * the keyframe most similar to the frame by retrieval: its `name` and `T_map_cam`. Only
-    confirmed keyframes qualify, never a `kept_at_prior` one;
+  * the keyframe most similar to the frame by retrieval: its `name` and `T_map_cam`, and from
+    oms/2.20 its `sigma_pos_m` and `sigma_rot_deg`, that keyframe's committed position and
+    rotation sigmas (3-D RMS, §6, non-null). These two fields are optional in the schema so
+    earlier minors' bodies validate, and are present on every non-null `nearest_view` from
+    oms/2.20. Only confirmed keyframes qualify, never a `kept_at_prior` one;
   * `turn_deg`: the signed turn from the frame's prior heading toward that keyframe's view.
     Positive is counter-clockwise. It is null when the frame carries no prior, because the
     frame's own heading in the map is then unknown.
-
-  A robot without odometry can then turn toward mapped structure.
-* **Provisional frames.** Locate works against a version whose newest frames are still
-  provisional, using their provisional poses.
+* **Provisional frames (required once `O3` is claimed).** Locate works against a version
+  whose newest frames are still provisional, using their provisional poses.
 * **Frames kept at prior.** Locate never uses a `kept_at_prior` frame as a reference.
 * **Suspect keyframes** (oms/2.16). Locate never uses a keyframe the depth-consistency limit
   marked suspect (map.md §4) as a reference.
 * **Frames the floor check did not judge** (oms/2.6). A keyframe with `detail`
   `floor_not_judged` (map.md §2) stays a reference for image matching and pose, with its
-  features used and its depth not, as in registration (map.md §2): that depth lifts no located
+  features used and its depth not (in locate; registration's rule is map.md §2): that depth lifts no located
   frame, gives it no keypoint depth, no depth confirmation of a candidate pose and no scale
   evidence. A frame whose only references that carry depth are such keyframes is located as one
   with no depth reference: from the images alone.
@@ -923,9 +862,13 @@ The versions read, revert and `--keep-versions` are O2.
     the baseline scale (null without a measurable floor, without a qualifying pair, or when the
     ratio lies outside the plausible scale range of `README.md`, the baseline then kept), its sigma, and
     the scale the outputs use: `baseline`, `camera_height`, or `monocular` when neither applies. When the two differ by more than 3 sigma, or no pair qualifies,
-    the outputs take the camera-height scale with the motion-stereo shape (the shape of the
-    `baseline_short` pairs that hold the minimum number of points; without one, the frame's own), `scale_source`
-    `camera_height`, `used` `camera_height`.
+    the outputs take the camera-height scale with the motion-stereo shape, `scale_source`
+    `camera_height`, `used` `camera_height`. That shape is the depth fitted to the qualifying
+    pairs' triangulated points when the two scales differ (a wrong |t| or a wrong height
+    changes the scale, not the shape); when no pair qualifies, the depth fitted to the points
+    of the `baseline_short` pairs that hold the minimum number of points; without such a pair,
+    the frame's own. The local correction and `depth_sigma` come from the same points as the
+    shape.
   * Without a qualifying pair or a camera height, `scale_source` is `monocular`, as for one
     frame.
   * **Beside other depth.** With a depth image, the frames are matched and reported in
@@ -954,7 +897,7 @@ The versions read, revert and `--keep-versions` are O2.
   are all unsupported is `unseen`, never a short-range `obstacle`. Each beam carries `support`,
   the number of pixels holding its return (for `floor_end`, the beam's supported floor pixels; 0
   for `unseen`). The model's low-confidence pixels are those without depth and a margin around
-  them (a constant in `README.md`). The ignored pixels' border (§4 `ignore_mask`) is a depth
+  them (a constant in `README.md`). The ignored pixels' border (§3 `ignore_mask`) is a depth
   edge: the model saw the robot's body there unaltered (map.md §2, Ignored pixels), so the pixels
   next to it hold no return either.
 * **Upload.** An analysis stores nothing: only the upload cap applies (`payload_too_large`), not
@@ -983,8 +926,6 @@ The versions read, revert and `--keep-versions` are O2.
 * **Dry-run estimates.** A [`DryRun`] reports `predicted_s {registration, fusion}` for its frame
   set.
 
-So the client can gate even a run's first update on its deadline.
-
 ## 9. Errors
 
 * **Error body.** Every error answers an [`Error`]:
@@ -1001,6 +942,7 @@ So the client can gate even a run's first update on its deadline.
   | `invalid_request` | 405 | no | Method not allowed on a known route |
   | `camera_conflict` | 409 | no | Camera redefined with other values |
   | `map_not_found`, `job_not_found` | 404 | no | Unknown name or id |
+  | `frame_not_found` | 404 | no | The version holds no keyframe of that name (frame image, §10; oms/2.20) |
   | `version_gone` | 410 | no | Version no longer kept |
   | `no_pose` | 404 | no | No recorded pose |
   | `map_busy` | 409 | yes | Revert during a running job; delete during a queued or running job |
@@ -1011,3 +953,66 @@ So the client can gate even a run's first update on its deadline.
 
 * **Inputs are not errors.** A frame that cannot be used is never an error: it is an input
   status.
+
+## 10. Operator reads (O11)
+
+Three reads exist for the operator console ([ui.md](ui.md)), since oms/2.20. They are reads
+like the others: they never wait for an update, never need the inference server, and change
+nothing. A service that serves them and the console lists `O11` in `capabilities`.
+
+They are outside the pruning rule of high_level_spec.md §1: the skill reads none of them.
+`SKILL.md` does not list them. It carries one line instead, the console's address and link
+form (`http://HOST:9091/ui/#map=<name>&version=<n>`, ui.md §3), so the skill can tell its user
+where to look at the map.
+
+* **Map list.** `GET /api/maps` answers [`Maps`]: every map that has a committed version,
+  ascending by name, each as a [`MapEntry`]:
+
+  | Field | Meaning |
+  | --- | --- |
+  | `name` | The map's name. |
+  | `latest_version` | Its newest version. |
+  | `created_at`, `updated_at` | When the map was created, and when `latest_version` was committed. |
+  | `frames`, `objects` | The counts of `latest_version`, as its [`VersionInfo`] gives them. |
+  | `kept_versions` | How many versions `GET …/versions` lists. |
+  | `running_job` | As the map summary's. |
+  | `active_jobs` | The map's queued and running jobs. |
+
+  * It is answered from the store's index: it reads no version's content, so its time does not
+    grow with the maps' sizes.
+  * A data folder without maps answers an empty list, not an error.
+  * A map whose first job has not committed is not listed: its job is in the job list.
+  * An entry carries no map-frame metres, so no scale; the map summary has it.
+  * There is no paging.
+* **Job list.** `GET /api/jobs?map=<name>&limit=<n>` answers [`Jobs`]: the jobs the service
+  still keeps (§4), queued and running ones included, newest `created_at` first.
+  * `map` keeps one map's jobs. A name that is not a valid map name is `invalid_request`; a
+    valid name with no job, or of a map that does not exist, answers an empty list.
+  * `limit` (default 50, at most 500) caps the list, and `truncated` says whether it did.
+  * Each [`JobEntry`] is the job without its `inputs`, `quality` and `timings_s`: `job_id`,
+    `map`, `state`, `progress`, `eta_s`, `created_at`, `ended_at`, `base_version`,
+    `provisional_version`, `result_version`, `latest_version`, and:
+
+    | Field | Meaning |
+    | --- | --- |
+    | `frames` | The number of frames the request sent. |
+    | `statuses` | `{registered, provisional, kept_at_prior, rejected}`: how many of its inputs have each status. Null until the job has `inputs`. |
+    | `accepted`, `failed_checks` | The job's `quality.accepted` and `quality.failed_checks`; null and empty until the job has `quality`. |
+    | `error_code` | The job's `error.code`, or null. |
+
+  * The whole job is `GET /api/jobs/{id}`.
+  * The jobs of a deleted map stay listed until their time passes.
+* **Frame image.** `GET /api/maps/{name}/frames/image?frame=<name>&version=<n>` answers the
+  colour image of a keyframe of that version (default: the latest), as the map stores it.
+  * `frame` is the keyframe's `name`, a query parameter because a frame name may hold any
+    character. Without it: `invalid_request`, `details.field: "frame"`.
+  * The body is the stored file's bytes, `image/jpeg` or `image/png`. The service does not
+    resize, re-encode or mask it for the read. The stored image may be an upright or re-encoded
+    copy of what was sent; `README.md` records what is stored.
+  * It carries an `ETag`. A keyframe's image never changes, in any version that holds it.
+  * The version holds no keyframe of that name: `frame_not_found`. This is also the answer for
+    a frame that was `rejected`: the map keeps images of keyframes only.
+  * A kept version whose stored images the service no longer holds: `version_gone`.
+* **Order of the frames read.** `GET …/frames` lists the keyframes in the map's order of
+  addition (map.md §3): an earlier job's before a later job's, and within a job in request
+  order.

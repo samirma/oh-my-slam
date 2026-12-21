@@ -2,9 +2,13 @@
 worker, never cancelled by a client disconnect.
 
 States: ``queued`` → ``registering`` → ``committed``, or ``rejected`` (the quality gate or a
-hard limit) or ``failed`` (an error). A job commits one version. Each job is kept as
-``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends; one
-that was running when the service stopped is ``failed`` when it starts again."""
+hard limit), ``cancelled`` (``DELETE /api/jobs/{id}``) or ``failed`` (an error). A job commits
+one version. A cancel ends a queued job at once; a running one ends at its next checkpoint
+(each ``changed()``, and just before its commit), committing nothing; once the job commits, a
+cancel changes nothing (map.md §3 Cancel: there is no fusion phase to stop). Each job is kept as
+``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends and as
+long as a version it committed is kept (api.md §4, oms/2.20); one that was running when the
+service stopped is ``failed`` when it starts again."""
 
 from __future__ import annotations
 
@@ -27,9 +31,20 @@ from oh_my_slam.service.store import read_scale, utc
 
 log = get_logger("oh_my_slam.service.jobs")
 
-JOB_KEEP_S = 3600.0
+JOB_KEEP_S = 24 * 3600.0  # at least 24 hours after a job ends (api.md §4)
 MAX_WAIT_S = 30.0
 ACTIVE = ("queued", "registering", "fusing")
+STATUSES = ("registered", "provisional", "kept_at_prior", "rejected")  # an input's (api.md §4)
+# the fields a ``JobEntry`` (api.md §10) takes from the ``Job`` body as they are
+ENTRY_KEYS = ("job_id", "map", "state", "progress", "eta_s", "created_at", "ended_at",
+              "base_version", "provisional_version", "result_version", "latest_version")
+
+
+_CANCEL = threading.Lock()  # a cancel request against a job's commit (``Job.checkpoint``)
+
+
+class JobCancelledError(Exception):
+    """A running job whose cancel was requested, at a checkpoint: it ends ``cancelled``."""
 
 
 @dataclass
@@ -58,10 +73,26 @@ class Job:
     work: Any = None
     # the job as it was queued: the 202 answer, even when the worker has already started it
     queued_view: dict[str, Any] | None = None
+    cancel_requested: bool = False  # ``DELETE /api/jobs/{id}`` while it ran
+    committing: bool = False  # past its last checkpoint: a cancel changes nothing
+    # its registration result exists: a cancel takes effect at the commit's checkpoint only,
+    # once the job has its quality report (map.md §4: every job that completes registration
+    # reports one)
+    registered: bool = False
 
     @property
     def active(self) -> bool:
         return self.state in ACTIVE
+
+    def checkpoint(self, commit: bool = False) -> None:
+        """``JobCancelledError`` when a cancel was requested and the job has not committed; with
+        ``commit``, the job's last checkpoint, just before its commit: a cancel requested after
+        it changes nothing. Once the job is ``registered``, only that last checkpoint ends it
+        (with its quality report, map.md §4)."""
+        with _CANCEL:
+            if self.cancel_requested and not self.committing and (commit or not self.registered):
+                raise JobCancelledError(self.id)
+            self.committing = self.committing or commit
 
     def body(self) -> dict[str, Any]:
         """The ``Job`` body."""
@@ -130,11 +161,14 @@ class Jobs:
     (an exception fails it as ``internal``)."""
 
     def __init__(self, folder: Path, runner: Runner,
-                 predict: Callable[..., float] = lambda *a: 0.0
-                 ) -> None:
+                 predict: Callable[..., float] = lambda *a: 0.0,
+                 committed: Callable[[str], set[str]] = lambda name: set()) -> None:
         self.folder = folder
         self.runner = runner
         self.predict = predict  # seconds an update of so many frames (camera-only) takes
+        # the ids of the jobs that committed a kept version of a map (``Store.kept_job_ids``):
+        # such a job is kept as long as that version is (api.md §4, oms/2.20)
+        self.committed = committed
         self._jobs: dict[str, Job] = {}
         self._cond = threading.Condition()
         self._queue: queue.Queue[str | None] = queue.Queue()
@@ -159,18 +193,29 @@ class Jobs:
                 job.error = ApiError("internal", "the service stopped while this job ran; "
                                      "send the update again", {"stage": "service_stop"}).body()
                 self._save(job)
-            if job.ended is not None and now - job.ended > JOB_KEEP_S:
-                p.unlink(missing_ok=True)
-                continue
             self._jobs[job.id] = job
+        for jid in self._expired(now):
+            del self._jobs[jid]
+            (self.folder / f"{jid}.json").unlink(missing_ok=True)
 
     def _save(self, job: Job) -> None:
         atomic_write_json(self.folder / f"{job.id}.json", job.record())
 
+    def _expired(self, now: float) -> set[str]:
+        """The jobs no longer kept: ended more than ``JOB_KEEP_S`` ago, and none of the versions
+        they committed is kept (the version store's index names its job)."""
+        old = [j for j in self._jobs.values() if j.ended is not None and now - j.ended > JOB_KEEP_S]
+        kept: dict[str, set[str]] = {}
+        out = set()
+        for j in old:
+            if j.result_version is not None and j.map not in kept:
+                kept[j.map] = self.committed(j.map)
+            if j.id not in kept.get(j.map, set()):
+                out.add(j.id)
+        return out
+
     def _expire(self) -> None:
-        now = time.time()
-        for jid in [j.id for j in self._jobs.values()
-                    if j.ended is not None and now - j.ended > JOB_KEEP_S]:
+        for jid in self._expired(time.time()):
             del self._jobs[jid]
             (self.folder / f"{jid}.json").unlink(missing_ok=True)
 
@@ -193,8 +238,9 @@ class Jobs:
         with self._cond:
             job = self._jobs.get(job_id)
         if job is None:
-            raise ApiError("job_not_found", f"no job {job_id!r} (jobs are kept for an hour "
-                           "after they end)", {"job_id": job_id})
+            raise ApiError("job_not_found", f"no job {job_id!r} (jobs are kept for 24 hours "
+                           "after they end, and while a version they committed is kept)",
+                           {"job_id": job_id})
         return job
 
     def _remaining(self, job: Job, now: float) -> float:
@@ -218,7 +264,28 @@ class Jobs:
             job.eta_s = self._eta(job)
             return job.body()
 
+    def cancel(self, job_id: str) -> Job:
+        """Cancel a job (``DELETE /api/jobs/{id}``, map.md §3): a queued one ends ``cancelled``
+        at once; a running one at its next checkpoint (``Job.checkpoint``), committing nothing;
+        an ended one, or one past its last checkpoint, is left as it is."""
+        job = self.get(job_id)
+        with self._cond:
+            if job.state == "queued" and self.running != job.id:
+                job.state = "cancelled"
+                job.ended = time.time()
+                job.eta_s = 0.0
+                self._save(job)
+                self._cond.notify_all()
+            elif job.active:
+                with _CANCEL:
+                    job.cancel_requested = not job.committing
+        if job.cancel_requested:
+            log.info("job %s: cancel requested while %s", job.id, job.state)
+        return job
+
     def changed(self, job: Job) -> None:
+        if job.active:  # a checkpoint of a running job (``cancel``)
+            job.checkpoint()
         with self._cond:
             if not job.active and job.ended is None:
                 job.ended = time.time()
@@ -236,6 +303,29 @@ class Jobs:
             while job.active and job.state == state and (left := deadline - time.monotonic()) > 0:
                 self._cond.wait(left)
         return job
+
+    def entries(self, map_name: str | None, limit: int) -> tuple[list[dict[str, Any]], bool]:
+        """The job list (api.md §10): the kept jobs (of ``map_name`` only, when given) as
+        ``JobEntry`` bodies, newest ``created_at`` first, at most ``limit``; and whether the
+        limit cut the list. Reading it deletes nothing."""
+        with self._cond:
+            gone = self._expired(time.time())
+            kept = sorted((j for j in self._jobs.values()
+                           if (map_name is None or j.map == map_name) and j.id not in gone),
+                          key=lambda j: -j.created)
+            return [self._entry(j) for j in kept[:limit]], len(kept) > limit
+
+    def _entry(self, job: Job) -> dict[str, Any]:
+        """A job's ``JobEntry``: the job without its inputs, quality and timings."""
+        b = self.view(job)
+        q = job.quality
+        return {**{k: b[k] for k in ENTRY_KEYS},
+                "frames": job.frames if job.inputs is None else len(job.inputs),
+                "statuses": None if job.inputs is None else {
+                    s: sum(i["status"] == s for i in job.inputs) for s in STATUSES},
+                "accepted": None if q is None else q.get("accepted"),
+                "failed_checks": [] if q is None else list(q.get("failed_checks") or []),
+                "error_code": None if job.error is None else job.error.get("code")}
 
     def active_for(self, map_name: str) -> Job | None:
         """The map's running job, else its oldest queued one."""
@@ -297,6 +387,8 @@ class Jobs:
             with self._cond:
                 while job.map in self._paused:
                     self._cond.wait()
+                if job.state != "queued":  # cancelled while it waited
+                    continue
                 self.running = jid
             job.started = time.time()
             with log_context(f"job {jid}"):  # every line it logs carries its id
@@ -308,6 +400,9 @@ class Jobs:
         try:
             try:
                 self.runner(job, lambda j=job: self.changed(j))  # type: ignore[misc]
+            except JobCancelledError:
+                log.info("job %s cancelled while %s", jid, job.state)
+                job.state = "cancelled"
             except Exception as exc:  # a bug: the job fails, the worker goes on
                 log.exception("job %s failed", jid)
                 job.state = "failed"

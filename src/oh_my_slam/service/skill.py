@@ -22,12 +22,16 @@ FILE = ROOT / "SKILL.md"
 def render() -> str:
     rows = []
     for e in ENDPOINTS:
+        if e.operator:  # the console's reads (api.md §10): the skill reads none of them
+            continue
         body = "" if not e.request else f"[`{e.request}`] (multipart: part `request` + file " \
             "parts)" if e.multipart else f"[`{e.request}`] (JSON)"
         ok = ", ".join(f"{s} [`{n}`]" if n else f"{s} `{e.media}`" if e.media else str(s)
                        for s, n in e.responses.items())
         params = ", ".join(f"`{p.name}`" for p in e.params if p.where == "query")
-        rows.append(f"| `{e.method} {e.path}` | {e.summary} | {body} | {ok} | {params} |")
+        groups = ", ".join(e.groups) or "base"
+        rows.append(f"| `{e.method} {e.path}` | {groups} | {e.summary} | {body} | {ok} | "
+                    f"{params} |")
     errors = [f"| `{code}` | {status} | {'yes' if retry else 'no'} |"
               for code, (status, retry) in ERRORS.items()]
     return "\n".join([
@@ -56,16 +60,24 @@ def render() -> str:
         "Refuse what is missing instead of calling it.",
         "* Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that "
         "cannot be used is an input status, never an error.",
+        "* Operator console (O11): a person can look at a map, read-only, at "
+        "`http://HOST:9091/ui/#map=<name>&version=<n>` (`version=latest` follows the newest); "
+        "give your user that link to show what the robot acts on.",
         "",
         "## Endpoints",
         "",
-        "| Route | Purpose | Body | Response | Query |",
-        "| --- | --- | --- | --- | --- |",
+        "| Route | Groups | Purpose | Body | Response | Query |",
+        "| --- | --- | --- | --- | --- | --- |",
         *rows,
         "",
+        "Groups are those of `capabilities` (base: always served). A non-dry update is O1 and "
+        "answers O4 statuses in `inputs[]`; its job, polled and cancelled through "
+        "`/api/jobs/{id}`, is O3, which O3-jobs serves in full; `accept_if` is O9 and "
+        "`?dry_run=1` O10.",
+        "",
         "An update answers `202` with a job (`Location: /api/jobs/{id}`); poll it with "
-        "`?wait_s=30` until `state` is `committed`, `rejected` or `failed`. `inputs[]` gives each "
-        "frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, "
+        "`?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. "
+        "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, "
         "and `scale_check`, the sent camera heights against the frames' own floor heights "
         "(ratio near 1: they agree).",
         "",

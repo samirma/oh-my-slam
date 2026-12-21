@@ -45,9 +45,10 @@ def torch() -> Iterator[types.ModuleType]:
 # registry and device
 
 
-@pytest.mark.parametrize(("available", "device"), [(True, "mps"), (False, "cpu")])
-def test_mps_is_preferred_when_available(available: bool, device: str) -> None:
-    with installed({"torch": make_torch(mps_available=available)}):
+@pytest.mark.parametrize(("available", "cuda", "device"),
+                         [(True, True, "mps"), (False, True, "cuda"), (False, False, "cpu")])
+def test_mps_is_preferred_when_available(available: bool, cuda: bool, device: str) -> None:
+    with installed({"torch": make_torch(mps_available=available, cuda_available=cuda)}):
         assert models.select_device() == device
 
 
@@ -472,12 +473,14 @@ class _YOLOE:
         self.weights, self.device = weights, None
         self.events: list[tuple[Any, ...]] = []
         self.result: Any = None
+        self.model = self  # the network (``YOLOEModel``): its get_text_pe keeps the encoder
         _YOLOE.last = self
 
     def to(self, device: str) -> None:
         self.device = device
 
-    def get_text_pe(self, names: list[str]) -> tuple[str, ...]:
+    def get_text_pe(self, names: list[str], cache_clip_model: bool = False) -> tuple[str, ...]:
+        assert cache_clip_model  # the text encoder stays resident (inference.md)
         self.events.append(("text_pe", tuple(names)))
         return ("pe", *names)
 

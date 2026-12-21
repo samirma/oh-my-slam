@@ -8,9 +8,11 @@ from the wall's first polygon point; the gap between them is the door's free wid
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -121,6 +123,37 @@ def _objects(items: list[Any], containers: set[str], parent: TruthObject | None,
                           support_z=floor_z if parent is None else None)
         out.append(obj)
         _objects(o.get("children") or [], containers, obj, out, floor_z)
+
+
+def scene_names(scene: str) -> list[str]:
+    """The file names a scene's house JSON may carry: the scene, with ':' as '_', its last
+    token."""
+    names = [scene, scene.replace(":", "_"), re.split(r"[:/]", scene)[-1]]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def is_house(path: Path) -> bool:
+    """Whether a file reads as a ProcTHOR house JSON: an object whose rooms hold floorPolygon."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    rooms = data.get("rooms") if isinstance(data, dict) else None
+    return bool(rooms) and isinstance(rooms, list) and all(
+        isinstance(r, dict) and "floorPolygon" in r for r in rooms)
+
+
+def find_house(root: Path, patterns: list[str], scene: str) -> Path | None:
+    """The house JSON an episode folder holds: the first file matching ``patterns`` (globs
+    relative to ``root``, ``{scene}`` filled with each of ``scene_names``) that is a house."""
+    for pattern in patterns:
+        globs = ([pattern.format(scene=n) for n in scene_names(scene)] if "{scene}" in pattern
+                 else [pattern])
+        for g in globs:
+            for path in sorted(root.glob(g)):
+                if path.is_file() and is_house(path):
+                    return path
+    return None
 
 
 def load_house(house: dict[str, Any], containers: list[str],
@@ -238,3 +271,22 @@ def ray_cast(plan: FloorPlan, origin: Arr, yaw_deg: float, max_m: float = 50.0) 
         if t > 1e-9 and -1e-9 <= u <= 1 + 1e-9 and t <= max_m and (best is None or t < best):
             best = float(t)
     return best
+
+
+def wall_between(plan: FloorPlan, origin: Arr, P: Arr) -> Arr:
+    """For each point of ``P`` (n, 2): whether the segment from ``origin`` (x, y) to it crosses
+    a solid wall of the floor plan (door gaps are cut out of the walls)."""
+    P = np.asarray(P, dtype=np.float64).reshape(-1, 2)
+    out = np.zeros(len(P), dtype=bool)
+    o = np.asarray(origin, dtype=np.float64)[:2]
+    d = P - o
+    for a, b in plan.walls:
+        e = b - a
+        den = d[:, 0] * (-e[1]) - d[:, 1] * (-e[0])
+        w = a - o
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (w[0] * (-e[1]) - w[1] * (-e[0])) / den
+            u = (d[:, 0] * w[1] - d[:, 1] * w[0]) / den
+        out |= (np.abs(den) > 1e-12) & (t > 1e-9) & (t < 1 - 1e-9) & (u >= -1e-9) & \
+            (u <= 1 + 1e-9)
+    return out

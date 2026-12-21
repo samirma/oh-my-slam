@@ -1,0 +1,633 @@
+"""The operator console in a browser (specs/ui.md §11 "In a browser"), against the service with
+its offline mapper double: every view draws with no script error and no refused load; a frame
+name that holds markup is shown as text; a link restores its selection; follow moves to a new
+version and pinned stays; ``version_gone`` is told; on the ``image`` base layer an object's
+overlay lies on the footprint the bird's-eye image draws, within 2 px; an object label that holds
+markup is shown as text; the session's requests are all ``GET`` of the console's files and of the
+reads of ui.md §9, within its reference session; every control is reached with the keyboard; a
+link to a map of 500 keyframes has its plan view drawn with keyframes and objects within 3 s of
+the navigation's start (ui.md §10 "Time to first view").
+
+Through Playwright (Edge, else Chrome, else its own Chromium); skipped when it or a browser is
+missing. The server listens on an ephemeral port of the loopback (never a fixed one)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import itertools
+import re
+import socket
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote, urlsplit
+
+import numpy as np
+import pytest
+from starlette.testclient import TestClient
+
+from oh_my_slam.service.app import Service, create_app
+from oh_my_slam.service.backend import Cloud
+from oh_my_slam.service.derived import Derived
+from oh_my_slam.service.jobs import Jobs
+from oh_my_slam.service.store import Store
+from oh_my_slam.service.timings import Timings
+from oh_my_slam.service.update import Updater
+from tests.fakes.service import CAMERA, FakeBackend, FakeInference, multipart, pose, textured
+
+pytestmark = pytest.mark.browser
+sync_api = pytest.importorskip("playwright.sync_api")
+
+MARKUP = "<b>bold</b>&<i>x</i>"  # a frame name a client may send: shown as text, never markup
+# the reads a console page may send (ui.md §9, api.md §2 and §10), and its own files
+ALLOWED = re.compile(r"^/($|favicon\.ico$|ui/.*|api/(health|maps|jobs|jobs/[^/]+|maps/[^/]+(/(versions|frames|"
+                     r"frames/image|objects|grid|points|birdseye|birdseye\.png|pose))?))$")
+POSES = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.6)]
+LABEL = "<b>cup</b><i>x</i>"  # an object label that holds markup: shown as text
+SELECT_RGB = (0x5A, 0xD1, 0xFF)  # the plan view's selection colour (plan.mjs PALETTE.select)
+
+
+def objects(backend: FakeBackend) -> None:
+    """One object (id 3, labelled ``LABEL``) on a grey floor: its points carry its id, so the
+    service lists it with a colour and the bird's-eye image draws its footprint."""
+    rng = np.random.default_rng(0)
+    floor = np.column_stack([rng.uniform(-2, 4, 4000), rng.uniform(-2, 4, 4000), np.zeros(4000)])
+    box = np.column_stack([rng.uniform(-0.1, 2.1, 300), rng.uniform(0.3, 1.7, 300),
+                           rng.uniform(0.2, 0.8, 300)])
+    backend.cloud_world = Cloud(
+        np.vstack([floor, box]).astype(np.float32),
+        np.vstack([np.full((4000, 3), 90), np.full((300, 3), [200, 40, 40])]).astype(np.uint8),
+        np.concatenate([np.zeros(4000), np.full(300, 3)]).astype(np.uint32))
+    backend.objects_world = [{"id": 3, "label": LABEL, "center": [1.0, 1.0, 0.5],
+                              "size": [2.4, 1.6, 0.8], "score": 0.8, "label_votes": {LABEL: 1.6},
+                              "observations": 4, "created_update": 1, "last_seen_update": 1}]
+
+
+class Site:
+    def __init__(self, http: TestClient, backend: FakeBackend, store: Store, url: str) -> None:
+        self.http = http
+        self.backend = backend
+        self.store = store
+        self.url = url
+        self.n = 0
+
+    def commit(self, name: str, names: list[str], poses: list[Any] | None = None,
+               timeout: float = 30) -> dict[str, Any]:
+        """One update of map ``name`` with frames named ``names`` (at ``poses``, else the four
+        of ``POSES`` in turn), waited for."""
+        frames, files = [], {}
+        for k, frame in enumerate(names):
+            i = self.n
+            self.n += 1
+            files[f"img{i}"] = self.backend.add(textured(i), POSES[i % 4] if poses is None
+                                                else poses[k])
+            frames.append({"name": frame, "image": f"img{i}", "camera_id": "cam"})
+        data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": frames}, files)
+        r = self.http.post(f"/api/maps/{name}/updates", content=data,
+                           headers={"content-type": ctype})
+        assert r.status_code == 202, r.text
+        job_id = r.json()["job_id"]
+        deadline = time.monotonic() + timeout
+        while True:
+            doc = dict(self.http.get(f"/api/jobs/{job_id}?wait_s=5").json())
+            if doc["state"] not in ("queued", "registering", "fusing"):
+                assert doc["state"] == "committed", doc
+                return doc
+            assert time.monotonic() < deadline, doc
+
+
+@contextlib.contextmanager
+def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
+          ) -> Iterator[Site]:
+    """The service on ``data`` with the mapper double ``backend``, ``build`` run through its
+    API before it listens on an ephemeral port of the loopback (never a fixed one)."""
+    import uvicorn
+
+    store = Store(data)
+    store.create()
+    timings = Timings()
+    jobs = Jobs(store.jobs, Updater(store, backend, timings, prior_first=False),
+                timings.predict_update)
+    jobs.start()
+    derived = Derived(store, backend.read)
+    derived.start()
+    service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
+                      version="test", derived=derived)
+    app = create_app(service)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))  # an ephemeral port
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    with TestClient(app) as http:
+        s = Site(http, backend, store, f"http://127.0.0.1:{port}")
+        build(s)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not server.started:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        yield s
+        server.should_exit = True
+        thread.join(timeout=10)
+    jobs.stop(timeout=10)
+    derived.stop()
+
+
+@pytest.fixture(scope="module")
+def site(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
+    def build(s: Site) -> None:
+        s.commit("house", ["f0", MARKUP, "f2"])
+        s.commit("house", ["f3", "f4"])
+        s.commit("lab", ["g0", "g1", "g2"])
+        s.commit("shop", ["k0", "k1", "k2"])
+        s.commit("attic", ["a0", "a1"])
+        s.commit("attic", ["a2"])
+        s.commit("yard", ["y0", "y1", "y2"])
+
+    backend = FakeBackend()
+    objects(backend)
+    with serve(Path(tmp_path_factory.mktemp("console")) / "data", backend, build) as s:
+        yield s
+
+
+HOUSE_KEYFRAMES = 500  # evaluation.md's house-sized map: the first view of ui.md §10 on it
+HOUSE_OBJECTS = 24
+
+
+@pytest.fixture(scope="module")
+def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
+    """A synthetic house-sized map: one update of frames on a 12 m square, 0.5 m apart and
+    turning, through the mapper double, at least ``HOUSE_KEYFRAMES`` of them kept (a few random
+    textures fall to the blur check), and ``HOUSE_OBJECTS`` objects spread over it.
+
+    The older mapper's rotation-consistency check (``Updater._rotations_bad``) is off while it is
+    built: it pairs every two close frames (about 5 minutes for 500), these random textures
+    share no feature, so it would reject nothing, and its own tests are in tests/unit."""
+    side = 24
+    poses = [pose((i * 37) % 360, (i % side) * 0.5, (i // side) * 0.5) for i in range(540)]
+    rng = np.random.default_rng(1)
+    floor = np.column_stack([rng.uniform(-1, 12.5, 20000), rng.uniform(-1, 12.5, 20000),
+                             np.zeros(20000)])
+    parts, ids, found = [floor], [np.zeros(len(floor))], []
+    for k in range(HOUSE_OBJECTS):
+        c = np.array([0.5 + (k % 6) * 2.0, 0.5 + (k // 6) * 3.0, 0.4])
+        parts.append(c + rng.uniform(-0.3, 0.3, (200, 3)))
+        ids.append(np.full(200, k + 1))
+        found.append({"id": k + 1, "label": f"thing{k}", "center": c.tolist(),
+                      "size": [0.6, 0.6, 0.6], "score": 0.8, "label_votes": {f"thing{k}": 1.6},
+                      "observations": 4, "created_update": 1, "last_seen_update": 1})
+    xyz = np.vstack(parts).astype(np.float32)
+    backend = FakeBackend()
+    backend.cloud_world = Cloud(xyz, np.full((len(xyz), 3), 120, np.uint8),
+                                np.concatenate(ids).astype(np.uint32))
+    backend.objects_world = found
+
+    def build(s: Site) -> None:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(Updater, "_rotations_bad", staticmethod(lambda *a, **k: (False, [])))
+            s.commit("big", [f"k{i:03d}" for i in range(len(poses))], poses, timeout=300)
+
+    with serve(Path(tmp_path_factory.mktemp("big")) / "data", backend, build) as s:
+        yield s
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    with sync_api.sync_playwright() as p:
+        for kw in ({"channel": "msedge"}, {"channel": "chrome"}, {}):
+            try:
+                b = p.chromium.launch(**kw)
+            except Exception:  # that browser is not installed
+                continue
+            yield b
+            b.close()
+            return
+        pytest.skip("no browser for Playwright")
+
+
+class Page:
+    """A page with what it did: script errors, refused loads and every request."""
+
+    def __init__(self, browser: Any) -> None:
+        self.ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+        self.page = self.ctx.new_page()
+        self.errors: list[str] = []
+        self.requests: list[tuple[str, str]] = []
+        self.page.on("pageerror", lambda e: self.errors.append(f"pageerror: {e}"))
+        self.page.on("console", self._console)
+        self.page.on("request", lambda r: self.requests.append((r.method, r.url)))
+        # each request's span on the browser's clock (ms since the epoch): url, start, end
+        self.spans: list[tuple[str, float, float]] = []
+        self.page.on("requestfinished", self._finished)
+        self.page.on("requestfailed", lambda r: self.spans.append(
+            (r.url, self._start(r), time.time() * 1000)))
+
+    @staticmethod
+    def _start(r: Any) -> float:
+        t = r.timing
+        return float(t["startTime"]) if t and t.get("startTime", -1) > 0 else time.time() * 1000
+
+    def _finished(self, r: Any) -> None:
+        start = self._start(r)
+        end = float(r.timing.get("responseEnd", -1))
+        self.spans.append((r.url, start, start + end if end >= 0 else time.time() * 1000))
+
+    def _console(self, msg: Any) -> None:
+        text = msg.text
+        if msg.type == "error" and ("Refused" in text or "Content Security Policy" in text):
+            self.errors.append(f"refused: {text}")
+
+    def open(self, url: str) -> Any:
+        self.page.goto(url)
+        return self.page
+
+    def close(self) -> None:
+        self.ctx.close()
+
+
+@pytest.fixture
+def page(browser: Any) -> Iterator[Page]:
+    p = Page(browser)
+    yield p
+    p.close()
+
+
+def frag(**kw: Any) -> str:
+    return "#" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in kw.items())
+
+
+def until(pg: Any, expression: str, timeout: float = 10) -> None:
+    """Wait until ``expression`` holds in the page. Playwright's ``wait_for_function`` evaluates
+    a string inside the page, which the console's CSP refuses (no ``unsafe-eval``); an
+    ``evaluate`` from outside is not subject to it."""
+    deadline = time.monotonic() + timeout
+    while not pg.evaluate(f"() => Boolean({expression})"):
+        assert time.monotonic() < deadline, f"timed out waiting for {expression}"
+        time.sleep(0.1)
+
+
+def status(pg: Any) -> str:
+    return str(pg.locator("#status").inner_text())
+
+
+def test_every_view_draws_with_no_script_error_and_only_gets(site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/")
+    assert urlsplit(pg.url).path == "/ui/"
+    pg.select_option("#map-picker", "house")
+    until(pg, "document.getElementById('status').innerText.includes('scale')")
+    assert re.search(r"scale \S+ ± [\d.]+ %", status(pg))  # the scale and its sigma in sight
+    for view in ("plan", "3d", "jobs", "versions", "service"):
+        pg.click(f"#tabs button[data-view='{view}']")
+        until(pg, f"location.hash.includes('view={view}')")
+        pg.wait_for_timeout(500)
+        assert pg.locator("#view").inner_text() or pg.locator("#view canvas").count()
+    pg.wait_for_timeout(2500)  # one poll period more
+    assert page.errors == []
+    for method, url in page.requests:
+        u = urlsplit(url)
+        if u.scheme in ("blob", "data"):
+            continue  # an image the page made from an answer it already has
+        assert method == "GET", url
+        assert u.netloc == urlsplit(site.url).netloc, url  # nothing of another origin
+        assert ALLOWED.match(u.path), url
+        assert "wait_s" not in u.query, url
+
+
+def test_a_frame_name_with_markup_is_shown_as_text(site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/ui/" + frag(map="house", version="latest", view="plan",
+                                            select=f"keyframe:{MARKUP}"))
+    side = pg.locator("#side")
+    side.get_by_text(f"Keyframe {MARKUP}").wait_for()
+    assert side.locator("b, i").count() == 0  # never inserted as markup
+    assert page.errors == []
+
+
+def test_a_link_restores_its_selection_and_pinned_stays_while_follow_moves(
+        site: Site, browser: Any) -> None:
+    pinned, follow = Page(browser), Page(browser)
+    try:
+        p1 = pinned.open(f"{site.url}/ui/" + frag(map="house", version=1, view="plan",
+                                                  select="keyframe:f0"))
+        p1.locator("#side").get_by_text("Keyframe f0").wait_for()
+        assert p1.locator("#version-picker").input_value() == "1"
+        until(p1, "document.getElementById('status').innerText.includes('version 1')")
+        p2 = follow.open(f"{site.url}/ui/" + frag(map="house", version="latest", view="plan"))
+        until(p2, "document.getElementById('status').innerText.includes('version 2')")
+        site.commit("house", ["f5"])  # version 3
+        # follow moves within the polls and the 5 s spacing of ui.md §9; pinned never does
+        until(p2, "document.getElementById('status').innerText.includes('version 3')", timeout=20)
+        assert "version 1" in status(p1)
+        assert p1.locator("#version-picker").input_value() == "1"
+        assert pinned.errors == [] and follow.errors == []
+    finally:
+        pinned.close()
+        follow.close()
+
+
+# a control's name, the same for the list of controls and for the focused element; the console
+# re-renders its panels at each poll, so a name never relies on the element's identity
+CONTROL_NAME = ("(a) => a.id || a.dataset.key || a.dataset.view || "
+                "(a.tagName.toLowerCase() + ':' + (a.getAttribute('aria-label') "
+                "|| a.textContent.trim()))")
+# every control a pointer can use in the page as drawn: enabled and shown (a canvas with tabindex 0
+# is one; the content of a closed <details> is not shown). A control taken out of the tab order
+# (a negative tabindex) is still one: it is listed, so the Tab walk below finds it missing.
+CONTROLS = ("() => [...document.querySelectorAll('a[href], button, input, select, textarea, "
+            "summary, [tabindex]')].filter((e) => !e.matches(':disabled') "
+            "&& (e.matches('a[href], button, input, select, textarea, summary') || e.tabIndex >= 0) "
+            "&& !e.closest('[inert]') && e.checkVisibility({ visibilityProperty: true }))"
+            f".map({CONTROL_NAME})")
+# the name of the focused control, '' when none is
+FOCUSED = (f"(() => {{ const a = document.activeElement; return a && a !== document.body ? "
+           f"({CONTROL_NAME})(a) : ''; }})()")
+
+
+def tab_to(pg: Any, name: str | Callable[[str], bool], limit: int = 400) -> None:
+    """Move the focus with the Tab key alone, from the top of the page, until the control
+    ``name`` (or the first whose name matches it) has it."""
+    match = name if callable(name) else (lambda n: n == name)
+    pg.evaluate("() => document.activeElement && document.activeElement.blur()")
+    for _ in range(limit):
+        pg.keyboard.press("Tab")
+        if match(pg.evaluate(FOCUSED)):
+            return
+    raise AssertionError(f"{name} is never reached with the Tab key")
+# the controls each view must hold, so that an empty list of controls cannot pass
+HEADER = ("map-filter", "map-picker", "version-picker", "plan", "3d", "jobs", "versions",
+          "service")
+IN_VIEW = {
+    "plan": ("plan-canvas", "plan-base", "plan-colour", "plan-compare", "plan-measure",
+             "plan-fit", "plan-ov-keyframes", "grid-cell_m", "grid-blind_disc", "grid-apply",
+             "grid-default", "list-keyframes", "item-keyframe-f0", "item-keyframe-f2",
+             "item-object-3", "raw-list-keyframes", "raw-detail"),
+    "3d": ("3d-canvas", "3d-colour", "3d-clip", "3d-fit", "item-keyframe-f0", "raw-detail"),
+    "jobs": ("jobs-mine", "input-filter", "raw-jobs", "raw-job"),
+    "versions": ("show-1", "show-2", "cmp-1", "raw-versions"),
+    "service": ("raw-health",),
+}
+
+
+def test_every_control_is_reached_with_the_keyboard(site: Site, page: Page) -> None:
+    """ui.md §11: every control of every view, the side lists' and the selection panel's
+    included, takes the focus from the Tab key alone."""
+    job = next(j["job_id"] for j in site.http.get("/api/jobs").json()["jobs"]
+               if j["map"] == "house")
+    # the job panel's controls drawn from its body: its version links, and an input's link to
+    # its keyframe in the version shown (ui.md §7)
+    body = site.http.get(f"/api/jobs/{job}").json()
+    links = tuple(f"v-{body[k]}" for k in ("base_version", "provisional_version",
+                                           "result_version", "latest_version")
+                  if body.get(k) is not None)
+    assert links
+    kept = next(i["name"] for i in body["inputs"] if i["status"] == "registered")
+    in_view = {**IN_VIEW, "jobs": IN_VIEW["jobs"] + links + (f"in-{kept}",)}
+    for view, expected in in_view.items():
+        # a keyframe selected (its panel beside the plan and 3-D views) and a job (its panel
+        # beside the jobs view)
+        pg = page.open(f"{site.url}/ui/" + frag(map="house", version="latest", view=view,
+                                                select="keyframe:f0", job=job))
+        pg.reload()  # a new fragment on the same document is a hash change, not a load
+        until(pg, "document.getElementById('map-picker').value === 'house' "
+                  "&& document.getElementById('view').childElementCount > 0")
+        if view == "plan":
+            pg.locator("#side").get_by_text("Keyframe f0").wait_for()
+        pg.wait_for_timeout(2000)  # the view's reads answered and drawn
+        controls = set(pg.evaluate(CONTROLS))
+        for control in HEADER + expected:
+            assert control in controls, (view, control, sorted(controls))
+        seen: set[str] = set()
+        pg.evaluate("() => document.activeElement && document.activeElement.blur()")
+        for _ in range(2 * len(controls) + 20):  # the whole tab order, twice
+            pg.keyboard.press("Tab")
+            seen.add(pg.evaluate(FOCUSED))
+            if controls <= seen:
+                break
+        assert controls <= seen, (view, sorted(controls - seen))
+        assert page.errors == []
+    # a view tab is used with the keyboard
+    pg.focus("#tabs button[data-view='jobs']")
+    pg.keyboard.press("Enter")
+    until(pg, "location.hash.includes('view=jobs')")
+
+
+def test_a_pinned_version_no_longer_kept_is_told_and_the_latest_offered(
+        site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/ui/" + frag(map="attic", version=1, view="plan"))
+    until(pg, "document.getElementById('status').innerText.includes('version 1')")
+    keep = site.store.keep_versions
+    site.store.keep_versions = 1
+    try:
+        site.store.prune("attic")  # retention drops version 1 behind the pinned page
+    finally:
+        site.store.keep_versions = keep
+    banner = pg.locator("#banner")
+    banner.get_by_text("no longer kept (version_gone)").wait_for(timeout=15000)
+    assert "version 1" in status(pg)  # never moved silently
+    # the banner's button, drawn only now, is reached and used with the keyboard (ui.md §11)
+    tab_to(pg, "banner-latest")
+    pg.keyboard.press("Enter")
+    until(pg, "document.getElementById('status').innerText.includes('version 2')")
+    until(pg, "location.hash.includes('version=latest')")
+    assert banner.is_hidden()
+    assert page.errors == []
+
+
+def test_an_object_label_with_markup_is_shown_as_text(site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/ui/" + frag(map="shop", version="latest", view="plan",
+                                            select="object:3"))
+    side = pg.locator("#side")
+    side.get_by_text(LABEL).first.wait_for()
+    assert side.locator("b, i").count() == 0  # never inserted as markup
+    assert page.errors == []
+
+
+def _near(img: Any, rgb: tuple[int, int, int], tol: float) -> Any:
+    return np.linalg.norm(img[..., :3].astype(np.float64) - np.array(rgb), axis=-1) < tol
+
+
+def _sides(mask: Any) -> tuple[float, float, float, float]:
+    """The centre lines (top, bottom, left, right; screen px) of the rectangle outlined in
+    ``mask``: the first and last runs of rows (columns) of which at least 40 % is set. A tag,
+    a label or a dash gap never reaches that share."""
+    ys, xs = np.nonzero(mask)
+    x0, x1, y0, y1 = xs.min(), xs.max(), ys.min(), ys.max()
+    rows = [r for r in range(y0, y1 + 1) if mask[r, x0:x1 + 1].sum() >= 0.4 * (x1 - x0 + 1)]
+    cols = [c for c in range(x0, x1 + 1) if mask[y0:y1 + 1, c].sum() >= 0.4 * (y1 - y0 + 1)]
+
+    def ends(idx: list[int]) -> tuple[float, float]:
+        groups: list[list[int]] = [[idx[0]]]
+        for i in idx[1:]:
+            if i == groups[-1][-1] + 1:
+                groups[-1].append(i)
+            else:
+                groups.append([i])
+        assert len(groups) >= 2, idx  # two parallel sides
+        return float(np.mean(groups[0])), float(np.mean(groups[-1]))
+
+    top, bottom = ends(rows)
+    left, right = ends(cols)
+    return top, bottom, left, right
+
+
+def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footprint(
+        site: Site, page: Page) -> None:
+    """The plan view at the image's own size (one image pixel a screen pixel): there the image's
+    outline (2 px, Pillow) and the overlay (the selection colour) share their sides within 2 px."""
+    from PIL import Image
+
+    colour = tuple(site.http.get("/api/maps/shop/objects").json()["objects"][0]["color"])
+    pg = page.open(f"{site.url}/ui/" + frag(map="shop", version="latest", view="plan",
+                                            select="object:3"))
+    until(pg, "document.getElementById('status').innerText.includes('scale')")
+    canvas = pg.locator("canvas[data-key='plan-canvas']")
+    assert pg.locator("select[data-key='plan-base']").input_value() == "image"
+    for box in pg.locator("input[data-key^='plan-ov-']").all():
+        if box.is_checked() and box.is_enabled():
+            box.click()  # every overlay off: the image alone
+
+    def shot() -> Any:
+        return np.asarray(Image.open(io.BytesIO(canvas.screenshot())).convert("RGB"))
+
+    metres_per_px = site.http.get("/api/maps/shop/birdseye").json()["pixel_to_map"][0][0]
+    pg.evaluate("(s) => { const p = omsConsole.plan; p.view = { ...p.view, scale: s }; p.draw(); }",
+                1 / metres_per_px)
+    deadline = time.monotonic() + 15
+    while _near(base := shot(), colour, 1).sum() < 200:  # the image drawn
+        assert time.monotonic() < deadline, "the bird's-eye image is not drawn"
+        pg.wait_for_timeout(200)
+    assert _near(base, SELECT_RGB, 60).sum() == 0
+    pg.locator("input[data-key='plan-ov-objects']").click()
+    deadline = time.monotonic() + 5
+    while _near(over := shot(), SELECT_RGB, 60).sum() < 200:  # the selected object's outline
+        assert time.monotonic() < deadline, "the object overlay is not drawn"
+        pg.wait_for_timeout(200)
+    drawn = _near(base, colour, 1)
+    ys, xs = np.nonzero(drawn)
+    window = np.zeros_like(drawn)  # about the image's footprint: the overlay's label kept out
+    window[max(ys.min() - 6, 0):ys.max() + 7, max(xs.min() - 6, 0):xs.max() + 7] = True
+    image = _sides(drawn)
+    overlay = _sides(_near(over, SELECT_RGB, 60) & window)
+    assert image[1] - image[0] > 50 and image[3] - image[2] > 50  # a footprint, not a speck
+    assert np.max(np.abs(np.subtract(image, overlay))) <= 2, (image, overlay)
+    assert page.errors == []
+
+
+LIGHT = {"health", "maps", "summary", "jobs", "pose"}  # polled (ui.md §9)
+HEAVY = {"versions", "frames", "objects", "grid", "birdseye", "birdseye.png", "points",
+         "frames/image"}
+
+
+def _kind(path: str) -> str | None:
+    """The read of ui.md §9 an API path is, or None for the console's own files."""
+    m = re.match(r"^/api/(health|maps|jobs)(/[^/]+)?(/.+)?$", path)
+    if not m:
+        return None
+    if m.group(1) != "maps":
+        return m.group(1) if not m.group(2) else "job"
+    if not m.group(2):
+        return "maps"
+    return m.group(3)[1:] if m.group(3) else "summary"
+
+
+def test_a_session_stays_within_the_reference_session(site: Site, page: Page) -> None:
+    # a keyframe's panel open while the page follows: its image is read once (ui.md §9)
+    pg = page.open(f"{site.url}/ui/" + frag(map="yard", version="latest", view="plan",
+                                            select="keyframe:y0"))
+    until(pg, "document.getElementById('status').innerText.includes('version 1')")
+    pg.locator("#side img.frame-image").wait_for()
+    pg.wait_for_timeout(1000)
+    job_id = site.commit("yard", ["y3"])["job_id"]  # a new version while the page follows
+    until(pg, "document.getElementById('status').innerText.includes('version 2')", timeout=20)
+    pg.click("#tabs button[data-view='3d']")
+    pg.wait_for_timeout(5000)
+    assert page.errors == []
+    spans = sorted((s for s in page.spans if urlsplit(s[0]).path.startswith("/api/")),
+                   key=lambda s: s[1])
+    assert spans
+    for url, _, _ in spans:
+        parts = urlsplit(url)
+        assert "wait_s" not in parts.query, url
+        kind = _kind(parts.path)
+        assert kind in LIGHT | HEAVY | {"job"}, url
+        if kind == "jobs":
+            assert parse_qs(parts.query)["limit"] == ["50"], url
+        if kind == "job":  # only the job of the map followed, read while it runs (ui.md §9)
+            assert parts.path == f"/api/jobs/{job_id}", url
+        if kind == "grid":  # the default grid: no parameter but the version
+            assert set(parse_qs(parts.query)) == {"version"}, url
+        if kind in HEAVY - {"versions"} or kind == "summary":
+            assert "version" in parse_qs(parts.query), url  # one version per screen
+    # every request of the session is a GET, the console's own files included
+    for method, url in page.requests:
+        if urlsplit(url).scheme not in ("blob", "data"):  # made in the page from an answer
+            assert method == "GET", (method, url)
+    # light reads: each at most once every 2 s; outside the jobs view the job list is not
+    # polled, and the watched job takes its place in the reference session's line
+    slot = {kind: kind for kind in LIGHT} | {"job": "jobs"}
+    for kind in LIGHT:
+        starts = [s for u, s, _ in spans if slot.get(_kind(urlsplit(u).path) or "") == kind]
+        gaps = np.diff(starts)
+        assert (gaps >= 1900).all(), (kind, gaps)
+    # heavy reads: one at a time, each answer of a version asked once
+    heavy = [(u, s, e) for u, s, e in spans if _kind(urlsplit(u).path) in HEAVY]
+    for (_, _, e0), (u1, s1, _) in itertools.pairwise(heavy):
+        assert s1 >= e0 - 5, f"{u1} sent while another heavy read was in flight"
+    asked = [u for u, _, _ in heavy if _kind(urlsplit(u).path) != "versions"]
+    assert len(asked) == len(set(asked)), sorted(asked)
+    # a keyframe's image is the same in every version that holds it: never read again because
+    # the version shown changed
+    images = [u for u, _, _ in heavy if _kind(urlsplit(u).path) == "frames/image"]
+    assert len(images) == 1, images
+    # a new version's reads come at least 5 s after the previous version's, points after 30 s
+    firsts: dict[str, float] = {}
+    for u, s, _ in heavy:
+        v = parse_qs(urlsplit(u).query).get("version", [""])[0]
+        if v and _kind(urlsplit(u).path) != "points":
+            firsts.setdefault(v, s)
+    if "1" in firsts and "2" in firsts:
+        assert firsts["2"] - firsts["1"] >= 4900, firsts
+    points = [s for u, s, _ in heavy if _kind(urlsplit(u).path) == "points"]
+    assert (np.diff(points) >= 29900).all(), points
+    for u, _, _ in heavy:
+        if _kind(urlsplit(u).path) == "points":
+            assert int(parse_qs(urlsplit(u).query)["max_points"][0]) <= 200000, u
+    # at most 4 requests in flight
+    events = sorted([(s, 1) for _, s, _ in spans] + [(e, -1) for _, _, e in spans])
+    level = peak = 0
+    for _, step in events:
+        level += step
+        peak = max(peak, level)
+    assert peak <= 4, peak
+
+
+def test_the_first_view_of_a_house_sized_map_is_drawn_within_3_s(
+        big_house: Site, page: Page) -> None:
+    """ui.md §10 "Time to first view" (§11 "In a browser"): from the navigation's start to the
+    plan view drawn with keyframes and objects, on a link to a map of 500 keyframes. The time
+    is the page's own clock (``performance.now()``, from the navigation's start) when the plan
+    has drawn both; the poll that reads it can only make it later."""
+    body = big_house.http.get("/api/maps/big/frames").json()
+    assert len(body["frames"]) >= HOUSE_KEYFRAMES
+    n_objects = len(big_house.http.get("/api/maps/big/objects").json()["objects"])
+    assert n_objects == HOUSE_OBJECTS
+    pg = page.open(f"{big_house.url}/ui/" + frag(map="big", version="latest", view="plan"))
+    drawn = """(() => {
+      const p = window.omsConsole && window.omsConsole.plan;
+      const d = p && p.d;
+      const ok = (r, k) => r && r.state === 'ok' && r.body && Array.isArray(r.body[k]) ? r.body[k].length : -1;
+      if (!d || !p.view || !p.canvas.width || !p.overlays.keyframes || !p.overlays.objects) return null;
+      return [performance.now(), ok(d.frames, 'frames'), ok(d.objects, 'objects')];
+    })()"""
+    deadline = time.monotonic() + 30
+    while True:
+        got = pg.evaluate(f"() => {drawn}")
+        if got and got[1] >= HOUSE_KEYFRAMES and got[2] >= n_objects:
+            break
+        assert time.monotonic() < deadline, ("the plan view is not drawn", got)
+        time.sleep(0.02)
+    assert got[0] <= 3000, f"first view after {got[0]:.0f} ms"
+    assert page.errors == []

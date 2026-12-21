@@ -183,8 +183,55 @@ def test_features_kinds_frontiers_and_small_parts() -> None:
     f3 = ng.features(lay, footprint_radius=0.5)  # 0.9 m < 2 x 0.5 m
     assert f3.passages[0].kind == "opening" and f3.passages[0].narrow is True
     assert ng.features(lay, footprint_radius=0.3).passages[0].narrow is False
+    # narrow follows width_m as answered (4 decimals): a width equal to 2 x the radius is not
+    w = round(p.width, 4)
+    assert ng.features(lay, footprint_radius=w / 2).passages[0].narrow is False
+    assert ng.features(lay, footprint_radius=w / 2 + 1e-4).passages[0].narrow is True
     # the blob's frontier is too short and touches no region
-    assert all(fr.length >= ng.MIN_FRONTIER_M for fr in f.frontiers)
+    assert all(fr.length > ng.MIN_FRONTIER_M for fr in f.frontiers)
+    # a run exactly the minimum long is no frontier (longer than it, map.md §6)
+    st2 = np.full((20, 20), 2, np.uint8)
+    st2[4, 5:9] = 0  # unknown above a free strip
+    st2[5:8, 5:9] = 1  # four cells (0.4 m) next to the unknown ones: a frontier
+    assert [fr.length for fr in ng.features(_grid(st2)).frontiers] == [0.4]
+    st2[5:8, 8] = 2  # three (0.3 m, the minimum): none
+    assert ng.features(_grid(st2)).frontiers == []
+
+
+def test_passage_sigmas_respect_the_jambs_covariance() -> None:
+    """map.md §6 (oms/2.20): a common shift of both jambs (the observers' pose) moves the centre
+    and the jambs but cancels in the width; the scale's sigma widens the width by its share of
+    it; the cell's discretisation is a floor; an unobserved jamb is looser."""
+    jambs = (np.array([4.0, 1.5]), np.array([4.0, 2.4]))
+    p = ng.Passage(np.array([4.0, 1.95]), 0.9, 0.0, jambs, (0, 1), "opening", None)
+    st = np.zeros((40, 70), np.uint8)
+    st[14:16, 39:41] = ng.OCCUPIED  # beside the first jamb only
+    st[24:26, 39:41] = ng.OCCUPIED
+    lay = _grid(st)
+    lay.observations[:] = 0
+    lay.observations[14:16, 39:41] = 4
+    floor = 0.1 / math.sqrt(12)
+    c0, w0, j0 = ng.passage_sigmas(p, lay, 0.05, [], 0.0)  # nothing but the cells
+    lay.observations[24:26, 39:41] = 4
+    c1, w1, j1 = ng.passage_sigmas(p, lay, 0.05, [], 0.0)
+    assert j1 == pytest.approx(math.sqrt(2) * floor) and j0 > j1  # unobserved: a cell more
+    assert w1 == pytest.approx(math.sqrt(2) * floor) and c1 == pytest.approx(floor)
+    near = ng.Observer(np.array([2.0, 2.0]), 0.3, ng.SENSOR_DEPTH_REL)
+    far = ng.Observer(np.array([40.0, 2.0]), 3.0, ng.MONO_DEPTH_REL)
+    c2, w2, j2 = ng.passage_sigmas(p, lay, 0.05, [near, far], 0.0)  # the far one sees nothing
+    assert j2 > math.sqrt(2) * 0.3 / math.sqrt(3) and c2 > w2 / 2  # the common part stays
+    assert w2 < 0.05  # ... and cancels in the width
+    c3, w3, _ = ng.passage_sigmas(p, lay, 0.05, [far], 0.0)  # none near: every one counts
+    assert c3 > c2
+    _, w4, _ = ng.passage_sigmas(p, lay, 0.05, [near], 0.02)
+    assert w4 == pytest.approx(math.hypot(w2, 0.02 * 0.9))
+    # degenerate jambs: the width along x
+    q = ng.Passage(np.array([4.0, 1.5]), 0.0, 0.0, (jambs[0], jambs[0]), (0, 1), "opening", None)
+    assert ng.passage_sigmas(q, lay, 0.05, [], 0.0)[1] == pytest.approx(math.sqrt(2) * floor)
+    # a jamb outside the grid: no observed cell beside it
+    out = ng.Passage(np.array([-5.0, -5.0]), 0.9, 0.0, (np.array([-5.0, -5.0]),
+                     np.array([-5.0, -4.1])), (0, 1), "opening", None)
+    assert ng.passage_sigmas(out, lay, 0.05, [], 0.0)[2] == pytest.approx(j0)
 
 
 def test_features_without_passages_or_regions() -> None:
@@ -240,6 +287,38 @@ def test_object_region_by_footprint_and_by_the_cameras() -> None:
     assert ng.object_region(f, lay, [2.5, 1.5], [0.4, 0.4], 0.0) is None
     assert ng.object_region(f, lay, [2.5, 1.5], [0.4, 0.4], 0.0, [[0.8, 1.5], [9.0, 9.0]]) == 0
     assert ng.object_region(f, lay, [9.0, 9.0], [0.4, 0.4], 0.0) is None
+    # the region the footprint itself overlaps most, not the one its boundary ring does
+    labels = np.zeros((20, 20), np.int32)
+    labels[:, 10] = 1
+    labels[:, [9, 11]] = 2
+    two = ng.Features([], [], [], labels)
+    lay2 = _grid(np.ones((20, 20), np.uint8))
+    assert ng.object_region(two, lay2, [1.05, 1.05], [0.1, 0.5], 0.0) == 0
+    labels[:, 10] = 0  # the footprint on no region: its boundary's
+    assert ng.object_region(two, lay2, [1.05, 1.05], [0.1, 0.5], 0.0) == 1
+
+
+def test_an_object_on_a_wall_belongs_to_the_region_it_was_seen_from() -> None:
+    """map.md §5 ``region``: a door between two regions, or a shelf in a wall's cells, belongs
+    to the region its cameras stood in, among those it touches; an object in one region, to
+    that region whatever saw it."""
+    labels = np.zeros((20, 20), np.int32)
+    labels[:, :10] = 1
+    labels[:, 11:] = 2
+    two = ng.Features([], [], [], labels)
+    lay = _grid(np.ones((20, 20), np.uint8))
+    a, b = [[0.3, 1.0]], [[1.7, 1.0]]  # a camera in each region
+    # a door across the wall (column 10), mostly in region 0
+    door = ([0.95, 1.0], [0.5, 0.05], 0.0)
+    assert ng.object_region(two, lay, *door) == 0
+    assert ng.object_region(two, lay, *door, b) == 1 and ng.object_region(two, lay, *door, a) == 0
+    # a shelf in the wall's own cells: its boundary ring touches both
+    shelf = ([1.05, 1.0], [0.05, 0.4], 0.0)
+    assert ng.object_region(two, lay, *shelf, b) == 1 and ng.object_region(two, lay, *shelf, a) == 0
+    # seen from no region it touches: the one it overlaps most
+    assert ng.object_region(two, lay, *door, [[9.0, 9.0]]) == 0
+    # inside one region: that region, whatever saw it
+    assert ng.object_region(two, lay, [0.4, 1.0], [0.2, 0.2], 0.0, b) == 0
 
 
 def test_a_chord_screened_in_but_not_walled_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -675,3 +754,44 @@ def test_pockets_merge_smallest_first_into_the_smallest_neighbour() -> None:
     c1 = (20.0, np.array([40.5, 20.0]), np.array([40.5, 40.0]), None, None)
     c2 = (20.0, np.array([48.5, 20.0]), np.array([48.5, 40.0]), None, None)
     assert ng._pockets(st == ng.FREE, [c1, c2], 0.05) == [c1]
+
+
+def _surface_volume(z: float, n: int = 6) -> ng.Volume:
+    """A volume (5 cm voxels from z -0.5 m) whose every column holds one surface at height
+    ``z``, its hits' mean, off its voxel's centre."""
+    Z = 60
+    k = int((z + 0.5) // 0.05)
+    hit = np.zeros((Z, n, n), np.uint16)
+    hit[k] = 5
+    dz = np.zeros((Z, n, n), np.float32)
+    dz[k] = 5 * (z - (-0.5 + (k + 0.5) * 0.05))
+    return ng.Volume(np.array([0.0, 0.0, -0.5]), 0.05, 0.05, np.zeros_like(hit), hit,
+                     np.zeros_like(hit), np.ones((n, n), np.uint16), {}, hit_dz=dz)
+
+
+def test_band_cap_and_drops_go_by_the_surface_height_not_the_voxel_centre() -> None:
+    """map.md §6: only surfaces inside the requested band make a cell occupied, whatever the
+    band; ``height_m`` holds the highest surface at or below the cap, ceilings above it left out;
+    a drop's ``height_m`` is its surface's height. A surface at 0.505 m lies in the voxel
+    centred at 0.525 m."""
+    vol = _surface_volume(0.505)
+
+    def occ(lay: ng.Layers) -> bool:
+        return bool((lay.state == ng.OCCUPIED).all())
+
+    assert not occ(ng.layers(vol, 0.0, 0.51, 0.53, 0.01))  # the centre is in, the surface not
+    lay = ng.layers(vol, 0.0, 0.50, 0.508, 0.01)  # the surface is in, the centre not
+    assert occ(lay) and lay.top is not None and np.allclose(lay.top, 0.505)
+    lay = ng.layers(vol, 0.0, 0.05, 0.2, 0.01, height_cap=0.51)  # above the band: no obstacle
+    assert not occ(lay) and np.allclose(lay.height, 0.505)  # under the cap, centre above it
+    lay = ng.layers(_surface_volume(0.545), 0.0, 0.05, 0.2, 0.01, height_cap=0.53)
+    assert np.isnan(lay.height).all()  # above the cap, its centre (0.525 m) below it
+    lay = ng.layers(_surface_volume(-0.32), 0.0, 0.05, 1.8, 0.01)
+    assert (lay.floor_observed == ng.FLOOR_DROP).all() and occ(lay)
+    assert np.allclose(lay.height, -0.32)
+
+
+def test_an_empty_volume_has_empty_layers() -> None:
+    lay = ng.layers(ng.Volume(), 0.0, 0.05, 1.8)
+    assert lay.state.shape == lay.height.shape == (0, 0) and lay.top is not None
+    assert lay.top.shape == (0, 0)

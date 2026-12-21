@@ -253,10 +253,40 @@ class SfmModel:
         return pix, np.asarray(xyz, np.float64).reshape(-1, 3)
 
     def image_stats(self, name: str) -> dict[str, float]:
+        """A registered image's observations (its keypoints on a point: its inliers across all
+        its references), their mean reprojection error, ``ref_overlap``: the best 8 x 8 cell
+        coverage of one other registered image (the reference's image, map.md §1 "Overlap") by
+        the observations it shares with it (``anchored.cell_share``; map.md §1 "Measurable
+        pair", the drift estimate's support
+        rule: at least ``MEASURABLE_OVERLAP`` with one reference), and ``ref_measurable``: 1 when
+        one other registered image alone shares at least ``MEASURABLE_INLIERS`` of them covering
+        at least ``MEASURABLE_OVERLAP`` of the cells (the measurable-pair threshold of a
+        conflict, api.md §4, as ``anchored.measurable_pose``), else 0."""
+        from oh_my_slam.mapping.anchored import MEASURABLE_INLIERS, MEASURABLE_OVERLAP, cell_share
+
         im = self.rec.find_image_with_name(name)
-        errs = [self.rec.points3D[p.point3D_id].error for p in im.points2D if p.has_point3D()]
+        errs = []
+        # per other image: the shared observations' pixels in that image
+        shared: dict[int, list[NDArray[np.float64]]] = {}
+        for p in im.points2D:
+            if not p.has_point3D():
+                continue
+            p3 = self.rec.points3D[p.point3D_id]
+            errs.append(p3.error)
+            for el in p3.track.elements:
+                if el.image_id != im.image_id:
+                    other = self.rec.images[el.image_id]
+                    shared.setdefault(int(el.image_id), []).append(
+                        np.asarray(other.points2D[el.point2D_idx].xy, np.float64))
+        shares = [(len(uv), cell_share(np.asarray(uv).reshape(-1, 2),
+                                       self.intrinsics(self.rec.images[i].name)))
+                  for i, uv in shared.items()]
+        overlap = max((c for _, c in shares), default=0.0)
+        measurable = any(n >= MEASURABLE_INLIERS and c >= MEASURABLE_OVERLAP for n, c in shares)
         return {"observations": float(len(errs)),
-                "reproj_error": float(np.mean(errs)) if errs else 0.0}
+                "reproj_error": float(np.mean(errs)) if errs else 0.0,
+                "ref_overlap": round(float(overlap), 4),
+                "ref_measurable": float(measurable)}
 
     def points(self) -> NDArray[np.float64]:
         return np.asarray([p.xyz for p in self.rec.points3D.values()], np.float64).reshape(-1, 3)

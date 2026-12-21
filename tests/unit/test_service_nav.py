@@ -153,6 +153,11 @@ def test_grid_finds_the_door_between_two_rooms_exactly(rooms_map: Nav) -> None:
     assert 4.0 <= p["centre_m"][0] <= 4.1
     ys = sorted(j[1] for j in p["jambs_m"])
     assert ys == pytest.approx([1.475, 2.425], abs=0.011)
+    # oms/2.20: its sigmas, at least the cell's discretisation (map.md §6)
+    floor = 0.05 / math.sqrt(12)
+    assert p["sigma_jambs_m"] >= math.sqrt(2) * floor - 1e-4
+    assert p["sigma_centre_m"] >= floor - 1e-4 and p["sigma_width_m"] >= math.sqrt(2) * floor - 1e-4
+    assert p["sigma_jambs_m"] < 0.5 and p["sigma_width_m"] < 0.5
     a, b = (next(r for r in g["regions"] if r["id"] == i) for i in p["regions"])
     ca = np.mean(a["polygon_m"], axis=0)
     cb = np.mean(b["polygon_m"], axis=0)
@@ -369,7 +374,7 @@ def test_locate_places_frames_with_sigmas_and_records_the_pose(room_map: tuple[N
     off[0, 3] += 0.6
     req = [{"name": t, "image": "q0", "camera_id": "cam",
             "prior": {"trust": t, "T_map_cam": off.tolist()}} for t in ("drifting", "metric")]
-    drifting, conflict = nav.locate("room", {"frames": req}, files)["frames"]
+    drifting, conflict = nav.locate("room", {"frames": req}, {"q0": files["q0"]})["frames"]
     assert drifting["status"] == "located" and drifting["consistent_with_prior"] is True
     assert conflict["status"] == "rejected" and conflict["reason"] == "prior_conflict"
     assert conflict["T_map_cam"] is None and conflict["nearest_view"] is None
@@ -391,6 +396,13 @@ def test_locate_rejects_unusable_frames_and_points_away_from_no_overlap(
     assert a["status"] == "rejected" and a["reason"] == "plain" and a["nearest_view"] is None
     assert b["status"] == "rejected" and b["reason"] == "no_overlap"
     assert -180 <= b["nearest_view"]["turn_deg"] <= 180  # guaranteed with a prior
+    # oms/2.20: that confirmed keyframe's committed sigmas
+    nv = b["nearest_view"]
+    rec = next(f for f in nav.service.store.version("room", 1)["frames"] if f["name"] == nv["name"])
+    assert rec["pose_state"] != "kept_at_prior"
+    assert nv["sigma_pos_m"] == pytest.approx(rec["sigma_pos_m"], abs=1e-4)
+    assert nv["sigma_rot_deg"] == pytest.approx(rec["sigma_rot_deg"], abs=1e-3)
+    assert nv["sigma_pos_m"] > 0 and nv["sigma_rot_deg"] > 0
     with pytest.raises(AssertionError):
         nav.get("/api/maps/room/pose", "Pose")
 
@@ -552,6 +564,10 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
     assert (dv.floor_z, dv.floor_sigma) == (-0.3, 0.025)
     g = nav.get(f"/api/maps/bare/grid?version={n}", "Grid")
     assert (g["floor_z_m"], g["floor_sigma_m"]) == (-0.3, 0.025)
+    # a perfectly flat floor's spread is 0: reported as it is, not as the default (map.md §6)
+    n = s.store.commit("bare", {**rec([f], floor=-0.3), "floor_sigma_m": 0.0}, None)
+    assert s.derived.get("bare", n).floor_sigma == 0.0
+    assert nav.get(f"/api/maps/bare/grid?version={n}", "Grid")["floor_sigma_m"] == 0.0
     n = s.store.commit("bare", {**rec([f]), "floor_sigma_m": 0.025}, None)  # no floor found
     assert s.derived.get("bare", n).floor_z == pytest.approx(0.2)
     s.derived.committed("nomap", 1)  # a failed derivation is logged, the worker goes on
@@ -797,3 +813,21 @@ def test_derived_versions_kept_prepared_and_reloaded(rooms_map: Nav) -> None:
     again = d.get("house", 1)
     assert again is not dv and ("objects",) not in again._answers
     assert rooms_map.get("/api/maps/house/objects", "Objects")["map_version"] == 1  # from disk
+
+
+def test_passage_observers_are_the_frames_with_depth() -> None:
+    """``nav.observers`` (oms/2.20 passage sigmas): the frames with depth, a depth image's noise
+    for ``sensor``; every frame when none has depth."""
+    from oh_my_slam.mapping import navgrid
+    from oh_my_slam.service import nav as nav_mod
+
+    T = np.eye(4)
+    T[:2, 3] = [1.0, 2.0]
+    frames = [{"T_map_cam": T.tolist(), "sigma_pos_m": 0.1, "depth_kind": "sensor"},
+              {"T_map_cam": T.tolist(), "sigma_pos_m": None, "depth_kind": "none"},
+              {"T_map_cam": T.tolist(), "sigma_pos_m": 0.2}]  # the older mapper: monocular
+    got = nav_mod.observers(frames)
+    assert [o.depth_rel for o in got] == [navgrid.SENSOR_DEPTH_REL, navgrid.MONO_DEPTH_REL]
+    assert got[0].xy.tolist() == [1.0, 2.0] and got[0].sigma_pos_m == 0.1
+    (only,) = nav_mod.observers(frames[1:2])
+    assert only.sigma_pos_m == 0.0 and only.depth_rel == navgrid.MONO_DEPTH_REL

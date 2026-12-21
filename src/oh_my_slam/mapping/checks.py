@@ -77,8 +77,11 @@ def measure(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None = None) -> 
     work = _scaled(gray, WORK_SIDE)
     keep = None
     if ignore is not None and ignore.any():
-        keep = (cv2.resize((~ignore).astype(np.uint8), (work.shape[1], work.shape[0]),
-                           interpolation=cv2.INTER_NEAREST) > 0)
+        # a work pixel is kept only when the image area it is averaged from holds no ignored
+        # pixel (map.md §2, Ignored pixels: none to the keypoints or the blur check), as the
+        # gray image is resampled
+        keep = cv2.resize((~ignore).astype(np.float32), (work.shape[1], work.shape[0]),
+                          interpolation=cv2.INTER_AREA) > 0.999
     mask = None if keep is None else keep.astype(np.uint8) * 255
     sift: Any = cv2.SIFT_create()  # type: ignore[attr-defined]
     strong = sift.detect(work, mask)
@@ -86,16 +89,35 @@ def measure(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None = None) -> 
     kps = low.detect(work, mask)
     tex = _scaled(gray, TEXTURE_SIDE).astype(np.float32)
     mag = np.hypot(cv2.Sobel(tex, cv2.CV_32F, 1, 0), cv2.Sobel(tex, cv2.CV_32F, 0, 1)) / 8.0
-    if keep is not None:
-        k = cv2.resize(keep.astype(np.uint8), (tex.shape[1], tex.shape[0]),
-                       interpolation=cv2.INTER_NEAREST) > 0
-        mag = mag[k] if k.any() else mag.ravel()[:0]
+    if ignore is not None and ignore.any():
+        # a texture pixel counts only when its 3 x 3 Sobel kernel reads no pixel that holds
+        # an ignored one (map.md §2, Ignored pixels: none to the ``plain`` check)
+        whole = cv2.resize((~ignore).astype(np.float32), (tex.shape[1], tex.shape[0]),
+                           interpolation=cv2.INTER_AREA) > 0.999
+        k = cv2.erode(whole.astype(np.uint8), np.ones((3, 3), np.uint8),
+                      borderType=cv2.BORDER_REPLICATE) > 0
+        mag = mag[k]
     texture = float((mag > TEXTURE_GRADIENT).mean()) if mag.size else 0.0
-    fine = float(cv2.Laplacian(work.astype(np.float32), cv2.CV_32F).var())
-    small = cv2.resize(work, (max(1, work.shape[1] // 4), max(1, work.shape[0] // 4)),
-                       interpolation=cv2.INTER_AREA)
-    coarse = float(cv2.Laplacian(small.astype(np.float32), cv2.CV_32F).var())
+    size = (max(1, work.shape[1] // 4), max(1, work.shape[0] // 4))
+    small = cv2.resize(work, size, interpolation=cv2.INTER_AREA)
+    small_keep = None if keep is None else \
+        cv2.resize(keep.astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.999
+    fine = _laplacian_var(work, keep)
+    coarse = _laplacian_var(small, small_keep)
     return Measures(len(kps), texture, fine / coarse if coarse > 1e-6 else 0.0, len(strong))
+
+
+def _laplacian_var(img: NDArray[np.uint8], keep: NDArray[np.bool_] | None) -> float:
+    """The variance of the Laplacian of ``img`` over the ``keep`` pixels whose 3 x 3 kernel
+    reads no ignored pixel (map.md §2, Ignored pixels: an ignored pixel takes no part in the
+    blur check); 0 without any."""
+    lap = cv2.Laplacian(img.astype(np.float32), cv2.CV_32F)
+    if keep is None:
+        return float(lap.var())
+    inner = cv2.erode(keep.astype(np.uint8), np.ones((3, 3), np.uint8),
+                      borderType=cv2.BORDER_REPLICATE) > 0
+    v = lap[inner]
+    return float(v.var()) if v.size else 0.0
 
 
 def median_depth(depth_m: NDArray[np.float32]) -> float | None:

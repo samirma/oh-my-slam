@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from rpl_floorplan import TruthObject
+from rpl_floorplan import TruthObject, find_house
 from rpl_geometry import (
     R_LINK_OPT,
     Arr,
@@ -194,6 +194,11 @@ class Episode:
     odom_scale: dict[str, float] = field(default_factory=dict)  # run -> truth / odometry
     mount_rot_spread_deg: float | None = None  # median spread of the per-frame mount estimates
     version: int = 1  # episode layout: 1 (views.json sets) or 2 (frames/ sidecars, oms/jobs.json)
+    # the worktop top's world extent [[x_min, y_min], [x_max, y_max]] (hello worktop.bounds)
+    worktop_bounds: Arr | None = None
+    # why those bounds cannot be used (absent, unparsed, or failing the hello block's own
+    # centroid and area checks), or None: grid.drops is then not measured, with this reason
+    worktop_issue: str | None = None
 
     def frames(self, event: Event) -> list[Frame]:
         fs = self.sets[event.set_key].frames
@@ -223,6 +228,55 @@ class Episode:
                                    size=None if size is None else np.asarray(size, dtype=float),
                                    origin=str(layout["object_origin"])))
         return out
+
+
+def worktop_bounds(worktop: Any, keys: dict[str, Any]) -> Arr | None:
+    """The worktop top's world extent from the hello block's ``worktop.bounds``: two corners
+    ``[[x_min, y_min], [x_max, y_max]]`` (a z beyond them is ignored), or ``{min, max}``; None
+    when absent or not of that shape."""
+    if not isinstance(worktop, dict):
+        return None
+    b = worktop.get(keys.get("worktop_bounds", "bounds"))
+    if isinstance(b, dict):
+        b = [b.get("min"), b.get("max")]
+    try:
+        corners = np.array([[float(v) for v in c[:2]] for c in b], dtype=np.float64)  # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        return None
+    if corners.shape != (2, 2) or not np.all(corners[1] > corners[0]):
+        return None
+    return corners
+
+
+WORKTOP_AREA_REL_TOL = 0.1  # worktop.area_m2 against the bounds' area, relative
+
+
+def worktop_issue(worktop: Any, keys: dict[str, Any]) -> str | None:
+    """Why the hello block's ``worktop.bounds`` cannot be used as the top's extent, or None.
+
+    The bounds are checked against the same block: ``worktop.centroid`` must lie inside them, and
+    their area must agree with ``worktop.area_m2`` within 10 % (the drop is modelled as the floor
+    past a rectangular top; any other shape, or a mismatch, is not guessed at). A missing key is
+    an issue too: the bounds are never used unchecked."""
+    name = keys.get("worktop_bounds", "bounds")
+    if not isinstance(worktop, dict) or name not in worktop:
+        return f"worktop.{name} absent"
+    b = worktop_bounds(worktop, keys)
+    if b is None:
+        return f"worktop.{name} does not parse as [[x_min, y_min], [x_max, y_max]] or {{min, max}}"
+    cname, aname = keys.get("worktop_centroid", "centroid"), keys.get("worktop_area", "area_m2")
+    try:
+        c = np.array([float(v) for v in worktop[cname][:2]], dtype=np.float64)
+        area = float(worktop[aname])
+    except (KeyError, TypeError, ValueError, IndexError):
+        return f"worktop.{cname} and worktop.{aname} are needed to check worktop.{name}"
+    if c.shape != (2,) or not np.all((c >= b[0]) & (c <= b[1])):
+        return f"worktop.{cname} {c.tolist()} lies outside worktop.{name} {b.tolist()}"
+    box = float(np.prod(b[1] - b[0]))
+    if abs(box - area) > WORKTOP_AREA_REL_TOL * max(box, area):
+        return (f"worktop.{name} area {box:.3f} m² disagrees with worktop.{aname} {area:.3f} m² "
+                f"(the top is not the rectangle of its bounds)")
+    return None
 
 
 def parse_name_time(file: str, layout: dict[str, Any]) -> float | None:
@@ -305,20 +359,60 @@ def read_sets(root: Path, layout: dict[str, Any], warnings: list[str]) -> dict[s
     return sets
 
 
+CAL_NUMBER = r"\s*[=:]?\s*(-?[0-9]+(?:\.[0-9]+)?)"
+
+
+def calibration_md(text: str) -> dict[str, float] | None:
+    """The intrinsics a ``robot_control/<robot>/calibration.md`` states in its prose: ``fx``,
+    ``fy`` (``fx = fy = 270``), ``cx`` and ``cy`` each with one value (``=``, ``:`` or a space
+    before it), and the image size ``W x H`` when it states one; None when any of the four is
+    missing or stated twice with different values (a calibration of several cameras)."""
+    def one(pattern: str) -> float | None:
+        vals = {float(v) for v in re.findall(pattern, text, re.IGNORECASE)}
+        return vals.pop() if len(vals) == 1 else None
+
+    k = {"fx": one(r"\bfx\b(?:\s*=\s*fy\b)?" + CAL_NUMBER), "fy": one(r"\bfy\b" + CAL_NUMBER),
+         "cx": one(r"\bcx\b" + CAL_NUMBER), "cy": one(r"\bcy\b" + CAL_NUMBER)}
+    if any(v is None for v in k.values()):
+        return None
+    out: dict[str, float] = {n: float(v) for n, v in k.items()}  # type: ignore[arg-type]
+    sizes = set(re.findall(r"\b([0-9]{2,5})\s*[x×]\s*([0-9]{2,5})\b", text))
+    if len(sizes) == 1:
+        w, h = sizes.pop()
+        out.update(width=float(w), height=float(h))
+    return out
+
+
+def read_calibration(root: Path, layout: dict[str, Any]
+                     ) -> tuple[dict[str, float], str] | None:
+    """The episode's camera calibration (evaluation.md): the first
+    ``robot_control/<robot>/calibration.md`` whose prose states intrinsics, with its path."""
+    for path in sorted(root.glob(layout["files"]["calibration"])):
+        cal = calibration_md(path.read_text(errors="replace"))
+        if cal is not None:
+            return cal, str(path)
+    return None
+
+
 def assign_cameras(sets: dict[str, FrameSet], spec: dict[str, Any],
-                   warnings: list[str]) -> dict[str, dict[str, Any]]:
-    """The API camera of each frame: the robot's intrinsics table at its image size, else the
+                   warnings: list[str], calibration: dict[str, float] | None = None
+                   ) -> dict[str, dict[str, Any]]:
+    """The API camera of each frame: the episode's calibration (``calibration.md``) at its image
+    size (or with no size stated), else the robot's intrinsics table at its image size, else the
     frame's EXIF (fx from FocalLength x FocalPlaneXResolution, c at the image centre), else the
     table scaled to the frame's size."""
     cameras: dict[str, dict[str, Any]] = {}
     ids: dict[tuple[float, ...], str] = {}
     table = spec.get("intrinsics")
     table = table if isinstance(table, dict) else None
+    cal = calibration
     for fs in sets.values():
         for f in fs.frames:
             w, h = f.width, f.height
             exif = f.intrinsics
-            if table is not None and (w, h) == (table["width"], table["height"]):
+            if cal is not None and cal.get("width", w) == w and cal.get("height", h) == h:
+                fx, fy, cx, cy = cal["fx"], cal["fy"], cal["cx"], cal["cy"]
+            elif table is not None and (w, h) == (table["width"], table["height"]):
                 fx, fy = float(table["fx"]), float(table["fy"])
                 cx, cy = float(table["cx"]), float(table["cy"])
             elif "exif_fx" in exif:
@@ -647,7 +741,12 @@ def load_episode(root: Path, layout: dict[str, Any]) -> Episode:
     worktop = hello.get(keys["worktop"])
     floor_z = hello.get(keys["floor_z"])
     sets = read_sets(root, layout, warnings)
-    cameras = assign_cameras(sets, spec, warnings)
+    calibration = read_calibration(root, layout)
+    if calibration is None:
+        warnings.append(f"no {layout['files']['calibration']} states intrinsics: the robots "
+                        "table and EXIF give the camera")
+    cameras = assign_cameras(sets, spec, warnings, None if calibration is None
+                             else calibration[0])
     ep = Episode(
         id=root.name, root=root, robot=robot, kind=str(spec["kind"]),
         camera_name=str(spec["camera"]), scene=str(hello.get(keys["scene"], "")),
@@ -658,7 +757,9 @@ def load_episode(root: Path, layout: dict[str, Any]) -> Episode:
         cameras=cameras, track=read_track(lines, str(spec["camera"]), keys),
         objects_lines=[x for x in lines if x.get(keys["kind"]) == keys["kind_objects"]],
         start_poses={}, warnings=warnings, passed=read_verdict(root, layout),
-        placement=str(meta.get(keys["meta_placement"]) or ""))
+        placement=str(meta.get(keys["meta_placement"]) or ""),
+        worktop_bounds=worktop_bounds(worktop, keys), worktop_issue=worktop_issue(worktop, keys))
+    ep.meta = {**meta, "calibration": None if calibration is None else calibration[1]}
     assign_truth(ep, layout)
     return ep
 
@@ -686,6 +787,7 @@ def dump_layout(root: Path, layout: dict[str, Any]) -> dict[str, Any]:
                            "top": sorted(p.name for p in root.iterdir())}
     keys = layout["truth"]
     truth = root / layout["files"]["truth"]
+    scene = ""
     if truth.is_file():
         lines = read_jsonl(truth)
         kinds: dict[str, int] = {}
@@ -702,9 +804,12 @@ def dump_layout(root: Path, layout: dict[str, Any]) -> dict[str, Any]:
                     info[sub] = sorted(x[sub])[:40]
             if k == keys["kind_meta"]:
                 info["hello"] = sorted(hello_of(x, keys))
+                scene = str(hello_of(x, keys).get(keys["scene"], ""))
             out["truth"][k] = info
     else:
         out["truth"] = f"missing {layout['files']['truth']}"
+    house = find_house(root, list(layout["files"]["house"]), scene)
+    out["house"] = house.relative_to(root).as_posix() if house else None
     if is_v2(root, layout):
         from rpl_episode_v2 import dump_v2
 
@@ -749,7 +854,10 @@ def dump_layout(root: Path, layout: dict[str, Any]) -> dict[str, Any]:
     else:
         out["load"] = {
             "robot": ep.robot, "kind": ep.kind, "scene": ep.scene, "floor_z": ep.floor_z,
-            "worktop_z": ep.worktop_z, "placement": ep.placement, "cameras": ep.cameras,
+            "worktop_z": ep.worktop_z, "calibration": ep.meta.get("calibration"),
+            "worktop_bounds": None if ep.worktop_bounds is None else ep.worktop_bounds.tolist(),
+            "worktop_issue": ep.worktop_issue,
+            "placement": ep.placement, "cameras": ep.cameras,
             "events": [f"{e.op} {e.set_key}" + ("" if e.files is None else f" ({len(e.files)})")
                        for e in ep.events],
             "frames": len(ep.all_frames()),

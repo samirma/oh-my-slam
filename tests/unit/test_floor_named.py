@@ -132,3 +132,24 @@ def test_the_door_leaf_rule_and_the_floor_band() -> None:
     assert not door_leaf([0.9, 0.25, 2.0]) and not door_leaf([0.9, 0.05, 0.5])
     assert "doorway" in PASSAGE_LABELS and not compatible("door", "doorway")
     assert floor_band_m(0.0) == FLOOR_BAND_MIN_M and floor_band_m(0.03) == pytest.approx(0.09)
+
+
+def test_the_older_mappers_floor_band_is_the_maps() -> None:
+    """map.md §5 (every engine): the older mapper's objects drop a floor-standing detection
+    within max(0.06 m, 3 x the floor's height sigma) of the map's floor, above or below it,
+    even on a floor whose points spread less than that."""
+    from oh_my_slam.mapping.objects import map_floor_band
+
+    rng = np.random.default_rng(3)
+    up = np.array([0.0, 0.0, 1.0])
+    thin = rng.normal(0.2, 0.004, 5000)
+    level, band = map_floor_band(thin, 0.2)
+    assert level == 0.2 and band == FLOOR_BAND_MIN_M
+    for dz in (0.05, -0.05):  # a flat "bed" 5 cm above or below a thin floor is still the floor
+        flat = np.c_[rng.uniform(-1, 1, (500, 2)), np.full(500, 0.2 + dz)]
+        assert on_the_floor(instance("bed", flat), up, level, band)
+    flat = np.c_[rng.uniform(-1, 1, (500, 2)), np.full(500, 0.27)]
+    assert not on_the_floor(instance("bed", flat), up, level, band)
+    # a thick floor: 3 sigmas of its spread
+    _, wide = map_floor_band(rng.normal(0.0, 0.03, 20000), 0.0)
+    assert wide == pytest.approx(floor_band_m(0.03), rel=0.1)

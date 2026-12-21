@@ -77,6 +77,7 @@ def test_a_straight_move_measures_each_keyframe_s_scale(tmp_path: Path,
     row = stereo_scale(k1)
     assert row is not None and row["scale"] == round(kfs[1].stereo_scale, 5)
     assert row["neighbours"] == kfs[1].stereo_pairs and row["judged"] is False
+    assert row["link_neighbours"] == []  # no body links: present, empty (api.md §4)
     assert stereo_scale(None) is None
     # the registration lifts at k as before (oms/2.14 measures, it does not lift)
     assert m._depth_factor(kfs[1]) == pytest.approx(m.scale.k / kfs[1].k_used)
@@ -130,6 +131,22 @@ def test_neighbours_are_near_in_the_order_of_addition_of_one_camera(
     c.prior = {**c.prior, "trust": "metric"}
     m.keyframes.append(c)
     assert [n[0] for n in m._scale_neighbours(a, [a, b, c])] == [b]
+
+
+def test_a_neighbour_need_not_be_monocular(tmp_path: Path, walk: list[syn.Shot],
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1 "Keyframe depth scale", Neighbours: the other image-confirmed keyframes of the
+    camera with a prior of the same trust, whatever their depth (a neighbour gives its features
+    and its prior only); only the monocular keyframes are measured."""
+    m = mapped(tmp_path, walk, 2, trust="metric", sigma=0.01)
+    a, b = m.confirmed()
+    b.depth_kind = "sensor"
+    m._stored_ids = set()
+    seen: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(m, "_measure_scale",
+                        lambda k, nbrs: seen.append((k.name, [n[0].name for n in nbrs])))
+    m._measure_scales()
+    assert seen == [(a.name, [b.name])]
 
 
 def test_the_odometry_scale_sigma(tmp_path: Path) -> None:
@@ -201,6 +218,30 @@ def test_an_unjudged_keyframe_is_judged_about_its_confident_measured_scale(
     # a loose measurement judges nothing
     b.stereo_sigma = an.MONO_FLOOR_BOUND_REL
     assert b.confident_scale() is None
+
+
+def test_the_measured_scale_judgement_weighs_the_keyframe_by_its_own_sigma(
+        tmp_path: Path, walk: list[syn.Shot], monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §2: a frame's own sigmas (its image pose and its fusion with the prior, not its
+    references' composed in) weigh it against its own floor, also when the floor check is
+    judged again about its measured scale."""
+    m = mapped(tmp_path, walk, 2)
+    a, b = m.confirmed()
+    m.begin_job()
+    m._stored_ids = {a.id}
+    m.scale.k = a.k_used = b.k_used = (b.stereo_scale or 1.0) / 2.5
+    b.floor_unjudged, b.floor_factor = True, None
+    b.own_sp, b.sigma_pos_m = 0.013, 0.5
+    real = AnchoredMap.floor_check
+    seen: list[float] = []
+
+    def check(self: AnchoredMap, *args: Any, **kw: Any) -> an.FloorCheck:
+        seen.append(args[4])
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(AnchoredMap, "floor_check", check)
+    m._measure_scales()
+    assert seen == [0.013]
 
 
 def test_a_judged_job_keyframe_fuses_its_content_at_its_floor_scale(

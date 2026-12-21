@@ -21,7 +21,8 @@ pytestmark = [
                        reason="set OH_MY_SLAM_TEST_REAL_SERVER=1 with a running server"),
 ]
 
-SAMPLE = Path(__file__).resolve().parents[2] / "examples" / "restaurant.jpg"  # spec §5
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+SAMPLE = EXAMPLES / "ainex-captures" / "001_bootstrap_level.jpg"  # one example image
 
 
 @pytest.fixture(scope="module")
@@ -83,17 +84,17 @@ def test_smoke_gravity(client: InferenceClient, sample: Path) -> None:
 
 
 def test_smoke_segment(client: InferenceClient, sample: Path) -> None:
-    s = client.segment_image(p.SegmentRequest(image_path=str(sample), labels=["chair", "person"]))
+    s = client.segment_image(p.SegmentRequest(image_path=str(sample), labels=["door", "book"]))
     assert s.instances
     for inst in s.instances[:5]:
         m = rle.decode(inst.mask)
         assert m.shape == (s.height, s.width) and m.any()
-        assert inst.label in ("chair", "person")
+        assert inst.label in ("door", "book")
 
 
 @pytest.mark.parametrize("folder,pattern", [
     (Path("/Users/U124317/robot_view/ainex-captures"), "00[1-4]_*.jpg"),
-    (SAMPLE.parent / "camera", "img_*_p0[89]_*.jpg"),  # full HD: two pan positions, three tilts
+    (EXAMPLES / "camera", "img_*_p0[89]_*.jpg"),  # full HD: two pan positions, three tilts
 ], ids=["ainex", "camera"])
 def test_multiview(client: InferenceClient, folder: Path, pattern: str, tmp_path: Path) -> None:
     frames = sorted(folder.glob(pattern))

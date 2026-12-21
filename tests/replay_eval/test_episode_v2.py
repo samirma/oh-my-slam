@@ -75,8 +75,8 @@ def test_intrinsics_order(tmp_path: Path) -> None:
     with pytest.raises(LayoutError, match=r"camera 'astra' \(640x480\): no intrinsics: .*"
                                           r"calibrate_camera.json is missing.*camera_info_astra"
                                           r".json is missing, no .*robot_control/<robot>/calibration"
-                                          r"\.json lists 'astra' with intrinsics, and no "
-                                          r"--camera"):
+                                          r"\.json lists 'astra' with intrinsics, no "
+                                          r"calibration\.md .*, and no --camera"):
         epi.load_episode(none.root, LAYOUT)
     over = merge(LAYOUT, {"camera_override": {"fx": 500.0, "fy": 500.0, "cx": 320.0,
                                               "cy": 240.0, "width": 640, "height": 480}})
@@ -299,6 +299,16 @@ def test_robot_control_calibration(tmp_path: Path) -> None:
         calibration("rosmaster_x3_plus", "astra", 655.8, 320, 240)))
     with pytest.raises(LayoutError, match="lists 'astra' with intrinsics"):
         epi.load_episode(s.root, LAYOUT)
+    # then the episode's calibration.md, prose stating the intrinsics at the frames' size
+    md = rc / "yahboomcar_x3plus" / "calibration.md"
+    md.write_text("Astra at 320x240: fx = fy = 300, cx 160, cy 120.\n")
+    with pytest.raises(LayoutError, match=r"no calibration\.md there states them"):
+        epi.load_episode(s.root, LAYOUT)
+    md.write_text("Astra at 640x480: fx = fy = 600, cx 320, cy 240.\n")
+    ep = epi.load_episode(s.root, LAYOUT)
+    assert ep.cameras["astra"] == {"fx": 600.0, "fy": 600.0, "cx": 320.0, "cy": 240.0,
+                                   "width": 640, "height": 480}
+    assert ep.meta["camera_sources"]["astra"] == str(md)
 
 
 def test_calibration_parsing_variants() -> None:

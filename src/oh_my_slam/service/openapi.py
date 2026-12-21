@@ -11,7 +11,13 @@ from oh_my_slam.service.routes import ENDPOINTS, Param
 from oh_my_slam.service.schema import SCHEMA_VERSION, defs, document
 
 UPLOAD_NOTE = ("multipart/form-data: the part named `request` holds the JSON body; every other "
-               "part is a file, referenced from the JSON by its part name.")
+               "part is a file, referenced from the JSON by its part name (an `image`, `depth` "
+               "or `ignore_mask` field). A part no such field names is `invalid_request` with "
+               "`details.field` its name (the first one in multipart order). Parts are keyed by "
+               "their multipart `name`; a `filename` is optional and need not equal it.")
+
+
+NOT_MODIFIED = "Not modified: the ETag sent in If-None-Match still names the body; no body."
 
 
 def _ref(name: str) -> dict[str, str]:
@@ -40,6 +46,8 @@ def build(version: str) -> dict[str, Any]:
     paths: dict[str, Any] = {}
     for e in ENDPOINTS:
         op: dict[str, Any] = {"operationId": e.handler, "summary": e.summary,
+                              # its capability groups (api.md §2); "base" when in none
+                              "tags": list(e.groups) or ["base"],
                               "parameters": [_param(p) for p in e.params], "responses": {}}
         if e.request and not e.multipart:
             op["requestBody"] = {"required": True,
@@ -52,13 +60,17 @@ def build(version: str) -> dict[str, Any]:
                            "additionalProperties": {"type": "string", "format": "binary"}},
                 "encoding": {"request": {"contentType": "application/json"}}}}}
         for status, body in e.responses.items():
-            resp: dict[str, Any] = {"description": e.summary}
+            resp: dict[str, Any] = {"description": NOT_MODIFIED if status == 304 else e.summary}
             if body is not None:
                 resp["content"] = {"application/json": {"schema": _ref(body)}}
-            elif e.media is not None:
-                resp["content"] = {e.media: {"schema": {"type": "string", "format": "binary"}}}
+            elif e.media is not None and status != 304:
+                resp["content"] = {m: {"schema": {"type": "string", "format": "binary"}}
+                                   for m in e.media.split(", ")}
             elif e.handler == "openapi":
                 resp["content"] = {"application/json": {"schema": {"type": "object"}}}
+            if 304 in e.responses and status in (200, 304):  # a conditional read: its ETag
+                resp["headers"] = {"ETag": {"schema": {"type": "string"},
+                                            "description": "The body's entity tag"}}
             if status == 202:
                 resp["headers"] = {"Location": {"schema": {"type": "string"},
                                                 "description": "/api/jobs/{job_id}"}}

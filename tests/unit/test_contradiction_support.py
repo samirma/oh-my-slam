@@ -92,3 +92,22 @@ def test_the_thin_rotation_only_rule_fires_only_where_it_applies(
     # and the case it applies to, through the same helper
     assert _conflict(tmp_path, "metric", 2.5, thin) is None
     assert any("too loose to confirm it" in r.getMessage() for r in caplog.records)
+
+
+def test_the_thin_rotation_only_rule_weighs_pitch_and_roll_by_the_tilt_sigma() -> None:
+    """map.md §1 "Prior rotation sigma": with ``sigma_tilt_deg`` the prior's pitch and roll are
+    weighed by it and its yaw by ``sigma_rot_deg``, here too: a 2.5 deg pitch is within 2 x a
+    2 deg tilt sigma but beyond 2 x a 1 deg rotation sigma; a 2.5 deg yaw is beyond 2 x the
+    rotation sigma whatever the tilt sigma; a 1.5 deg pitch beyond 2 x a 0.5 deg tilt sigma."""
+    T0 = base_pose(0.0)[:3, :3]
+
+    def turned(axis: int, deg: float) -> np.ndarray:
+        v = np.zeros(3)
+        v[axis] = np.radians(deg)
+        return an.exp_so3(v) @ T0  # map axes: z the yaw, x and y tilt
+
+    assert an._beyond_rotation(turned(1, 2.5), T0, 2.0, 1.0, None)
+    assert not an._beyond_rotation(turned(1, 2.5), T0, 2.0, 1.0, 2.0)
+    assert an._beyond_rotation(turned(2, 2.5), T0, 2.0, 1.0, 2.0)
+    assert an._beyond_rotation(turned(0, 1.5), T0, 2.0, 1.0, 0.5)
+    assert not an._beyond_rotation(turned(2, 1.5), T0, 2.0, 1.0, 0.5)

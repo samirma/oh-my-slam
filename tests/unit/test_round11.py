@@ -370,6 +370,14 @@ def test_a_masked_view_is_no_view_of_the_object() -> None:
     cams = [("a", _cam_down(), K, None), ("b", _cam_down(), K, full), ("c", _cam_down(), K, None)]
     assert ao.masked_by(o, cams) == {"b"}
     assert ao.detection_votes(o, cams) == [{"label": "box", "share": 0.5}]
+    # a view whose ignored pixels hold the box centre but not most of the box is a view of
+    # it: it enters the denominator (map.md §5 detection_votes)
+    spot = np.zeros((80, 100), bool)
+    spot[38:43, 48:53] = True
+    cams.append(("d", _cam_down(), K, spot))
+    assert ao.masked_by(o, cams) == {"b"}
+    assert ao.detection_votes(o, cams) == [{"label": "box", "share": 0.3333}]
+    cams.pop()
     assert ao.extent_seen(o)["z"] == "full"
     o.masked = {"a", "b"}
     assert ao.extent_seen(o)["z"] == "partial"
@@ -407,6 +415,15 @@ def test_the_older_mapper_counts_no_masked_view(tmp_path: Any) -> None:
     assert ob.MapObject.from_dict(o.to_dict(), pts).masked == [1]
     o.obb = None
     assert ob.masked_frames(o, recs, ignore_of) == []
+    # a masked keyframe's detection is no view of it: it does not confirm it (map.md §5)
+    o.sightings = [ob.Sighting(f, 50, 0.0, (0.0, 0.0, 0.0), (-0.1, -0.1, -0.1), (0.1, 0.1, 0.1))
+                   for f in (0, 1)]
+    o.frames, o.views_in_frustum, o.obs_depth, o.masked = [0, 1], 3, 1.0, []
+    ob.confirm(o)
+    assert o.confirmed
+    o.masked = [1]
+    ob.confirm(o)
+    assert not o.confirmed
 
 
 def test_a_later_hypothesis_can_be_the_confirmed_one(monkeypatch: pytest.MonkeyPatch) -> None:

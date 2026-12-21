@@ -66,14 +66,15 @@ def neighbour_views(s: Samples, T_map_cam: Pose, views: Views, nbs: list[int],
                     Ks: list[Intrinsics], Ts: list[Pose], carves: NDArray[np.bool_],
                     same: float, free: float
                     ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64],
-                               NDArray[np.int64]]:
+                               NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
     """What neighbouring views (``nbs``: their indices in ``views``, intrinsics ``Ks`` and poses
     ``Ts``) say about a view's samples ``s`` (the view's pose ``T_map_cam``): (for each sample
     whose surface a neighbour sees — its depth at the sample's projection within ``same`` in log
     ratio —: the neighbour's position in ``nbs``, the sample, the neighbour's depth along the
     sample's ray; the samples that a neighbour whose free space counts (``carves``) sees through
     — its depth there lies beyond the sample by more than ``free`` in log ratio —, once per such
-    neighbour).
+    neighbour; and, for each of them, that neighbour's position in ``nbs`` and how far, in
+    metres, its depth lies beyond the sample there).
 
     The neighbour's surface point lies on its own ray through the sample's point X; moved there
     from X by the ratio rho of the two depths along that ray, its depth in the view is
@@ -106,7 +107,8 @@ def neighbour_views(s: Samples, T_map_cam: Pose, views: Views, nbs: list[int],
     hit = (rho >= np.exp(-same)) & (rho <= np.exp(same))
     on, rh = idx[hit], rho[hit]
     thru = (rho > np.exp(free)) & np.asarray(carves, bool)[kk]
-    return kk[hit], on, rh * s.z[on] + (1.0 - rh) * b[kk[hit]], idx[thru]
+    return (kk[hit], on, rh * s.z[on] + (1.0 - rh) * b[kk[hit]], idx[thru], kk[thru],
+            (rho[thru] - 1.0) * zz[kk[thru], idx[thru]])
 
 
 def median_ratio(z: NDArray[np.float64], along: NDArray[np.float64]) -> NDArray[np.float64]:

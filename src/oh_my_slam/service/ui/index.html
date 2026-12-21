@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>oh-my-slam — operator console</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.mjs"></script>
+</head>
+<body>
+<header id="top">
+  <div class="pickers">
+    <label for="map-filter">Map</label>
+    <input id="map-filter" type="search" placeholder="filter maps" autocomplete="off">
+    <select id="map-picker" aria-label="Map"></select>
+    <span id="map-error" class="error" role="alert" hidden></span>
+    <label for="version-picker">Version</label>
+    <select id="version-picker"></select>
+    <span id="version-note" role="status" hidden></span>
+  </div>
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+</header>
+<div id="banner" class="banner" role="alert" hidden></div>
+<nav id="tabs" class="tabs" aria-label="Views">
+  <button type="button" data-view="plan">Plan</button>
+  <button type="button" data-view="3d">3-D</button>
+  <button type="button" data-view="jobs">Jobs</button>
+  <button type="button" data-view="versions">Versions</button>
+  <button type="button" data-view="service">Service</button>
+</nav>
+<main id="main" class="main">
+  <section id="view" class="view" aria-label="View"></section>
+  <aside id="side" class="side" aria-label="Lists and details"></aside>
+</main>
+<noscript>The operator console needs JavaScript.</noscript>
+</body>
+</html>

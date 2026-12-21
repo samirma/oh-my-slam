@@ -362,12 +362,22 @@ def test_the_older_mappers_masked_views_leave_the_vote_shares() -> None:
                          "centre_m": [0.0, 0.0, 0.0], "size_m": [0.3, 0.3, 0.3],
                          "yaw_deg": 0.0}]}
     cloud = {"object_id": np.array([7, 7]), "rgb": np.full((2, 3), 100, np.uint8),
-             "xyz": np.zeros((2, 3), np.float32)}
+             "xyz": np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]], np.float32)}
     dv = SimpleNamespace(version=1, record={"frames": [], "update_versions": {}}, meta=meta,
                          cloud=lambda: cloud)
     rec = _mapper_records(dv)["objects"][0]  # type: ignore[arg-type]
     assert rec["detection_votes"] == [{"label": "box", "share": 1.0}]
+    # the masked view counts in no view count: the spread (0.1 m) over the root of 2 views
+    assert rec["sigma_centre_m"] == pytest.approx(0.1 / np.sqrt(2), abs=1e-4)
     assert rec["detected_as"] == ["box", "bin"]
+    # one frame's two detections (score sums 1.8 + 0.9 over 2 frames): scaled to at most one
+    # vote per frame, the shares sum to at most 1 (map.md §5), their order kept
+    meta["objects"][0].update({"view_votes": {"box": 1.8, "bin": 0.9}})
+    meta["objects"][0]["yaw_deg"] = -89.9999  # ObjectCore: in (-90, 90] once rounded
+    rec = _mapper_records(dv)["objects"][0]  # type: ignore[arg-type]
+    assert rec["yaw_deg"] == 90.0
+    assert rec["detection_votes"] == [{"label": "box", "share": 0.6666},
+                                      {"label": "bin", "share": 0.3333}]
 
 
 def test_add_records_each_keyframes_votes() -> None:
@@ -387,6 +397,21 @@ def test_add_records_each_keyframes_votes() -> None:
 # -- P25: label scores (oms/2.4) -----------------------------------------------------------------
 
 
+def test_vote_shares_sum_to_at_most_one_once_rounded() -> None:
+    """map.md §5: shares (and the ``label_scores`` taken from them) sum to at most 1; six
+    frames voting 1, 1 and 4 would round to 0.1667 + 0.1667 + 0.6667 = 1.0001 half up, so
+    shares round down, clipped to 0–1."""
+    from oh_my_slam.mapping.anchored_objects import vote_share
+    from oh_my_slam.service.objects import label_scores
+
+    shares = [vote_share(c, 6) for c in (1, 1, 4)]
+    assert shares == [0.1666, 0.1666, 0.6666] and sum(shares) <= 1.0
+    assert vote_share(3, 10) == 0.3 and vote_share(7, 5) == 1.0 and vote_share(-1, 5) == 0.0
+    votes = [{"label": k, "share": v} for k, v in zip(("cup", "mug", "jar"), shares[::-1],
+                                                    strict=True)]
+    assert sum(e["score"] for e in label_scores({"label": "mug", "detection_votes": votes})) <= 1
+
+
 def test_label_scores_list_the_label_then_the_votes() -> None:
     """map.md §5 ``label_scores`` (oms/2.4): the record's label first, then the other labels
     with a share, highest first, at most three, each its ``detection_votes`` share; present
@@ -394,24 +419,26 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     from oh_my_slam.service import schema
     from oh_my_slam.service.objects import label_scores, with_label_scores
 
-    votes = [{"label": "cup", "share": 0.6}, {"label": "red mug", "share": 0.5},
+    votes = [{"label": "cup", "share": 0.4}, {"label": "red mug", "share": 0.3},
              {"label": "bowl", "share": 0.2}, {"label": "vase", "share": 0.1},
              {"label": "jar", "share": 0.0}]
     o = {"label": "red mug", "detection_votes": votes}
-    assert label_scores(o) == [{"label": "red mug", "score": 0.5}, {"label": "cup", "score": 0.6},
+    assert label_scores(o) == [{"label": "red mug", "score": 0.3}, {"label": "cup", "score": 0.4},
                                {"label": "bowl", "score": 0.2}]
+    assert sum(e["score"] for e in label_scores(o)) <= 1.0
     assert label_scores({"label": "cup", "detection_votes": votes[:1]}) == [
-        {"label": "cup", "score": 0.6}]  # fewer labels got votes: fewer entries
-    assert label_scores({"label": "box", "detection_votes": []}) == [
-        {"label": "box", "score": 0.0}]
+        {"label": "cup", "score": 0.4}]  # fewer labels got votes: fewer entries
+    # a label with no share is no candidate (map.md §5), the record's own included
+    assert label_scores({"label": "box", "detection_votes": []}) == []
+    assert label_scores({"label": "box", "detection_votes": votes[4:]}) == []
     answer = {"objects": [o]}
     assert with_label_scores(answer, []) is answer
     got = with_label_scores(answer, ["Red Mug"])
-    assert got["objects"][0]["label_scores"][0] == {"label": "red mug", "score": 0.5}
+    assert got["objects"][0]["label_scores"][0] == {"label": "red mug", "score": 0.3}
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/2.18"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth)
+    assert schema.SCHEMA_VERSION == "oms/2.20"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads)
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(

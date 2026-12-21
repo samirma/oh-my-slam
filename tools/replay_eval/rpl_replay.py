@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,9 @@ class Options:
     keep: bool = False
     accept_if: dict[str, Any] = field(default_factory=lambda: dict(GATE))  # sent with O9
     grid_cell_m: float = 0.05
+    # grid.drops#free_by_rule: the robot radius of the blind_disc footprint grid, read on
+    # episodes whose truth gives the worktop's extent
+    footprint_radius_m: float = 0.15
     z_band_m: tuple[float, float] = (0.05, 1.8)
     range_scans: int = 5
     job_timeout_s: float = 1800.0
@@ -41,7 +45,7 @@ class Options:
     height_sigma_m: float = 0.02
     # the `metric` replay's prior trust per robot kind (default metric), and the share of the
     # distance travelled added to sigma_pos_m (odometry over-counts)
-    prior_trust: dict[str, str] = field(default_factory=lambda: {"base": "drifting"})
+    prior_trust: dict[str, str] = field(default_factory=dict)
     travel_share: dict[str, float] = field(default_factory=lambda: {"base": 0.10})
 
 
@@ -107,10 +111,14 @@ class Record:
     first_locate_s: float | None = None  # the replay's first idle locate, per frame (warm-up)
     busy_analyse_s: list[float] = field(default_factory=list)
     idle_analyse_s: list[float] = field(default_factory=list)
+    # one-frame dry runs (O10), per frame: their C12 latency (high_level_spec.md §12)
+    busy_dry_s: list[float] = field(default_factory=list)
+    idle_dry_s: list[float] = field(default_factory=list)
     grid: dict[str, Any] | None = None
     grid_s: float | None = None
     grid_band: tuple[float, float] = (0.05, 1.8)
     grids: dict[int, dict[str, Any]] = field(default_factory=dict)  # per committed version
+    grid_footprint: dict[str, Any] | None = None  # the final grid with blind_disc footprint
     objects_s: float | None = None
     analyses: list[tuple[str, list[list[float]], dict[str, Any]]] = field(default_factory=list)
     revert_s: float | None = None
@@ -137,6 +145,9 @@ class Replayer:
         self.path = MAP.format(name=map_name)
         self.anchor_run: str | None = None
         self.probe_frame: Frame | None = None
+        # analysis.label_match: the truth labels of the objects in a frame's view, sent as
+        # labels with the keyframes' analyses (none: no labels)
+        self.labels_for: Callable[[Frame], list[str]] | None = None
 
     # ---- requests -------------------------------------------------------------------------
     def prior_pose(self, f: Frame) -> Arr:
@@ -218,20 +229,33 @@ class Replayer:
         return dict(res), s
 
     def analyse(self, f: Frame, T_map_cam: list[list[float]] | None = None,
-                api: Api | None = None) -> tuple[dict[str, Any], float]:
+                api: Api | None = None, labels: list[str] | None = None
+                ) -> tuple[dict[str, Any], float]:
         data = f.path.read_bytes()
         body: dict[str, Any] = {"image": "image", "camera_id": f.camera_id, "map": self.rec.map,
                                 "outputs": ["range_scan"], "z_band_m": list(self.opt.z_band_m)}
         if T_map_cam is not None:
             body["T_map_cam"] = T_map_cam
+        if labels:
+            body["labels"] = labels
         res, s = (api or self.api).call("POST", "/api/frames/analyse", "POST analyse",
                                         "Analysis", body=body,
                                         parts=[("image", f.file, data, mime(data))])
         return dict(res), s
 
-    def grid_at(self, version: int | None) -> tuple[dict[str, Any], float]:
+    def dry_run(self, frames: list[Frame], api: Api | None = None) -> float:
+        """A dry run of ``frames`` (O10), its seconds per frame: the C12 latency target is its
+        test (high_level_spec.md §12, inference.md), idle and while an update runs."""
+        body, parts = self.body_and_parts(frames)
+        _, s = (api or self.api).call("POST", self.path + "/updates", "POST dry run", "DryRun",
+                                      params={"dry_run": 1}, body=body, parts=parts)
+        return s / len(frames)
+
+    def grid_at(self, version: int | None, footprint: bool = False) -> tuple[dict[str, Any], float]:
         lo, hi = self.opt.z_band_m
         params: dict[str, Any] = {"cell_m": self.opt.grid_cell_m, "z_min": lo, "z_max": hi}
+        if footprint:
+            params.update(blind_disc="footprint", footprint_radius_m=self.opt.footprint_radius_m)
         if version is not None:
             params["version"] = version
         body, s = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params=params)
@@ -253,6 +277,8 @@ class Replayer:
                 if self.probe_frame is not None and "O7" in self.caps:
                     _, s = self.analyse(self.probe_frame, api=api)
                     self.rec.busy_analyse_s.append(s)
+                if self.probe_frame is not None and "O10" in self.caps:
+                    self.rec.busy_dry_s.append(self.dry_run([self.probe_frame], api))
             except ApiError as e:
                 if e.code != "map_not_found":
                     self.rec.warnings.append(f"probe: {e}")
@@ -298,13 +324,20 @@ class Replayer:
             obs.t_posted = time.monotonic()
             obs.job_id, obs.eta_queued = str(job["job_id"]), job.get("eta_s")
             obs.observe(obs.t_posted, job)
+            cancelled_at: float | None = None
             while job["state"] not in TERMINAL:
-                if time.monotonic() - obs.t_start > self.opt.job_timeout_s:
+                now = time.monotonic()
+                if cancelled_at is None and now - obs.t_start > self.opt.job_timeout_s:
+                    # a running job may answer still running: it ends at its next checkpoint,
+                    # and the client polls for the terminal state (api.md §4)
                     job, _ = self.api.call("DELETE", f"/api/jobs/{obs.job_id}", "DELETE job",
                                            "Job")
                     obs.error = f"timed out after {self.opt.job_timeout_s:.0f} s; cancelled"
                     obs.observe(time.monotonic(), job)
-                    break
+                    cancelled_at = time.monotonic()
+                    continue
+                if cancelled_at is not None and now - cancelled_at > self.opt.job_timeout_s:
+                    break  # the cancel did not end it either
                 job, _ = self.api.call("GET", f"/api/jobs/{obs.job_id}", "GET job", "Job",
                                        params={"wait_s": min(30.0, self.opt.wait_s)})
                 obs.observe(time.monotonic(), job)
@@ -342,6 +375,8 @@ class Replayer:
         if "O7" in self.caps:
             _, s = self.analyse(self.probe_frame)
             self.rec.idle_analyse_s.append(s)
+        if "O10" in self.caps:
+            self.rec.idle_dry_s.append(self.dry_run([self.probe_frame]))
 
     def idle_locate(self, seconds: float, frames: int) -> None:
         """An idle locate's latency per frame of its request (C12); the first one is also kept
@@ -412,6 +447,9 @@ class Replayer:
             self.rec.grid_band = (lo, hi)
             self.rec.grid, self.rec.grid_s = self.grid_at(None)
             self.rec.grids[int(self.rec.grid["map_version"])] = self.rec.grid
+            if self.ep.worktop_bounds is not None:  # grid.drops#free_by_rule
+                self.rec.grid_footprint, _ = self.grid_at(int(self.rec.grid["map_version"]),
+                                                          footprint=True)
         if "O8" in self.caps:
             objs, self.rec.objects_s = self.api.call("GET", self.path + "/objects",
                                                      "GET objects", "Objects")
@@ -421,7 +459,9 @@ class Replayer:
                                          self.opt.range_scans).round().astype(int))
             for i in pick:
                 r = keyframes[int(i)]
-                res, _ = self.analyse(self.by_name[r["name"]], r["T_map_cam"])
+                f = self.by_name[r["name"]]
+                res, _ = self.analyse(f, r["T_map_cam"], labels=None if self.labels_for is None
+                                      else self.labels_for(f))
                 self.rec.analyses.append((r["name"], r["T_map_cam"], res))
         if "O2" in self.caps:
             self.rec.versions, _ = self.api.call("GET", self.path + "/versions",

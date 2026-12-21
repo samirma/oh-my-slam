@@ -202,6 +202,13 @@ def test_link_verdicts_with_a_prior(tmp_path: Path, pans: dict[int, syn.Shot],
     pl = run("d", prior(far), unconfirmed="blur")
     assert pl.status == "kept_at_prior" and pl.detail == "conflict_unsupported"
     assert pl.T is not None and err(pl.T, pans[25].T)[0] < 0.03  # at the linked pose
+    with monkeypatch.context() as mp:
+        # loose, blurred and conflicting at once: the loose detail wins, the reason stays the
+        # failed check (api.md §4)
+        mp.setattr(an, "CONFIRM_SIGMA_ROT_DEG", 0.0)
+        pl = run("e", prior(far), unconfirmed="blur")
+    assert pl.status == "kept_at_prior" and pl.reason == "blur"
+    assert pl.detail == "loose_image_pose"
 
 
 def test_link_reasons(tmp_path: Path, pans: dict[int, syn.Shot],
@@ -304,6 +311,12 @@ def test_link_votes_pool_with_camera_heights() -> None:
     s.heights = [[0.02, 1.0]]  # a camera height: k 1.0 with sigma about 0.03
     s.estimate(0.0)
     assert s.source == "camera_height" and 1.0 < s.k < 1.25
+    # pooled, a camera_height sigma never falls below the sent heights' median relative sigma
+    # (map.md §1 "Scale"): one height of rel 0.05 and a link vote of sigma 0.06 pool to 0.038
+    s.heights = [[0.05, 1.0]]
+    s.links = [[1.2, 0.06], [1.2, 0.06], [1.2, 0.06]]
+    s.estimate(0.0)
+    assert s.source == "camera_height" and s.sigma_rel == pytest.approx(0.05)
     s.links = [[1.2, 0.002], [1.2, 0.002], [1.2, 0.002]]
     s.estimate(0.0)
     assert s.source == "baseline" and s.k == pytest.approx(1.2, rel=0.02)
@@ -395,3 +408,41 @@ def test_link_pairs_need_the_angle_and_the_baseline(tmp_path: Path,
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(motion, "KEYFRAME_BASELINE_REL_MAX", 0.01)  # its baseline too short
         assert m._scale_neighbours(b, [a, b]) == []
+
+
+def test_a_linked_pose_with_a_prior_composes_its_partners_sigma(
+        tmp_path: Path, pans: dict[int, syn.Shot], monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §2 "Reference sigma" (oms/2.18): a linked pose fused with its prior composes its
+    partner's sigma, hypot(sigma_fused, (1 − a) × sigma_partner), so it never reports tighter
+    than its partner's share; a partner in a seeded component leaves it to the seed floor."""
+    m = origin(tmp_path, pans)
+    monkeypatch.setattr(AnchoredMap, "_image_pose", lambda *a, **k: None)
+    p0 = m.keyframes[0]
+    p0.sigma_pos_m, p0.sigma_rot_deg = 0.4, 4.0
+    snap = m._snapshot()
+    f = frame("b", pans[25], body("b", pans[25], "p0"), prior(pans[25].T, "drifting", 0.3, 6.0))
+    pl = m.update([f], lambda _: None)[0]
+    assert pl.status == "registered" and pl.method == "linked" and pl.own_sigmas is not None
+    ap, ar = pl.prior_share
+    assert 0.0 <= ap < 1.0 and 0.0 <= ar < 1.0
+    assert pl.sigma_pos_m == pytest.approx(math.hypot(pl.own_sigmas[0], (1 - ap) * 0.4),
+                                           abs=1e-4)
+    assert pl.sigma_rot_deg == pytest.approx(math.hypot(pl.own_sigmas[1], (1 - ar) * 4.0),
+                                             abs=1e-3)
+    assert pl.sigma_pos_m > pl.own_sigmas[0]
+    # the partner in a seeded component: no composition here (``_seed_floor`` floors it)
+    m._restore(snap)
+    m.keyframes = [k for k in m.keyframes if k.name == "p0"]
+    m.keyframes[0].seed, m.keyframes[0].seed_sigma = "s", (0.01, 0.1)
+    monkeypatch.setattr(AnchoredMap, "_seed_floor", lambda self, pl: None)
+    f = frame("c", pans[25], body("c", pans[25], "p0"), prior(pans[25].T, "drifting", 0.3, 6.0))
+    pl = m.update([f], lambda _: None)[0]
+    assert pl.method == "linked" and pl.own_sigmas is None
+    # without a prior likewise: the link's own sigmas, not its partner's composed in (the
+    # partner's 0.4 m), which the seed floor would count a second time (map.md §2)
+    m._restore(snap)
+    m.keyframes = [k for k in m.keyframes if k.name == "p0"]
+    m.keyframes[0].seed, m.keyframes[0].seed_sigma = "s", (0.01, 0.1)
+    pl = m.update([frame("d", pans[25], body("d", pans[25], "p0"))], lambda _: None)[0]
+    assert pl.status == "registered" and pl.method == "linked"
+    assert pl.sigma_pos_m is not None and pl.sigma_pos_m < 0.4

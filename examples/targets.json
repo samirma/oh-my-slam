@@ -50,6 +50,9 @@
   "analysis.label_match": {"op": ">=", "value": 0.8, "unit": "ratio"},
   "interactive.latency_under_load": {"parts": {"ratio": {"op": "<=", "value": 2.0, "unit": "ratio"}, "abs_s": {"op": "<=", "value": 3.0, "unit": "s"}}},
   "locate.latency_idle": {"op": "<=", "value": 2.0, "unit": "s"},
-  "update.later_wins": {"parts": {"cup_struck": {"op": ">=", "value": 1.0, "unit": "share"}, "ids_kept": {"op": ">=", "value": 0.95, "unit": "share"}, "box_centre_delta_m": {"op": "<=", "value": 0.15, "unit": "m"}}, "description": "As before: the legacy map_update.absent_fraction (cup struck, 1.0), map_update.split_*.ids_persistent_fraction (0.95) and map_update.split_*.stability.centre_delta_median_m (0.15 m)"}
+  "update.later_wins": {"parts": {"cup_struck": {"op": ">=", "value": 1.0, "unit": "share"}, "ids_kept": {"op": ">=", "value": 0.95, "unit": "share"}, "box_centre_delta_m": {"op": "<=", "value": 0.15, "unit": "m"}}, "description": "As before: the legacy map_update.absent_fraction (cup struck, 1.0), map_update.split_*.ids_persistent_fraction (0.95) and map_update.split_*.stability.centre_delta_median_m (0.15 m)"},
+  "operator.lists_latency": {"op": "<=", "value": 0.2, "unit": "s", "description": "GET /api/maps (50 maps, one house-sized) and GET /api/jobs (100 kept jobs), each"},
+  "operator.frame_image_latency": {"op": "<=", "value": 0.5, "unit": "s"},
+  "operator.console_load": {"parts": {"ratio": {"op": "<=", "value": 1.2, "unit": "ratio"}, "locate_s": {"op": "<=", "value": 2.0, "unit": "s"}, "reads_s": {"op": "<=", "value": 0.5, "unit": "s"}}, "description": "two console sessions (ui.md section 9 reference session) against a house-sized map: the latencies over those without them (ratio), and each latency within its own target (locate.latency_idle, reads.latency)"}
  }
 }

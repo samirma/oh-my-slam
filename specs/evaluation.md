@@ -4,9 +4,9 @@ Part of the [high-level specification](../high_level_spec.md) (§11).
 
 ## Command and outputs
 
-Two evaluators measure the client contract. Both are client-side tools under `tools/`, outside
-the service's scope: they use only the public API, and neither the service nor the package
-imports or depends on them.
+Two evaluators measure the client contract, and the rows of the operator contract that a
+client can measure (high_level_spec.md §2). Both are client-side tools under `tools/` that use
+only the public API; they are outside the service's scope (high_level_spec.md §11).
 * **Replay evaluator.** `tools/replay_eval/` is a standalone client of the public API: stdlib,
   numpy and requests only, no import from the service's code. It runs on the machine that holds
   the episodes and the simulator truth:
@@ -29,7 +29,7 @@ and run through the same replay evaluator.
 * **Data, not code.** Targets live in `examples/targets.json`, the single source of targets,
   keyed by the metric ids below; a stored baseline flags regressions. Both are data: changing
   them needs no code change. This document defines the metrics and does not repeat their
-  thresholds, apart from the migration appendix that `targets.json` supersedes.
+  thresholds.
 
 ## Replay of recorded episodes
 
@@ -43,10 +43,22 @@ and run through the same replay evaluator.
 * `oms/agent_requests.jsonl`, `meta.json`, `verdict.md`;
 * `robot_control/<robot>/calibration.md`;
 * for ProcTHOR scenes, the house JSON (rooms with `floorPolygon`, walls, doors). Simulator world
-  (x, y) is THOR (x, z), with z up.
+  (x, y) is THOR (x, z), with z up. The episode layout does not fix its file name: the
+  evaluator finds it by content (a JSON file whose rooms all hold a `floorPolygon`), and
+  `--house` names it instead. Without either, the floor-plan metrics are not measured.
 
 The replay sends the episode's frames to the API in the order the agent sent them, with the
-camera from its calibration. It runs it twice:
+camera from its calibration.
+* An episode that records its jobs (`oms/jobs.json`: each job with its frames, priors and
+  `accept_if`) is replayed job by job, in submission order.
+* An episode without recorded jobs is replayed set by set, in capture-time order, each frame
+  set one update. `oms/agent_requests.jsonl` logs the agent's commands, not every request it
+  sent, so it decides neither the order nor which sets are sent. In such an episode the sets
+  taken only to locate (`loc*`, `look*`) are located and not mapped, and every fifth frame of a
+  mapped set is held out of its update and located right after it: the locate metrics need
+  frames the map does not hold.
+
+It runs it twice:
 * once with the `views.json` poses as `metric` priors, for the base and the arm;
 * once with `trust: none`, as for camera-only robots.
 
@@ -61,7 +73,7 @@ transform, not re-fitted per read.
 
 Each metric's threshold is the entry of `examples/targets.json` under its id. Parameters that
 are part of a definition (a distance, an angle, a cell size) stay here. A house-sized map has
-up to 500 keyframes; a large commit is up to 60 frames in one update.
+up to 500 keyframes.
 
 | Id | Contract | Metric |
 | --- | --- | --- |
@@ -81,11 +93,11 @@ up to 500 keyframes; a large commit is up to 60 frames in one update.
 | `scale.error_camera_height` | C2 | Scale error with camera height only |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, without priors and with a camera height (`height_above_floor_m`), \|`floor_z_m`\| ≤ 0.02 m |
 | `frame.shift` | C1 | Map-frame shift of stored keyframes between consecutive versions, median position and rotation, beyond the stated `gauge_shift` |
-| `update.readable_latency` | C3 | Upload to frame readable in a version (`provisional_version` committed) |
+| `update.readable_latency` | C3 | Upload to first version containing the frame (`provisional_version` with `O3`, final commit with `O3-jobs` or other single-commit updates) |
 | `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads during an update answered from one version |
 | `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time; camera-only dry runs (no priors) included |
-| `fusion.intermediate_interval` | C3 | Longest interval between intermediate versions while fusion lasts longer than it |
+| `fusion.intermediate_interval` | C3 | Only when `O3` itself is claimed: longest interval between intermediate versions while fusion lasts longer than it |
 | `inputs.reason_agreement` | C4 | Share of rejected inputs whose `reason` agrees with the truth (bare wall, too close, no overlap) |
 | `revert.latency` | C5 | Revert latency |
 | `gate.warping_rejected` | C6 | Share of the warping updates rejected by the gate parameters below |
@@ -96,7 +108,7 @@ up to 500 keyframes; a large commit is up to 60 frames in one update.
 | `grid.floor_observed` | C9 | Share of free cells with `floor_observed` where the floor plan has floor |
 | `grid.camera_cells_free` | C9 | Share of keyframe camera cells, and their near blind ring, that are `free`, cells over a truth drop excluded |
 | `grid.floor_false_obstacles` | C9 | Service-occupied cells and floor-standing objects lower than 0.06 m on open floor: cells that are free floor in the truth floor plan with no object or fixture, restricted to cells inside some keyframe camera's view frustum within the height band (unseen floor counts neither way) (map.md §5–§6) |
-| `grid.unconfirmed_occupancy` | C9, C10 | Computed with truth: occupied cells and floor-standing objects on truth open floor that lie inside the view of `kept_at_prior` frames only, and of no confirmed frame (a frame kept only for `too_close` with a `metric` prior counts as confirmed here, api.md §4); a frame's view is bounded by the floor-plan walls |
+| `grid.unconfirmed_occupancy` | C9, C10 | Computed with truth: occupied cells and floor-standing objects on truth open floor that lie inside the view of `kept_at_prior` frames only, and of no confirmed frame (a frame kept only for `too_close` with a `metric` prior counts as confirmed here, map.md §2); a frame's view is bounded by the floor-plan walls |
 | `grid.drops` | C9 | Cells over a truth drop (a surface below the floor band, such as the room floor past a raised top) observed by some keyframe: share marked `occupied` with `floor_observed` 3; and, with `blind_disc` `footprint`, the number of free-by-rule cells over any truth drop |
 | `grid.id_stability` | C9 | Share of regions and passages whose id is unchanged between consecutive versions where their geometry did not change |
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
@@ -107,10 +119,27 @@ up to 500 keyframes; a large commit is up to 60 frames in one update.
 | `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |
 | `analysis.range_scan_error` | C11 | Range-scan error against the floor-plan walls within the band, relative to range |
-| `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object with `centre_m` within 0.10 m of that truth object's centre, and with `centre_cam_m` consistent with it through the frame's pose |
-| `interactive.latency_under_load` | C12 | Locate and analyse latency while an update runs: ratio to idle latency, and absolute |
+| `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object for which `centre_m` and `centre_cam_m` transformed through the frame's pose are each within 0.10 m of the same visible truth object's centre for that label |
+| `interactive.latency_under_load` | C12 | Locate, analyse and (when `O10` is in `capabilities`) one-frame dry-run latency while an update runs: ratio to idle latency, and absolute |
 | `locate.latency_idle` | C12 | Locate while idle, per frame of the request |
 | `update.later_wins` | C13 | `office_sequence/`: the cup is `struck`, and the other objects keep their ids and boxes |
+| `operator.lists_latency` | U1 | `GET /api/maps` on a data folder of 50 maps, one of them house-sized, and `GET /api/jobs` with 100 kept jobs, each |
+| `operator.frame_image_latency` | U4 | `GET …/frames/image` of a keyframe of a committed version, house-sized map |
+| `operator.console_load` | U6, C12 | Locate latency (as `locate.latency_idle`) and read latency (as `reads.latency`) while two console sessions run against the same house-sized map: ratio to the same measurement without them, and absolute. Measured again while an update runs, where `interactive.latency_under_load` must still hold |
+
+**Interactive latency under load.** `interactive.latency_under_load` is one metric id with the
+two target parts `ratio` and `abs_s` in `examples/targets.json`; O10 has no separate metric id.
+Dry runs are sent as one-frame dry runs and timed per frame (one frame's seconds per dry run).
+Each operation with both idle and busy samples — locate, analyse and dry runs (`O10` claimed) —
+contributes a ratio sample `median(busy latency) / median(idle latency)`, and `ratio` is the
+largest of those samples (its max reduction). `abs_s` is the p90 of the contributed busy
+per-frame latencies, subject to **While an update runs** below for the update beside console
+sessions (whose own samples there are locates, and dry runs still contribute outside that
+session group). An operation whose group (`O5`, `O7` or `O10`) is not in `capabilities`
+contributes no samples. Both parts are measured and judged by the evaluators from LAN timings.
+An offline unit test checks only the absolute per-frame bound while fusion is held (and that an
+update never blocks a dry run): it does not assert a busy/idle ratio on fake or millisecond
+timings, which would be flaky.
 
 **Gate parameters.** The C6 metrics send `accept_if {max_residual_m: 0.10, max_gauge_shift_m:
 0.05, max_displacement_m: 0.10, max_displacement_deg: 3, max_rejected_share: 0.5}`, the
@@ -121,6 +150,45 @@ A warping update is a test update whose priors, or whose images' geometry, slip 
 0.3 m against the truth after its first frame; a clean update is one whose priors stay within
 3 × their sigmas of the truth.
 
+**Truth drops.** `grid.drops`, and the cells `grid.camera_cells_free` leaves out, are measured
+on episodes whose robot stands on a raised top whose extent the truth gives, more than 0.06 m
+above the room floor: the truth drop is the room floor past the top's edge. These are
+parameters of the measurement:
+* a cell is over the drop when its centre, through the alignment, lies more than one cell past
+  the edge. A cell within one cell of the edge, on either side, is judged neither way, and
+  `grid.camera_cells_free` leaves it out too: the alignment and the cell's own size leave its
+  side open;
+* a keyframe observes a drop cell when the cell's floor point projects into its image from
+  its truth pose, lies within 3 m of the camera horizontally, and is seen past the top's edge,
+  not through the top (the strip hidden behind the edge is not observed) nor, with a floor
+  plan, through a wall;
+* the `blind_disc` `footprint` grid is read with `footprint_radius_m` 0.15.
+
+**Console sessions.** The `operator.*` metrics measure the operator contract
+(high_level_spec.md §2) from a client, with no browser and no simulator truth, so either
+evaluator may run them. A console session is the reference session of ui.md §9, replayed
+request by request at its stated periods: it is the most one console page may ask. Two run at
+once for `operator.console_load`, each following the latest version. The sessions are a
+parameter of the measurement, like the gate parameters.
+* **Lists.** For `operator.lists_latency` the evaluator brings the data folder to 50 maps and
+  100 kept jobs through the public API, in the cheapest way: one-frame updates as fresh maps,
+  and updates cancelled at once (a cancelled job is kept, api.md §4). The largest map of the
+  run stands for the house-sized one. The result states the counts the lists answered and that
+  map's keyframes; with fewer than 50 maps or 100 jobs the metric is not measured. The top-up
+  may be switched off.
+* **Each.** `operator.lists_latency` and `operator.frame_image_latency` are judged on their
+  largest sample, as `reads.latency`.
+* **Console load.** `operator.console_load` is measured on a map of several updates, and the
+  result states its keyframes. The same locate and read calls are timed at least 5 times just
+  before the two sessions start, and at least 5 times from the moment they start, so the
+  sessions' opening reads fall inside the measurement. The ratio is the larger of the locate
+  and the read ratios of the two medians.
+* **While an update runs.** One update of the run runs beside the two sessions. The locates
+  timed during it give that update's own `interactive.latency_under_load` sample, ratio and
+  absolute, so they are judged on their own and not averaged with updates that ran without
+  sessions: each part is reduced over that update's locates alone, as it is over the other
+  updates' together, and the worse of the two is judged against the part's one target.
+
 ## Reference captures
 
 The reference captures in `examples/` measure the camera-only path: no priors, one camera with
@@ -128,7 +196,11 @@ EXIF or the calibration in `README.md`.
 * `office_sequence/`: map update semantics.
 * `ainex-captures/`: turning in place, headings from file names (README "The ainex-captures file
   names").
-* `camera/`: wide-angle lens, turning in place.
+* `camera/`: wide-angle lens, turning in place. Its camera is sent with an OpenCV distortion,
+  the only capture that sends one. No measured calibration of this lens exists: the lens in
+  `README.md` is the mapper's own fit of this camera, so the capture tests that the service
+  uses a sent distortion (C1, C8), not how accurate that lens is. A measured calibration
+  replaces it when one exists.
 
 Each runs in one job and split into several. The split runs include one frame per job and an
 interleaved split.
@@ -140,58 +212,7 @@ The evaluator checks these too; the target for each is zero violations:
 * reads atomic per version;
 * a job continuing after its client disconnects;
 * `Server-Timing` present;
-* bird's-eye `pixel_to_map` agreeing with the objects' footprints.
-
-## Appendix: current thresholds
-
-The migration source for `examples/targets.json`, which supersedes this table once it holds
-these ids.
-
-| Id | Threshold |
-| --- | --- |
-| `locate.recall` | ≥ 0.9 |
-| `locate.median_pos_error` | ≤ max(2 cm, 1 % of the scene depth) |
-| `locate.ambiguity_flagged` | ≥ 0.8 |
-| `locate.sigma_right_median` | < 0.10 m |
-| `locate.nearest_view` | ≥ 0.8 |
-| `locate.sigma_containment` | ≥ 0.99 |
-| `locate.sigma_tightness` | information only |
-| `locate.sigma_tightness_bound` | between 0.3 and 1.5 |
-| `update.sigma_tightness` | information only |
-| `update.sigma_tightness_bound` | between 0.3 and 1.5 |
-| `update.sigma_containment` | ≥ 0.99 |
-| `update.sigma_containment_kept` | information only |
-| `scale.error_metric` | ≤ 3 % |
-| `scale.error_camera_height` | ≤ 10 % |
-| `scale.error_by_direction` | ≤ 10 % |
-| `frame.shift` | ≤ 2 cm and ≤ 0.5° |
-| `update.readable_latency` | ≤ 2 s |
-| `fusion.time_per_frame` | ≤ 3 s |
-| `reads.atomic` | 100 % |
-| `jobs.eta_accuracy` | ≥ 0.8, tolerance ±30 % |
-| `fusion.intermediate_interval` | ≤ 10 s |
-| `inputs.reason_agreement` | ≥ 0.8 |
-| `revert.latency` | ≤ 2 s |
-| `gate.warping_rejected` | All (100 %) |
-| `gate.others_accepted` | ≥ 0.9 |
-| `grid.floor_plan_agreement` | ≥ 0.9 |
-| `passages.door_recall` | ≥ 0.8 |
-| `passages.geometry` | ≥ 0.8, tolerances 0.10 m (centre) and 0.10 m (width) |
-| `grid.floor_observed` | ≥ 0.9 |
-| `grid.camera_cells_free` | 100 % |
-| `grid.floor_false_obstacles` | 0 |
-| `grid.unconfirmed_occupancy` | 0 |
-| `grid.drops` | ≥ 0.95 marked; 0 free by rule |
-| `grid.id_stability` | 1.0 |
-| `features.region_set` | 100 % |
-| `grid.band_occupied` | ≥ 0.95 |
-| `grid.floor_height` | ≤ 2 cm |
-| `reads.latency` | ≤ 0.5 s |
-| `objects.support_height` | ≤ 2 cm |
-| `objects.relations` | ≥ 0.9 |
-| `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | The round-4 values already in `targets.json` |
-| `analysis.range_scan_error` | ≤ 5 % of range |
-| `analysis.label_match` | ≥ 0.8 |
-| `interactive.latency_under_load` | ≤ 2 × idle latency, and ≤ 3 s |
-| `locate.latency_idle` | ≤ 2 s |
-| `update.later_wins` | As before (unchanged ids and boxes; cup `struck`) |
+* bird's-eye `pixel_to_map` agreeing with the objects' footprints;
+* on a service that claims `O11`: `GET /ui/` answers the console's page, `GET /api/maps` lists
+  every map the run created, every kept version's `job_id` that is not null names a job that
+  `GET /api/jobs/{id}` answers, and the frame image read answers an image for every keyframe of the latest version.

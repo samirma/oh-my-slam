@@ -162,12 +162,9 @@ class Work:
 def work(store: Store, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
     """The work of a valid ``AnalyseRequest``; ``invalid_request`` otherwise. The map it names
     exists (the caller's check)."""
-    from oh_my_slam.service.app import _rotation_ok
+    from oh_my_slam.service.app import FileParts, _rotation_ok
 
-    def part(field: str, part_name: str) -> bytes:
-        if part_name not in parts:
-            raise invalid(field, f"{field}: no multipart part named {part_name!r}")
-        return parts[part_name]
+    part = FileParts(parts)
 
     def sized(field: str, got: NDArray[Any], cam: Camera) -> None:
         if got.shape[:2] != (cam.height, cam.width):
@@ -235,6 +232,7 @@ def work(store: Store, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
             fmask = own_f if fmask is None else (fmask | own_f)
         others.append(MotionFrame(other, np.asarray(f["T_ref_frame"], np.float64),
                                   float(f["sigma_pos_m"]), float(f["sigma_rot_deg"]), fmask))
+    part.unreferenced()  # last (api.md §1)
     return Work(cam, image, rgb, depth, mask, T, frozenset(req["outputs"]), labels, only,
                 (lo, hi), step, float(req.get("voxel_m", DEFAULT_VOXEL_M)),
                 float(req.get("min_score", DEFAULT_MIN_SCORE)),

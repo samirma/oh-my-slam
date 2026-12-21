@@ -346,6 +346,25 @@ def test_the_fit_and_the_correction_on_their_own() -> None:
     assert np.allclose(fit.apply(model), truth, rtol=0.01)
 
 
+def test_the_correction_and_its_sigma_use_the_fit_s_own_points() -> None:
+    """api.md §7: the local correction and ``depth_sigma`` come from the same points as the
+    shape. A 3 % step is no depth edge in the model's depth, but is one once the fit stretched
+    it (slope 0.5): the points on it, fitted, still correct the depth and lower its sigma."""
+    yy, xx = np.mgrid[0:48, 0:64]
+    model = ((1.0 + yy / 400.0) * np.where(xx >= 32, 1.03, 1.0)).astype(np.float32)
+    rows = np.arange(4, 44, 4, dtype=np.float64)
+    pts = np.r_[np.c_[np.full(len(rows), 31.0), rows], np.c_[np.full(len(rows), 32.0), rows]]
+    zt = stereo.sample(model, pts) ** 1.5 * 1.1  # a slope of 0.5 in ln z, a scale
+    sig = np.full(len(zt), 0.01)
+    got = stereo.stereo_depth(model, pts, zt, sig)
+    assert got is not None and got.fit.n == len(pts) and got.fit.b == pytest.approx(0.5, abs=0.01)
+    fitted = got.fit.apply(model)
+    assert np.isnan(stereo.sample(fitted, pts)).all()  # an edge of the fitted grid
+    _, apart = stereo.sparse_dense(fitted, pts, zt, sig, got.fit.spread)
+    assert np.allclose(apart, got.fit.spread)  # resampled, the fit's points would be lost
+    assert got.local_sigma[20, 31] < 0.5 * got.fit.spread
+
+
 def test_the_pair_s_edge_cases(monkeypatch: pytest.MonkeyPatch,
                                views: dict[str, syn.Shot]) -> None:
     """Matches no relative pose explains are ``no_overlap`` once refined; without an essential

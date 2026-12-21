@@ -437,7 +437,10 @@ def test_removal_needs_the_update_as_a_whole() -> None:
     assert objects._absence([obj()], {4: [objects.Verdict(f, 0.95, False) for f in (0, 1)]}) == []
 
 
-def test_pixels_are_invalidated_only_when_the_update_as_a_whole_contradicts_them() -> None:
+def test_pixels_are_invalidated_when_the_latest_view_contradicts_them() -> None:
+    """map.md §3, C13 (R0400): the latest keyframe with a verdict on a cell decides, never a
+    majority: five later keyframes that see the box again keep it against two earlier ones that
+    saw through it; in the reverse order, the two that see through it last remove it."""
     box = Box(np.array([0.0, 0.0, 0.4]), np.array([0.6, 0.6, 0.8]))
     with_box, without = Room(boxes=[box]), Room(boxes=[])
     old_pose = look_at(np.array([2.2, 0.3, 1.4]), np.array([0.0, 0.0, 0.4]))
@@ -454,12 +457,13 @@ def test_pixels_are_invalidated_only_when_the_update_as_a_whole_contradicts_them
     two_through = [view(without, near[0]), view(without, near[1])]
     cells = validity.contradicted_cells(old, two_through)
     assert validity.cells_to_pixels(cells, old.depth.shape)[box_px].mean() > 0.6
-    # the same two keyframes in an update whose five others still see the box: kept
+    # the same two keyframes followed by five that still see the box: kept
     mixed = two_through + [view(with_box, p) for p in near[2:]]
     cells = validity.contradicted_cells(old, mixed)
     assert validity.cells_to_pixels(cells, old.depth.shape)[box_px].mean() < 0.02
-    # order does not matter
-    np.testing.assert_array_equal(cells, validity.contradicted_cells(old, mixed[::-1]))
+    # the five first, the two that see through it last: the latest wins, not the majority
+    cells = validity.contradicted_cells(old, mixed[::-1])
+    assert validity.cells_to_pixels(cells, old.depth.shape)[box_px].mean() > 0.6
 
 
 # --- persistent identity -------------------------------------------------------------------------

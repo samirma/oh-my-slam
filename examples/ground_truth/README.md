@@ -19,15 +19,15 @@ A file that is malformed, or that describes a file that is not an example image 
 ```json
 {
   "kind": "objects",
-  "image": "restaurant.jpg",
+  "image": "ainex-captures/001_bootstrap_level.jpg",
   "objects": [
-    {"label": "chair", "cuboid": [0.4, 0.9, 6.2, 0, 0, 0, 1, 0.5, 0.5, 0.9]},
-    {"label": "person"}
+    {"label": "door", "cuboid": [0.1, 0.4, 3.2, 0, 0, 0, 1, 0.9, 0.1, 2.0]},
+    {"label": "book"}
   ]
 }
 ```
 
-* `image` is the image path relative to `examples/`, for example `restaurant.jpg`,
+* `image` is the image path relative to `examples/`, for example
   `ainex-captures/001_bootstrap_level.jpg`, `camera/img_011_p03_mid.jpg` or
   `office_sequence/20260929_122224.jpg`. Any example image can be annotated: the evaluator runs
   `segment.sh -i` on an annotated image it does not segment anyway (an `office_sequence` image).

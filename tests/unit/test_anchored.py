@@ -141,6 +141,17 @@ def test_refine_pose_and_pnp() -> None:
     f, sc = an.refine_pose(T[:3, :3], T[:3, 3], uv, Xs, d, ref, _refs(C, 0.3), K,
                            prior=(P, 0.01, 1.0))
     assert err(f.T, T)[1] < 0.2 and err(f.T, T)[0] < 0.02 and sc[0] < 1.0
+    # map.md §1 "Prior rotation sigma": a prior's pitch and roll weigh by its tilt sigma (not
+    # by its loose rotation sigma): a tight tilt sigma pulls the gravity to the prior's
+    from oh_my_slam.mapping import sigmas
+    Q = T.copy()
+    Q[:3, :3] = an.exp_so3(np.radians([1.0, 0.0, 0.0])) @ T[:3, :3]  # tilted 1 deg
+    loose, _ = an.refine_pose(T[:3, :3], T[:3, 3], uv, X, d, ref, _refs(T[:3, 3]), K,
+                              prior=(Q, 1.0, 100.0))
+    level, _ = an.refine_pose(T[:3, :3], T[:3, 3], uv, X, d, ref, _refs(T[:3, 3]), K,
+                              prior=(Q, 1.0, 100.0), prior_tilt=1e-4)
+    assert sigmas.yaw_tilt(loose.R, Q[:3, :3])[1] > 0.8  # the images' tilt
+    assert sigmas.yaw_tilt(level.R, Q[:3, :3])[1] < 0.05  # the prior's
 
 
 def test_guided_matching() -> None:
@@ -487,7 +498,9 @@ def test_drifting_walk_with_odometry_overcount(tmp_path: Path) -> None:
     assert m.created_with == "drifting"
     pls = m.update([frame(f"w{k}", truth[k], p=odo_prior(truth[k])) for k in range(1, 9)])
     assert all(p.status == "registered" for p in pls)
-    assert err(pls[-1].T, truth[-1])[0] < 0.03  # the depth images fix the over-count
+    # the depth images fix the over-count (within 4 cm: the origin placed at its prior is no
+    # observation of the drift fit, map.md §1 "Drift estimate", so it no longer pins it)
+    assert err(pls[-1].T, truth[-1])[0] < 0.04
     assert m.drift.odo_scale == pytest.approx(1 / 1.08, rel=0.03)
     # against the prior through the drift estimate the job was registered under (map.md §1,
     # order-independent: the job's start), 8 % of 1.6 m; the next job's prediction is corrected

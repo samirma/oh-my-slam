@@ -70,9 +70,9 @@ class Camera:
 
     def _maps(self) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
         K = np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
-        dist = np.array(self.distortion or (0.0, 0.0, 0.0, 0.0), np.float64)
-        m1, m2 = cv2.initUndistortRectifyMap(K, dist, None, self.canonical().K(),
-                                             (self.width, self.height), cv2.CV_32FC1)
+        m1, m2 = cv2.initUndistortRectifyMap(K, cv_distortion(self.distortion), None,
+                                             self.canonical().K(), (self.width, self.height),
+                                             cv2.CV_32FC1)
         return np.asarray(m1, np.float32), np.asarray(m2, np.float32)
 
     def rectify(self, img: NDArray[Any], nearest: bool = False) -> NDArray[Any]:
@@ -104,14 +104,23 @@ class Camera:
         return None if seen.all() else ~seen
 
 
+def cv_distortion(coefficients: tuple[float, ...]) -> NDArray[np.float64]:
+    """A camera's distortion as OpenCV takes it: its 4 to 8 coefficients (``Camera.distortion``,
+    api.schema.json ``Camera``: k1, k2, p1, p2[, k3[, k4, k5, k6]]) zero-padded to the 8 of the
+    rational model, since OpenCV refuses a vector of 6 or 7; none: no distortion."""
+    out = np.zeros(8, np.float64)
+    out[:len(coefficients)] = coefficients
+    return out
+
+
 @functools.lru_cache(maxsize=8)
 def _inverse_maps(cam: Camera) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Per pixel of a camera, the canonical pixel its ray falls on (``Camera.unrectify``)."""
     u, v = np.meshgrid(np.arange(cam.width, dtype=np.float32),
                        np.arange(cam.height, dtype=np.float32))
     K = np.array([[cam.fx, 0.0, cam.cx], [0.0, cam.fy, cam.cy], [0.0, 0.0, 1.0]])
-    dist = np.array(cam.distortion or (0.0, 0.0, 0.0, 0.0), np.float64)
-    got = cv2.undistortPoints(np.stack([u.ravel(), v.ravel()], 1).reshape(-1, 1, 2), K, dist,
+    got = cv2.undistortPoints(np.stack([u.ravel(), v.ravel()], 1).reshape(-1, 1, 2), K,
+                              cv_distortion(cam.distortion),
                               P=cam.canonical().K()).reshape(cam.height, cam.width, 2)
     return (np.ascontiguousarray(got[..., 0], np.float32),
             np.ascontiguousarray(got[..., 1], np.float32))
@@ -131,15 +140,25 @@ def same_camera(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def decode_rgb(data: bytes, field: str) -> NDArray[np.uint8]:
-    """An 8-bit JPEG or PNG as RGB pixels, as stored (EXIF orientation is not applied: the
-    camera's intrinsics describe the stored pixels)."""
+    """An 8-bit RGB JPEG or PNG as RGB pixels, as stored (EXIF orientation is not applied: the
+    camera's intrinsics describe the stored pixels). A colour image is 8-bit RGB (high_level_spec
+    §4): an alpha channel or a palette of RGB entries is accepted, a grey, CMYK or 16-bit image
+    is not."""
     try:
         with Image.open(io.BytesIO(data)) as im:
             if im.format not in ("JPEG", "PNG"):
                 raise invalid(field, f"{field}: a JPEG or PNG image is expected, got {im.format}")
+            # a PNG's raw mode tells its bit depth (Pillow opens a 16-bit RGB PNG as RGB)
+            deep = any(";16" in str(t.args) for t in im.tile)
+            if im.mode not in RGB_MODES or deep:
+                raise invalid(field, f"{field}: an 8-bit RGB image is expected, got {im.format} "
+                              f"{im.mode}" + (" with 16-bit samples" if deep else ""))
             return np.asarray(im.convert("RGB"))
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise invalid(field, f"{field}: cannot decode the image ({exc})") from exc
+
+
+RGB_MODES = ("RGB", "RGBA", "P")  # Pillow's modes of an 8-bit RGB image (``decode_rgb``)
 
 
 def decode_png16(data: bytes, field: str) -> NDArray[np.uint16]:

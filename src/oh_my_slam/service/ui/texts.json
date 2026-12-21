@@ -1,0 +1,85 @@
+{
+  "job_state": {
+    "queued": "Queued: waiting for the job worker.",
+    "registering": "Registering: the frames are being placed in the map.",
+    "fusing": "Fusing: the registered frames are being merged into the map.",
+    "committed": "Committed: the job made a new map version.",
+    "rejected": "Rejected: the quality gate or a hard limit refused the update; the map did not change.",
+    "cancelled": "Cancelled: the job was stopped; the map did not change.",
+    "failed": "Failed: an error ended the job; the map did not change."
+  },
+  "status": {
+    "registered": "Registered: the images placed this frame.",
+    "provisional": "Provisional: registered, not yet fused into the map.",
+    "kept_at_prior": "Kept at its prior: the images did not confirm the pose sent.",
+    "rejected": "Rejected: the frame is not in the map and its image is not kept."
+  },
+  "reason": {
+    "no_overlap": "because it shares too little with the map's images.",
+    "few_features": "because the image has too few features to match.",
+    "plain": "because the image is too plain (little texture).",
+    "too_close": "because the scene is too close to the camera.",
+    "blur": "because the image is blurred.",
+    "prior_conflict": "because its pose prior conflicts with what the images show.",
+    "duplicate": "because the same name or image is already in the request or the map.",
+    "unusable_image": "because the image does not decode or is not its camera's size.",
+    "depth_inconsistent": "because its depth contradicts the map's other keyframes."
+  },
+  "detail": {
+    "no_image_pose": "The images gave no pose for it.",
+    "loose_image_pose": "The image pose was too loose to confirm the prior.",
+    "conflict_unsupported": "Its images conflict with the prior without enough support to reject it.",
+    "floor_not_judged": "The floor check did not judge it."
+  },
+  "contribution": {
+    "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent or floor_inconsistent, which withhold that content.",
+    "provisional": "Its pose is in the map; its content (points, occupancy, heights, objects) enters with its fusion.",
+    "content_withheld": "It keeps its pose and counts for free-by-rule cells, but its content (points, occupancy, heights, objects) is left out; on the older mapper engine only its grid evidence (occupancy, free space from its depth, heights) is left out, its cloud points and objects stay.",
+    "kept_at_prior": "It contributes only free-by-rule grid cells (its camera stand and near blind disc), until a later job's images confirm it.",
+    "too_close": "With a metric prior it still contributes at its prior pose, never as scale evidence: its detections to object records and detection_votes and, from a depth image, its depth points to the cloud, occupancy and heights; on the older mapper engine only its depth, to occupancy and heights. With a drifting prior it contributes only free-by-rule grid cells. The input status does not say which prior it had.",
+    "conflict_unsupported": "It contributes nothing to the map, not even free-by-rule cells, until a later job's images confirm it.",
+    "rejected": "It contributes nothing to the map."
+  },
+  "failed_checks": {
+    "max_residual_m": "A prior residual is above the accept_if limit.",
+    "max_gauge_shift_m": "The map frame would shift more than the accept_if limit.",
+    "max_displacement_m": "A stored keyframe would move more than the accept_if distance limit.",
+    "max_displacement_deg": "A stored keyframe would turn more than the accept_if angle limit.",
+    "max_prior_disagreement_deg": "The priors disagree with the images by more than the accept_if angle limit.",
+    "max_rejected_share": "Too large a share of the frames was rejected.",
+    "hard_limit": "A hard limit of the service refused the update.",
+    "prior_frames_rejected": "Frames with metric priors were rejected on the map's first update.",
+    "rotation_inconsistent": "The images' relative rotations contradict the priors' beyond the limit.",
+    "depth_inconsistent": "The new frames' depth contradicts the map's keyframes."
+  },
+  "body_link_state": {
+    "used": "Used: the body link constrained this frame's pose.",
+    "unused": "Unused: the body link did not constrain this frame's pose."
+  },
+  "body_link_reason": {
+    "from_unknown": "Its from frame is not known to the map.",
+    "from_unconfirmed": "Its from frame is not confirmed by the images.",
+    "from_no_mount": "Its from frame has no camera mount.",
+    "stale_mount": "This frame's camera mount is stale.",
+    "from_stale_mount": "The from frame's camera mount is stale.",
+    "from_moving": "The from frame was not standing.",
+    "no_match": "The two images matched too little.",
+    "inconsistent": "The images' relative rotation disagrees with the link's.",
+    "engine": "The older mapper uses no body links."
+  },
+  "pose_state": {
+    "fused": "Fused: registered and merged into the map.",
+    "provisional": "Provisional: registered, not yet fused.",
+    "kept_at_prior": "Kept at its prior: not confirmed by the images; counts for free-by-rule cells only (nothing with a conflicting prior; a too-close frame with a metric prior also for its detections and depth)."
+  },
+  "object_state": {
+    "confirmed": "Confirmed: seen where the map holds it.",
+    "moved": "Moved: seen elsewhere than before; the arrow starts where it was.",
+    "struck": "Struck: no longer seen where it was."
+  },
+  "passage_kind": {
+    "door": "Door: a passage with a door leaf.",
+    "opening": "Opening: a passage without a door leaf.",
+    "narrow": "Narrow (deprecated kind): see the narrow field."
+  }
+}

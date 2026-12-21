@@ -165,10 +165,58 @@ def _older(name: str, T: np.ndarray, index: int, trust: str = "drifting",
     return fr
 
 
+def test_the_older_mapper_s_n_counts_frames_a_rerun_left_out() -> None:
+    """map.md §1 "Drift estimate": n counts every drifting frame of the job that can support
+    the estimate, whatever its final status. Three frames agreeing make a first estimate on
+    their own; on a re-run that left out four more that could support it in the first attempt
+    (``held``: their measured image-only poses stay in the fit's pool and in n, map.md §1 "Across
+    reruns"), each disagreeing with the others, three of seven are under half: refused, the
+    drift stays the identity."""
+    shift = np.eye(4)
+    shift[0, 3] = 0.5
+    poses = [base_pose(20 * k) for k in range(3)]
+
+    def job() -> list[Any]:
+        return [_drifting(f"d{k}", T, shift @ T, k, 500) for k, T in enumerate(poses)]
+
+    def gone(k: int) -> Any:
+        T = base_pose(20 * k + 10)
+        off = np.eye(4)
+        off[2, 3] = 2.0 * (k + 1)  # each its own conflict: no two agree
+        fr = _drifting(f"h{k}", T, off @ T, 10 + k, 500)
+        fr.drift_obs = (T, 0.01, 0.2)
+        return fr
+
+    sim, _, _, _ = Updater._drift_estimate(job(), Sim3(), None)  # type: ignore[arg-type]
+    assert sim is not None
+    held = [gone(k) for k in range(4)]
+    sim, sig, support, kept = Updater._drift_estimate(job(), Sim3(), None, held)  # type: ignore[arg-type]
+    assert (sim, sig, support, kept) == (None, None, None, False)
+    # held frames that agree with the job's are fit inliers and supporting ones
+    agree = []
+    for k in range(4):
+        fr = gone(k)
+        T = base_pose(20 * k + 10)
+        fr.work.prior["T_map_cam"] = (shift @ T).tolist()
+        agree.append(fr)
+    sim, _, support, _ = Updater._drift_estimate(job(), Sim3(), None, agree)  # type: ignore[arg-type]
+    assert sim is not None and support is not None and len(support) == 7
+    # a frame the post-checks keep too close is in neither the pool nor n; alone, nothing fits
+    frames = job()
+    sim, _, _, _ = Updater._drift_estimate(  # type: ignore[arg-type]
+        frames, Sim3(), None, held[:1], frozenset({0, 1, 2}))
+    assert sim is None and all(fr.drift_obs is None and not fr.drift_outlier for fr in frames)
+    assert all(fr.prior_residual is not None for fr in frames)
+    frames = job()
+    sim, _, _, kept = Updater._drift_estimate(  # type: ignore[arg-type]
+        frames, Sim3(), None, (), frozenset({0, 1, 2}))
+    assert sim is None and not kept and frames[0].prior_residual == pytest.approx((0.5, 0.0))
+
+
 def test_the_older_mapper_s_supporting_frames() -> None:
-    """P17 on the older mapper: a changed estimate's supporting frames are its fit's inliers
-    only; under the estimate a job kept, its registered drifting frames join (canonical order,
-    each once, no count bound), never a kept, a metric or a prior-less one."""
+    """P17 on the older mapper: a changed estimate's fit gives its inliers; under the estimate
+    in force (kept or changed), its registered drifting frames join
+    (canonical order, each once, no count bound), never a kept, a metric or a prior-less one."""
     shift = np.eye(4)
     shift[0, 3] = 0.5
     poses = [base_pose(20 * k) for k in range(3)]
@@ -197,10 +245,50 @@ def test_the_older_mapper_s_supporting_frames() -> None:
     changed = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_sim=Sim3(),
                         drift_support=[[1.0, 0.0, 0.0]])
     Updater._confirmed_support(changed, regs)  # type: ignore[arg-type]
-    assert changed.drift_support == [[1.0, 0.0, 0.0]]
+    # a changed estimate: its new fit's inliers, then the job's registered drifting frames
+    # confirmed under it, fit inliers or not (map.md §1 "Supporting frames")
+    assert changed.drift_support == [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
+    identity = _Anchored(Sim3(), "priors", 0.01, 0.0)  # no estimate: no supporting frame
+    Updater._confirmed_support(identity, regs)  # type: ignore[arg-type]
+    assert identity.drift_support is None
     empty = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_kept=True)
     Updater._confirmed_support(empty, regs[:1])  # type: ignore[arg-type]
     assert empty.drift_support == [[3.0, 0.0, 0.0]]
+
+
+def test_the_older_mapper_s_floor_sigma_is_its_kept_frames_under_the_robot() -> None:
+    """map.md §6 "Floor sigma", every engine: the older mapper's ``floor_sigma_m`` is the spread
+    of the floor-level heights of the points under the robot from the fused frames the floor
+    check kept; a frame it excluded or did not judge (``floor_inconsistent``) adds none, nor a
+    wall beyond ``FLOOR_NEAR_M`` of every camera, nor a kept frame."""
+    from oh_my_slam.service.cameras import Camera
+    from oh_my_slam.service.update import kept_floor_sigma
+    from tests.fakes.service import CAMERA
+
+    rng = np.random.default_rng(3)
+    down = np.eye(4)
+    down[:3, :3] = np.diag([1.0, -1.0, -1.0])  # looking straight down from 1 m
+    down[2, 3] = 1.0
+    ahead = np.eye(4)  # looking along +x at a wall 3 m away, its foot at the floor's level
+    ahead[:3, :3] = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
+    ahead[2, 3] = 0.05
+    grids = {"a": (1.0 + rng.normal(0.0, 0.003, (24, 32))).astype(np.float32),
+             "b": (1.0 + rng.normal(0.0, 0.05, (24, 32))).astype(np.float32),
+             "w": np.full((24, 32), 3.0, np.float32)}
+    internal = SimpleNamespace(depth=lambda name: grids.get(name))
+    cams = {"cam": Camera.from_json(CAMERA)}
+
+    def row(name: str, T: np.ndarray, **kw: Any) -> dict[str, Any]:
+        return {"name": name, "internal": name, "camera_id": "cam", "T_map_cam": T.tolist(),
+                "pose_state": "fused", **kw}
+
+    rows = [row("a", down), row("b", down, floor_inconsistent=True),
+            {**row("k", down), "pose_state": "kept_at_prior", "internal": None},
+            row("x", down, camera_id="other"), row("w", ahead), row("n", down)]  # n: no depth
+    sigma = kept_floor_sigma(rows, internal, Sim3(), cams, 0.0)  # type: ignore[arg-type]
+    assert sigma == pytest.approx(0.003, abs=0.001)
+    assert kept_floor_sigma(rows[1:2], internal, Sim3(), cams, 0.0) \
+        == an.FLOOR_SIGMA_DEFAULT_M  # type: ignore[arg-type]
 
 
 # -- SI-20: locate's height_sigma over registered references ------------------------------------
@@ -260,3 +348,78 @@ def test_the_locate_index_carries_each_reference_s_status(tmp_path: Path) -> Non
     assert [k.registered for k in idx.keyframes] == [True, False]
     assert [k.scale_sigma_rel for k in idx.keyframes] == [0.65, 0.08]
     assert idx.keyframes[0].lifted is None and idx.keyframes[1].lifted is not None
+
+
+def test_the_older_mapper_s_drifting_displacement_is_in_map_metres() -> None:
+    """map.md §1 (displacement): on the older mapper a drifting frame's ``prior_residual`` is
+    its committed pose against the prior as placed in the map frame through the drift estimate
+    (``drift_sim.inverse()``), in map metres, not in the priors' odometry metres."""
+    from oh_my_slam.mapping import anchor
+    from oh_my_slam.mapping.anchor import Anchor
+
+    S = Sim3(2.0, np.eye(3), np.array([0.3, 0.0, 0.0]))  # the odometry runs at twice the map
+    poses = [base_pose(20 * k) for k in range(5)]
+    priors = [S.pose(T) for T in poses]
+    priors[4][0, 3] += 0.02  # 1 cm in the map, 2 cm of odometry
+    frames = [_drifting(f"d{k}", T, P, k, 500) for k, (T, P) in enumerate(zip(poses, priors,
+                                                                               strict=True))]
+    sim, _, _, _ = Updater._drift_estimate(frames, Sim3(), None)  # type: ignore[arg-type]
+    assert sim is not None and sim.s == pytest.approx(2.0, rel=0.05)
+    for fr, T, P in zip(frames, poses, priors, strict=True):
+        dp, dr = fr.prior_residual
+        want = float(np.linalg.norm(T[:3, 3] - sim.inverse().pose(P)[:3, 3]))
+        assert dp == pytest.approx(want, abs=1e-9)
+        odo = anchor.residual(sim, Anchor(fr.work.name, "drifting", T, P))[0]
+        assert dp == pytest.approx(odo / sim.s, rel=1e-6, abs=1e-9)
+    assert frames[4].prior_residual[0] > 0.004
+
+
+def test_the_older_mapper_keeps_its_floor_by_the_kept_frames_sigma() -> None:
+    """map.md §6 "Floor across versions" (oms/2.5) on the older mapper: the retention band is
+    the new estimate's own ``floor_sigma_m`` (the kept frames' spread about it,
+    ``kept_floor_sigma``), not the mapper cloud's; the sigma recorded is the one about the floor
+    kept."""
+    from oh_my_slam.service.update import floor_across
+
+    asked: list[float] = []
+
+    def sigma_of(z: float) -> float:
+        asked.append(z)
+        return 0.04 if z == 0.2 else 0.01  # 3 x 0.04 = 0.12 m about the new estimate
+
+    # 0.1 m apart: beyond the 0.06 m band the cloud's sigma (default) gives, within the 0.12 m
+    # one the kept frames' gives: the previous floor stays, with the spread about it
+    assert floor_across(0.1, 0.2, sigma_of, 0.02) == (0.1, 0.01) and asked == [0.2, 0.1]
+    asked.clear()
+    assert floor_across(0.5, 0.2, sigma_of, 0.02) == (0.2, 0.04) and asked == [0.2]
+    assert floor_across(None, 0.2, sigma_of, 0.02) == (0.2, 0.04)
+    assert floor_across(0.1, None, sigma_of, 0.02) == (None, 0.02)
+
+
+def test_a_heightless_base_volume_is_rebuilt(tmp_path: Path) -> None:
+    """map.md §6 Floor band: a version's volume never extends one derived before surface
+    heights (no ``hit_dz``, voxel centres): it is rebuilt from its frames."""
+    import io
+
+    from oh_my_slam.mapping import navgrid
+    from oh_my_slam.service.derived import Derived
+    from tests.synth.room import Room, look, render
+
+    room = Room(half=(2.0, 2.0), boxes=[])
+    T = look(0.0, (0.0, 0.0, 0.5), -20.0)
+    _, z = render(room, T, K, supersample=1)
+    v = navgrid.Volume()
+    v.integrate("a", z, K.K(), T)
+    store = SimpleNamespace(dir=lambda name: tmp_path, listeners=[], pruned=[], replacing=[],
+                            preparing=[])
+    d = Derived(store, lambda p: None)  # type: ignore[arg-type,return-value,arg-type]
+    (tmp_path / "derived" / "1").mkdir(parents=True)
+    (tmp_path / "derived" / "1" / "volume.npz").write_bytes(v.to_bytes())
+    assert set(d._base_volume("m", 2).frames) == {"a"}
+    data = dict(np.load(io.BytesIO(v.to_bytes())))
+    del data["hit_dz"]
+    buf = io.BytesIO()
+    np.savez(buf, **data)
+    (tmp_path / "derived" / "1" / "volume.npz").write_bytes(buf.getvalue())
+    base = d._base_volume("m", 2)
+    assert base.empty and base.hit_dz is not None and not base.frames

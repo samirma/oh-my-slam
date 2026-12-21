@@ -18,7 +18,8 @@ sigmas. A frame is matched to the keyframes (all of them up to ``MATCH_ALL``; el
   (``OH_MY_SLAM_LOCATE_MAP_SIGMA``, off by default).
 * **Turn fit.** Without enough of those, a frame whose matched keyframes were taken from one spot
   (centres within ``ONE_SPOT_REL`` of their depth, or ``ONE_SPOT_M``) is placed at their centre with
-  the rotation that turns its rays onto theirs (``locate.turn_ransac``).
+  the rotation that turns its rays onto theirs (``locate.turn_ransac``). Its sigmas take the
+  weak-consensus minimum below ``LOW_RATIO`` too, as a point fit's.
 * **Reference scale** (api.md §6, oms/2.12; ``reference_scale``). A pose resting on points
   lifted from stored depth (``Keyframe.lifted``: not triangulated, nor rescaled to triangulated
   points) holds that depth's scale error: its position sigma is hypot(σ_rel, s × d), s the mean
@@ -40,7 +41,8 @@ sigmas. A frame is matched to the keyframes (all of them up to ``MATCH_ALL``; el
   only, never the spread of its rivals.
 * **Floor points** (api.md §6, oms/2.13; ``floor_points``). With a map floor (``Index.floor``),
   a correspondence whose map point lies within the floor band of it is a floor point: the
-  hypotheses also hold a fit on the off-floor correspondences alone, and only one with
+  hypotheses also hold a fit on the off-floor correspondences alone (tried too when the pooled
+  solve on every correspondence fails, then the first hypothesis), and only one with
   ``MIN_INLIERS`` off-floor inliers (``standing``) can be reported; a floor-dominated one stays
   a rival. None standing is no pose (``no_overlap``).
 * **Query depth** (api.md §6, oms/2.17; ``depth_verdicts``). A frame that sends a depth image
@@ -114,9 +116,9 @@ RIVAL_POS_M = 0.10  # a rival lies farther than this from the reported pose...
 RIVAL_ROT_DEG = 5.0  # ... or is turned more than this (api.md §6)
 SUPPORT_MIN = 0.25  # a hypothesis is supported at this share of the best one's inliers
 HEIGHT_SLACK_M = 0.05  # a pose agrees with the camera's height within 3 sigma plus this
-LOW_RATIO = 0.4  # an inlier ratio below this floors the sigmas at (README "Locate"):
-LOW_RATIO_SIGMA_POS_M = 0.05
-LOW_RATIO_SIGMA_ROT_DEG = 1.0
+LOW_RATIO = sigmas.LOW_RATIO  # an inlier ratio below this floors the sigmas at (README "Locate")
+# the defaults of ``sigmas.weak_consensus`` (OH_MY_SLAM_WEAK_CONSENSUS_SIGMA tunes them)
+LOW_RATIO_SIGMA_POS_M, LOW_RATIO_SIGMA_ROT_DEG = sigmas.WEAK_CONSENSUS_SIGMA
 K_SIGMA = 3.0
 DEFAULT_HEIGHT_SIGMA_M = 0.02
 EDGE_REL = 0.04
@@ -879,8 +881,15 @@ def locate(q: Query, index: Index) -> Outcome:
         return index.floor is None or int(np.unique(iq[h.mask & ~on_floor]).size) >= MIN_INLIERS
 
     pooled = pnp(uv, xyz, q.K, px)
-    if pooled is not None and hypothesis(pooled[0]).inliers >= MIN_INLIERS:
-        hyps = [hypothesis(pooled[0])]
+    first = hypothesis(pooled[0]) if pooled is not None else None
+    alone = bool(on_floor.any())  # the fit on the off-floor correspondences alone is still to do
+    if (first is None or first.inliers < MIN_INLIERS) and alone:
+        # a failed pooled solve still leaves the off-floor fit as a hypothesis (oms/2.13)
+        alone = False
+        got = pnp(uv[~on_floor], xyz[~on_floor], q.K, px)
+        first = hypothesis(got[0]) if got is not None else None
+    if first is not None and first.inliers >= MIN_INLIERS:
+        hyps = [first]
         subsets = [~hyps[0].mask]  # the second fit
         subsets += [kfs == i for _, i in sorted(per_kf, reverse=True)[:RIVAL_KEYFRAMES]]
         subsets += [np.isin(kfs, g) for g in places(per_kf, index)[:RIVAL_PLACES]]
@@ -889,7 +898,7 @@ def locate(q: Query, index: Index) -> Outcome:
         near = near_prior(q, index)
         if near:
             subsets.append(np.isin(kfs, near))
-        if on_floor.any():  # the fit on the off-floor correspondences alone (oms/2.13)
+        if alone:  # the fit on the off-floor correspondences alone (oms/2.13)
             subsets.append(~on_floor)
         for seed, sel in enumerate(subsets, 1):
             got = pnp(uv[sel], xyz[sel], q.K, px, seed=seed) if sel.any() else None
@@ -941,7 +950,8 @@ def locate(q: Query, index: Index) -> Outcome:
         out.method = "points"
         out.depth_pose = None if q.depth is None else cand_verdicts[k]
         if out.inlier_ratio < LOW_RATIO:  # most matches unexplained: never millimetres
-            sp, sr = max(sp, LOW_RATIO_SIGMA_POS_M), max(sr, LOW_RATIO_SIGMA_ROT_DEG)
+            wp, wr = sigmas.weak_consensus()
+            sp, sr = max(sp, wp), max(sr, wr)
         out.T, out.sigma_pos_m, out.sigma_rot_deg = main.T, round(sp, 4), round(sr, 3)
         out.height_sigma_m = _ref_z_sigma(q, kfs[main.mask], index)
         # (query keypoints, as support counts them)
@@ -1223,28 +1233,28 @@ def _sigmas(h: Hypothesis, q: Query, uv: Array, xyz: Array, iq: NDArray[np.int64
     """A hypothesis's own sigmas (``_fit``), calibrated from the images alone
     (``sigmas.calibrated``, the data kind of ``depth`` and trust class ``none``; api.md §6
     "Locate sigmas"), the position's with the reference depth's scale error (``srel`` per
-    correspondence, ``reference_scale``): never the spread of its rivals, never changed by the
-    prior."""
-    fit = _fit(h, q, uv, xyz, iq, cov, keyframes)
+    correspondence, ``reference_scale``), then the matched keyframes' own map sigmas
+    (``keyframes``) in quadrature only while the deployment switch ``sigmas.locate_map_sigma``
+    is on: never the spread of its rivals, never changed by the prior."""
+    fit = _fit(h, q, uv, xyz, iq, cov)
     sp, sr = sigmas.calibrated(fit[0], fit[1], depth, None)
     sp = math.hypot(sp, reference_scale(h.T, xyz, srel, h.mask))
+    if sigmas.locate_map_sigma():
+        sp, sr = math.hypot(sp, keyframes[0]), math.hypot(sr, keyframes[1])
     return round(sp, 4), round(sr, 3)
 
 
 def _fit(h: Hypothesis, q: Query, uv: Array, xyz: Array, iq: NDArray[np.int64],
-         cov: Array | None, keyframes: tuple[float, float]) -> tuple[float, float]:
+         cov: Array | None) -> tuple[float, float]:
     """(m, deg): the fit's covariance (``cov`` of the refinement when given, else the
-    reprojection one), combined with the keyframes' own map sigmas only when
-    ``sigmas.locate_map_sigma`` is on."""
+    reprojection one)."""
     if cov is not None:
         rot = math.degrees(math.sqrt(max(float(np.trace(cov[:3, :3])), 0.0)))
         pos = math.sqrt(max(float(np.trace(cov[3:, 3:])), 0.0))
     else:
         sel = np.array(sorted(_first(h, iq).values()), np.int64)
         pos, rot = covariance(h.T, q.K, uv[sel], xyz[sel])
-    if not sigmas.locate_map_sigma():
-        return pos, rot
-    return math.hypot(pos, keyframes[0]), math.hypot(rot, keyframes[1])
+    return pos, rot
 
 
 def _rays(uv: NDArray[Any], K: Array) -> Array:
@@ -1283,9 +1293,7 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     def pose(R: Array) -> Array:
         T = np.eye(4)
         T[:3, :3] = R
-        T[:3, 3] = centre
-        if q.camera_z is not None:
-            T[2, 3] = q.camera_z
+        T[:3, 3] = centre  # the keyframes' own centre, its height included (api.md §6)
         return T
 
     def rot_sigma(a: Array, b: Array, R: Array) -> float:
@@ -1311,8 +1319,11 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     if k is None:
         return Outcome(reason="prior_conflict")
     T, nk, sr = hyps[k]
-    out = Outcome(T, round(sp, 4), round(sr, 3), round(nk / len(a), 4), nk, method="turn",
-                  height_sigma_m=zs)
+    ratio, rp = round(nk / len(a), 4), sp
+    if ratio < LOW_RATIO:  # weak consensus (api.md §6): never millimetres, as for a point fit
+        wp, wr = sigmas.weak_consensus()
+        rp, sr = max(sp, wp), max(sr, wr)
+    out = Outcome(T, round(rp, 4), round(sr, 3), ratio, nk, method="turn", height_sigma_m=zs)
     others = [h for j, h in enumerate(hyps) if j != k]
     out.rivals = rivals_of(T, [h[0] for h in others], [h[1] for h in others],
                            max(h[1] for h in hyps),

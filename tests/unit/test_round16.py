@@ -161,6 +161,30 @@ def test_a_real_floor_beyond_the_band_is_still_used(tmp_path: Path) -> None:
     assert c.map_floor() == (0.0, 0.0, 0.0)
 
 
+def test_an_observed_camera_only_floor_at_z0_carries_the_scale_term(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §2 Sent height in registration: on a camera-only map an observed plane measured
+    on monocular depth carries scale_sigma_rel × the height, also when it lies at z 0 exactly;
+    the floor the first camera height defines (no plane observed) never does."""
+    m = _sensor_map(tmp_path)
+    m.created_with, m.origin_height_m = "none", H
+    for k in m.keyframes:
+        k.depth_kind = "mono"
+    monkeypatch.setattr(an, "floor_candidates", lambda *a, **k: [])
+    got = m.map_floor()
+    assert got is not None and got[0] == 0.0 and got[2] == 0.0
+    below = min(float(k.centre[2]) for k in m.confirmed())
+    monkeypatch.setattr(an, "floor_candidates", lambda *a, **k: [below])
+    got = m.map_floor()
+    assert got is not None and got[0] == 0.0 and got[2] == m.scale_summary()[1] > 0
+    m.floor_prev = 0.0  # the previous version's z 0, kept: the convention
+    monkeypatch.setattr(an, "FLOOR_BAND_SIGMAS", 1e6)  # a plane 1 mm up is accepted
+    monkeypatch.setattr(an, "floor_candidates", lambda *a, **k: [below - 0.001])
+    assert m._floor_estimate()[0] == pytest.approx(0.001)
+    got = m.map_floor()
+    assert got is not None and got[0] == 0.0 and got[2] == 0.0
+
+
 # -- P29 S3: the floor across versions --------------------------------------------------------------
 
 
@@ -274,8 +298,44 @@ def test_odometry_evidence_on_a_reference_with_few_matches(tmp_path: Path) -> No
     ref = (T[:3, 3].copy(), {"trust": "drifting", "T": T.tolist()}, "mono")
     P = T.copy()
     P[0, 3] += 0.2
-    got = m._scale_evidence(s, P, "drifting", 0, ref, (sub, refs, K, (0.03, 2.0)), 1.0)
+    got = m._scale_evidence(s, P, "drifting", 0, ref, (sub, refs, K, (0.03, 2.0, None)), 1.0)
     assert got == [("odometry", [pytest.approx(0.2), pytest.approx(0.3)])]
+
+
+@pytest.mark.parametrize("inliers", [an.MIN_INLIERS - 1, an.MIN_INLIERS])
+def test_a_prior_scale_baseline_needs_the_registration_minimum_of_inliers(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inliers: int) -> None:
+    """map.md §1 "Prior scale", Evidence (oms/2.18): a points fit gives one baseline per
+    sensor-depth reference that holds at least the registration minimum of the frame's
+    *inliers*: matches to the reference that the pose does not explain count for nothing, and
+    the baseline is fitted on that reference's inliers alone."""
+    m = AnchoredMap(tmp_path / "m")
+    T = base_pose(0)
+    n = an.MIN_INLIERS + 10  # matches to reference 1, ``inliers`` of them the pose's inliers
+    s = an.Solve(T[:3, :3], T[:3, 3] + [0.3, 0.0, 0.0], np.eye(6),
+                 np.arange(n) < inliers, 0.5)
+    sub = (np.zeros((n, 2)), np.ones((n, 3)), np.ones(n), np.ones(n, np.intp))
+    refs = an.Refs(np.zeros((2, 3)), np.ones(2), np.ones(2))
+    seen: list[int] = []
+
+    def refine(R: Any, c: Any, uv: Any, *a: Any, **k: Any) -> Any:
+        seen.append(len(uv))
+        return an.Solve(R, T[:3, 3] + [0.25, 0.0, 0.0], np.eye(6), np.ones(len(uv), bool),
+                        0.5), None
+
+    monkeypatch.setattr(an, "refine_pose", refine)
+    P = T.copy()
+    P[0, 3] += 0.2
+    other = (1, T[:3, 3].copy(), {"trust": "metric", "T": T.tolist()}, "sensor")
+    ref = (T[:3, 3].copy(), {"trust": "metric", "T": T.tolist()}, "sensor")
+    got = m._scale_evidence(s, P, "metric", 1, ref, (sub, refs, K, (0.03, 2.0, None)), 1.0,
+                            others=(other,))
+    if inliers < an.MIN_INLIERS:
+        assert got == [] and seen == []
+    else:
+        assert got == [("bias", [pytest.approx(0.2), pytest.approx(0.25),
+                                 pytest.approx(P[0, 3]), pytest.approx(P[1, 3])])]
+        assert seen == [inliers]  # fitted on the reference's inliers alone
 
 
 # -- P26-1: a real plane extent ---------------------------------------------------------------------
@@ -520,10 +580,11 @@ def _drifting(c: Client, poses: list[np.ndarray], tag: str, off: np.ndarray | No
     return fr, files
 
 
-def test_jobs_and_dry_runs_report_the_drift_correction(client: Client) -> None:  # noqa: F811
+def test_jobs_and_dry_runs_report_the_drift_correction(client: Client,  # noqa: F811
+                                                       monkeypatch: pytest.MonkeyPatch) -> None:
     """api.md §4 (oms/2.5): null without a drifting prior; the estimate's correction at the job's
     drifting frames, on dry runs as on jobs, and each prior residual against the prior as
-    placed."""
+    placed. A dry run predicts its quality without fusion: it fuses no keyframe."""
     fr, files = frames_for(client, [base_pose(0), base_pose(30.0)], tag="a")
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed" and job["quality"]["drift_correction"] is None
@@ -531,7 +592,11 @@ def test_jobs_and_dry_runs_report_the_drift_correction(client: Client) -> None: 
     poses = [base_pose(y) for y in (5.0, 20.0, 35.0, 50.0)]
     off = np.array([0.3, 0.0, 0.0])  # an odometry 0.3 m off the map frame
     fr, files = _drifting(client, poses, "d", off)
-    d = dry(client, "m", fr, files)
+    with monkeypatch.context() as mp:
+        def no_fusion(*a: Any, **k: Any) -> None:
+            raise AssertionError("a dry run fused a keyframe")
+        mp.setattr(AnchoredMap, "_fuse", no_fusion)
+        d = dry(client, "m", fr, files)
     dc = d["quality"]["drift_correction"]
     assert dc is not None and dc["translation_m"] == pytest.approx(0.3, abs=0.05)
     assert dc["odo_scale"] == 1.0

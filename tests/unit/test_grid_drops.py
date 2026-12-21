@@ -160,6 +160,28 @@ def test_a_drop_cuts_the_blind_disc_along_straight_lines() -> None:
     assert (lay.state[24:37, 45] == ng.UNKNOWN).all() and lay.state[42, 42] == ng.FREE
 
 
+def test_a_segment_that_clips_a_drop_cell_s_corner_crosses_it() -> None:
+    """map.md §6: a disc cell is free by rule only when the straight segment from the stand to
+    its centre crosses no drop cell, however short the crossing; touching a corner is no
+    crossing."""
+    lay = _grid(np.zeros((40, 70), np.uint8))
+    _drop(lay, slice(31, 32), slice(33, 34))  # x 3.3-3.4, y 3.1-3.2
+    xy = np.array([3.05, 3.05])  # the centre of cell (30, 30)
+    drop = lay.floor_observed == ng.FLOOR_DROP
+    r = np.array([35, 34, 31, 31, 30])
+    c = np.array([63, 63, 37, 33, 30])
+    dist = np.hypot(lay.origin[0] + (c + 0.5) * 0.1 - xy[0], lay.origin[1] + (r + 0.5) * 0.1
+                    - xy[1])
+    # (35, 63): through the square's corner region from x 3.38 to 3.4 (y 3.1 to 3.103);
+    # (34, 63): just below it (y 3.092 at x 3.4); (31, 37): through its corner (3.4, 3.1)
+    # alone; (31, 33): the drop cell itself; (30, 30): the stand's own cell
+    got = ng._past_drop(lay, drop, xy, r, c, dist)
+    assert got.tolist() == [True, False, False, True, False]
+    assert not ng._past_drop(lay, drop, xy, r[:0], c[:0], dist[:0]).size
+    far = np.array([5]), np.array([5])
+    assert not ng._past_drop(lay, drop, xy, *far, np.ones(1))[0]  # no drop in its box
+
+
 def test_a_camera_over_a_drop_frees_nothing() -> None:
     """An arm's camera past the worktop's edge stands over a drop: neither its cell, nor its
     footprint, nor its blind disc is free by rule."""

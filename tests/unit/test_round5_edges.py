@@ -57,7 +57,7 @@ def test_the_mapper_rotation_check(tmp_path: Path) -> None:
     imgs["bad"] = tmp_path / "bad.jpg"
     internal: Any = SimpleNamespace(
         frames=[InternalFrame(n, n, np.eye(4), K.fx) for n in (*imgs, "none")],
-        image=lambda n: imgs.get(n))
+        image=lambda n: imgs.get(n), ignore=lambda n: None)
     rows = [{"name": f"s{i}", "internal": f"k{i}", "pose_state": "fused",
              "T_map_cam": T.tolist()} for i, T in enumerate(poses)]
     rows += [{"name": "b", "internal": "bad", "pose_state": "fused", "T_map_cam": poses[0].tolist()},
@@ -81,6 +81,16 @@ def test_the_mapper_rotation_check(tmp_path: Path) -> None:
     off.pose[:3, :3] = an.exp_so3(np.array([0.0, 0.0, np.radians(30.0)])) @ T[:3, :3]
     bad, pairs = Updater._rotations_bad([off], {"frames": rows}, internal)
     assert bad and max(p["difference_deg"] for p in pairs) > 20.0
+    # a stored frame's ignored pixels give no keypoints (map.md §2): ignored whole, no pair
+    asked: list[str] = []
+
+    def everything(n: str) -> Any:
+        asked.append(n)
+        return np.ones(shot(poses[0])[0].shape[:2], bool)
+
+    internal.ignore = everything
+    bad, pairs = Updater._rotations_bad([off], {"frames": rows}, internal)
+    assert not bad and not pairs and "k0" in asked
 
 
 def test_depth_residual_needs_seen_points_and_overlaps_need_features(tmp_path: Path) -> None:

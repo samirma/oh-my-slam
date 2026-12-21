@@ -53,10 +53,29 @@ def test_an_edge_needs_the_registration_minimum(tmp_path: Path, monkeypatch: pyt
             "kept_at_prior", "no_overlap", "no_image_pose", 0)
 
 
+def test_an_edge_needs_the_registration_minimum_with_one_reference(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §2 step 1: an edge joins the frame and one reference; inliers spread over two
+    references, fewer than ``MIN_INLIERS`` with each, are no edge however many in all."""
+    m = new_map(tmp_path)
+    m.update([frame("a0", base_pose(0)), frame("a1", base_pose(6))])
+    assert len(m.confirmed()) == 2
+    f = frame("b", base_pose(3))
+    feats = an.features(f.rgb)
+    monkeypatch.setattr(an, "features", lambda *a, **k: feats)
+    _few_matches(monkeypatch, an.MIN_INLIERS - 3, feats.desc)
+    p = m.update([f])[0]
+    assert (p.status, p.reason, p.detail) == ("kept_at_prior", "no_overlap", "no_image_pose")
+    assert an._edge_inliers(np.array([0, 1, 1], np.intp)) == 2
+    assert an._edge_inliers(np.zeros(0, np.intp)) == 0
+
+
 def test_kept_frames_say_why_and_keep_the_prior_s_sigmas(tmp_path: Path,
                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     """api.md §4 ``detail``: no_image_pose, loose_image_pose, conflict_unsupported; null for a
-    failed check. A kept frame's sigmas are its prior's as given (not floored at 1 cm)."""
+    failed check whose image pose agrees, ``loose_image_pose`` for one whose image pose is loose
+    (whatever else it fails). A kept frame's sigmas are its prior's as given (not floored at
+    1 cm, nor at the reported sigmas' floors)."""
     m = new_map(tmp_path)
     m.update([frame("a0", base_pose(0)), frame("a1", base_pose(30))])
     away = frame("away", base_pose(180), p=prior(base_pose(180), sp=0.004, sr=0.3))
@@ -76,7 +95,12 @@ def test_kept_frames_say_why_and_keep_the_prior_s_sigmas(tmp_path: Path,
     bad = frame("bad", base_pose(10))
     bad.unconfirmed = "blur"
     p = m.update([bad])[0]
-    assert (p.status, p.reason, p.detail) == ("kept_at_prior", "blur", None)
+    assert (p.status, p.reason, p.detail) == ("kept_at_prior", "blur", "loose_image_pose")
+    tight = frame("tight", base_pose(25), p=prior(base_pose(25), sp=0.0004, sr=0.004))
+    tight.unconfirmed = "plain"
+    p = m.update([tight])[0]
+    assert (p.status, p.reason) == ("kept_at_prior", "plain")
+    assert (p.sigma_pos_m, p.sigma_rot_deg) == (0.0004, 0.004)
 
 
 def _drift_map(tmp_path: Path) -> AnchoredMap:
@@ -279,6 +303,27 @@ def test_static_content_is_left_out_of_matching_in_a_turn() -> None:
     blob = [_blob_feats(p.feats) for p in prep]
     an.static_content(turn, prep)
     assert all(_blob_feats(p.feats) < 0.4 * b for p, b in zip(prep, blob, strict=True))
+
+
+def test_static_content_measures_each_pair_in_canonical_order(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §2 match graph, step 7: a pair's rotation is measured with its frames in canonical
+    name order (the ratio test and the fit are directional), whatever the request's order."""
+    seen: list[tuple[str, str]] = []
+
+    def rotation(fa: Any, a: Any, fb: Any, b: Any) -> float:
+        seen.append((fa.name, fb.name))
+        return 30.0
+
+    monkeypatch.setattr(an, "_pair_rotation", rotation)
+    blob = _feats([(10.0, 10.0)], 1)
+    for names in (["t2", "t10", "t1"], ["t1", "t2", "t10"]):
+        fs = [frame(n, base_pose(0)) for n in names]
+        prep = [an._Prep(blob, None, False, None) for _ in fs]
+        seen.clear()
+        an.static_content(fs, prep)
+        assert sorted(seen) == [("t1", "t10"), ("t1", "t2"), ("t2", "t10")]
+        assert [len(p.feats.kps) for p in prep] == [0, 0, 0]
 
 
 def test_pair_rotation_without_enough_matches() -> None:

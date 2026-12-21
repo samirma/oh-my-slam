@@ -138,7 +138,7 @@ class _MaRun:
     def __init__(self, up: Updater, am: AnchoredMap, frames: list[_Frame], workdir: Path,
                  pairs: standpoint.Pairs, feats: dict[int, Features]) -> None:
         self.up, self.am, self.workdir, self.pairs, self.feats = up, am, workdir, pairs, feats
-        self.frames = sorted(frames, key=lambda fr: (natural_key(fr.work.name), fr.work.index))
+        self.frames = sorted(frames, key=_canonical)  # canonical order (map.md §2 step 7)
         self.got: dict[int, Placement] = {}
         self.kf_of: dict[str, str] = {}  # ``new<index>`` anchor key -> its keyframe's id
         self.reg: register_ma.Registration | None = None
@@ -278,6 +278,13 @@ class _MaRun:
                            image_sigmas=image if ht else None, height_term=ht,
                            # its call's anchors (a seeded component's floor, ``_seed_floor``)
                            refs=tuple(self.kf_of.get(a, a) for a in p.anchors))
+            # a pose its anchors leave unconstrained in translation counts only its rotation in
+            # displacement (map.md §1 "New-frame displacement"); a turned one is rotation-only
+            pl.unconstrained = fr.work.index not in turned and am.unconstrained_against(
+                f, feats[fr.work.index], p.T[:3, :3], p.T[:3, 3],
+                [am.keyframe(r) for r in pl.refs])
+            # its anchors' own sigmas composed in (map.md §2 "Reference sigma", oms/2.18)
+            pl = am.composed_with_refs(pl)
             h, w = p.depth.shape
             Kg = Intrinsics(float(p.K_depth[0, 0]), float(p.K_depth[1, 1]),
                             float(p.K_depth[0, 2]), float(p.K_depth[1, 2]), w, h)
@@ -506,6 +513,19 @@ def job_bodies(frames: list[_Frame]) -> dict[str, Any]:
     return out
 
 
+def link_map(up: Updater, w: UpdateWork, frames: list[_Frame], prev: dict[str, Any] | None
+             ) -> AnchoredMap:
+    """The map that the body links of a job whose frames the checks all rejected are reported
+    against (``body_link``, api.md §4: from the request and the stored body records alone, as
+    the dry run reports them): the stored mapper map's keyframes, read and never written, and
+    the job's body records."""
+    src = up.store.mapper_dir(w.map)
+    am = AnchoredMap.load(src) if prev is not None and src.exists() else AnchoredMap(src)
+    am.job_bodies = job_bodies(frames)
+    am.set_bodies([])
+    return am
+
+
 def body_link(fr: _Frame, pl: Placement | None, am: AnchoredMap | None) -> dict[str, Any] | None:
     """A frame's ``body_link`` (api.md §4, oms/2.15): its placement's when the mapper placed it,
     else (a frame the checks rejected) its link before matching (``AnchoredMap.link_report``:
@@ -533,11 +553,11 @@ def stereo_scale(k: Keyframe | None) -> dict[str, Any] | None:
     without a measurement."""
     if k is None or k.stereo_scale is None or k.stereo_sigma is None:
         return None
-    out = {"scale": round(k.stereo_scale, 5), "sigma_rel": round(k.stereo_sigma, 5),
-           "neighbours": list(k.stereo_pairs or []), "judged": k.stereo_judged}
-    if k.stereo_links:  # oms/2.15: the pairs whose baseline was a body link path
-        out["link_neighbours"] = list(k.stereo_links)
-    return out
+    # oms/2.15 ``link_neighbours``: the pairs whose baseline was a body link path (empty
+    # when none was)
+    return {"scale": round(k.stereo_scale, 5), "sigma_rel": round(k.stereo_sigma, 5),
+            "neighbours": list(k.stereo_pairs or []), "judged": k.stereo_judged,
+            "link_neighbours": list(k.stereo_links or [])}
 
 
 def sent_residual(T: Any, prior: dict[str, Any] | None, trust: str | None
@@ -586,7 +606,8 @@ def input_row(name: str, status: str, reason: str | None, inliers: int, T: Any,
            # oms/2.13: against the prior as sent, and the image pose's floor share
            "prior_residual_sent_m": None if sent is None or not kept else round(sent[0], 4),
            "prior_residual_sent_deg": None if sent is None or not kept else round(sent[1], 3),
-           "inlier_floor_share": floor_share if kept else None,
+           # every status with an image pose's points fit, a rejected one's too (api.md §4)
+           "inlier_floor_share": floor_share,
            "detail": detail if (status == "kept_at_prior") != (detail == "floor_not_judged")
            and status != "rejected" else None}
     if reason == "too_close":
@@ -658,6 +679,10 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             am = AnchoredMap(mapper)
         am.begin_job()
         am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
+        # every frame's prior, one the input checks rejected included: the epochs the job's
+        # priors name (map.md §1 "Odometry epochs", as the older mapper's ``job_epoch``)
+        am.job_priors = [fr.work.prior for fr in frames
+                         if _trusted(fr) and fr.work.prior is not None]
         # the stored-to-stored pairs' fits are kept with the map (map.md §1, P27)
         pairs.cache = am.pair_cache
         tm["clone"] = round(time.perf_counter() - t, 3)
@@ -811,7 +836,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             pool.shutdown(wait=True, cancel_futures=True)
         t = time.perf_counter()
         scale_ratios = am.floor_ratios()  # before ``save`` forgets the job's keyframes
-        am.save()
+        am.save(final=True)  # nothing of a frame the job dropped stays (map.md §2)
         if om is not None:
             om.save()
         tm["register"] = round(reg_s, 3)
@@ -823,10 +848,18 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                              late, placements, fused, tm["fusion"] - fuse_s)
     # api.md §4 (oms/2.4): the seconds measuring stored-to-stored pairs (part of register)
     tm["stored_pairs"] = round(pairs.stored_s, 3)
+    # registration is complete: a cancel from here on ends the job at its last checkpoint,
+    # after its quality report (map.md §4)
+    job.registered = True
     job.progress = 0.95
     changed()
     t = time.perf_counter()
-    job.inputs = [_input(fr, placements.get(fr.work.index), am) for fr in frames]
+    # no frame reached the mapper: the links of the frames the checks rejected are still
+    # reported against the stored body records (``link_map``)
+    links = am if am is not None or not any(
+        fr.work.body is not None and fr.work.body.motion is not None for fr in frames) \
+        else link_map(up, w, frames, prev)
+    job.inputs = [_input(fr, placements.get(fr.work.index), links) for fr in frames]
     kept = [(fr, placements[fr.work.index]) for fr in todo
             if placements[fr.work.index].status != "rejected"]
     version = (prev["version"] + 1) if prev else 1
@@ -893,10 +926,12 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
     source, sigma = am.scale_summary() if am is not None else ("monocular",
                                                                     MONOCULAR_SIGMA_REL)
     ratio = None
-    if prev is not None and am is not None:
-        # the monocular keyframes' depth follows k; positions and depth images do not move
-        mono = any(k.depth_kind == "mono" for k in am.keyframes)
-        ratio = round(am.scale.k / k_prev, 5) if mono and k_prev else 1.0
+    if prev is not None:
+        # the monocular keyframes' depth follows k; positions and depth images do not move. A
+        # later job that changes no scale reports 1, one rejected before any frame reached the
+        # engine included (map.md §4)
+        mono = am is not None and any(k.depth_kind == "mono" for k in am.keyframes)
+        ratio = round(am.scale.k / k_prev, 5) if am is not None and mono and k_prev else 1.0
     # registered inputs whose pose sigma exceeds the threshold (map.md §4)
     registered = [pl for _, pl in kept if pl.status == "registered"]
     low = sum((pl.sigma_pos_m or 0.0) > LOW_CONFIDENCE_SIGMA_M for pl in registered)
@@ -938,6 +973,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                        depths_bad)
     if am is not None:
         job.scale_source, job.scale_sigma_rel = source, round(sigma, 5)
+    job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
     if not job.quality["accepted"]:
         job.state, job.progress = "rejected", 1.0
         return

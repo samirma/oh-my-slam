@@ -384,6 +384,33 @@ def test_held_versions_stay_beyond_the_last_n(tmp_path: Path) -> None:
     assert store.kept("m") == [4]
 
 
+def test_a_read_takes_its_hold_while_a_commit_works(tmp_path: Path) -> None:
+    """high_level_spec.md §8: reads (the summary, locate) never wait for an update. A read's
+    hold takes no lock a commit or retention holds across its file work (``Store._lock``)."""
+    store = Store(tmp_path, keep_versions=1)
+    store.create()
+    store.commit("m", REC, None)
+    busy, release = threading.Event(), threading.Event()
+
+    def committing() -> None:  # a commit or retention in the middle of its file work
+        with store._lock:
+            busy.set()
+            release.wait(10)
+
+    worker = threading.Thread(target=committing)
+    worker.start()
+    try:
+        assert busy.wait(10)
+        t0 = time.monotonic()
+        with store.hold_latest("m", required=True) as n, store.hold("m", 1):
+            assert n == 1 and store._holds == {("m", 1): 2}
+        assert time.monotonic() - t0 < 1.0 and store._holds == {}
+        assert store.version("m")["version"] == 1
+    finally:
+        release.set()
+        worker.join()
+
+
 def test_a_job_holds_its_base_version(client: Client,  # noqa: F811
                                       monkeypatch: pytest.MonkeyPatch) -> None:
     _three(client)

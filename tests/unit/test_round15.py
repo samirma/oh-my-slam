@@ -45,6 +45,18 @@ def test_a_label_without_a_share_is_never_chosen() -> None:
     # a client label with no share is never chosen either
     zero = [{"label": "cup", "share": 0.6}, {"label": "mug", "share": 0.0}]
     assert chosen_label({"label": "mug", "detection_votes": zero}, ["mug"]) == "cup"
+    # map.md §5 "Doorways": door only on a leaf's box, never an opening, whatever the votes
+    cab = [{"label": "door", "share": 0.5}, {"label": "cabinet", "share": 0.4}]
+    box = {"label": "cabinet", "size_m": [0.9, 0.6, 2.0], "detection_votes": cab}
+    assert chosen_label(box, ["door"]) == "cabinet"
+    assert chosen_label({**box, "label": "shelf"}, []) == "cabinet"  # E with no share: L
+    leaf = {**box, "size_m": [0.9, 0.05, 2.0]}
+    assert chosen_label(leaf, ["door"]) == "door"
+    opening = [{"label": "doorway", "share": 0.9}]
+    assert chosen_label({"label": "frame", "size_m": [1, 1, 1], "detection_votes": opening},
+                        []) == "frame"
+    assert chosen_label({"label": "x", "detection_votes": [{"label": "door", "share": 1.0}]},
+                        []) == "door"  # no size: no shape to test
     answer = {"objects": [{"label": "jar", "detection_votes": votes}]}
     got = with_label_scores(answer, [])
     assert got["objects"][0]["label"] == "cup" and "label_scores" not in got["objects"][0]
@@ -733,7 +745,9 @@ def test_a_twin_the_gate_picks_is_placed(tmp_path: Any, monkeypatch: pytest.Monk
             return got
         t = an.Solve(s.R, s.c + np.array([0.0, 0.0, 0.01]), s.cov, s.inliers, s.rms_px)
         moved.append(t)
-        return t, (np.zeros((len(s.inliers), 2)),) * 3 + (np.zeros(len(s.inliers), np.intp),)
+        n = len(s.inliers)  # every ray along the first reference's optical axis
+        return t, (np.zeros((n, 2)), np.zeros((n, 3)), np.tile(a[1][0].T[:3, 2], (n, 1)),
+                   np.zeros(n, np.intp))
 
     monkeypatch.setattr(an.AnchoredMap, "depth_confirms", twin)
     # (this fake twin has no geometry: the guards on a twin are tested in test_texture_aliasing)

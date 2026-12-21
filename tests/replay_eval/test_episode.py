@@ -107,6 +107,7 @@ def test_humanoid_and_arm(tmp_path: Path) -> None:
     # read from meta.sim.hello (the arm's real nesting), with the placement
     assert ep.worktop_z == pytest.approx(1.10001) and ep.floor_z == 0.0
     assert ep.placement == "worktop" and ep.scene == "ithor:1"
+    assert ep.worktop_bounds is not None and ep.worktop_bounds.tolist() == [[-1, -1], [1, 1]]
     objs = {o.label: o for o in ep.truth_objects(LAYOUT)}
     assert {o.origin for o in objs.values()} == {"base"}  # MuJoCo body origins
     assert objs["apple"].support_z == pytest.approx(1.10001) and objs["box"].support_z is None
@@ -205,6 +206,30 @@ def test_camera_table_scaling_exif_and_errors(tmp_path: Path) -> None:
     p.write_bytes(b"junk")
     with pytest.raises(LayoutError, match="not a JPEG"):
         load(base.root)
+
+
+def test_camera_from_the_episode_calibration(tmp_path: Path) -> None:
+    """evaluation.md: the camera comes from the episode's robot_control/<robot>/calibration.md,
+    prose that states the intrinsics; one that states none leaves the table and EXIF."""
+    hum = synth.build(tmp_path, "e017", "ainex")
+    ep = load(hum.root)
+    assert ep.meta["calibration"] is None
+    assert any("calibration.md states intrinsics" in w for w in ep.warnings)
+    cal = hum.root / "robot_control" / "ainex" / "calibration.md"
+    cal.write_text("# AiNex head camera\n\nCalibrated at 640x480 with a checkerboard: "
+                   "fx = fy = 268.5, cx 318.0, cy: 240.5, no distortion.\n")
+    ep = load(hum.root)
+    assert ep.meta["calibration"] == str(cal)
+    assert {(c["fx"], c["fy"], c["cx"], c["cy"]) for c in ep.cameras.values()} == {
+        (268.5, 268.5, 318.0, 240.5)}
+    assert epi.dump_layout(hum.root, LAYOUT)["load"]["calibration"] == str(cal)
+    # stated at another size: the table at the frames' size
+    cal.write_text("At 320x240: fx = 1, fy = 1, cx = 2, cy = 3.\n")
+    assert {c["fx"] for c in load(hum.root).cameras.values()} == {270.0}
+    assert epi.calibration_md("fx 1 fy 2 cx 3 cy 4") == {"fx": 1, "fy": 2, "cx": 3, "cy": 4}
+    assert epi.calibration_md("fx 1 fy 2 cx 3") is None  # no cy
+    two = "head: fx = fy = 270, cx 319.5, cy 239.5; wrist: fx = fy = 337.2, cx 319.5, cy 179.5"
+    assert epi.calibration_md(two) is None  # two cameras: which one is not told
 
 
 @pytest.mark.parametrize("damage, match", [
@@ -346,3 +371,29 @@ def test_hello_paths() -> None:
     flat = {"floor_z": 4.0}
     assert epi.hello_of(flat, keys) is flat  # neither: the meta line itself
     assert epi.hello_of({"h": {"x": 1}}, {**keys, "meta_hello": "h"}) == {"x": 1}
+
+
+def test_worktop_bounds_shapes() -> None:
+    keys = LAYOUT["truth"]
+    assert epi.worktop_bounds({"bounds": {"min": [0, 1, 0.7], "max": [2, 3, 0.8]}},
+                              keys).tolist() == [[0, 1], [2, 3]]  # a z beyond x, y is ignored
+    for bad in (None, {"z": 1.0}, {"bounds": [[0, 0]]}, {"bounds": [[1, 1], [0, 0]]},
+                {"bounds": [["a", 0], [1, 1]]}, {"bounds": {"min": [0, 0]}}):
+        assert epi.worktop_bounds(bad, keys) is None
+
+
+def test_worktop_issue() -> None:
+    """The hello block checks its own bounds: the centroid inside, the area agreeing."""
+    keys = LAYOUT["truth"]
+    good = {"bounds": [[0, 0], [2, 1]], "centroid": [1.0, 0.5], "area_m2": 1.95}
+    assert epi.worktop_issue(good, keys) is None
+    for bad, why in ((None, "absent"), ({"z": 1.0}, "absent"),
+                     ({**good, "bounds": [[1, 1], [0, 0]]}, "does not parse"),
+                     ({**good, "centroid": None}, "are needed"),
+                     ({k: v for k, v in good.items() if k != "area_m2"}, "are needed"),
+                     ({**good, "area_m2": "x"}, "are needed"),
+                     ({**good, "centroid": [3.0, 0.5]}, "outside"),
+                     ({**good, "centroid": [1.0]}, "outside"),
+                     ({**good, "area_m2": 1.0}, "disagrees")):
+        issue = epi.worktop_issue(bad, keys)
+        assert issue is not None and why in issue

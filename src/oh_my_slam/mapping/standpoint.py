@@ -1085,10 +1085,20 @@ def join_standpoint(am: AnchoredMap, pairs: Pairs, f: FrameIn, feats: Features, 
     sp = sigmas.calibrated(spread, 0.0, f.depth is not None, None)[0]
     image_T = pl.T if pl.align_T is None else pl.align_T
     T = pose(image_T[:3, :3], v.c)
-    return Placement(pl.name, "registered", None, T, round(sp, 4), pl.sigma_rot_deg, pl.inliers,
+    # its references' sigma stays composed into its position's (map.md §2 "Reference sigma",
+    # oms/2.18: no prior, its share 0): the term ``AnchoredMap._composed`` gave the image pose
+    # (none when they all lie in a seeded component: the seed floor's); its rotation sigma
+    # stays the image pose's, that term already in
+    assert pl.sigma_pos_m is not None and pl.sigma_rot_deg is not None
+    own_sp, own_rot = (pl.sigma_pos_m, pl.sigma_rot_deg) if pl.own_sigmas is None \
+        else pl.own_sigmas
+    ref_sp = math.sqrt(max(pl.sigma_pos_m ** 2 - own_sp ** 2, 0.0))
+    return Placement(pl.name, "registered", None, T, round(math.hypot(sp, ref_sp), 4),
+                     pl.sigma_rot_deg, pl.inliers,
                      "rotation", lifted=pl.lifted, align_T=image_T,
                      map_residual=(0.0, rot_deg(T[:3, :3].T @ image_T[:3, :3])),
-                     refs=tuple(dict.fromkeys((*pl.refs, v.kid))))
+                     refs=tuple(dict.fromkeys((*pl.refs, v.kid))),
+                     own_sigmas=(round(sp, 4), own_rot))
 
 
 def check(views: Sequence[View], pairs: Pairs) -> tuple[bool, list[dict[str, Any]]]:

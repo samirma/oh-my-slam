@@ -144,7 +144,7 @@ def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
                       "T_map_cam": T.tolist(), "outputs": ALL,
                       "labels": [" Apple ", "cup", "apple"]}, {"i": img, "d": dep})
     summary = before[0]
-    assert doc["frame"] == "map" and doc["schema"] == "oms/2.18"
+    assert doc["frame"] == "map" and doc["schema"] == "oms/2.20"
     assert (doc["scale_source"], doc["scale_sigma_rel"]) == (summary["scale_source"],
                                                              summary["scale_sigma_rel"])
     # a depth image with a pose asks the detector alone, as an interactive request, with the
@@ -715,6 +715,9 @@ def test_requests_are_validated(an: An, shot: tuple[bytes, bytes, np.ndarray, li
     assert field({**by_id, "camera_id": "none", "map": "t"}) == "camera_id"
     assert field({**by_id, "camera_id": "cam", "map": "nowhere"}, status=404) == "None"
     assert field({**ok, "map": "no/such"}) == "name"
+    # a part no field names (api.md §1): refused on its name, the first in multipart order
+    assert field(ok, {**files, "spare": small, "other": small}) == "spare"
+    assert field({k: v for k, v in ok.items() if k != "depth"}) == "d"
     # the body itself
     r = an.http.post("/api/frames/analyse", content=b"{}", headers={"content-type": "text/plain"})
     assert r.status_code == 400 and an.check(r, None)["error"]["details"]["field"] == "body"

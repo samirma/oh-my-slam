@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -24,17 +25,28 @@ def test_calls_outside_a_collection_are_no_ops() -> None:
     assert timing.current() is None
 
 
-def test_nested_stages_are_exclusive_and_add_up() -> None:
+def test_nested_stages_are_exclusive_and_add_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the clock the timing module reads is driven by hand: the split is exact, whatever the
+    # machine's load (a real sleep only bounds the time from below)
+    now = [1000.0]
+
+    def sleep(s: float) -> None:
+        now[0] += s
+
+    def clock() -> float:
+        return now[0]
+
+    monkeypatch.setattr(timing, "time", SimpleNamespace(perf_counter=clock, time=clock))
     with timing.collect() as t:
         with timing.stage("outer"):
-            time.sleep(0.02)
+            sleep(0.02)
             with timing.stage("inner"):
-                time.sleep(0.03)
+                sleep(0.03)
         with timing.stage("inner"):  # repeated stages accumulate
-            time.sleep(0.01)
+            sleep(0.01)
     d = t.to_dict()
-    assert d["stages_s"]["inner"] == pytest.approx(0.04, abs=0.02)
-    assert d["stages_s"]["outer"] == pytest.approx(0.02, abs=0.02)
+    assert d["stages_s"]["inner"] == pytest.approx(0.04, abs=1e-9)
+    assert d["stages_s"]["outer"] == pytest.approx(0.02, abs=1e-9)
     # every figure is rounded to the millisecond: the rounded stages may exceed the rounded
     # total by half a millisecond each, and the total by half another
     assert sum(d["stages_s"].values()) <= d["total_s"] + 5e-4 * (len(d["stages_s"]) + 1) + 1e-9

@@ -56,7 +56,10 @@ def _draw(dv: DerivedVersion, objects: dict[str, Any]) -> tuple[bytes, dict[str,
         to_map, to_px = _affine(g)
         return {"map": dv.name, "map_version": str(dv.version),
                 "pixel_to_map": json.dumps(to_map, separators=(",", ":")),
-                "map_to_pixel": json.dumps(to_px, separators=(",", ":"))}
+                "map_to_pixel": json.dumps(to_px, separators=(",", ":")),
+                # a metric output carries its scale (high_level_spec.md §2, C2)
+                "scale_source": str(dv.record["scale_source"]),
+                "scale_sigma_rel": json.dumps(dv.record["scale_sigma_rel"])}
 
     png, grid = birdseye.render(c["xyz"], c["rgb"], boxes, cams, centres.reshape(-1, 3),
                                 dv.name, text)

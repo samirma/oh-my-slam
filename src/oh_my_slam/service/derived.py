@@ -72,6 +72,7 @@ from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import navgrid, relocalize
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import recorded_scale_sigma, valid_depth
+from oh_my_slam.mapping.objects import sightings_rgb
 from oh_my_slam.mapping.store import frame_name
 from oh_my_slam.segmentation.api import DOOR_LABEL, door_leaf
 from oh_my_slam.service.backend import InternalMap
@@ -487,10 +488,15 @@ class Derived:
             return None
 
     def _base_volume(self, name: str, n: int) -> navgrid.Volume:
+        """The latest earlier version's volume, which this one extends; an empty one when there
+        is none or it holds no surface heights (derived before oms/2.4, no ``hit_dz``): this
+        version's is then rebuilt from all its frames, so its grid classifies by the surfaces'
+        heights, never by voxel centres (map.md §6 Floor band)."""
         for m in range(n - 1, 0, -1):
             p = self.dir(name) / str(m) / "volume.npz"
             if p.exists():
-                return navgrid.Volume.from_bytes(p.read_bytes())
+                vol = navgrid.Volume.from_bytes(p.read_bytes())
+                return vol if vol.hit_dz is not None else navgrid.Volume()
         return navgrid.Volume()
 
     def _derive(self, name: str, n: int, record: dict[str, Any], vdir: Path,
@@ -615,7 +621,9 @@ class Derived:
         # record holds it (``floor_sigma_m``: oms/2.2 records); for an older record, the plane of
         # the volume's flat points below the cameras that the version's floor names — else the
         # lowest; else the version's; else from the camera heights
-        floor_sigma = float(record.get("floor_sigma_m") or FLOOR_SIGMA_DEFAULT_M)
+        # (a flat floor's 0 is its spread: map.md §6 Floor sigma; the default only without one)
+        floor_sigma = FLOOR_SIGMA_DEFAULT_M if record.get("floor_sigma_m") is None \
+            else float(record["floor_sigma_m"])
         floor = record.get("floor_z_m") if "floor_sigma_m" in record else None
         if floor is None and frames:
             floor = vol.estimate_floor(float(C[:, 2].min()), record.get("floor_z_m"))
@@ -642,6 +650,10 @@ class Derived:
                             "size_m": size.tolist(), "yaw_deg": yaw_of(sim.R @ R),
                             **{k: o[k] for k in MAPPER_OBJECT_KEYS if k in o},
                             **({"views": views} if "sightings" in o else {}),
+                            # its observed colour from the sightings that carry one (map.md §5
+                            # ``mean_rgb``; none: a legacy record, the cloud's median then)
+                            **({"mean_rgb": rgb} if (rgb := sightings_rgb(
+                                o.get("sightings") or [], masked)) is not None else {}),
                             # a support plane measured under it (``objects.support_level``)
                             "supported": o.get("support_z") is not None})
         atomic_write_json(vdir / "meta.json", {

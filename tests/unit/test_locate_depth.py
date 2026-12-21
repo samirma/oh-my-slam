@@ -292,8 +292,12 @@ def test_locate_takes_a_depth_part_validated_as_an_update_s(
     # this map's keyframes carry no sensor depth: located from the images, nothing tested
     assert res["status"] == "located" and res["depth_check"] == {"pose": "untested",
                                                                  "refused": 0}
-    plain_doc = app.locate("room", {"frames": [{k: v for k, v in f.items() if k != "depth"}]},
-                           files)
+    plain = {k: v for k, v in f.items() if k != "depth"}
+    # a spare part no field names is refused on its name (api.md §1), after the request's checks
+    spare = app.locate("room", {"frames": [plain]}, files, 400)
+    assert spare["error"]["code"] == "invalid_request"
+    assert spare["error"]["details"]["field"] == "d"
+    plain_doc = app.locate("room", {"frames": [plain]}, {"q": files["q"]})
     assert "depth_check" not in plain_doc["frames"][0]
     assert plain_doc["frames"][0]["T_map_cam"] == res["T_map_cam"]
     # validation: another size, an 8-bit PNG, a missing part, a field outside the schema

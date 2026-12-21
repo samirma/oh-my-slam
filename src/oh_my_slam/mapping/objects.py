@@ -118,8 +118,10 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from oh_my_slam.core import rle
+from oh_my_slam.core.constants import floor_band_m
 from oh_my_slam.core.geometry import depth_edge_mask, project, unproject_pixels, voxel_keys
 from oh_my_slam.core.types import Pose
+from oh_my_slam.mapping.anchored import floor_spread
 from oh_my_slam.mapping.store import OBJECTS_JSON, frame_file, load_valid
 from oh_my_slam.mapping.validity import (
     BORDER,
@@ -134,7 +136,7 @@ from oh_my_slam.mapping.validity import (
     well_registered,
 )
 from oh_my_slam.reconstruction.depth import DepthCorrection
-from oh_my_slam.reconstruction.gravity import floor_band, floor_candidate_height
+from oh_my_slam.reconstruction.gravity import floor_candidate_height
 from oh_my_slam.segmentation.api import (
     OBB,
     LiftedInstance,
@@ -469,6 +471,10 @@ class Sighting:
     hi: tuple[float, float, float]
     confident: bool = True
     through: bool = False
+    # its mask's pixel count and their robust mean sRGB (``anchored_objects.robust_rgb``,
+    # map.md §5 ``mean_rgb``); None: a sighting recorded before colours were
+    pixels: int = 0
+    rgb: tuple[float, float, float] | None = None
 
     @property
     def reliable(self) -> bool:
@@ -479,15 +485,37 @@ class Sighting:
                 self.confident, self.through)
 
     def to_list(self) -> list[float]:
+        colour = [] if self.rgb is None else [float(self.pixels), *self.rgb]
         return [self.frame, self.points, self.border, *self.centroid, *self.lo, *self.hi,
-                float(self.confident), float(self.through)]
+                float(self.confident), float(self.through), *colour]
 
     @staticmethod
     def from_list(v: list[float]) -> Sighting:
         def t(x: list[float]) -> tuple[float, float, float]:
             return (float(x[0]), float(x[1]), float(x[2]))
+        coloured = len(v) > 17
         return Sighting(int(v[0]), int(v[1]), float(v[2]), t(v[3:6]), t(v[6:9]), t(v[9:12]),
-                        bool(v[12]) if len(v) > 12 else True, bool(v[13]) if len(v) > 13 else False)
+                        bool(v[12]) if len(v) > 12 else True, bool(v[13]) if len(v) > 13 else False,
+                        int(v[14]) if coloured else 0, t(v[15:18]) if coloured else None)
+
+
+def sightings_rgb(rows: list[list[float]], masked: set[int]) -> list[float] | None:
+    """An object's observed colour (map.md §5 ``mean_rgb``) from its sightings as recorded
+    (``Sighting.to_list`` rows): the pixel-weighted mean of the robust colours of the
+    ``RGB_VIEWS`` coloured sightings that saw it best (reliable first, then by pixels), its
+    masked keyframes' (``masked``: no view of it) aside; None when none carries a colour (a
+    legacy record: the caller takes its cloud points' median)."""
+    from oh_my_slam.mapping.anchored_objects import RGB_VIEWS
+
+    seen = [Sighting.from_list(v) for v in rows if len(v) > 17 and int(v[0]) not in masked]
+    best = sorted((x for x in seen if x.rgb is not None and x.pixels > 0),
+                  key=lambda x: (not x.reliable, -x.pixels))[:RGB_VIEWS]
+    if not best:
+        return None
+    w = np.array([x.pixels for x in best], np.float64)
+    c = np.array([x.rgb for x in best], np.float64)
+    out: list[float] = np.clip((c * w[:, None]).sum(0) / w.sum(), 0, 255).tolist()
+    return out
 
 
 @dataclass
@@ -734,15 +762,30 @@ class Observation:
     extent: float
     members: tuple[LiftedInstance, ...] = ()
     confident: bool = True  # its keyframe was placed confidently (not ``low_confidence``)
+    # its keyframe's image on the depth grid (``FrameReconstruction.rgb``): its colour
+    rgb: NDArray[np.uint8] | None = field(default=None, repr=False)
     _tree: cKDTree | None = field(default=None, repr=False)
 
     @staticmethod
     def of(frame: int, view: View, inst: LiftedInstance,
-           members: tuple[LiftedInstance, ...] = (), confident: bool = True) -> Observation:
+           members: tuple[LiftedInstance, ...] = (), confident: bool = True,
+           rgb: NDArray[np.uint8] | None = None) -> Observation:
         pts = np.asarray(inst.lifted.points, np.float64)
         dist = float(np.median(np.linalg.norm(pts - view.T_map_cam.t, axis=1)))
         return Observation(frame, view, inst, pts.astype(np.float32), pts.mean(0), dist,
-                           _extent(pts), members or (inst,), confident)
+                           _extent(pts), members or (inst,), confident, rgb)
+
+    def colour(self) -> tuple[int, tuple[float, float, float] | None]:
+        """Its mask's pixel count and their robust mean sRGB on the depth pixels its points
+        come from (no ignored pixel: map.md §2), None without its keyframe's image."""
+        from oh_my_slam.mapping.anchored_objects import robust_rgb
+
+        mask = self.inst.mask
+        if self.rgb is None or self.rgb.shape[:2] != mask.shape:
+            return int(mask.sum()), None
+        own = mask & self.view.valid if self.view.valid.shape == mask.shape else mask
+        got = robust_rgb(self.rgb, own if own.any() else mask)
+        return int(mask.sum()), None if got is None else (got[0], got[1], got[2])
 
     @property
     def sighting(self) -> Sighting:
@@ -751,8 +794,9 @@ class Observation:
 
         def t(x: NDArray[Any]) -> tuple[float, float, float]:
             return (float(x[0]), float(x[1]), float(x[2]))
+        pixels, rgb = self.colour()
         return Sighting(self.frame, len(self.points), border_share(self.inst.mask), t(c), t(lo),
-                        t(hi), self.confident, self.inst.lifted.through)
+                        t(hi), self.confident, self.inst.lifted.through, pixels, rgb)
 
     @property
     def source(self) -> int:
@@ -1413,10 +1457,12 @@ def confirm(obj: MapObject) -> None:
     in view (``views_in_frustum`` <= 1: a single image, or a place only one keyframe saw), or
     when detections of ``CONFIRM_AGREEING`` keyframes, reliable or not, place it alike
     (``_agreeing``). A published object stays confirmed whatever the evidence (only latest wins
-    removes it)."""
+    removes it). A keyframe whose view is no view of it (``MapObject.masked``, map.md §5
+    "Ignored pixels") counts in neither."""
     need = CONFIRM_DETECTIONS if obj.views_in_frustum > 1 else 1
-    agreeing = {s.frame for s in _agreeing(obj.sightings, obj.obs_depth)}
-    obj.confirmed = (obj.published or len(obj.reliable_frames()) >= need
+    masked = set(obj.masked)
+    agreeing = {s.frame for s in _agreeing(obj.sightings, obj.obs_depth)} - masked
+    obj.confirmed = (obj.published or len(obj.reliable_frames() - masked) >= need
                      or len(agreeing) >= CONFIRM_AGREEING)
 
 
@@ -1440,6 +1486,15 @@ def map_floor(ctx: Any) -> tuple[NDArray[np.float64], float | None]:
         return np.zeros((0, 3)), None
     allp = np.concatenate(pts)
     return allp, floor_candidate_height(allp[:, 2], max_below=MAP_FLOOR_MAX_BELOW)
+
+
+def map_floor_band(heights: NDArray[Any], floor_z: float) -> tuple[float, float]:
+    """(level, half thickness) of the map's floor band (map.md §5 "Floor band", every engine): a
+    surface within ``floor_band_m(floor_sigma)`` — max(0.06 m, 3 × the floor's height sigma) —
+    of the floor ``floor_z``, above or below it, is floor and never makes a floor-standing
+    object. The sigma is ``floor_sigma_m``'s estimator (``anchored.floor_spread``) over the
+    heights of this update's confidently placed keyframes' points."""
+    return float(floor_z), floor_band_m(floor_spread(heights, float(floor_z)))
 
 
 def _instances_json(frame_items: list[tuple[int, int, LiftedInstance]]) -> dict[str, Any]:
@@ -1496,7 +1551,7 @@ def rescale_objects(state: ObjectState, rescaled: dict[int, DepthCorrection], re
                                 for y in (s.lo[1], s.hi[1]) for z in (s.lo[2], s.hi[2])])
             out.append(Sighting(s.frame, s.points, s.border, moved_to(s.centroid),
                                 _t3(corners.min(axis=0)), _t3(corners.max(axis=0)), s.confident,
-                                s.through))
+                                s.through, s.pixels, s.rgb))
         w = np.asarray(weights)
         c_obj = float(np.exp(np.sum(w * np.asarray(logs)) / np.sum(w)))
         C_obj = np.sum(np.asarray(centres) * w[:, None], axis=0) / np.sum(w)
@@ -1545,10 +1600,10 @@ def update_objects(ctx: Any, records: list[Any], progress: Any,
     if state.floor_z is None or (fz is not None and not ctx.old_frames):
         state.floor_z = fz
     ctx.meta["floor_z"] = state.floor_z
-    # the floor where this update's keyframes see it: its level and thickness (``floor_band``),
-    # against which a detection is the floor named as an object (``on_the_floor``)
-    ground = None if state.floor_z is None or not len(grid) else floor_band(grid[:, 2],
-                                                                           state.floor_z)
+    # the map's floor and its band (``map_floor_band``), against which a detection is the floor
+    # named as an object (``on_the_floor``)
+    ground = None if state.floor_z is None or not len(grid) else map_floor_band(grid[:, 2],
+                                                                               state.floor_z)
     floor_named = 0
 
     # 1. every instance of the update, lifted into the map (without the support its mask bled
@@ -1595,7 +1650,7 @@ def update_objects(ctx: Any, records: list[Any], progress: Any,
         for group in pieces:
             members = tuple(insts[k] for k in group)
             obs.append(Observation.of(rec.index, view, join_instances(list(members)), members,
-                                      confident=not rec.low_confidence))
+                                      confident=not rec.low_confidence, rgb=nf.frame.rgb))
             number.append(first_number[nf.kf.index]
                           + min(rank[id(m.detection)] for m in members))
     views = _Views(ctx, {f: v for f, (_, v) in new_views.items()}, records)

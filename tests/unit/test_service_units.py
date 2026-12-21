@@ -44,6 +44,17 @@ def test_the_schema_is_the_spec_s() -> None:
     assert schema.document()["description"].startswith("Schema version " + schema.SCHEMA_VERSION)
 
 
+def test_the_schema_version_stays_in_the_oms_2_line() -> None:
+    """high_level_spec.md §7: no field was removed or renamed, so the body's version stays a
+    minor of oms/2 (the in-step narrowing and meaning changes recorded there included)."""
+    import re
+
+    version = schema.defs()["SchemaVersion"]
+    assert version["pattern"] == "^oms/2\\.[0-9]+$"
+    assert re.fullmatch(version["pattern"], schema.SCHEMA_VERSION)
+    assert "single-client in-step" in version["description"]
+
+
 def test_validation_names_the_deepest_failing_field() -> None:
     with pytest.raises(KeyError):
         schema.problems("Nope", {})
@@ -143,6 +154,48 @@ def test_refine_keeps_its_scale_when_centres_and_orientations_disagree() -> None
     assert S.s == 1.0
 
 
+def test_refine_weighs_a_prior_s_tilt_by_its_tilt_sigma() -> None:
+    """map.md §1 "Prior rotation sigma": the Procrustes weighs a prior's pitch and roll by its
+    ``sigma_tilt_deg`` and its yaw by ``sigma_rot_deg``: a tight tilt holds the fit level
+    against a 2° tilted anchor that a loose rotation sigma alone would yield to."""
+    from oh_my_slam.mapping import sigmas
+
+    tilted = pose(0, 1.0, 0, 0)
+    c = math.cos(math.radians(2.0))
+    sn = math.sin(math.radians(2.0))
+    tilted[:3, :3] = np.array([[1, 0, 0], [0, c, -sn], [0, sn, c]]) @ tilted[:3, :3]
+
+    def fit(st: float | None) -> float:
+        a = Anchor("a", "prior", pose(0, -1.0, 0, 0), pose(0, -1.0, 0, 0), 0.01, 10.0, st)
+        b = Anchor("b", "prior", pose(0, 1.0, 0, 0), tilted, 0.01, 1.0)
+        S = anchor._refine([a, b], [True, True], Sim3(1.0), False)
+        return sigmas.yaw_tilt(S.R, np.eye(3))[1]
+
+    # (the tilt sigma floored at MIN_SIGMA_ROT_DEG: 2° × 0.5 / (2 + 0.5))
+    assert fit(None) > 1.5 and fit(0.1) == pytest.approx(0.4, abs=0.02)
+    assert np.allclose(sigmas.axis_weights(2.0, 2.0), 2.0 * np.eye(3))
+    assert sigmas.axis_weights(4.0, 1.0)[2, 2] == -2.0  # a tilt that loose: b below 0
+
+
+def test_a_tilt_looser_than_root_two_yaws_keeps_its_own_weight() -> None:
+    """map.md §1 "Prior rotation sigma": a prior with σ_yaw 1° and σ_tilt 10° (looser than √2 ×
+    the yaw) fused with an image rotation of σ 2° by the chordal mean: each axis moves by its own
+    weights (tilt 3° × w_img / (w_img + w_tilt), yaw 3° × w_img / (w_img + w_yaw)), and a lone
+    term is maximal at its own rotation."""
+    from scipy.spatial.transform import Rotation
+
+    from oh_my_slam.mapping import sigmas
+
+    wy, wt, wi = 1.0, 0.01, 0.25
+    img = Rotation.from_euler("zx", [3.0, 3.0], degrees=True).as_matrix()
+    R = anchor.nearest_rotation(sigmas.axis_weights(wy, wt) + wi * img)
+    yaw, tilt = sigmas.yaw_tilt(R, np.eye(3))
+    assert tilt == pytest.approx(3.0 * wi / (wi + wt), abs=0.05)
+    assert yaw == pytest.approx(3.0 * wi / (wi + wy), abs=0.05)
+    Ri = Rotation.from_euler("xyz", [20.0, -35.0, 70.0], degrees=True).as_matrix()
+    assert np.allclose(anchor.nearest_rotation(sigmas.axis_weights(4.0, 0.1) @ Ri), Ri)
+
+
 def test_yaw_frame_puts_the_first_camera_at_the_origin_looking_along_x() -> None:
     T = pose(73, 4.0, -1.0, 1.5)
     S = anchor.yaw_frame(T, 2.0)
@@ -174,6 +227,20 @@ def test_canonical_cameras_pass_through_and_others_are_rectified() -> None:
     d = mapper_depth(np.full((240, 320), 1500, np.uint16), cam, mask)
     assert d[0, 0] == pytest.approx(1.5) and d[120, 120] == 0
     assert mapper_depth(np.full((240, 320), 1500, np.uint16), cam, None)[120, 120] == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("n", [4, 5, 6, 7, 8])
+def test_every_schema_length_of_distortion_rectifies(n: int) -> None:
+    """api.schema.json ``Camera``: 4 to 8 OpenCV coefficients, 6 and 7 included (OpenCV itself
+    refuses those lengths): each is zero-padded to the rational model's 8."""
+    coeffs = [-0.2, 0.05, 0.001, -0.001, 0.01, 0.002, -0.003, 0.004][:n]
+    cam = Camera.from_json({**CAMERA, "distortion": {"model": "opencv", "coefficients": coeffs}})
+    padded = Camera.from_json({**CAMERA, "distortion": {
+        "model": "opencv", "coefficients": coeffs + [0.0] * (8 - n)}})
+    rgb = np.asarray(Image.open(io.BytesIO(textured(1))))
+    assert np.array_equal(cam.rectify(rgb), padded.rectify(rgb))
+    mask = np.full((240, 320), 255, np.uint8)
+    assert np.array_equal(cam.unrectify(mask), padded.unrectify(mask))
 
 
 def test_same_camera_ignores_defaults_and_null_distortion() -> None:
@@ -225,6 +292,50 @@ def test_ignored_pixels_take_no_part() -> None:
     ignore[:, :160] = True  # only the flat half counts
     assert checks.measure(flat, ignore).texture < checks.PLAIN_TEXTURE
     assert checks.measure(flat, np.ones((240, 320), bool)).texture == 0.0
+
+
+def test_ignored_pixels_below_the_working_size_take_no_part() -> None:
+    """map.md §2, Ignored pixels: an image above ``WORK_SIDE`` is measured downscaled, every
+    work pixel averaged from several image pixels; one whose area holds an ignored pixel takes
+    no part (ignored stripes one pixel wide, every other column, leave none)."""
+    rgb = np.repeat(np.repeat(_rgb(textured(5)), 8, axis=0), 8, axis=1)  # 2560 x 1920
+    ignore = np.zeros(rgb.shape[:2], bool)
+    ignore[:, 1::2] = True
+    got = checks.measure(rgb, ignore)
+    assert got.features == 0 and got.strong == 0 and got.sharpness == 0.0
+    assert checks.measure(rgb).features > 0
+
+
+def test_ignored_neighbours_give_no_texture() -> None:
+    """map.md §2, Ignored pixels: a kept pixel beside the ignored region measures no gradient
+    from it, so a flat kept half beside a textured ignored half has no texture at all."""
+    rgb = _rgb(textured(5)).copy()
+    rgb[:, 160:] = 128
+    ignore = np.zeros((240, 320), bool)
+    ignore[:, :160] = True
+    assert checks.measure(rgb, ignore).texture == 0.0
+    big = np.repeat(np.repeat(rgb, 4, axis=0), 4, axis=1)  # scaled to TEXTURE_SIDE first
+    assert checks.measure(big, np.repeat(np.repeat(ignore, 4, axis=0), 4, axis=1)).texture == 0.0
+
+
+def test_ignored_pixels_take_no_part_in_the_blur_check() -> None:
+    """map.md §2, Ignored pixels: the sharpness reads the kept pixels only, so blurring (or
+    sharpening) the ignored half changes nothing and cannot decide ``blur``."""
+    import cv2
+    rgb = _rgb(textured(5))
+    ignore = np.zeros((240, 320), bool)
+    ignore[:, :160] = True
+    blurred = rgb.copy()
+    blurred[:, :160] = cv2.GaussianBlur(rgb, (0, 0), 4.0)[:, :160]
+    a, b = checks.measure(rgb, ignore).sharpness, checks.measure(blurred, ignore).sharpness
+    assert a == pytest.approx(b, rel=1e-6)
+    # the other way: a blurred kept half stays blurred whatever the ignored half holds
+    soft = cv2.GaussianBlur(rgb, (0, 0), 4.0)
+    sharp_ignored = soft.copy()
+    sharp_ignored[:, :160] = rgb[:, :160]
+    assert checks.measure(sharp_ignored, ignore).sharpness == pytest.approx(
+        checks.measure(soft, ignore).sharpness, rel=1e-6)
+    assert checks.measure(rgb, np.ones((240, 320), bool)).sharpness == 0.0
 
 
 def test_median_depth_of_valid_pixels() -> None:
@@ -454,7 +565,7 @@ def test_a_mapper_pose_duplicate_needs_the_stored_image() -> None:
     from oh_my_slam.service.update import Updater
 
     rgb = (np.random.default_rng(0).random((120, 160, 3)) * 255).astype(np.uint8)
-    fr = SimpleNamespace(pose=np.eye(4), rgb=rgb,
+    fr = SimpleNamespace(pose=np.eye(4), rgb=rgb, ignore=None,
                          work=SimpleNamespace(name="n", camera_id="cam"))
     prev = {"frames": [{"name": "s", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(),
                         "internal": "s.jpg"}]}

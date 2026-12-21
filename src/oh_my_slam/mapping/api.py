@@ -1072,8 +1072,7 @@ def _turns_through_lens(ctx: UpdateContext, sfm: Sfm, model: SfmModel, names: se
 # keyframes' monocular estimates) by more than ``panorama.FOCAL_MAX_FACTOR`` explains the matches
 # with a wrong camera: the pinhole of ``examples/camera``'s wide-angle lens turning in place ran to
 # 253-294 px (global) and 28,800-271,000 px (incremental) for a 1370 px prior, and to 7.5 times
-# its prior on 9 of its first, uncropped frames; the office photos and the street2 video stay
-# within 1.1 of theirs.
+# its prior on 9 of its first, uncropped frames; the office photos stay within 1.1 of theirs.
 #
 # A camera that hardly turns leaves its focal length free: the matches of a robot strafing 2.6 m
 # past bare walls (a rendered house, e62's first update, 1.3° of turn) fit 1449 px as well as

@@ -75,13 +75,20 @@ def config(**kw: Any) -> Config:
     return Config(truth={n: pose(i) for i, n in enumerate(NAMES)}, **kw)
 
 
-def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: Path) -> None:
+def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: Path,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
     out, base = tmp_path / "out", tmp_path / "baseline.json"
+    # the lists counts evaluation.md asks (50 maps, 100 jobs), scaled down for the fake
+    monkeypatch.setattr(ev, "LISTS_MIN_MAPS", 8)
+    monkeypatch.setattr(ev, "LISTS_MIN_JOBS", 40)
     with Fake(config(eta=0.1)) as fake:
         code = ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
                         "--captures", "office_sequence,ainex-captures,missing",
                         "--splits", "single,halves,truth,per_frame,interleaved",
-                        "--baseline", str(base), "--set-baseline", "--wait-s", "0.01"])
+                        "--baseline", str(base), "--set-baseline", "--wait-s", "0.01",
+                        "--console-warmup-s", "0.05", "--lists-maps", "8",
+                        "--lists-jobs", "40"])
+        leftover = set(fake.maps)
     res = json.loads((out / "result.json").read_text())
     assert (out / "summary.md").read_text().startswith("# Reference evaluation")
     assert code == 1  # the fake keeps the cup: update.later_wins fails; ainex is unreadable
@@ -95,8 +102,22 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
                 "locate.latency_idle", "frame.shift", "grid.id_stability", "reads.atomic",
                 "objects.id_stability", "objects.label_agreement", "objects.centre_error",
                 "features.region_set", "grid.camera_cells_free", "jobs.eta_accuracy",
-                "interactive.latency_under_load", "revert.latency"):
+                "interactive.latency_under_load", "revert.latency", "operator.console_load",
+                "operator.lists_latency", "operator.frame_image_latency"):
         assert m[mid]["status"] != "not_measured", (mid, m[mid])
+    # the lists were timed on a data folder topped up to 8 maps and 40 kept jobs, the fillers
+    # deleted with the runs' maps afterwards
+    assert {k: res["operator_lists"][k] for k in ("maps", "jobs")} == {"maps": 8, "jobs": 40}
+    assert res["operator_lists"]["filler_maps"] >= 3
+    assert m["operator.lists_latency"]["n"] == 10 and m["operator.lists_latency"]["basis"]
+    # the run's largest map stands for the house-sized one: named, with its keyframes
+    lists = res["operator_lists"]
+    assert lists["house_map"].startswith("eval-") and "-lists-" not in lists["house_map"]
+    assert lists["house_map_keyframes"] == len(NAMES) and lists["not_measured"] is None
+    assert lists["timed"] == 10 and lists["max_s"] == pytest.approx(
+        m["operator.lists_latency"]["value"], abs=1e-4)
+    assert m["operator.frame_image_latency"]["n"] >= len(NAMES)
+    assert leftover == set()
     assert m["grid.id_stability"]["value"] == 1.0
     assert m["objects.label_agreement"]["value"] == 1.0
     assert m["locate.median_pos_error"]["status"] == "not_measured"
@@ -108,6 +129,29 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert c["contract.job_survives_disconnect"]["violations"] == 0
     assert c["contract.birdseye_footprints"]["violations"] == 0
     assert c["contract.reads_atomic"]["violations"] == 0
+    for k in ("contract.o11_console_page", "contract.o11_maps_listed",
+              "contract.o11_version_jobs", "contract.o11_frame_images"):
+        assert c[k]["checked"] and c[k]["violations"] == 0, (k, c[k])
+    load = m["operator.console_load"]
+    assert set(load["value"]) == {"ratio", "locate_s", "reads_s"} and load["basis"]
+    assert all(v is not None for v in load["value"].values()), load
+    # evaluation.md "Console load": on a map of several updates, its keyframes stated, at least
+    # 5 timings on each side; the one-update run is not measured
+    splits = res["runs"]["office_sequence"]["splits"]
+    stated = splits["halves"]["console_load"]
+    assert stated["keyframes"] >= 1 and stated["timings"] >= 5 and stated["warmup_s"] == 0.05
+    assert stated["map_version"] == splits["halves"]["versions"][-1]
+    assert splits["single"]["console_load"] is None
+    # evaluation.md "While an update runs": the update beside the sessions gives its own
+    # interactive.latency_under_load ratio, the one-update run none
+    assert splits["single"]["update_beside_sessions"] is None
+    beside = splits["halves"]["update_beside_sessions"]
+    assert beside["locates"] >= 1 and beside["ratio"] > 0
+    # the console sessions sent GET requests only, none with wait_s, ui.md section 9's reads
+    console = {p for meth, p in fake.requests if p.endswith(("/points", "/pose", ".png"))
+               or p.endswith("/frames/image") or p in ("/api/maps", "/api/jobs")}
+    assert {p.rsplit("/", 1)[-1] for p in console} >= {"points", "pose", "birdseye.png",
+                                                       "image", "maps", "jobs"}
     assert any(e.startswith("ainex-captures") for e in res["errors"])
     assert set(res["runs"]["office_sequence"]["splits"]) == {
         "single", "halves", "truth", "per_frame", "interleaved"}
@@ -116,11 +160,37 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     with Fake(config(eta=0.1)) as fake:
         ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
                  "--captures", "office_sequence", "--splits", "single,halves",
-                 "--baseline", str(base), "--keep"])
+                 "--baseline", str(base), "--keep", "--console-warmup-s", "0",
+                 "--lists-maps", "0", "--lists-jobs", "0"])
+        assert len(fake.maps) == 2  # --keep: the runs' maps stay
     res = json.loads((out / "result.json").read_text())
     assert res["baseline"] == str(base)
+    assert res["metrics"]["operator.lists_latency"]["reason"] == \
+        "switched off (--lists-maps 0 --lists-jobs 0)"
     assert res["metrics"]["update.readable_latency"]["baseline"]["regressed"] in (True, False)
     assert "Baseline" in (out / "summary.md").read_text()
+    assert res["machine"] == {"label": "serving", "serving": True, "device": "mps"}
+    assert "the serving machine, where targets" in (out / "summary.md").read_text()
+    # another machine's numbers are reported separately: labelled, and never compared with the
+    # serving machine's baseline; its own baseline file by default
+    with Fake(config(eta=0.1)) as fake:
+        ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
+                 "--captures", "office_sequence", "--splits", "single",
+                 "--baseline", str(base), "--machine", "m4max", "--console-warmup-s", "0",
+                 "--lists-maps", "0", "--lists-jobs", "0",
+                 "--console-session", '{"light_period_s": 1, "sessions": 3}'])
+        for bad in ('{"nope": 1}', '{"sessions": 0}', "[1]", "x"):
+            with pytest.raises(SystemExit, match="--console-session"):
+                ev.main(["--url", fake.url, "--console-session", bad, "--captures", ""])
+    res = json.loads((out / "result.json").read_text())
+    assert res["machine"]["label"] == "m4max" and res["machine"]["serving"] is False
+    assert "baseline" not in res and "baseline" not in res["metrics"]["locate.recall"]
+    assert any("measured on machine 'serving', not 'm4max'" in e for e in res["errors"])
+    assert "not the serving machine" in (out / "summary.md").read_text()
+    assert res["console_sessions"]["light_period_s"] == 1
+    assert res["console_sessions"]["sessions"] == 3 and res["console_sessions"]["max_points"]
+    assert ev.baseline_name("serving") == "baseline_reference.json"
+    assert ev.baseline_name("m4max") == "baseline_reference-m4max.json"
 
 
 def test_reference_run_without_capabilities(examples: Path, tmp_path: Path) -> None:
@@ -134,6 +204,54 @@ def test_reference_run_without_capabilities(examples: Path, tmp_path: Path) -> N
     assert m["locate.recall"]["status"] == "not_measured"
     assert "no samples" in m["locate.recall"]["reason"]
     assert m["update.readable_latency"]["status"] != "not_measured"
+
+
+def test_operator_lists_short_and_failing(examples: Path, tmp_path: Path,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fillers the service rejects leave the lists short of their counts: the metric is not
+    measured, with the counts as its reason (evaluation.md Lists); a list the service fails is
+    an error, and the maps made are still deleted."""
+
+    class Gated(ev.Runner):  # its updates carry accept_if: the fake's gate rejects NAMES[0]
+        def body(self, paths: list[Path]) -> tuple[dict[str, Any], list[Any]]:
+            body, parts = super().body(paths)
+            return {**body, "accept_if": {}}, parts
+
+    cap = ev.Capture("office_sequence", examples / "office_sequence")
+    cam = {"fx": 50.0, "fy": 50.0, "cx": 32.0, "cy": 24.0, "width": 64, "height": 48}
+    opt = ev.Options(wait_s=0.01, lists_maps=3, lists_jobs=4)
+    with Fake(config(gate_reject={NAMES[0]})) as fake:
+        api = Api(fake.url, Validator(), Log())
+        ran: list[ev.Runner] = []
+        s = ev.Samples()
+        got = ev.operator_lists(api, Gated(api, set(), cap, cam, "single", "x", opt), "fill-",
+                                s, ran)
+        assert {k: got[k] for k in ("maps", "jobs", "filler_maps", "house_map", "timed")} == {
+            "maps": 0, "jobs": 4, "filler_maps": 4, "house_map": None, "timed": 10}
+        assert got["house_map_keyframes"] is None
+        assert got["not_measured"].startswith("the lists held 0 maps and 4 jobs, fewer than 50")
+        assert "operator.lists_latency" not in s.values  # short lists give no samples
+        assert {x.name for x in ran} == {"fill-0", "fill-1", "fill-2", "fill-cancelled"}
+        assert sorted(j.state for j in fake.jobs.values()) == ["cancelled"] + ["rejected"] * 3
+    out = tmp_path / "o"
+    with Fake(config(fail_route="/api/maps")) as fake:
+        ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
+                 "--captures", "office_sequence", "--splits", "single", "--wait-s", "0.01",
+                 "--lists-maps", "2", "--lists-jobs", "2"])
+        assert set(fake.maps) == set()
+    res = json.loads((out / "result.json").read_text())
+    assert any(e.startswith("operator.lists_latency: ") for e in res["errors"]), res["errors"]
+    assert res["metrics"]["operator.lists_latency"]["status"] == "not_measured"
+    with Fake(config()) as fake:  # lists below 50 maps and 100 jobs: not measured, why stated
+        ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
+                 "--captures", "office_sequence", "--splits", "single", "--wait-s", "0.01",
+                 "--lists-maps", "2", "--lists-jobs", "2", "--console-warmup-s", "0"])
+    res = json.loads((out / "result.json").read_text())
+    lists = res["metrics"]["operator.lists_latency"]
+    assert lists["status"] == "not_measured" and lists["n"] == 0
+    assert lists["reason"].startswith("the lists held 2 maps and 2 jobs, fewer than 50 and 100")
+    assert res["operator_lists"]["filler_maps"] == 1 and res["operator_lists"]["max_s"] > 0
+    assert not any(e.startswith("operator.lists_latency") for e in res["errors"])
 
 
 def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
@@ -243,8 +361,25 @@ def test_images_cameras_and_splits(examples: Path) -> None:
     cam = ev.camera_of(office, exif_jpeg(28), {})
     assert cam["fx"] == pytest.approx(28 / 36 * 64)
     assert ev.camera_of(caps["ainex-captures"], jpeg(640, 480), {})["fx"] == 270.0
+    assert "distortion" not in cam
+    # camera/ is the one capture through a distorting lens (high_level_spec.md §11): its camera
+    # carries the lens's OpenCV distortion, a valid Camera that reproduces the recorded fit
+    # (focal 1392 px, division coefficient -0.524) out to the image's corners
     wide = ev.camera_of(caps["camera"], jpeg(1920, 1080), {})
-    assert wide["fx"] == pytest.approx(960 / np.tan(np.radians(55)))
+    assert wide["fx"] == wide["fy"] == 1392.0 and (wide["cx"], wide["cy"]) == (960.0, 540.0)
+    assert wide["distortion"] == {"model": "opencv", "coefficients": ev.CAMERA_LENS_OPENCV}
+    assert Validator().errors("Camera", wide) == []
+    uv = np.array([[0.0, 0.0], [1920.0, 1080.0], [1920.0, 540.0], [960.0, 0.0], [480.0, 270.0],
+                   [960.0, 540.0]])
+    d = (uv - [960.0, 540.0]) / 1392.0
+    rays = d / (1.0 - 0.524 * np.sum(d * d, axis=1, keepdims=True))
+    K = np.array([[1392.0, 0.0, 960.0], [0.0, 1392.0, 540.0], [0.0, 0.0, 1.0]])
+    seen = cv2.projectPoints(np.c_[rays, np.ones(len(rays))].reshape(-1, 1, 3), np.zeros(3),
+                             np.zeros(3), K, np.array(ev.CAMERA_LENS_OPENCV))[0].reshape(-1, 2)
+    assert np.abs(seen - uv).max() < 0.01
+    # a capture without EXIF, fx or lens is a pinhole of its field of view
+    plain = ev.camera_of(ev.Capture("plain", examples, hfov_deg=90.0), jpeg(1920, 1080), {})
+    assert plain["fx"] == pytest.approx(960.0) and "distortion" not in plain
     assert ev.camera_of(office, b"", {"office_sequence": {"fx": 1}}) == {"fx": 1}
     assert ev.default_captures(examples / "none")[0].absent == []
     assert ev.split(5, "single") == [[0, 1, 2, 3, 4]]
@@ -319,7 +454,8 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "objects.support_height", "objects.relations", "objects.centre_error",
         "objects.label_agreement", "objects.id_stability", "analysis.range_scan_error",
         "analysis.label_match",
-        "interactive.latency_under_load", "locate.latency_idle", "update.later_wins"}
+        "interactive.latency_under_load", "locate.latency_idle", "update.later_wins",
+        "operator.lists_latency", "operator.frame_image_latency", "operator.console_load"}
     assert set(t.metrics) == appendix  # exactly the appendix ids, no gate parameters
     assert t.param("passages.geometry", "centre_tolerance_m", 0) == 0.10
     assert t.param("nothing", "x", 7.0) == 7.0
@@ -352,3 +488,178 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
     assert rt.judge(1.0, band) == "pass" and rt.judge(0.2, band) == "fail"
     assert rt.worse("b", 2.0, 1.6, band) and not rt.worse("b", 1.0, 1.6, band)
     assert rt.worse("b", 0.1, 0.2, band)
+
+
+def test_console_load_defaults_time_from_the_sessions_start_at_least_5_times() -> None:
+    """evaluation.md "Console load": at least 5 timings on each side, and the with-sessions
+    timings start when the sessions start (no warm-up by default)."""
+    assert ev.Options().console_repeats >= 5 and ev.Options().console_warmup_s == 0.0
+    assert ev.parse_args([]).console_warmup_s == 0.0
+
+
+def test_update_beside_sessions_gives_its_own_under_load_ratio() -> None:
+    """evaluation.md "While an update runs": the locates of the update beside the console
+    sessions give that update's own ratio sample, not pooled with the other updates'."""
+    r = ev.Runner.__new__(ev.Runner)
+    r.s = ev.Samples()
+    r.idle_locate, r.busy_locate, r.session_locate = [1.0, 1.0, 1.0], [1.0] * 9, [3.0, 3.0]
+    r.idle_dry, r.busy_dry = [], []
+    assert r.under_load_ratios() == {"locates": 2, "ratio": 3.0, "median_s": 3.0, "p90_s": 3.0}
+    # pooled, the slow update would have hidden behind the median of the others (1.0)
+    assert r.s.values["interactive.latency_under_load#ratio"] == [1.0, 3.0]
+    assert r.s.values["interactive.latency_under_load#abs_s@beside_sessions"] == [3.0]
+    r.s, r.session_locate = ev.Samples(), []
+    assert r.under_load_ratios() is None
+    assert r.s.values == {"interactive.latency_under_load#ratio": [1.0]}
+    r.s, r.idle_locate = ev.Samples(), []
+    assert r.under_load_ratios() is None and not r.s.values
+    # without idle locates the update beside the sessions still gives its own abs_s
+    r.session_locate = [2.0]
+    assert r.under_load_ratios() == {"locates": 1, "ratio": None, "median_s": 2.0, "p90_s": 2.0}
+    assert r.s.values == {"interactive.latency_under_load#abs_s@beside_sessions": [2.0]}
+    # O10 (high_level_spec.md §12): the dry runs during updates give their own ratio sample
+    r.s, r.session_locate, r.idle_dry, r.busy_dry = ev.Samples(), [], [0.5, 0.5], [1.5]
+    assert r.under_load_ratios() is None
+    assert r.s.values == {"interactive.latency_under_load#ratio": [3.0]}
+
+
+def test_under_load_abs_s_is_judged_per_group() -> None:
+    """evaluation.md "While an update runs" (R1571): abs_s is the p90 over the updates without
+    sessions and, on its own, over each update beside them; the larger is judged."""
+    t = ev.Targets({"interactive.latency_under_load": {"parts": {
+        "ratio": {"op": "<=", "value": 3.0}, "abs_s": {"op": "<=", "value": 2.0}}}})
+    key, beside = "interactive.latency_under_load#abs_s", ev.GROUPED[
+        "interactive.latency_under_load#abs_s"]
+
+    def judged(s: ev.Samples) -> dict:
+        return ev.metrics(s, t, {"O5"})["interactive.latency_under_load"]
+
+    s = ev.Samples()
+    s.add("interactive.latency_under_load#ratio", 1.0)
+    for x in [0.5] * 40:  # many fast locates of the updates without sessions
+        s.add(key, x)
+    s.add(beside, 2.5)  # the update beside the sessions, alone: slow
+    m = judged(s)
+    assert m["value"]["abs_s"] == 2.5 and m["status"] == "fail" and m["n"] == 42
+    # both groups' values are stated beside the judged one
+    assert m["groups"] == {"abs_s": {"without_sessions": 0.5, "beside_sessions": [2.5]}}
+    assert "groups" not in ev.metrics(s, ev.Targets({"frame.shift": {"parts": {
+        "pos_m": {"op": "<=", "value": 1.0}}}}), {"O5"})["frame.shift"]
+    # pooled, its few slow locates would have vanished in the p90 of all
+    assert ev.reduce([0.5] * 40 + [2.5] * 3, "p90") < 2.0
+    s.values[beside] = [0.1]  # the pooled group is the worse one
+    assert judged(s)["value"]["abs_s"] == 0.5
+    s.values.pop(key)  # only the update beside the sessions timed locates
+    assert judged(s)["value"]["abs_s"] == 0.1
+    assert ev.grouped(ev.Samples(), key, "p90") is None
+    assert ev.grouped(s, "frame.shift#pos_m", "median") is None  # not a grouped part
+
+
+def facing(h_deg: float, z_rot_deg: float = 0.0) -> np.ndarray:
+    """A camera at (1, 2, 1) looking level at heading ``h_deg`` (to the left of +x), turned on
+    its optical axis by ``z_rot_deg`` (a tilt-free disturbance that keeps the heading)."""
+    h = np.radians(h_deg)
+    fwd = np.array([np.cos(h), np.sin(h), 0.0])
+    right = np.array([np.sin(h), -np.cos(h), 0.0])
+    down = np.array([0.0, 0.0, -1.0])
+    a = np.radians(z_rot_deg)
+    T = np.eye(4)
+    T[:3, :3] = np.c_[np.cos(a) * right + np.sin(a) * down,
+                      -np.sin(a) * right + np.cos(a) * down, fwd]
+    T[:3, 3] = [1.0, 2.0, 1.0]
+    return T
+
+
+def test_ainex_headings_from_file_names() -> None:
+    """evaluation.md "Reference captures": ainex-captures measures turning in place with the
+    headings its file names encode (README "The ainex-captures file names")."""
+    h = ev.ainex_heading
+    assert h("001_bootstrap_level.jpg") == 0.0
+    assert h("002_bootstrap_side1_level.jpg") == h("003_bootstrap_side2_level.jpg") == 0.0
+    assert h("005_bootstrap_left015_up.jpg") == 15.0
+    assert h("008_bootstrap_left030_side_level.jpg") == 30.0
+    assert h("026_left_210_down.jpg") == 210.0
+    assert h("029_right_to_200_level.jpg") == 200.0
+    assert h("053_right_to_000_level.jpg") == 0.0
+    assert h("078_right_150_level.jpg") == -150.0
+    for bad in ("001_bootstrap.jpg", "01_left_060_level.jpg", "011_left_60_level.jpg",
+                "011_up_060_level.jpg", "011_left_060_side.jpg", "011_left_060_level.png"):
+        with pytest.raises(ValueError, match="not an ainex-captures name"):
+            h(bad)
+    # every name of the repository's capture follows the grammar; the same-heading pairs agree
+    real = ev.default_captures()[1]
+    assert real.key == "ainex-captures" and real.heading is h
+    names = {p.name[:3]: p.name for p in real.frames()}
+    assert len(names) == 79
+    for a, b in real.same_heading:
+        assert ev.wrap_deg(h(names[a]) - h(names[b])) == 0.0
+    # the measurement: map yaws against the commanded headings, up to one offset
+    rows = [{"name": "001_bootstrap_level.jpg", "T_map_cam": facing(40.0).tolist()},
+            {"name": "026_left_210_level.jpg", "T_map_cam": facing(250.0, 20.0).tolist()},
+            {"name": "053_right_to_000_level.jpg", "T_map_cam": facing(43.0).tolist()},
+            {"name": "063_right_060_level.jpg", "T_map_cam": facing(-20.0).tolist()}]
+    got = ev.headings({"frames": rows}, h, ev.AINEX_SAME_HEADING)
+    assert got is not None and got["keyframes"] == 4
+    assert got["max_error_deg"] == pytest.approx(2.25, abs=1e-3)
+    assert got["median_error_deg"] == pytest.approx(0.75, abs=1e-3)
+    assert got["same_heading"] == {"001/053": 3.0, "026/078": None}
+    assert ev.headings({"frames": []}, h, []) is None
+    assert ev.map_yaw_deg(facing(-170.0)) == pytest.approx(-170.0)
+    assert ev.wrap_deg(190.0) == -170.0 and ev.wrap_deg(-180.0) == -180.0
+
+
+def test_camera_names_follow_their_grammar(examples: Path, tmp_path: Path) -> None:
+    """README "The camera file names": img_NNN_pPP_<tilt>.jpg; every name of the repository's
+    capture follows it, and a name off it ends the capture's part with an error."""
+    n = ev.camera_name
+    assert n("img_009_p03_floor.jpg") == (9, 3, "floor")
+    assert n("img_044_p11_high.jpg") == (44, 11, "high")
+    for bad in ("img_09_p03_floor.jpg", "img_009_p3_floor.jpg", "img_009_p03_top.jpg",
+                "img_009_p03_mid.png", "009_p03_mid.jpg", "img_009_03_mid.jpg"):
+        with pytest.raises(ValueError, match="not a camera name"):
+            n(bad)
+    real = ev.default_captures()[2]
+    assert real.key == "camera" and real.parse is n and real.heading is None
+    assert len([n(p.name) for p in real.frames()]) == 36
+    assert ev.default_captures()[1].parse is ev.ainex_heading
+    folder = examples / "camera"
+    folder.mkdir()
+    (folder / "img_009_p03_floor.jpg").write_bytes(jpeg(1920, 1080))
+    (folder / "img_010_p03.jpg").write_bytes(jpeg(1920, 1080))
+    with Fake(Config(truth={}, capabilities=["O1", "O4"], eta=None)) as fake:
+        ev.main(["--url", fake.url, "--out", str(tmp_path / "bad"), "--examples",
+                 str(examples), "--captures", "camera", "--splits", "single"])
+    bad = json.loads((tmp_path / "bad" / "result.json").read_text())
+    assert bad["runs"] == {}
+    assert any("img_010_p03.jpg: not a camera name" in e for e in bad["errors"])
+
+
+def test_reference_run_measures_turning_in_place(examples: Path, tmp_path: Path) -> None:
+    """The ainex-captures run reports its keyframes' heading errors against the file names (in
+    result.json and summary.md); a name off the grammar ends the capture's part with an
+    error."""
+    folder = examples / "ainex-captures"
+    (folder / "001_bootstrap_level.jpg").unlink()
+    heads = {"001_bootstrap_level.jpg": 0.0, "011_left_060_level.jpg": 60.0,
+             "023_left_180_up.jpg": 180.0, "053_right_to_000_level.jpg": 0.0,
+             "063_right_060_down.jpg": -60.0}
+    for n in heads:
+        (folder / n).write_bytes(jpeg(640, 480))
+    truth = {n: facing(v) for n, v in heads.items()}
+    with Fake(Config(truth=truth, capabilities=["O1", "O4"], eta=None)) as fake:
+        ev.main(["--url", fake.url, "--out", str(tmp_path / "o"), "--examples", str(examples),
+                 "--captures", "ainex-captures", "--splits", "single"])
+        (folder / "099_spin_level.jpg").write_bytes(jpeg(640, 480))
+        ev.main(["--url", fake.url, "--out", str(tmp_path / "bad"), "--examples",
+                 str(examples), "--captures", "ainex-captures", "--splits", "single"])
+    res = json.loads((tmp_path / "o" / "result.json").read_text())
+    turned = res["runs"]["ainex-captures"]["splits"]["single"]["headings"]
+    assert turned["keyframes"] == len(heads)
+    assert turned["median_error_deg"] == pytest.approx(0.0, abs=1e-3)
+    assert turned["max_error_deg"] == pytest.approx(0.0, abs=1e-3)
+    assert turned["same_heading"] == {"001/053": 0.0, "026/078": None}
+    assert not res["errors"]
+    assert "| ainex-captures | single | 5 |" in (tmp_path / "o" / "summary.md").read_text()
+    bad = json.loads((tmp_path / "bad" / "result.json").read_text())
+    assert bad["runs"] == {}
+    assert any("099_spin_level.jpg: not an ainex-captures name" in e for e in bad["errors"])

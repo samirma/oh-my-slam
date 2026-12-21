@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
+from oh_my_slam.mapping.objects import Sighting
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.jobs import Jobs
@@ -102,6 +103,9 @@ def test_objects_of_an_anchored_map(client: Client) -> None:
     assert set(o) == {"table", "box", "basket", "apple"}
     hs = sorted(s["height_m"] for s in doc["surfaces"])
     assert hs[0] == pytest.approx(0.0, abs=0.01) and hs[1] == pytest.approx(TOP, abs=0.01)
+    # oms/2.20: every surface with its height and outline sigmas (map.md §5), never 0
+    for sf in doc["surfaces"]:
+        assert 0 < sf["sigma_height_m"] < 0.2 and 0.02 <= sf["sigma_polygon_m"] < 0.3
     assert o["apple"]["inside_of"]["id"] == o["basket"]["id"]
     assert o["box"]["supported_by"]["kind"] == "surface"
     assert o["box"]["mean_rgb"] == pytest.approx([200, 40, 40], abs=6)
@@ -145,7 +149,18 @@ def test_detection_failure_fails_the_job(client: Client) -> None:
     assert job["state"] == "failed"
 
 
-def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path) -> None:
+def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    from oh_my_slam.service import nav
+
+    real_regions = nav.object_regions
+    seen: dict[int, Any] = {}
+
+    def regions(answer: Any, objects: Any, seen_from: Any = None) -> Any:
+        seen.update(seen_from or {})
+        return real_regions(answer, objects, seen_from)
+
+    monkeypatch.setattr(nav, "object_regions", regions)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend(gauge=__import__("oh_my_slam.mapping.anchor", fromlist=["Sim3"]).Sim3())
@@ -161,13 +176,18 @@ def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path) -> None:
         # map.md §5: a door is a leaf (thin, vertical, tall); an opening is never an object
         {"id": 6, "label": "door", "center": [3.0, 0.0, 1.0], "size": [0.9, 0.8, 2.0], **rec},
         {"id": 7, "label": "doorway", "center": [4.0, 0.0, 1.0], "size": [0.9, 0.05, 2.0],
-         **rec}]
+         **rec},
+        # map.md §5 ``mean_rgb``: its sightings' colours (the views that saw it best), not its
+        # cloud points' (a legacy record's sightings carry none: the door's median above)
+        {"id": 8, "label": "chair", "center": [5.0, 0.0, 0.5], "size": [0.5, 0.5, 0.9], **rec,
+         "label_votes": {"chair": 2.0}, "sightings": [Sighting(0, 40, 0.0, (5.0, 0.0, 0.5), (4.8, -0.2, 0.1), (5.2, 0.2, 0.9),
+                                pixels=400, rgb=(10.0, 20.0, 30.0)).to_list()]}]
     from oh_my_slam.service.backend import Cloud
 
     xyz = np.array([[0.9, 0.0, 1.0], [1.1, 0.0, 1.0], [1.0, 0.0, 0.5], [0.0, 0.0, 0.0],
-                    [3.0, 0.0, 1.0], [4.0, 0.0, 1.0]], np.float32)
-    backend.cloud_world = Cloud(xyz, np.array([[200, 40, 40]] * 3 + [[0, 0, 0]] * 3, np.uint8),
-                                np.array([3, 3, 3, 0, 6, 7], np.uint32))
+                    [3.0, 0.0, 1.0], [4.0, 0.0, 1.0], [5.0, 0.0, 0.5]], np.float32)
+    backend.cloud_world = Cloud(xyz, np.array([[200, 40, 40]] * 3 + [[0, 0, 0]] * 4, np.uint8),
+                                np.array([3, 3, 3, 0, 6, 7, 8], np.uint32))
     timings = Timings()
     updater = Updater(store, backend, timings, prior_first=False)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
@@ -184,7 +204,8 @@ def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path) -> None:
                        cameras={"c": CAMERA})
         assert job["state"] == "committed", job
         doc = c.get("/api/maps/m/objects", "Objects")
-        assert [o["label"] for o in doc["objects"]] == ["door"]
+        assert [o["label"] for o in doc["objects"]] == ["door", "chair"]
+        assert doc["objects"][1]["mean_rgb"] == [10, 20, 30]
         o = doc["objects"][0]
         assert doc["surfaces"] == [] and o["state"] == "confirmed"
         assert o["score"] == 0.8 and o["detected_as"] == ["door", "cabinet"]
@@ -192,6 +213,12 @@ def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path) -> None:
         # the mapper's update ids are the versions, at most the version read
         assert o["first_seen_version"] == 1 and o["last_seen_version"] == 1
         assert o["extent_seen"] == {"x": "partial", "y": "partial", "z": "partial"}
+        # map.md §5 ``region``: the keyframes that saw it (the chair's one sighting, frame 0),
+        # for an object on a wall
+        fr = c.get("/api/maps/m/frames", "Frames")["frames"]
+        T0 = np.asarray(fr[0]["T_map_cam"])
+        assert seen[3] == [] and len(seen[8]) == 1
+        assert np.allclose(seen[8][0], T0[:2, 3], atol=1e-3)
         c.get("/api/maps/nothing/objects", status=404)
     jobs.stop(timeout=10)
 
@@ -270,6 +297,8 @@ def test_birdseye_of_each_version(client: Client) -> None:
     text = img.text  # type: ignore[attr-defined]
     assert json.loads(text["pixel_to_map"]) == meta["pixel_to_map"]
     assert text["map_version"] == "1" and text["map"] == "t"
+    assert text["scale_source"] == meta["scale_source"]  # C2: the PNG's own scale
+    assert json.loads(text["scale_sigma_rel"]) == meta["scale_sigma_rel"]
     def drawn(meta: dict[str, Any], png: bytes, o: dict[str, Any]) -> bool:
         """Whether the object's colour is drawn around its centre's pixel."""
         A = np.asarray(meta["pixel_to_map"])

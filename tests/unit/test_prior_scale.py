@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.mapping import anchored as an
-from oh_my_slam.mapping import quality
+from oh_my_slam.mapping import quality, sigmas
 from oh_my_slam.mapping.anchored import Drift, PriorScale
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, err, frame, new_map, prior
@@ -113,6 +113,17 @@ def test_a_scale_from_metric_priors_places_drifting_ones_too(tmp_path: Path) -> 
     assert kept.status == "kept_at_prior" and kept.prior_residual == (0.0, 0.0)
     assert err(kept.T, truth[11])[0] < 0.08 and err(kept.T, odo(truth[11]))[0] > 0.15
     assert m.drift_moves([drifting(11)])[1] == m.drift.odo_scale
+    # a drifting prior of another odometry epoch than the estimate's: as sent, with its own
+    # sigmas, and no displacement reported (map.md §1 "Odometry epochs", oms/2.18)
+    stale = drifting(11) | {"odometry_epoch": m.drift.epoch + 1}
+    m.placed_drift = None  # the map's estimate, which moves its own epoch's priors
+    assert m.drift.ref_T is not None and m.drift_moves([stale])[0] == [(0.0, 0.0)]
+    assert m.drift_moves([drifting(11)])[0][0][0] > 0.1
+    pl = m.kept_at(frame("stale", truth[11], p=stale), "no_overlap", 0)
+    assert np.allclose(pl.T, stale["T_map_cam"])
+    own = sigmas.axes_rms(stale["sigma_rot_deg"], an._tilt_sigma(stale))
+    assert (pl.sigma_pos_m, pl.sigma_rot_deg) == (pytest.approx(stale["sigma_pos_m"], abs=1e-4),
+                                                  pytest.approx(own, abs=1e-3))
 
 
 def test_no_scale_from_one_sample(tmp_path: Path) -> None:
@@ -270,6 +281,22 @@ def test_a_new_map_starts_in_its_first_epoch(tmp_path: Path) -> None:
     assert m.reanchored is None and m.drift.epoch == 2
 
 
+def test_a_rejected_frame_s_prior_names_the_job_s_epoch(tmp_path: Path) -> None:
+    """map.md §1 "Odometry epochs": the job's priors are those of every frame of its request, one
+    the input checks rejected (``job_priors``, set by the service) included, as on the older
+    mapper: a map's first job starts in its newest epoch, a later one restarts in it."""
+    m = new_map(tmp_path)
+    truth = walk(4)
+    m.job_priors = [prior(truth[3], "drifting", 0.03) | {"odometry_epoch": 3}]
+    m.update([frame(f"w{k}", truth[k], p=prior(truth[k], "drifting", 0.03)
+                    | {"odometry_epoch": 2}) for k in range(2)])
+    assert m.reanchored is None and m.drift.epoch == 3
+    m.job_priors = [prior(truth[3], "drifting", 0.03) | {"odometry_epoch": 4}]
+    m.update([frame("w2", truth[2], p=prior(truth[2], "drifting", 0.03)
+                    | {"odometry_epoch": 3})])
+    assert m.reanchored == "signalled" and m.drift.epoch == 4
+
+
 def test_a_detected_restart_takes_the_prior_scale_or_one(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     m = new_map(tmp_path)
@@ -336,6 +363,31 @@ def test_an_unsignalled_re_anchor_is_detected(tmp_path: Path) -> None:
     assert all(err(p.T, truth[k])[0] < 0.05 for k, p in zip(range(4, 9), pls, strict=True))
     dc = quality.drift_correction([(0.0, 0.0)], 1.0, None, m.reanchored)
     assert dc is not None and dc["restarted"] == "detected"
+
+
+def test_a_re_anchor_needs_more_than_half_of_every_able_frame() -> None:
+    """map.md §1 "Unsignalled re-anchor": more than half of the job's frames that can support an
+    estimate, a rotation-only one included: 3 hits among 7 able frames (4 rotation-only)
+    restart nothing; among 5 they do."""
+    from types import SimpleNamespace
+
+    shift = an.pose(np.eye(3), np.array([0.4, 0.0, 0.0]))
+
+    class Used:
+        ref_T = np.eye(4)
+
+        @staticmethod
+        def predict(P: Any, sp: float, sr: float, tilt: Any) -> Any:
+            return shift @ P, sp, sr
+
+    def obs(i: int, rot: bool) -> Any:
+        return SimpleNamespace(index=i, T=np.eye(4), P=np.eye(4), sigma_prior=(0.03, 1.0),
+                               sigma_image=(0.01, 0.5), rotation_only=rot, sigma_tilt=None,
+                               pl=SimpleNamespace(method="points"))
+
+    every = [obs(i, i >= 3) for i in range(7)]
+    assert not an.AnchoredMap._reanchor(every, set(range(7)), Used())  # type: ignore[arg-type]
+    assert an.AnchoredMap._reanchor(every[:5], set(range(5)), Used())  # type: ignore[arg-type]
 
 
 def test_the_locate_summary_logs_depth_and_rivals() -> None:

@@ -100,6 +100,14 @@ def test_versions_list_and_revert_commit_a_copy(client: Client) -> None:  # noqa
     assert {v["kind"] for v in doc["versions"]} == {"update"}
     assert [v["frames"] for v in doc["versions"]] == [1, 2, 3]
     assert all(v["job_id"] for v in doc["versions"])
+    # a version a concurrent commit adds while the list is read is not listed: the answer is
+    # version 3's (high_level_spec.md §5, R0063)
+    store = client.service.store
+    real = store.kept
+    store.kept = lambda name: [*real(name), 4]  # type: ignore[method-assign]
+    raced = client.get("/api/maps/m/versions", "Versions")
+    store.kept = real  # type: ignore[method-assign]
+    assert raced == doc
     v1 = client.get("/api/maps/m/frames?version=1", "Frames")
     s = _revert(client, 1)
     assert s["map_version"] == 4 and s["latest_version"] == 4 and s["frames"] == 1
@@ -136,6 +144,15 @@ def test_revert_refusals(client: Client) -> None:  # noqa: F811
     assert e["code"] == "invalid_request"
     e = _revert(client, None, 400, raw=b"{not json")["error"]
     assert e["details"]["field"] == "body"
+    # a request without images is application/json (api.md §1)
+    for ctype in ("text/plain", None):
+        r = client.http.post("/api/maps/m/revert", content=b'{"to_version": 1}',
+                             headers={} if ctype is None else {"content-type": ctype})
+        e = client.check(r, None)["error"]
+        assert r.status_code == 400 and e["details"]["field"] == "body", r.text
+    r = client.http.post("/api/maps/m/revert", content=b'{"to_version": 9}',
+                         headers={"content-type": "Application/JSON; charset=utf-8"})
+    assert client.check(r, None)["error"]["details"]["field"] == "to_version"
     (client.service.store.dir("m") / "versions" / "1.json").unlink()
     e = _revert(client, 1, 410)["error"]
     assert e["code"] == "version_gone" and e["details"]["field"] == "to_version"
@@ -354,7 +371,11 @@ def test_detections_mostly_on_ignored_pixels_are_dropped() -> None:
     dets = [Detection("rug", 0.9, "default", low, (0, 12, 30, 20)),
             Detection("chair", 0.8, "default", half, (0, 5, 30, 15)),
             Detection("box", 0.7, "default", np.zeros((4, 4), bool), (0, 0, 30, 6))]
-    assert [d.label for d in ao.unignored(dets, ign)] == ["chair", "box"]
+    kept = ao.unignored(dets, ign)
+    assert [d.label for d in kept] == ["chair", "box"]
+    # a kept detection loses its ignored pixels: none reaches its colour, area or ownership
+    assert not (kept[0].mask & ign).any() and kept[0].mask.sum() == half[:10].sum()
+    assert kept[1].mask is dets[2].mask  # no mask on the grid: the box alone, as it was
     assert ao.unignored(dets, None) == dets
     assert on_grid(None, (2, 2)) is None and on_grid(np.zeros((4, 4), bool), (2, 2)) is None
     assert on_grid(ign, (40, 60)).shape == (40, 60)  # type: ignore[union-attr]
@@ -362,10 +383,10 @@ def test_detections_mostly_on_ignored_pixels_are_dropped() -> None:
     T = np.eye(4)
     below = np.array([0.0, 0.2, 1.0])  # row 16: ignored
     above = np.array([0.0, -0.2, 1.0])  # row 4
-    assert ao.in_view(below, T, K) and not ao.in_view(below, T, K, ign)
-    assert ao.in_view(above, T, K, ign)
-    assert not ao.in_view(np.array([5.0, 0.0, 1.0]), T, K, ign)  # in front, off the image
-    assert ao.in_view(below, T, K, on_grid(ign, (40, 60))) is False
+    # the frustum is the image's, ignored pixels included: whether the view is one of the
+    # object is the masked-view rule's (map.md §5), not where its centre falls
+    assert ao.in_view(below, T, K) and ao.in_view(above, T, K)
+    assert not ao.in_view(np.array([5.0, 0.0, 1.0]), T, K)  # in front, off the image
 
 
 def test_mapanything_depth_on_ignored_pixels_counts_for_nothing() -> None:
@@ -546,6 +567,8 @@ def test_store_versions_edges(tmp_path: Path) -> None:
     del meta["index"]["3"]
     store._write_meta("m", meta)
     assert [v["version"] for v in store.versions("m")] == [3, 4]
+    # a list answering from version 3 never lists the version committed after it (R0063)
+    assert [v["version"] for v in store.versions("m", 3)] == [3]
     monkey = store.version
     store.version = lambda name, n=None: (_ for _ in ()).throw(  # type: ignore[method-assign]
         ApiError("version_gone", "gone"))

@@ -106,6 +106,15 @@ def test_status_of_a_service_that_does_not_answer(tmp_path: Path,
         lock.release()
 
 
+def test_status_asks_the_address_the_service_bound() -> None:
+    # api.md §1: --status prints GET /api/health of the service, wherever it listens
+    assert sm.health_url({"port": 5}) == "http://127.0.0.1:5/api/health"
+    assert sm.health_url({"host": "0.0.0.0", "port": 5}) == "http://127.0.0.1:5/api/health"
+    assert sm.health_url({"host": "192.168.1.7", "port": 5}) == "http://192.168.1.7:5/api/health"
+    assert sm.health_url({"host": "::", "port": 5}) == "http://[::1]:5/api/health"
+    assert sm.health_url({"host": "fe80::1", "port": 5}) == "http://[fe80::1]:5/api/health"
+
+
 def test_stop_kills_a_service_that_ignores_sigterm(tmp_path: Path,
                                                    monkeypatch: pytest.MonkeyPatch) -> None:
     store = Store(tmp_path / "data")

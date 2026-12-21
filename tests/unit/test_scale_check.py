@@ -15,6 +15,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import analysis
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping.quality import scale_check
+from tests.fakes.service import named
 from tests.synth.room import base_pose
 from tests.unit.test_round14 import _floor_points, old  # noqa: F401
 from tests.unit.test_service_api import Client
@@ -85,7 +86,7 @@ def test_a_job_without_a_sent_height_or_without_a_floor_has_no_scale_check(
     fr, files = frames_for(client, [base_pose(0), base_pose(30.0)], tag="a")
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed" and _check(job) is None
-    assert dry(client, "m", fr[:1], files)["quality"]["scale_check"] is None
+    assert dry(client, "m", fr[:1], named(fr[:1], files))["quality"]["scale_check"] is None
     # a height, but a depth with no floor plane in it: nothing to compare with
     fr, files = frames_for(client, [base_pose(60.0)], tag="b", height_above_floor_m=H)
     for name, blob in list(files.items()):

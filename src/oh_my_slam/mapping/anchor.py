@@ -15,6 +15,7 @@ cannot pull the map: its residual is reported (``prior_conflict``)."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -124,6 +125,13 @@ class Anchor:
     def sr(self) -> float:
         return math.radians(max(self.sigma_rot_deg, MIN_SIGMA_ROT_DEG))
 
+    @property
+    def st(self) -> float:
+        """Its tilt sigma (rad): ``sigma_tilt_deg``, else its rotation sigma."""
+        if self.sigma_tilt_deg is None:
+            return self.sr
+        return math.radians(max(self.sigma_tilt_deg, MIN_SIGMA_ROT_DEG))
+
 
 def residual(S: Sim3, a: Anchor) -> tuple[float, float]:
     """Position (m) and rotation (deg) residuals of anchor ``a`` under ``S``."""
@@ -145,8 +153,7 @@ def chi(S: Sim3, a: Anchor) -> float:
     if a.sigma_tilt_deg is None:
         return max(dp / a.sp, math.radians(dr) / a.sr)
     yaw, tilt = residual_parts(S, a)
-    st = math.radians(max(a.sigma_tilt_deg, MIN_SIGMA_ROT_DEG))
-    return max(dp / a.sp, math.radians(yaw) / a.sr, math.radians(tilt) / st)
+    return max(dp / a.sp, math.radians(yaw) / a.sr, math.radians(tilt) / a.st)
 
 
 @dataclass
@@ -158,16 +165,18 @@ class Fit:
 
 
 def _refine(anchors: list[Anchor], use: list[bool], S: Sim3, free_scale: bool) -> Sim3:
-    """Weighted Procrustes of centres and orientations over the anchors ``use`` marks."""
+    """Weighted Procrustes of centres and orientations over the anchors ``use`` marks; an
+    anchor's rotation weighs its yaw by its rotation sigma and, with a tilt sigma, its pitch and
+    roll by that (``sigmas.axis_weights``, map.md §1 "Prior rotation sigma")."""
     A = [a for a, u in zip(anchors, use, strict=True) if u]
     wc = np.array([1.0 / a.sp ** 2 for a in A])
-    wr = np.array([1.0 / (2.0 * a.sr ** 2) for a in A])
+    wr = [sigmas.axis_weights(1.0 / (2.0 * a.sr ** 2), 1.0 / (2.0 * a.st ** 2)) for a in A]
     P = np.array([a.src[:3, 3] for a in A])
     Q = np.array([a.dst[:3, 3] for a in A])
     pm = (wc[:, None] * P).sum(0) / wc.sum()
     qm = (wc[:, None] * Q).sum(0) / wc.sum()
     Pc, Qc = P - pm, Q - qm
-    N = sum((w * a.dst[:3, :3] @ a.src[:3, :3].T for w, a in zip(wr, A, strict=True)),
+    N = sum((w @ a.dst[:3, :3] @ a.src[:3, :3].T for w, a in zip(wr, A, strict=True)),
             np.zeros((3, 3)))
     C = (wc[:, None, None] * (Qc[:, :, None] @ Pc[:, None, :])).sum(0)
     s, R = S.s, S.R
@@ -188,16 +197,17 @@ def _spread(anchors: list[Anchor], use: list[bool]) -> float:
 
 
 def _hypotheses(anchors: list[Anchor], scale: float | None, rng: np.random.Generator
-                ) -> list[Sim3]:
+                ) -> list[tuple[Sim3, list[int]]]:
+    """Trial similarities, each with the anchors it was made from (its reference)."""
     n = len(anchors)
-    out = []
+    out: list[tuple[Sim3, list[int]]] = []
     singles = range(n) if n <= MAX_HYPOTHESES // 2 else rng.choice(n, MAX_HYPOTHESES // 2,
                                                                    replace=False)
     for i in singles:
         a = anchors[int(i)]
         R = a.dst[:3, :3] @ a.src[:3, :3].T
         s = 1.0 if scale is None else scale
-        out.append(Sim3(s, R, a.dst[:3, 3] - s * R @ a.src[:3, 3]))
+        out.append((Sim3(s, R, a.dst[:3, 3] - s * R @ a.src[:3, 3]), [int(i)]))
     if scale is None and n >= 2:
         for _ in range(min(MAX_HYPOTHESES // 2, n * (n - 1) // 2)):
             i, j = (int(v) for v in rng.choice(n, 2, replace=False))
@@ -210,35 +220,47 @@ def _hypotheses(anchors: list[Anchor], scale: float | None, rng: np.random.Gener
                 continue
             R = nearest_rotation(a.dst[:3, :3] @ a.src[:3, :3].T + b.dst[:3, :3] @ b.src[:3, :3].T)
             t = (a.dst[:3, 3] + b.dst[:3, 3]) / 2 - s * R @ (a.src[:3, 3] + b.src[:3, 3]) / 2
-            out.append(Sim3(s, R, t))
+            out.append((Sim3(s, R, t), [i, j]))
     return out
 
 
-def fit(anchors: list[Anchor], scale: float | None = None, seed: int = 0) -> Fit:
+def fit(anchors: list[Anchor], scale: float | None = None, seed: int = 0,
+        grown: Callable[[list[int]], list[Anchor]] | None = None) -> Fit:
     """The robust similarity bringing ``anchors`` onto their map-frame poses. With ``scale``
     the scale is held; without it, it is fitted when the inliers' centres spread over
     ``SCALE_OBSERVABLE_SIGMAS`` position sigmas, else held at the best hypothesis' estimate and
-    ``scale_observable`` is false (the caller then holds another scale)."""
+    ``scale_observable`` is false (the caller then holds another scale).
+
+    With ``grown`` (the drift estimate, map.md §1: a prior's sigma grows under each trial
+    estimate) the anchors are judged inliers or not under each trial as ``grown`` gives them
+    for that trial's supporting anchors (by index): a hypothesis' own anchors, then the refined
+    fit's inliers; the refinement weighs them by their own sigmas."""
     if not anchors:
         raise ValueError("no anchors to fit")
+
+    def under(refs: list[int]) -> list[Anchor]:
+        return anchors if grown is None else grown(refs)
+
     rng = np.random.default_rng(seed)
-    best: tuple[int, float, Sim3] | None = None
-    for S in _hypotheses(anchors, scale, rng):
-        c = [chi(S, a) for a in anchors]
+    best: tuple[int, float, Sim3, list[Anchor]] | None = None
+    for S, refs in _hypotheses(anchors, scale, rng):
+        A = under(refs)
+        c = [chi(S, a) for a in A]
         n_in = sum(v <= K_SIGMA for v in c)
         cost = float(sum(min(v, K_SIGMA) ** 2 for v in c))
         if best is None or (n_in, -cost) > (best[0], -best[1]):
-            best = (n_in, cost, S)
+            best = (n_in, cost, S, A)
     assert best is not None
-    S = best[2]
-    use = [chi(S, a) <= K_SIGMA for a in anchors]  # the hypothesis' own anchor at least
+    S, A = best[2], best[3]
+    use = [chi(S, a) <= K_SIGMA for a in A]  # the hypothesis' own anchor at least
     free = scale is None
     sp = float(np.median([a.sp for a in anchors]))
     observable = free and sum(use) >= 2 and _spread(anchors, use) > SCALE_OBSERVABLE_SIGMAS * sp
     k = 0
     while True:  # refine, then again on the inliers of the refined fit (three times at most)
-        S = _refine(anchors, use, S, observable)
-        new = [chi(S, a) <= K_SIGMA for a in anchors]
+        S = _refine(anchors, use, S, observable)  # weighed by the anchors' own sigmas
+        A = under([i for i, u in enumerate(use) if u])  # the refined fit's support
+        new = [chi(S, a) <= K_SIGMA for a in A]
         if new == use or not any(new) or k == 2:
             break
         use, k = new, k + 1

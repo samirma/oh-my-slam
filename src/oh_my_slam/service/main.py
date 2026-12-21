@@ -80,6 +80,16 @@ def _state(store: Store) -> dict[str, Any] | None:
     return state if isinstance(state, dict) else None
 
 
+def health_url(state: dict[str, Any]) -> str:
+    """Where ``--status`` asks ``GET /api/health``: the address the service bound, its loopback
+    for a wildcard bind (``0.0.0.0``, ``::``), an IPv6 address in brackets."""
+    host = str(state.get("host") or "0.0.0.0")
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    if ":" in host:
+        host = f"[{host}]"
+    return f"http://{host}:{state['port']}/api/health"
+
+
 def status(store: Store) -> int:
     import httpx
 
@@ -88,7 +98,7 @@ def status(store: Store) -> int:
         _say(f"not running for {store.root.parent}")
         return 3
     try:
-        r = httpx.get(f"http://127.0.0.1:{state['port']}/api/health", timeout=5.0)
+        r = httpx.get(health_url(state), timeout=5.0)
     except httpx.HTTPError as exc:
         _say(f"the service on port {state['port']} does not answer ({exc})")
         return 3
@@ -170,10 +180,11 @@ def serve(store: Store, host: str, port: int) -> int:
         sock = _bind(host, port)
         _log_to(store.root / LOG)
         store.clear_scratch()
+        store.index_versions()  # once: the map list then reads no version (api.md §10)
         backend = MapperBackend()
         timings = Timings(store.root / "timings.json")
         updater = Updater(store, backend, timings)
-        jobs = Jobs(store.jobs, updater, timings.predict_update)
+        jobs = Jobs(store.jobs, updater, timings.predict_update, store.kept_job_ids)
         jobs.load()
         inference = Inference()
         inference.ensure_started()

@@ -719,25 +719,58 @@ def test_consensus_leaves_out_what_other_keyframes_see_through() -> None:
     """A blob that one keyframe places in front of the -x wall, where two other keyframes of its
     update see the wall, is left out of the fusion (free-space violation); the rest of its
     pixels are not. A keyframe of an older update does not carve a newer one's pixels: what it
-    saw through may stand there now (latest wins)."""
+    saw through may stand there now (latest wins). One keyframe of a later update that sees
+    through it is enough, whatever the blob's own update vouches for (map.md §3)."""
     from oh_my_slam.mapping.geometry import consensus_depths
 
-    for newer in (False, True):
+    for case in ("same", "newer", "later_one"):
         _, frames = _wall_frames()
         blob = np.zeros(frames[1].depth.shape, bool)
         blob[100:140, 140:180] = True
         frames[1].depth = np.where(blob, 0.6 * frames[1].depth,
                                    frames[1].depth).astype(np.float32)
-        if newer:
+        if case == "newer":
             frames[1].rec.update_id = 2
+        elif case == "later_one":
+            # one witness of an older update (never carves), one of a later update
+            frames[2].rec.update_id, frames[3].rec.update_id = 0, 2
         consensus_depths(frames)
         drop = frames[1].drop
         assert drop is not None
-        if newer:
+        if case == "newer":
             assert not drop[blob].any()
         else:
             assert drop[blob].mean() > 0.9
         assert drop[~blob & frames[1].valid].mean() < 0.01
+
+
+def test_consensus_the_latest_later_view_decides_never_a_majority() -> None:
+    """map.md §3, C13 (R0400): of the later updates' keyframes that see a blob or see through
+    it, the latest in request order decides. A later view that sees the blob again keeps it
+    against an earlier later view that saw through it; one that sees through it carves it,
+    whatever an earlier later view that saw it vouches for (a 1-1 tie a majority would keep)."""
+    import dataclasses
+
+    from oh_my_slam.mapping.geometry import FrameData, consensus_depths
+
+    for agree_last in (True, False):
+        _, frames = _wall_frames()
+        blob = np.zeros(frames[1].depth.shape, bool)
+        blob[100:140, 140:180] = True
+        frames[1].depth = np.where(blob, 0.6 * frames[1].depth,
+                                   frames[1].depth).astype(np.float32)
+        # keyframe 3 sees the blob again, from keyframe 1's pose; keyframe 2 sees the wall
+        rec = dataclasses.replace(frames[1].rec, index=3, name=store.frame_name(3))
+        frames[3] = FrameData(rec, frames[1].depth.copy(), frames[1].valid.copy(),
+                              frames[1].rgb, frames[1].labels, False)
+        frames[0].rec.update_id = frames[1].rec.update_id = 1
+        frames[2].rec.update_id, frames[3].rec.update_id = (2, 3) if agree_last else (3, 2)
+        consensus_depths(frames)
+        drop = frames[1].drop
+        assert drop is not None
+        # (keyframe 3 vouches for no pixel at the blob's depth edges: those go either way)
+        assert (drop[blob].mean() < 0.2) if agree_last else (drop[blob].mean() > 0.9), \
+            drop[blob].mean()
 
 
 def test_attribute_points_latest_visible_update_wins() -> None:

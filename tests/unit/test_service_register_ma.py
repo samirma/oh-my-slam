@@ -120,6 +120,34 @@ def test_camera_only_frames_on_a_map_with_priors(client: Client) -> None:
     assert job["quality"]["max_displacement_deg"] == 0.0
 
 
+def test_a_mapanything_pose_unconstrained_in_translation_counts_its_rotation(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1 "New-frame displacement": a frame without a prior whose image-only pose its
+    anchors leave unconstrained in translation (below 1 px of two-view parallax against every
+    one, ``AnchoredMap.unconstrained_against``) counts only its rotation, outside a standpoint
+    too; with no keyframe for a reference, the reference constrains it."""
+    from oh_my_slam.mapping.anchored import AnchoredMap
+
+    fr, files = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.0), base_pose(0, 0.6)],
+                          tag="a")
+    assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
+    asked: list[list[Any]] = []
+    real = AnchoredMap.unconstrained_against
+
+    def free(self: AnchoredMap, f: Any, feats: Any, R: Any, c: Any, used: list[Any]) -> bool:
+        asked.append(used)
+        assert not real(self, f, feats, R, c, [None])  # no keyframe: it constrains
+        return True
+
+    monkeypatch.setattr(AnchoredMap, "unconstrained_against", free)
+    nf, nfiles = ma_frames(client, [base_pose(0, -0.3)], tag="n", trust=None, depth=False)
+    job = client.update("m", nf, nfiles)
+    assert job["state"] == "committed" and job["inputs"][0]["status"] == "registered"
+    assert asked and all(k is not None for k in asked[0])  # its anchors, keyframes
+    assert job["quality"]["max_displacement_m"] is None
+    assert job["quality"]["max_displacement_deg"] == 0.0
+
+
 def test_camera_only_maps_record_depth_residuals(client: Client) -> None:
     """map.md §2: a camera-only map with depth images registered by MapAnything records each
     depth keyframe's residual against the map, so its scale_sigma_rel is no constant."""
@@ -147,7 +175,7 @@ def test_too_close_and_a_new_map_without_origin(client: Client, tmp_path: Path) 
 
     am = AnchoredMap(tmp_path / "am")
     am.root.mkdir()
-    work = type("W", (), {"name": "f", "index": 0})()
+    work = type("W", (), {"name": "f", "camera_id": "cam", "index": 0})()
     got, reg_s, fuse_s = prior_first._register_none(
         None, am, [type("F", (), {"work": work})()], tmp_path, print)  # type: ignore[arg-type]
     assert [(p.status, p.reason) for p in got] == [("rejected", "no_overlap")] and fuse_s == 0.0

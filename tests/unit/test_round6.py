@@ -465,6 +465,63 @@ def test_the_older_mapper_accepts_a_kept_only_update(old: Client) -> None:  # no
     rows = old.get("/api/maps/m/frames", "Frames")["frames"]
     assert [r["pose_state"] for r in rows] == ["fused"] * 3 + ["kept_at_prior"]
     assert job["scale_source"] == "priors"
+    # not the map's first update, and its scale is the previous version's (api.schema.json
+    # Quality.scale_ratio_vs_prev)
+    assert job["quality"]["scale_ratio_vs_prev"] == 1.0
+
+
+def test_the_older_mapper_s_kept_only_first_update(old: Client) -> None:  # noqa: F811
+    """map.md §1 "With priors": a first update where no prior-carrying frame registers may be
+    rejected ``prior_frames_rejected`` by an engine that cannot tie kept frames to the priors'
+    frame, as the older mapper cannot; its kept frame is no hard limit (map.md §4)."""
+    from tests.unit.test_service_api import CAMERA, WORLD, textured
+
+    frames = [{"name": "lost", "image": "lost", "camera_id": "cam", "prior": _metric(0, WORLD[4])}]
+    job = old.update("m", frames, {"lost": textured(91)}, {"cam": CAMERA})
+    assert job["state"] == "rejected" and job["result_version"] is None
+    assert job["inputs"][0]["status"] == "kept_at_prior"
+    assert job["quality"]["failed_checks"] == ["prior_frames_rejected"]
+    assert job["quality"]["scale_ratio_vs_prev"] is None  # a map's first update
+
+
+def test_the_older_mapper_caches_its_stored_pairs_per_version(old: Client,  # noqa: F811
+                                                               monkeypatch: pytest.MonkeyPatch
+                                                               ) -> None:
+    """map.md §1 "Stored-to-stored pairs", every engine: the older mapper's stored-to-stored
+    fits are kept with the version (``STORED_PAIRS``) and reused by the next job while both
+    stored frames are unchanged: none is measured again."""
+    from oh_my_slam.mapping import standpoint as stp
+    from oh_my_slam.service import update as up
+    from tests.unit.test_service_api import CAMERA, frames_of
+
+    measured: list[tuple[str, str]] = []
+    real = stp.two_view
+    monkeypatch.setattr(stp, "two_view", lambda a, b: measured.append((a.name, b.name))
+                        or real(a, b))
+
+    def every_stored_pair(new: Any, stored: Any, pairs: Any) -> Any:
+        for i, a in enumerate(stored):
+            for b in stored[i + 1:]:
+                pairs.stored(a, b)
+        return False, []
+
+    monkeypatch.setattr(up.standpoint, "views_inconsistent", every_stored_pair)
+    frames, files, _ = frames_of(old, 3)
+    assert old.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
+    frames, files, _ = frames_of(old, 1, start=3)
+    assert old.update("m", frames, files)["state"] == "committed"
+    store = old.service.store
+    cache = up.stored_pairs(store, "m", store.version("m"))
+    assert len(cache) == 3 and len(measured) == 3  # f0_0..f0_2, each pair once
+    measured.clear()
+    frames, files, _ = frames_of(old, 1, start=4)
+    assert old.update("m", frames, files)["state"] == "committed"
+    # the three cached pairs from the cache; only those with f0_3 measured
+    assert sorted(measured) == [("f0_0", "f0_3"), ("f0_1", "f0_3"), ("f0_2", "f0_3")]
+    assert len(up.stored_pairs(store, "m", store.version("m"))) == 6
+    assert up.stored_pairs(store, "m", None) == {}
+    assert up.held_pairs({"a:1|b:2": None, "a:1|z:3": None},
+                         {"frames": [{"name": "a"}, {"name": "b"}]}) == {"a:1|b:2": None}
 
 
 def test_the_older_mapper_keeps_its_drift_estimate_across_versions(old: Client) -> None:  # noqa: F811

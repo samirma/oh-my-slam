@@ -123,7 +123,7 @@ import re
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -288,6 +288,13 @@ HUBER_SIGMAS = 2.0
 MIN_PIXEL_SIGMA = 0.5
 VOXEL_M = 0.02
 FUSE_STRIDE = 2
+# map.md §3 "What a later observation does": a keyframe fused removes the cloud's voxels it sees
+# through by more than this many sigmas of fusion's agreement tolerance (its depth's relative
+# noise and the scale sigma at that depth, its position sigma), never fewer voxels than this
+CARVE_SIGMAS = 3.0
+CARVE_MIN_VOXELS = 3
+SENSOR_DEPTH_REL = 0.01  # a depth image's relative noise (``anchored_objects``'s)
+MONO_DEPTH_REL = 0.05  # monocular depth's, once brought onto the map
 FUSE_MAX_DEPTH_M = 6.0
 # the depth image's valid range (api.md §4, README "Prior-first registration"): only depth in
 # [MIN_DEPTH_M, FUSE_MAX_DEPTH_M] metres is fused, a frame kept too close with a metric prior's too
@@ -335,6 +342,7 @@ DUPLICATE_ROT_ENV = "OH_MY_SLAM_DUPLICATE_DEG"
 DUPLICATE_REMATCH = 0.90  # a pose duplicate's features re-matched in the keyframe (api.md §4)
 FAILED_CHECKS = ("plain", "blur", "few_features", "too_close")  # api.md §4, in that order
 CONFLICT_DETAIL = "conflict_unsupported"  # api.md §4 ``detail``: an image pose against the prior
+LOOSE_DETAIL = "loose_image_pose"  # ... and one too loose to confirm it
 REREGISTER_OVERLAP = 0.10  # a new frame sees this share of a kept keyframe's view: placed again
 # the match graph (map.md §2): an edge needs the registration minimum of inliers (MIN_INLIERS)
 DRIFT_PASSES = 6  # passes before the last: a job re-tested under its drift fit's decision
@@ -342,6 +350,9 @@ DRIFT_MIN_SUPPORT = 3  # map.md §1 "Drift estimate": a first estimate or a larg
 # min(this, n) supporting frames, n the job's frames that can support it, ...
 DRIFT_SUPPORT_SHARE = 0.5  # ... and this share of those frames
 DRIFT_NEVER_ALONE = 2  # ... and never one frame alone
+# the placements at a prior without an independent image-only pose (the origin, a component
+# seed): never in the drift fit, its confirmations or its supporting frames (map.md §1)
+PRIOR_PLACED = ("origin", "prior")
 # map.md §1 "No correction from one view" (oms/2.13; README "Texture-aliasing guards"): an image
 # pose moves its drifting prior by more than the prior's own sigma only when this many
 # independent views (priors this far apart, or looking this far apart) agree on the correction;
@@ -1019,7 +1030,8 @@ class Refs:
 
 def refine_pose(R0: Array, c0: Array, uv: Array, X: Array, d: Array, ref: NDArray[np.intp],
                 refs: Refs, K: Intrinsics, *, prior: tuple[Array, float, float] | None = None,
-                fix_centre: bool = False) -> tuple[Solve, Array]:
+                prior_tilt: float | None = None, fix_centre: bool = False
+                ) -> tuple[Solve, Array]:
     """The pose of a frame (stored poses fixed) on its matches to reference keyframes: a robust
     Gauss-Newton (Huber at 2 sigmas) over the rotation, the centre (unless ``fix_centre``) and
     one log depth scale per reference, with
@@ -1031,7 +1043,8 @@ def refine_pose(R0: Array, c0: Array, uv: Array, X: Array, d: Array, ref: NDArra
     * each reference's depth scale held at 1 by its sigma (a depth image's, the monocular
       scale's), so one wrong depth scale moves the centre along its distance to that reference
       only as far as the other factors let it;
-    * the pose prior (``prior``: T, sigma_pos_m, sigma_rot_deg) when given.
+    * the pose prior (``prior``: T, sigma_pos_m, sigma_rot_deg) when given, its pitch and
+      roll by its tilt sigma (``prior_tilt``, map.md §1 "Prior rotation sigma") when it has one.
 
     Returns the solve (its covariance: rotation vector, centre) and the depth scales."""
     n_ref = len(refs.c)
@@ -1064,7 +1077,9 @@ def refine_pose(R0: Array, c0: Array, uv: Array, X: Array, d: Array, ref: NDArra
         out = [p[n_pose:] / refs.scale_sigma]
         if prior is not None:
             T, sp, sr = prior
-            out.append(log_so3(R @ T[:3, :3].T) / math.radians(sr))
+            # a map-frame rotation vector: x, y the tilt, z the yaw (``sigmas.rotation_axes``)
+            st = sr if prior_tilt is None else prior_tilt
+            out.append(log_so3(R @ T[:3, :3].T) / np.radians([st, st, sr]))
             out.append((c - T[:3, 3]) / sp)
         return np.concatenate(out)
 
@@ -1590,6 +1605,9 @@ class Keyframe:
     # whatever its reason, api.md §4, P30b/P30c): no content, no free-by-rule cells, no
     # too-close exception, until a later job's images confirm it
     conflict: bool = False
+    # kept with a loose image pose (``detail`` ``loose_image_pose``, whatever else it failed,
+    # api.md §4): not kept only because it is too close, so no too-close exception
+    loose: bool = False
     # its own monocular depth scale measured by motion stereo against neighbour keyframes (map.md
     # §1 "Keyframe depth scale", oms/2.14; ``AnchoredMap._measure_scales``): raw depth to map
     # metres, its relative sigma and the neighbours' names; None: not measured
@@ -1680,7 +1698,8 @@ class Keyframe:
                 "K_grid": None if self.K_grid is None else self.K_grid.to_dict(),
                 "floor_ok": self.floor_ok, "grid_scale": self.grid_scale,
                 "floor_factor": self.floor_factor, "floor_unjudged": self.floor_unjudged,
-                "conflict": self.conflict, "stereo_scale": self.stereo_scale,
+                "conflict": self.conflict, "loose": self.loose,
+                "stereo_scale": self.stereo_scale,
                 "stereo_sigma": self.stereo_sigma, "stereo_pairs": self.stereo_pairs,
                 "stereo_judged": self.stereo_judged, "body": self.body,
                 "stereo_links": self.stereo_links, "suspect": self.suspect,
@@ -1702,6 +1721,7 @@ class Keyframe:
                         grid_scale=d.get("grid_scale"), floor_factor=d.get("floor_factor"),
                         floor_unjudged=bool(d.get("floor_unjudged", False)),
                         conflict=bool(d.get("conflict", False)),
+                        loose=bool(d.get("loose", False)),
                         stereo_scale=d.get("stereo_scale"), stereo_sigma=d.get("stereo_sigma"),
                         stereo_pairs=d.get("stereo_pairs"),
                         stereo_judged=bool(d.get("stereo_judged", False)),
@@ -1730,7 +1750,7 @@ class Keyframe:
         """Kept at its prior only because it is ``too_close``, with a ``metric`` prior and no
         conflict with it (api.md §4 "Too-close exception", P30c: ``conflict``)."""
         return self.state != "fused" and self.reason == "too_close" and not self.conflict \
-            and self.prior is not None and self.prior["trust"] == "metric"
+            and not self.loose and self.prior is not None and self.prior["trust"] == "metric"
 
     def detects(self) -> bool:
         """Content for objects and ``detection_votes``: confirmed by the images, or the too-close
@@ -2151,8 +2171,10 @@ class ScaleState:
         reported as ``priors``), else held at 1."""
         lv = self.link_votes()
         if self.heights:
-            lr = self._height_votes()
-            rel = np.array([h[0] for h in self.heights])
+            lr, idx = self._height_votes(with_index=True)
+            # the sent heights' relative sigmas over the frames that anchor the scale (the
+            # vote's), the floor of a camera_height sigma (map.md §1 "Scale")
+            rel = np.array([self.heights[i][0] for i in idx])
             mad = 1.4826 * float(np.median(np.abs(lr - np.median(lr))))
             self.k = float(np.clip(np.exp(np.median(lr)), *SCALE_RANGE))
             self.source = "camera_height"
@@ -2172,6 +2194,9 @@ class ScaleState:
                 self.k = float(np.clip(math.exp(lk), *SCALE_RANGE))
                 self.sigma_rel = max(1.0 / math.sqrt(wh + wl), MIN_SCALE_SIGMA_REL)
                 self.source = "baseline" if wl > wh else "camera_height"
+                if self.source == "camera_height":
+                    # never below the sent heights' common sigma (map.md §1 "Scale")
+                    self.sigma_rel = max(self.sigma_rel, float(np.median(rel)))
             return
         if lv is not None:
             self.k, self.source = float(np.clip(lv[0], *SCALE_RANGE)), "baseline"
@@ -2289,10 +2314,18 @@ class Placement:
     prior_share: tuple[float, float] = (0.0, 0.0)
     main_ref: str | None = None
     own_sigmas: tuple[float, float] | None = None
+    # a frame kept at its prior (method ``prior``) with an image-only pose (``align_T``): that
+    # pose's method, pnp or rotation (``image_method``)
+    kept_image_method: str | None = None
 
     def own_sigma_pos(self) -> float | None:
         """Its own position sigma (``own_sigmas``), else its committed one."""
         return self.sigma_pos_m if self.own_sigmas is None else self.own_sigmas[0]
+
+    def image_method(self) -> str | None:
+        """The method of its image-only pose: a kept frame's (``kept_image_method``), else its
+        own."""
+        return self.kept_image_method or self.method
 
 
 def prior_share(sp: float, s_img: float) -> float:
@@ -2503,6 +2536,30 @@ class _Prep:
     descriptor: Any  # the retrieval descriptor (monocular inference), or None
 
 
+def _beyond_rotation(Ra: Array, Rb: Array, k: float, sigma_rot: float,
+                     sigma_tilt: float | None) -> bool:
+    """Whether two orientations lie more than ``k`` times a prior's rotation sigma apart (map.md
+    §1 "Prior rotation sigma"): the whole rotation against ``sigma_rot``; with a tilt sigma its
+    yaw against ``sigma_rot`` and its tilt (pitch and roll) against ``sigma_tilt``."""
+    if sigma_tilt is None:
+        return rot_deg(Ra.T @ Rb) > k * sigma_rot
+    yaw, tl = sigmas.yaw_tilt(Ra, Rb)
+    return yaw > k * sigma_rot or tl > k * sigma_tilt
+
+
+def _with_refs(pl: Placement, sp_refs: float, sr_refs: float) -> Placement:
+    """``pl`` with its references' sigmas (``sp_refs``, ``sr_refs``: an image pose's references'
+    inlier-weighted root mean variance, a linked pose's partner's) composed in (map.md §2
+    "Reference sigma", oms/2.18): hypot(its sigma, (1 − the prior's share) × theirs), position
+    and rotation; its own kept (``Placement.own_sigmas``)."""
+    assert pl.sigma_pos_m is not None and pl.sigma_rot_deg is not None
+    pl.own_sigmas = (pl.sigma_pos_m, pl.sigma_rot_deg)
+    ap, ar = pl.prior_share
+    pl.sigma_pos_m = round(math.hypot(pl.sigma_pos_m, (1.0 - ap) * sp_refs), 4)
+    pl.sigma_rot_deg = round(math.hypot(pl.sigma_rot_deg, (1.0 - ar) * sr_refs), 3)
+    return pl
+
+
 def _order(frames: list[FrameIn], i: int) -> tuple[Any, ...]:
     """The canonical order of a job's frames (map.md §2: the outcome does not depend on the
     request order): by name in natural order (its digit runs as numbers: ``f2`` before
@@ -2510,10 +2567,12 @@ def _order(frames: list[FrameIn], i: int) -> tuple[Any, ...]:
     return natural_key(frames[i].name), frames[i].camera_id, i
 
 
-def natural_key(name: str) -> tuple[tuple[int, int, str], ...]:
-    """A name's natural order key: its digit runs as numbers (``f2`` before ``f10``)."""
+def natural_key(name: str) -> tuple[tuple[tuple[int, int, str], ...], str]:
+    """A name's natural order key: its digit runs as numbers (``f2`` before ``f10``), then the
+    name itself, so two names alike as numbers (``f2``, ``f02``) still have one order whatever
+    the request's (map.md §2 match graph, step 7)."""
     return tuple((0, int(t), "") if t.isdigit() else (1, 0, t)
-                 for t in re.split(r"(\d+)", name) if t)
+                 for t in re.split(r"(\d+)", name) if t), name
 
 
 @dataclass
@@ -2522,7 +2581,7 @@ class _DriftObs:
 
     index: int
     name: str
-    T: Array  # its image-only pose (an origin's or a seed's: its committed one)
+    T: Array  # its independent image-only pose (an origin or a seed at its prior has none)
     P: Array  # its prior as sent (odometry frame)
     sigma_prior: tuple[float, float]
     sigma_image: tuple[float, float]
@@ -2635,7 +2694,7 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
         T, sp, sr = d.predict(o.P, *o.sigma_prior, o.sigma_tilt)
         if o.pl.measurable:
             out[o.index] = Placement(o.name, "rejected", "prior_conflict", None, None, None,
-                                     o.pl.inliers, o.pl.method, pose_residual(o.T, T),
+                                     o.pl.inliers, o.pl.image_method(), pose_residual(o.T, T),
                                      align_T=o.T.copy(), image_sigmas=o.sigma_image,
                                      has_prior=True, prior_ref=T,
                                      inlier_share=o.pl.inlier_share, measurable=True,
@@ -2650,7 +2709,7 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
                                      detail="conflict_unsupported",
                                      inlier_share=o.pl.inlier_share,
                                      inlier_floor_share=o.pl.inlier_floor_share,
-                                     rival=o.pl.rival)
+                                     rival=o.pl.rival, kept_image_method=o.pl.image_method())
     return out
 
 
@@ -2661,21 +2720,25 @@ def _refined_drift(trial: Drift, obs: list[_DriftObs]) -> Drift:
     calibrated sigma: ``1/σ_image²``, a rotation-only pose's centre not at all) and of those its
     prior as sent implies (the identity correction, ``1/σ_prior²`` per frame by the prior's own
     sigma), so a correction the priors' sigmas do not allow is not made; rotations by their
-    weighted chordal mean."""
+    weighted chordal mean, a prior's yaw by its rotation sigma and its pitch and roll by its
+    tilt sigma when it has one (``sigmas.axis_weights``, map.md §1 "Prior rotation sigma")."""
     assert trial.ref_prior is not None
     Rs, wr, cs, wp = [], [], [], []
     for o in obs:
         D = np.linalg.inv(trial.ref_prior) @ o.P
         D[:3, 3] *= trial.odo_scale
-        for T, (sp, sr), centre in ((o.T, o.sigma_image, not o.rotation_only),
-                                    (o.P, o.sigma_prior, True)):
+        for T, (sp, sr), st, centre in (
+                (o.T, o.sigma_image, None, not o.rotation_only),
+                (o.P, o.sigma_prior, o.sigma_tilt, True)):
             R = T[:3, :3] @ D[:3, :3].T
             Rs.append(R)
-            wr.append(1.0 / max(sr, MIN_SIGMA_ROT_DEG) ** 2)
+            w = 1.0 / max(sr, MIN_SIGMA_ROT_DEG) ** 2
+            wr.append(sigmas.axis_weights(
+                w, w if st is None else 1.0 / max(st, MIN_SIGMA_ROT_DEG) ** 2))
             if centre:
                 cs.append(T[:3, 3] - R @ D[:3, 3])
                 wp.append(1.0 / max(sp, MIN_SIGMA_POS_M) ** 2)
-    U, _, Vt = np.linalg.svd(np.einsum("i,ijk->jk", np.asarray(wr), np.asarray(Rs)))
+    U, _, Vt = np.linalg.svd(np.einsum("ijk,ikl->jl", np.asarray(wr), np.asarray(Rs)))
     R = U @ np.diag([1.0, 1.0, float(np.linalg.det(U @ Vt))]) @ Vt
     c = np.average(np.asarray(cs), axis=0, weights=np.asarray(wp))
     return Drift(pose(R, c), trial.ref_prior.copy(), trial.odo_scale, epoch=trial.epoch)
@@ -2700,14 +2763,42 @@ def _can_support(pl: Placement) -> bool:
     return pl.inliers >= MEASURABLE_INLIERS and pl.inlier_share >= MEASURABLE_OVERLAP
 
 
-def measurable_pose(uv: Array, ref_of: NDArray[np.intp], K: Intrinsics) -> bool:
+def measurable_pose(uv: Array, ref_of: NDArray[np.intp], K: Intrinsics | Sequence[Intrinsics]
+                    ) -> bool:
     """Whether an image-only pose meets the measurable-pair threshold (api.md §4, map.md §2 match
     graph step 3, P16): on at least one confirmed or registered reference, at least
-    ``MEASURABLE_INLIERS`` of its inliers ``uv`` (``ref_of``: each inlier's reference) covering
-    at least ``MEASURABLE_OVERLAP`` of its 8 x 8 cells."""
+    ``MEASURABLE_INLIERS`` of its inliers covering at least ``MEASURABLE_OVERLAP`` of the
+    reference image's 8 x 8 cells (``uv``: the inliers' pixels in their reference's image,
+    ``ref_of``: each inlier's reference, ``K``: each reference's intrinsics, ``ref_pixels``)."""
     return any(int((ref_of == j).sum()) >= MEASURABLE_INLIERS
-               and cell_share(uv[ref_of == j], K) >= MEASURABLE_OVERLAP
+               and cell_share(uv[ref_of == j], _intrinsics_of(K, j)) >= MEASURABLE_OVERLAP
                for j in np.unique(ref_of))
+
+
+def _on_refs(sub: tuple[Array, Array, Array, NDArray[np.intp]], inl: NDArray[np.bool_],
+             cands: list[Keyframe]) -> tuple[Array, NDArray[np.intp], list[Intrinsics]]:
+    """A fit's inliers ``inl`` of correspondences ``sub`` as the overlap checks take them:
+    their pixels in their reference's image (``ref_pixels``), their references, the
+    candidates' intrinsics."""
+    return (ref_pixels(sub[2][inl], sub[3][inl], cands), sub[3][inl], [k.K for k in cands])
+
+
+def _intrinsics_of(K: Intrinsics | Sequence[Intrinsics], j: Any) -> Intrinsics:
+    """Reference ``j``'s intrinsics: ``K`` itself when one for all."""
+    return K if isinstance(K, Intrinsics) else K[int(j)]
+
+
+def ref_pixels(d: Array, ref_of: NDArray[np.intp], cands: list[Keyframe]) -> Array:
+    """The pixels of correspondences in their reference keyframe's image (map.md §1 "Overlap":
+    a check that names a reference takes its image's coverage), from their world directions
+    from the reference's centre ``d`` (``_Corr.d``: the reference keypoint's ray turned into
+    the map frame), ``ref_of`` indexing ``cands``."""
+    out = np.zeros((len(d), 2))
+    for j in np.unique(ref_of):
+        k, sel = cands[int(j)], ref_of == j
+        v = d[sel] @ k.T[:3, :3]  # the ray in the reference's optical frame
+        out[sel] = (v / v[:, 2:3]) @ k.K.K()[:2].T
+    return out
 
 
 def kf_detail(pl: Placement | None) -> str | None:
@@ -2716,17 +2807,24 @@ def kf_detail(pl: Placement | None) -> str | None:
     return "no_image_pose" if pl is None else pl.detail
 
 
+def _edge_inliers(ref_of: NDArray[np.intp]) -> int:
+    """The most inliers an image pose has with one reference (``ref_of``: each inlier's)."""
+    return int(np.bincount(ref_of).max()) if len(ref_of) else 0
+
+
 def _ref_ids(cands: list[Keyframe], ref_of: NDArray[np.intp]) -> tuple[str, ...]:
     """The ids of the candidates an image pose's inliers lie on (``ref_of``: each inlier's)."""
     return tuple(cands[int(j)].id for j in np.unique(ref_of))
 
 
-def ref_share(uv: Array, ref_of: NDArray[np.intp], K: Intrinsics) -> float:
-    """The best 8 x 8 cell coverage (``cell_share``) of an image by its inliers ``uv`` on one
-    reference (``ref_of``: each inlier's reference): its overlap with that reference."""
+def ref_share(uv: Array, ref_of: NDArray[np.intp], K: Intrinsics | Sequence[Intrinsics]
+              ) -> float:
+    """The best 8 x 8 cell coverage (``cell_share``) of a reference image by the inliers on it
+    (``uv``: their pixels in their reference's image, ``ref_of``: each inlier's reference, ``K``:
+    each reference's intrinsics): the overlap with that reference."""
     if not len(uv):
         return 0.0
-    return max(cell_share(uv[ref_of == j], K) for j in np.unique(ref_of))
+    return max(cell_share(uv[ref_of == j], _intrinsics_of(K, j)) for j in np.unique(ref_of))
 
 
 def _pair_rotation(fa: FrameIn, a: Features, fb: FrameIn, b: Features) -> float | None:
@@ -2791,7 +2889,10 @@ def static_content(frames: list[FrameIn], prep: list[_Prep]) -> None:
     rot: dict[tuple[int, int], float | None] = {}
 
     def turned(i: int, j: int) -> bool:
-        key = (min(i, j), max(i, j))
+        # each pair measured once, its frames in canonical order: the direction of the ratio
+        # test and of the fit does not follow the request's order (map.md §2 match graph, step 7)
+        lo, hi = sorted((i, j), key=lambda x: _order(frames, x))
+        key = (lo, hi)
         if key not in rot:
             rot[key] = _pair_rotation(frames[key[0]], prep[key[0]].feats, frames[key[1]],
                                       prep[key[1]].feats)
@@ -2902,6 +3003,9 @@ class AnchoredMap:
         # oms/2.5); and the last estimate made (``floor``), which ``save`` records
         self.floor_prev: float | None = None
         self._last_floor: float | None = None
+        # whether that estimate is the z 0 convention (priors, or the first frame's camera
+        # height) rather than an observed plane (map.md §2: the scale term never applies to it)
+        self._floor_convention = True
         # while an update runs: the keyframes whose fusion waits for its end (``_fuse_later``)
         self._defer: list[tuple[Keyframe, NDArray[np.uint8], NDArray[np.bool_] | None,
                                 NDArray[np.float32], Intrinsics]] | None = None
@@ -2909,6 +3013,9 @@ class AnchoredMap:
         self._kf_lock = threading.Lock()
         # the keyframes stored before the running job (``begin_job``): the others are its own
         self._stored_ids: set[str] = set()
+        # the keyframes the map held when loaded (the committed version's): ``save(final=True)``
+        # keeps their files whatever the job did
+        self._loaded_ids: set[str] = set()
         # the running job's epipolar fits by pair of feature sets (``_epipolar``): a job's
         # features never change, so its rounds and drift passes fit each pair once; its
         # placements (``_placed``) by frame, prediction, candidates (all ``place`` reads of
@@ -2949,6 +3056,9 @@ class AnchoredMap:
         # the body records of every frame of the running job's request, rejected by the checks
         # or of the other engine included (set by the service: map.md §1 "Body links", paths)
         self.job_bodies: dict[str, bl.Body] = {}
+        # the priors of every frame of the running job's request, rejected by the input checks
+        # included (set by the service): the epochs a job's priors name (``_new_epoch``)
+        self.job_priors: list[dict[str, Any]] = []
         # the running job's one-view rule (map.md §1, oms/2.13; ``_one_view_rule``): the views it
         # held (kept by ``_close_drift``), their names (still observations in the next pass) and
         # its report (held, the views agreeing on the largest correction, those consumed)
@@ -3014,6 +3124,7 @@ class AnchoredMap:
         m = AnchoredMap(root)
         d = json.loads((root / STATE_JSON).read_text())
         m.keyframes = [Keyframe.from_json(k) for k in d["keyframes"]]
+        m._loaded_ids = {k.id for k in m.keyframes}
         m.scale = ScaleState.from_json(d["scale"])
         m.drift = Drift.from_json(d["drift"])
         m.next_id = int(d["next_id"])
@@ -3027,7 +3138,11 @@ class AnchoredMap:
         m.cloud = Cloud.load(root / CLOUD_NPZ)
         return m
 
-    def save(self) -> None:
+    def save(self, final: bool = False) -> None:
+        """The map on disk; the job's new keyframes get their files. With ``final`` (the job's
+        last save, ``service.prior_first``), the files of keyframes this job wrote and then
+        dropped (a duplicate, a rejected frame, an undone registration) are removed: the
+        image of a rejected frame is not kept (map.md §2)."""
         (self.root / KF_DIR).mkdir(parents=True, exist_ok=True)
         for kf in self._added:
             assert kf.feats is not None and kf.kdepth is not None
@@ -3036,13 +3151,20 @@ class AnchoredMap:
                      kdepth=kf.kdepth, **extra)
             assert kf.grid is not None and kf.rgb is not None
             np.save(self.root / KF_DIR / f"{kf.id}.depth.npy", kf.grid.astype(np.float16))
+            ignore = self.root / KF_DIR / f"{kf.id}.ignore.png"
             if kf.ignore is not None:
-                cv2.imwrite(str(self.root / KF_DIR / f"{kf.id}.ignore.png"),
-                            kf.ignore.astype(np.uint8) * 255)
+                cv2.imwrite(str(ignore), kf.ignore.astype(np.uint8) * 255)
+            else:  # an id a dropped keyframe of the job wrote before: not its mask
+                ignore.unlink(missing_ok=True)
             cv2.imwrite(str(self.root / KF_DIR / f"{kf.id}.jpg"),
                         cv2.cvtColor(kf.rgb, cv2.COLOR_RGB2BGR),
                         [cv2.IMWRITE_JPEG_QUALITY, KF_JPEG_QUALITY])
         self._added = []
+        if final:
+            keep = self._loaded_ids | {k.id for k in self.keyframes}
+            for p in (self.root / KF_DIR).iterdir():
+                if p.name.split(".")[0] not in keep:
+                    p.unlink()
         self.cloud.save(self.root / CLOUD_NPZ)
         # the version's floor estimate as its objects and grid took it (``floor``, map.md §6)
         floor = self._last_floor if self._last_floor is not None else self.floor()[0]
@@ -3189,7 +3311,7 @@ class AnchoredMap:
         of height: z 0 when priors fixed the map frame, unless the base version's floor estimate
         (``floor``) is the observed plane beyond the floor band of z 0 (map.md §6), sigma 0;
         else the base version's ``floor_z_m`` with its ``floor_sigma_m``, and, when that is an
-        observed plane (not the convention's z 0) on monocular depth (``_mono_cloud``), the
+        observed plane (not the convention's z 0, ``_floor_convention``) on monocular depth (``_mono_cloud``), the
         map's ``scale_sigma_rel`` per metre of height. On a first update the floor the priors
         or the camera height define, z 0, sigma 0 (nothing measured it yet). None without a
         floor convention (a new map: decided by its origin, ``_height_z``)."""
@@ -3198,7 +3320,9 @@ class AnchoredMap:
         z, sig = self.floor() if len(self.cloud.keys) else (None, 0.0)
         if z is None or (z == 0.0 and self.created_with in ("metric", "drifting")):
             return 0.0, 0.0, 0.0
-        rel = self.scale_summary()[1] if z != 0.0 and self._mono_cloud() else 0.0
+        # an observed plane, even one at z 0 exactly, carries the scale term; the convention not
+        rel = self.scale_summary()[1] if not self._floor_convention and self._mono_cloud() \
+            else 0.0
         return z, sig, rel
 
     def _mono_cloud(self) -> bool:
@@ -3300,10 +3424,14 @@ class AnchoredMap:
         for p in priors:
             P = np.asarray(p["T_map_cam"], np.float64)
             sp, sr = _prior_sigmas(p)
-            if est.ref_T is None or prior_epoch(p) != est.epoch:
-                # the identity (or another odometry epoch's prior): placed as a metric prior,
-                # under the prior scale in force (map.md §1 "Prior scale", oms/2.18)
+            if est.ref_T is None:
+                # the identity: placed as a metric prior, under the prior scale in force
+                # (map.md §1 "Prior scale", oms/2.18)
                 out.append(pose_residual(P, self.scaled(P, prior_epoch(p))))
+                continue
+            if prior_epoch(p) != est.epoch:
+                # another odometry epoch's prior: placed as sent (``_predict``, oms/2.18)
+                out.append((0.0, 0.0))
                 continue
             out.append(pose_residual(P, est.predict(P, sp, sr, _tilt_sigma(p))[0]))
         return out, est.odo_scale if est.ref_T is not None else self.pscale.in_force
@@ -3514,14 +3642,23 @@ class AnchoredMap:
         prior's grown by the drift estimate's uncertainty)."""
         assert f.prior is not None
         T0 = (pred or self._predict(f))[0]  # type: ignore[index]
-        if reason in FAILED_CHECKS and detail != CONFLICT_DETAIL:
-            detail = None  # kept for a failed check: no detail but a conflict (api.md §4)
-        gp, gr = _given_sigmas(f.prior)
-        if f.prior["trust"] == "drifting":
+        if reason in FAILED_CHECKS and detail not in (CONFLICT_DETAIL, LOOSE_DETAIL):
+            # kept for a failed check: no detail but a conflict, or a loose image pose, which
+            # it keeps whatever else it fails (api.md §4)
+            detail = None
+        if f.prior["trust"] == "metric":
+            # the prior's own sigmas, as sent (api.md §4 "Kept at prior": no floor)
+            gp, gr = prior_sigmas(f.prior)
+            gt = sigmas.tilt_sigma(f.prior)
+        else:
+            gp, gr = _given_sigmas(f.prior)
+            gt = _tilt_sigma(f.prior)
+        # a drifting prior of another odometry epoch than the estimate's: as sent, with its own
+        # sigmas (map.md §1 "Odometry epochs", oms/2.18)
+        if f.prior["trust"] == "drifting" and prior_epoch(f.prior) == self.drift.epoch:
             _, gp, gr = self.drift.predict(np.asarray(f.prior["T_map_cam"], np.float64), gp, gr)
         # its pitch and roll by its tilt sigma (map.md §1): one rotation sigma over the axes
-        return _kept(f, T0, gp, sigmas.axes_rms(gr, _tilt_sigma(f.prior)), reason, n, scene_m,
-                     detail)
+        return _kept(f, T0, gp, sigmas.axes_rms(gr, gt), reason, n, scene_m, detail)
 
     def candidates_for(self, f: FrameIn, descriptor: Any,
                        pred: tuple[Array, float, float] | None) -> list[Keyframe]:
@@ -3613,6 +3750,13 @@ class AnchoredMap:
             n = int(s.inliers.sum())
         else:
             s = gate[0]  # with its confirmation's agreeing count
+        if _edge_inliers(sub[3][s.inliers]) < MIN_INLIERS:
+            # an edge joins the frame and one reference with the registration minimum of
+            # inliers (map.md §2 match graph, step 1): inliers spread thinner over several
+            # references are none
+            log.info("%s: %d inliers, fewer than %d with any one reference: no edge", f.name, n,
+                     MIN_INLIERS)
+            return None
         spi, sri = s.sigmas()
         spi = max(spi, MIN_SIGMA_POS_M)
         sri = max(sri, IMAGE_SIGMA_ROT_MIN_DEG)
@@ -3821,7 +3965,9 @@ class AnchoredMap:
             # beside a held link the linked edge confirmed it (oms/2.15)
             if img is None or (not held and (img[1] < NO_PRIOR_MIN_INLIERS
                                              or img[2] < NO_PRIOR_MIN_RATIO)):
-                return Placement(f.name, "rejected", reason)
+                # its inliers are its image fit's, too few to carry it (api.md §4)
+                return Placement(f.name, "rejected", reason, inliers=0 if img is None else img[1],
+                                 inlier_floor_share=floor_share)
             s, n, _, method, spi, sri, sub, refs = img
             rp, rr = sigmas.calibrated(*_real_sigmas(s, refs), self._on_sensor(cands, sub[3]),
                                        None)
@@ -3838,7 +3984,7 @@ class AnchoredMap:
                              map_residual=_displacement(T, s.T, method == "rotation"),
                              image_sigmas=(rp, rr) if ht else None, height_term=ht,
                              refs=_ref_ids(cands, sub[3][s.inliers]),
-                             inlier_share=ref_share(sub[0][s.inliers], sub[3][s.inliers], f.K),
+                             inlier_share=ref_share(*_on_refs(sub, s.inliers, cands)),
                              unconstrained=method != "rotation" and self._unconstrained(
                                  f, feats, s, sub[3], cands), inlier_floor_share=floor_share,
                              rival=rival), cands, sub[3][s.inliers])
@@ -3850,9 +3996,16 @@ class AnchoredMap:
             # its image failed a check: the prior holds it, and depth agreement alone never
             # confirms it (api.md §4); an image pose conflicting with the prior shows in its
             # detail and withholds all its content (P30c)
-            tested = None if img is None else self._image_conflict(f, img, cands, T0, sp0, sr0)
-            return self.kept_at(f, f.unconfirmed, 0, pred=pred,
-                                detail=CONFLICT_DETAIL if tested and tested[3] else None)
+            # (P30c); a loose image pose shows as such whatever else it fails. Its inliers and
+            # its floor share are its image pose's (api.md §4)
+            if img is None:
+                return self.kept_at(f, f.unconfirmed, 0, pred=pred)
+            tested = self._image_conflict(f, img, cands, T0, sp0, sr0)
+            kept = self.kept_at(f, f.unconfirmed, img[1], pred=pred,
+                                detail=LOOSE_DETAIL if tested is None
+                                else CONFLICT_DETAIL if tested[3] else None)
+            kept.inlier_floor_share = floor_share
+            return kept
         if img is None:
             # no edge (map.md §2 match graph): the images give no pose
             return self.kept_at(f, reason, 0, detail="no_image_pose", pred=pred)
@@ -3860,7 +4013,7 @@ class AnchoredMap:
         rot_only = method == "rotation"
         tested = self._image_conflict(f, img, cands, T0, sp0, sr0)
         if held and (tested is None or (tested[3] and not measurable_pose(
-                sub[0][s.inliers], sub[3][s.inliers], f.K))):
+                *_on_refs(sub, s.inliers, cands)))):
             # loose or an unsupported conflict beside a held link: the linked pose decides
             assert ln is not None
             return self._place_linked(f, ln, pred)
@@ -3869,8 +4022,8 @@ class AnchoredMap:
             kept.inlier_floor_share, kept.rival = floor_share, rival
             return kept
         dp, dr, ci, conflict = tested
-        share = ref_share(sub[0][s.inliers], sub[3][s.inliers], f.K)
-        measurable = measurable_pose(sub[0][s.inliers], sub[3][s.inliers], f.K)
+        share = ref_share(*_on_refs(sub, s.inliers, cands))
+        measurable = measurable_pose(*_on_refs(sub, s.inliers, cands))
         if conflict:
             # beyond the combined bound (api.md §4, P16): the images confirm the conflict only
             # when its image-only pose meets the measurable-pair threshold, and no supported
@@ -3880,6 +4033,7 @@ class AnchoredMap:
                 kept = self.kept_at(f, "no_overlap", n, detail="conflict_unsupported",
                                     pred=pred)
                 kept.align_T, kept.image_sigmas, kept.inlier_share = s.T, ci, share
+                kept.kept_image_method = method
                 kept.inlier_floor_share, kept.rival = floor_share, rival
                 return kept
             assert corr is not None
@@ -3898,8 +4052,8 @@ class AnchoredMap:
         pl = self._register(f, s, n, method, spi, sri, sub, refs, corr, cands,
                             (T0, sp0, sr0), ref)
         # (a frame with a prior: its displacement is against the prior, never unconstrained)
-        pl.inlier_share = ref_share(sub[0][s.inliers], sub[3][s.inliers], f.K)
-        pl.measurable = measurable_pose(sub[0][s.inliers], sub[3][s.inliers], f.K)
+        pl.inlier_share = ref_share(*_on_refs(sub, s.inliers, cands))
+        pl.measurable = measurable_pose(*_on_refs(sub, s.inliers, cands))
         pl.refs = _ref_ids(cands, sub[3][s.inliers])
         pl.inlier_floor_share, pl.rival = floor_share, rival
         return self._composed(pl, cands, sub[3][s.inliers])
@@ -3919,12 +4073,20 @@ class AnchoredMap:
         w = n / n.sum()
         vp = float(sum(w[j] * cands[j].sigma_pos_m ** 2 for j in used))
         vr = float(sum(w[j] * cands[j].sigma_rot_deg ** 2 for j in used))
-        assert pl.sigma_pos_m is not None and pl.sigma_rot_deg is not None
-        pl.own_sigmas = (pl.sigma_pos_m, pl.sigma_rot_deg)
-        ap, ar = pl.prior_share
-        pl.sigma_pos_m = round(math.hypot(pl.sigma_pos_m, (1.0 - ap) * math.sqrt(vp)), 4)
-        pl.sigma_rot_deg = round(math.hypot(pl.sigma_rot_deg, (1.0 - ar) * math.sqrt(vr)), 3)
-        return pl
+        return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
+
+    def composed_with_refs(self, pl: Placement) -> Placement:
+        """A MapAnything placement with its references' own sigmas composed in (map.md §2
+        "Reference sigma", oms/2.18), as ``_composed`` does for a points fit: its references
+        are its call's anchors (``Placement.refs``), which weigh alike (MapAnything gives no
+        feature inliers to weigh them by). Unchanged without a known reference, or when they
+        all lie in a seeded component (left to the seed floor, ``_seed_floor``)."""
+        ks = [k for r in pl.refs for k in [self.keyframe(r)] if k is not None]
+        if all(k.seed is not None and k.seed_sigma is not None for k in ks):
+            return pl  # also without a known reference
+        vp = float(np.mean([k.sigma_pos_m ** 2 for k in ks]))
+        vr = float(np.mean([k.sigma_rot_deg ** 2 for k in ks]))
+        return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
 
     def _image_conflict(self, f: FrameIn, img: Any, cands: list[Keyframe], T0: Array,
                         sp0: float, sr0: float
@@ -3947,7 +4109,9 @@ class AnchoredMap:
             return None
         dp, dr = pose_residual(s.T, T0)
         if (rot_only and f.prior["trust"] == "metric" and s.confirmed is not None
-                and s.confirmed < ROTATION_CONFIRM_MIN and dr > ROTATION_PRIOR_K * sr0):
+                and s.confirmed < ROTATION_CONFIRM_MIN
+                and _beyond_rotation(s.R, T0[:3, :3], ROTATION_PRIOR_K, sr0,
+                                     _tilt_sigma(f.prior))):
             log.info("%s: its rotation-only pose lies %.1f deg from its metric prior on %d "
                      "agreeing depth points: too loose to confirm it", f.name, dr, s.confirmed)
             return None
@@ -4084,7 +4248,9 @@ class AnchoredMap:
         T_L, spL, srL = ln.pose
         refs = (ln.ref,)
         if pred is None:
-            got = ln.absolute()
+            # its partner's sigma composed in (``_Link.absolute``), unless the partner lies in a
+            # seeded component, whose seed floor it takes instead (``_seed_floor``, map.md §2)
+            got = ln.pose if self._seeded(ln.ref) else ln.absolute()
             assert got is not None
             T, fsp, fsr, ht = self.with_height(f, T_L, np.zeros((6, 6)), got[1], got[2])
             return Placement(f.name, "registered", None, T, round(fsp, 4), round(fsr, 3), ln.n,
@@ -4097,12 +4263,16 @@ class AnchoredMap:
         st0 = _tilt_sigma(f.prior)
         conflict = sigmas.conflicts(dp, dr, (sp0, sr0), (spL, srL),
                                     tilt=sigmas.tilt_of(T_L[:3, :3], T0[:3, :3], st0))
+        loose = srL > CONFIRM_SIGMA_ROT_DEG or spL > max(CONFIRM_SIGMA_POS_M, 2.0 * sp0)
         if f.unconfirmed is not None:
+            # a failed check keeps its reason; a loose linked pose shows as such whatever else
+            # it fails, else a conflict (api.md §4)
             return self.kept_at(f, f.unconfirmed, 0, pred=pred,
-                                detail=CONFLICT_DETAIL if conflict else None)
+                                detail=LOOSE_DETAIL if loose
+                                else CONFLICT_DETAIL if conflict else None)
         ref = T0
-        if srL > CONFIRM_SIGMA_ROT_DEG or spL > max(CONFIRM_SIGMA_POS_M, 2.0 * sp0):
-            return self.kept_at(f, "no_overlap", ln.n, detail="loose_image_pose", pred=pred)
+        if loose:
+            return self.kept_at(f, "no_overlap", ln.n, detail=LOOSE_DETAIL, pred=pred)
         if conflict:
             if not ln.measurable:
                 kept = self.kept_at(f, "no_overlap", ln.n, detail=CONFLICT_DETAIL, pred=pred)
@@ -4122,15 +4292,26 @@ class AnchoredMap:
         if hz is not None:
             ms.append(height_measure(c_L, *hz))
         T, fsp, fsr = fuse_measures(R_L, c_L, ms)
-        return Placement(f.name, "registered", None, T,
-                         round(max(fsp, REPORT_MIN_SIGMA_POS_M), 4),
-                         round(max(fsr, REPORT_MIN_SIGMA_ROT_DEG), 3), ln.n, "linked",
-                         pose_residual(T, ref), align_T=T_L,
-                         map_residual=_displacement(T, T_L, False), prior_ref=ref,
-                         image_sigmas=(spL, srL), has_prior=True, height_term=hz is not None,
-                         refs=refs, measurable=ln.measurable,
-                         prior_share=(prior_share(sp0, spL), prior_share(sr0, srL)),
-                         main_ref=ln.ref)
+        pl = Placement(f.name, "registered", None, T,
+                       round(max(fsp, REPORT_MIN_SIGMA_POS_M), 4),
+                       round(max(fsr, REPORT_MIN_SIGMA_ROT_DEG), 3), ln.n, "linked",
+                       pose_residual(T, ref), align_T=T_L,
+                       map_residual=_displacement(T, T_L, False), prior_ref=ref,
+                       image_sigmas=(spL, srL), has_prior=True, height_term=hz is not None,
+                       refs=refs, measurable=ln.measurable,
+                       prior_share=(prior_share(sp0, spL), prior_share(sr0, srL)),
+                       main_ref=ln.ref)
+        # the link's sigmas are relative to its partner: its own sigma composed in, as an image
+        # pose's references' are (map.md §2 "Reference sigma"), unless the partner lies in a
+        # seeded component, whose seed floor it takes instead (``_seed_floor``)
+        if self._seeded(ln.ref):
+            return pl
+        return _with_refs(pl, *ln.partner)
+
+    def _seeded(self, kid: str) -> bool:
+        """Whether keyframe ``kid`` lies in a seeded component (its sigma floor, ``_seed_floor``)."""
+        k = self.keyframe(kid)
+        return k is not None and k.seed is not None and k.seed_sigma is not None
 
     @staticmethod
     def _finish_link(pl: Placement, ln: _Link) -> Placement:
@@ -4169,17 +4350,27 @@ class AnchoredMap:
         two-view parallax (``standpoint.two_view``) below ``standpoint.PARALLAX_MAX_PX`` against
         every reference it registers to (``MIN_INLIERS`` of its inliers on it). A reference whose
         pair cannot be fitted constrains it."""
+        per = np.bincount(ref_of[s.inliers], minlength=len(cands))
+        return self.unconstrained_against(f, feats, s.R, s.c,
+                                          [cands[i] for i in np.flatnonzero(per >= MIN_INLIERS)])
+
+    def unconstrained_against(self, f: FrameIn, feats: Features, R: Array, c: Array,
+                              used: list[Keyframe | None]) -> bool:
+        """Whether a frame's image-only pose (``R``, ``c``) is unconstrained in translation
+        (map.md §1): its two-view parallax below ``standpoint.PARALLAX_MAX_PX`` against every
+        reference it registers to (``used``; None: a reference that is no keyframe), at least
+        one. A reference whose pair cannot be fitted constrains it."""
         from oh_my_slam.mapping import standpoint
 
-        per = np.bincount(ref_of[s.inliers], minlength=len(cands))
-        used = [cands[i] for i in np.flatnonzero(per >= MIN_INLIERS)]
-        new = standpoint.View(f.name, f.K, feats, s.R, s.c)
+        new = standpoint.View(f.name, f.K, feats, R, c)
         for k in used:
-            self._load_kf(k)
-            tv = None if k.feats is None else standpoint.two_view(
+            if k is not None:
+                self._load_kf(k)
+            tv = None if k is None or k.feats is None else standpoint.two_view(
                 new, standpoint.View(k.name, k.K, k.feats, k.T[:3, :3], k.centre, True))
             # (L5) which consensus decided it, per reference
-            log.info("%s: translation test against %s: %s", f.name, k.id, "no fit" if tv is None
+            log.info("%s: translation test against %s: %s", f.name,
+                     None if k is None else k.id, "no fit" if tv is None
                      else f"parallax {tv.parallax:.2f} px ({tv.inliers} inliers): "
                           f"{'unconstrained' if tv.unconstrained else 'constrained'}")
             if tv is None or not tv.unconstrained:
@@ -4494,14 +4685,15 @@ class AnchoredMap:
                                    np.asarray(f.prior["T_map_cam"], np.float64),
                                    f.prior["trust"], j, (k.centre.copy(), copy.deepcopy(k.prior),
                                                          k.depth_kind if k.lifts() else "none"),
-                                   (sub, refs, f.K, _prior_sigmas(f.prior)), self.scale.k,
+                                   (sub, refs, f.K, (*_prior_sigmas(f.prior),
+                                                     _tilt_sigma(f.prior))), self.scale.k,
                                    prior_epoch(f.prior), others)
             pl.evidence = lambda: self._record_evidence(ev())
         return pl
 
     def _scale_evidence(self, s: Solve, prior_T: Array, trust: str, j: int,
                         ref: tuple[Array, dict[str, Any] | None, str],
-                        fit: tuple[Any, Refs, Intrinsics, tuple[float, float]],
+                        fit: tuple[Any, Refs, Intrinsics, tuple[float, float, float | None]],
                         k: float, epoch: int = 0,
                         others: tuple[tuple[int, Array, dict[str, Any] | None, str], ...] = ()
                         ) -> list[tuple[str, list[float]]]:
@@ -4524,15 +4716,16 @@ class AnchoredMap:
         b_prior = float(np.linalg.norm(prior_T[:3, 3] - ref_p))
         # the prior scale's baselines (map.md §1 "Prior scale", oms/2.18): each depth-image
         # reference with a prior of the frame's trust and odometry epoch, its prior as sent;
-        # the image baseline on that reference's own points alone (a pose on several
-        # references mixes their placements, which priors pulled); the frame's prior position
+        # the image baseline on that reference's own inliers alone (a pose on several
+        # references mixes their placements, which priors pulled), from a reference that holds
+        # at least the registration minimum of the frame's inliers; the frame's prior position
         # tells its baselines apart from other frames'
         for i, c_i, p_i, kind_i in others:
             if kind_i != "sensor" or p_i is None or p_i["trust"] != trust \
                     or prior_epoch(p_i) != epoch:
                 continue
             sub, refs, K, _ = fit
-            mine = sub[3] == i
+            mine = (sub[3] == i) & s.inliers
             if int(mine.sum()) < MIN_INLIERS:
                 continue
             one = Refs(refs.c[[i]], np.full(1, FIXED_SCALE_SIGMA), refs.median[[i]])
@@ -4547,9 +4740,11 @@ class AnchoredMap:
         if trust == "metric":
             # the depth scale the references need for the frame to sit at its metric prior: the
             # refinement with the prior and free reference scales (stored poses fixed)
-            sub, refs, K, (sp, sr) = fit
+            sub, refs, K, (sp, sr, st) = fit
             free = Refs(refs.c, np.full(len(refs.c), EVIDENCE_SCALE_SIGMA), refs.median)
-            _, sc = refine_pose(s.R, s.c, *sub, free, K, prior=(prior_T, sp, sr))
+            # the prior's rotation by its own sigmas, pitch and roll by its tilt sigma (map.md
+            # §1 "Prior rotation sigma": wherever its rotation is used)
+            _, sc = refine_pose(s.R, s.c, *sub, free, K, prior=(prior_T, sp, sr), prior_tilt=st)
             b_img = b_prior / float(sc[j]) / k
             out.append(("priors", [b_prior, b_img]))
         elif prior is not None and prior["trust"] == "drifting" and prior_epoch(prior) == epoch:
@@ -4794,7 +4989,8 @@ class AnchoredMap:
                       prior, kind, self.scale.k if kind == "mono" else 1.0,
                       float(np.median(valid)) if valid.size else None, pl.method or "prior",
                       pl.inliers, reason=pl.reason if pl.status == "kept_at_prior" else None,
-                      conflict=pl.status == "kept_at_prior" and pl.detail == CONFLICT_DETAIL)
+                      conflict=pl.status == "kept_at_prior" and pl.detail == CONFLICT_DETAIL,
+                      loose=pl.status == "kept_at_prior" and pl.detail == LOOSE_DETAIL)
         self.record_placement(kf, pl)
         kf.feats = feats
         kf.kdepth = sample_depth(depth, K_grid, f.K, feats.kps) if len(feats.kps) \
@@ -4836,18 +5032,53 @@ class AnchoredMap:
         from oh_my_slam.reconstruction.pointcloud import pixel_points
 
         ok = edge_free(depth) & valid_depth(depth)
+        if ignore is not None and ignore.any():
+            ok &= cv2.resize(ignore.astype(np.uint8), (depth.shape[1], depth.shape[0]),
+                             interpolation=cv2.INTER_NEAREST) == 0
+        # the later observation wins where it shows a change (map.md §3): what it sees through
+        self._carve(kf, depth, K_grid, ok)
         lattice = np.zeros_like(ok)
         lattice[::FUSE_STRIDE, ::FUSE_STRIDE] = True
         mask = ok & lattice
-        if ignore is not None and ignore.any():
-            mask &= cv2.resize(ignore.astype(np.uint8), (depth.shape[1], depth.shape[0]),
-                               interpolation=cv2.INTER_NEAREST) == 0
         if not mask.any():
             return
         pts, idx = pixel_points(depth, K_grid, mask)
         rgb = cv2.resize(image, (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
         col = rgb.reshape(-1, 3)[idx].astype(np.float64)
         self.cloud.add(pts @ kf.T[:3, :3].T + kf.centre, col)
+
+    def _carve(self, kf: Keyframe, depth: NDArray[np.float32], K_grid: Intrinsics,
+               ok: NDArray[np.bool_]) -> None:
+        """A later observation's change against the cloud (map.md §3 "What a later observation
+        does"): the voxels a keyframe about to be fused sees through — in front of the surface
+        its depth measures along their ray (``ok`` pixels, the smallest depth of the 3 x 3
+        around, so an edge never carves) by more than fusion's agreement tolerance,
+        ``CARVE_SIGMAS`` × its depth's relative noise at that depth (the differential scale
+        uncertainty between this view and the cloud: the map's common scale sigma cancels in a
+        same-scale visibility comparison), plus its position sigma, and never less than
+        ``CARVE_MIN_VOXELS`` voxels — are removed, so stale content never survives because it
+        was once fused. Voxels it sees at its surface, behind it or not at all stay: agreeing
+        samples are averaged by the voxels (``Cloud.add``), occluded ones are no evidence."""
+        if not len(self.cloud.keys):
+            return
+        surf = np.asarray(cv2.erode(np.where(ok, depth, 0.0).astype(np.float32),
+                                    np.ones((3, 3), np.uint8), borderValue=0.0), np.float32)
+        X = (self.cloud.points() - kf.centre) @ kf.T[:3, :3]
+        z = X[:, 2]
+        front = z > MIN_DEPTH_M
+        h, w = depth.shape
+        u = np.full(len(z), -1, np.int64)
+        v = np.full(len(z), -1, np.int64)
+        u[front] = np.floor(K_grid.fx * X[front, 0] / z[front] + K_grid.cx).astype(np.int64)
+        v[front] = np.floor(K_grid.fy * X[front, 1] / z[front] + K_grid.cy).astype(np.int64)
+        inside = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        d = np.zeros(len(z), np.float32)
+        d[inside] = surf[v[inside], u[inside]]
+        rel = SENSOR_DEPTH_REL if kf.depth_kind == "sensor" else MONO_DEPTH_REL
+        margin = np.maximum(CARVE_SIGMAS * (rel * d + kf.sigma_pos_m), CARVE_MIN_VOXELS * VOXEL_M)
+        through = inside & (d > 0) & (d - z > margin)
+        if through.any():
+            self.cloud.drop(through)
 
     def depth_residual(self, f: FrameIn, T: Array, depth: NDArray[np.float32], K_grid: Intrinsics
                        ) -> None:
@@ -4900,7 +5131,7 @@ class AnchoredMap:
     # -- an update -----------------------------------------------------------------------------
 
     def update(self, frames: list[FrameIn], progress: Callable[[str], None] = log.info,
-               static: bool = True, hold: bool = False) -> list[Placement]:
+               static: bool = True, hold: bool = False, fuse: bool = True) -> list[Placement]:
         """Register and fuse ``frames`` into the map over the job's match graph (map.md §2,
         order-independent): ``_register_job`` under the drift estimate as it stands, then the
         robust drift fit (``_fit_drift``); while it changes the estimate or leaves out other
@@ -4914,7 +5145,8 @@ class AnchoredMap:
         stays open for another engine's frames (MapAnything, ``retry_kept``): its caller ends
         it with ``end_job`` (and plans a second registration itself). A second registration
         starts from ``_start_drift`` when one is planned, its ``_exclude`` frames forced to
-        their placement."""
+        their placement. Without ``fuse`` (a dry run, api.md §4: its quality is predicted without
+        fusion) the job ends without fusing its keyframes into the cloud."""
         t0 = time.perf_counter()
         new = not self.keyframes
         self.begin_job()
@@ -4936,7 +5168,7 @@ class AnchoredMap:
             self._close_base = copy.deepcopy(used)
         fuse_s = self._keep_s
         if not hold:
-            dups, end_s = self.end_job(pls, new)
+            dups, end_s = self.end_job(pls, new, fuse)
             pls = [dups.get(pl.name, pl) for pl in pls]
             fuse_s += end_s
         total = time.perf_counter() - t0
@@ -4948,14 +5180,14 @@ class AnchoredMap:
         """A job whose ``drifting`` priors name a newer odometry epoch than the drift
         estimate's restarts it (map.md §1 "Odometry epochs", oms/2.18): the identity of that
         epoch, its odometry scale the prior scale in force (else 1), no support, evidence or
-        held views."""
-        eps = [prior_epoch(f.prior) for f in frames
-               if f.prior is not None and f.prior["trust"] in ("metric", "drifting")]
+        held views. The job's priors are its frames' and those of every frame of its request
+        (``job_priors``), one the input checks rejected included, as on the older mapper."""
+        priors = [f.prior for f in frames if f.prior is not None] + self.job_priors
+        eps = [prior_epoch(p) for p in priors if p["trust"] in ("metric", "drifting")]
         if eps and not self.keyframes:
             self.drift.epoch = max(eps)  # a new map: its estimate starts in its first epoch
             return
-        eps = [prior_epoch(f.prior) for f in frames
-               if f.prior is not None and f.prior["trust"] == "drifting"]
+        eps = [prior_epoch(p) for p in priors if p["trust"] == "drifting"]
         if eps and max(eps) > self.drift.epoch:
             log.info("odometry epoch %d (was %d): the drift estimate restarts", max(eps),
                      self.drift.epoch)
@@ -4997,12 +5229,14 @@ class AnchoredMap:
         self.placed_drift = copy.deepcopy(used)
         return out, used
 
-    def end_job(self, pls: list[Placement], new: bool) -> tuple[dict[str, Placement], float]:
+    def end_job(self, pls: list[Placement], new: bool, fuse: bool = True
+                ) -> tuple[dict[str, Placement], float]:
         """The end of a job's registration (``update``; after the other engine's frames when it
         held the job open): the pose-duplicate pass (``_job_duplicates``), then the fusion of
         the keyframes left, in the order the job kept them, the depth scale, and a new
         camera-only map levelled by its floor (``_level_by_floor``, ``pls`` turned with it);
-        the job's caches and its second-registration plan are dropped.
+        the job's caches and its second-registration plan are dropped. Without ``fuse`` (a dry
+        run) nothing is fused, so nothing is levelled by the cloud's floor either.
         Returns the duplicates' placements by frame name and the seconds of the fusion."""
         t = time.perf_counter()
         dups, gone = self._drop_duplicates(self._job_duplicates())
@@ -5018,13 +5252,13 @@ class AnchoredMap:
         self.scale.links = [[float(k.stereo_scale), float(k.stereo_sigma)]
                             for k in self.confirmed() if k.depth_kind == "mono"
                             and k.link_measured() and k.stereo_scale and k.stereo_sigma]
-        for kf, image, ignore, depth, K_grid in pending:
+        for kf, image, ignore, depth, K_grid in pending if fuse else []:
             if kf.id not in gone and kf.contributes():
                 got = self.content_grid(kf) if kf.id in judged else depth
                 assert got is not None
                 self._fuse(image, ignore, kf, got, K_grid)
         self._estimate()
-        if new and self.created_with == "none" and self.keyframes:
+        if fuse and new and self.created_with == "none" and self.keyframes:
             self._level_by_floor([pl for pl in pls if pl.name not in dups])
         for pl in dups.values():
             pl.keyframe = None
@@ -5137,16 +5371,20 @@ class AnchoredMap:
         measured scale when that scale is confident (``Keyframe.confident_scale``) and its own
         floor-check scale lies within the monocular scale bound of it (``stereo_judged``).
         Returns the ids it judged."""
-        conf = [k for k in self.confirmed() if k.depth_kind == "mono" and (
-            (k.prior is not None and k.prior["trust"] in ("metric", "drifting"))
-            or self._linkable(k))]
-        fresh = {k.id for k in conf if k.id not in self._stored_ids} | self._rereg_ids()
+        # the neighbours: every image-confirmed keyframe with a prior or a body record, whatever
+        # its depth (a neighbour gives its features and its prior only); the keyframes measured:
+        # the monocular ones among them
+        pool = [k for k in self.confirmed()
+                if (k.prior is not None and k.prior["trust"] in ("metric", "drifting"))
+                or self._linkable(k)]
+        conf = [k for k in pool if k.depth_kind == "mono"]
+        fresh = {k.id for k in pool if k.id not in self._stored_ids} | self._rereg_ids()
         judged: set[str] = set()
         for a in sorted(conf, key=lambda k: (natural_key(k.name), k.camera_id)):
             if a.id not in fresh and not any(b.id in fresh and (
-                    self._near(a, b) or self._path(a, b) is not None) for b in conf):
+                    self._near(a, b) or self._path(a, b) is not None) for b in pool):
                 continue
-            self._measure_scale(a, self._scale_neighbours(a, conf))
+            self._measure_scale(a, self._scale_neighbours(a, pool))
             if a.id not in fresh:
                 continue
             a.stereo_judged = False  # its floor verdict is the job's, about k
@@ -5155,9 +5393,10 @@ class AnchoredMap:
                 continue
             self._load_grid(a)
             assert a.grid is not None
+            # its own sigma weighs it against its own floor (map.md §2), as at the job's check
             chk = self.floor_check(a.depth_kind, a.height_m, a.height_sigma_m, a.T,
-                                   a.sigma_pos_m, a.grid, a.K_grid, a.grid_scale or a.k_used,
-                                   ref)
+                                   a.own_sp or a.sigma_pos_m, a.grid, a.K_grid,
+                                   a.grid_scale or a.k_used, ref)
             if chk.judged and chk.scale is not None:
                 a.floor_ok, a.floor_unjudged, a.stereo_judged = chk.ok, False, True
                 a.floor_factor = chk.factor
@@ -5339,7 +5578,8 @@ class AnchoredMap:
             assert kf is not None
             (kf.T, kf.sigma_pos_m, kf.sigma_rot_deg, kf.state, kf.method, kf.inliers, kf.rgb,
              kf.reason, kf.height_ok, kf.seed, kf.seed_sigma,
-             (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged)) = self._rereg_state[kid]
+             (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged),
+             (kf.own_sp, kf.placed)) = self._rereg_state[kid]
         self.reregistered = [e for e in self.reregistered if e["keyframe"] not in again]
         drop = gone - again
         self.keyframes = [k for k in self.keyframes if k.id not in drop]
@@ -5886,18 +6126,19 @@ class AnchoredMap:
                 # of another odometry epoch than the estimate's is placed as sent and gives no
                 # drift evidence (map.md §1 "Odometry epochs", oms/2.18)
                 continue
-            if pl.status == "registered" and pl.method in ("origin", "prior"):
-                assert pl.T is not None
-                T, sh = pl.T, (MIN_SIGMA_POS_M, MIN_SIGMA_ROT_DEG)
-            elif (pl.status == "registered" or pl.reason == "prior_conflict"
-                  or (pl.detail == "conflict_unsupported"
-                      and (_can_support(pl) or f.name in self._held_names))) \
+            if pl.status == "registered" and pl.method in PRIOR_PLACED:
+                # the origin or a component seed placed at its prior has no independent
+                # image-only pose: it never enters the fit (map.md §1 "Drift estimate")
+                continue
+            if (pl.status == "registered" or pl.reason == "prior_conflict"
+                    or (pl.detail == "conflict_unsupported"
+                        and (_can_support(pl) or f.name in self._held_names))) \
                     and pl.align_T is not None and pl.image_sigmas is not None:
                 T, sh = pl.align_T, pl.image_sigmas
             else:
                 continue
             obs.append(_DriftObs(i, f.name, T, np.asarray(f.prior["T_map_cam"], np.float64),
-                                 _prior_sigmas(f.prior), sh, pl.method == "rotation", pl,
+                                 _prior_sigmas(f.prior), sh, pl.image_method() == "rotation", pl,
                                  _tilt_sigma(f.prior)))
         return obs
 
@@ -5943,20 +6184,25 @@ class AnchoredMap:
         "Odometry epochs", oms/2.18): under a drift estimate, at least ``DRIFT_MIN_SUPPORT`` of
         its frames that can support an estimate, and more than half of them, have points-fit
         image poses within the conflict bound of their priors as sent and beyond it of their
-        priors as placed."""
+        priors as placed. "Them" are all the frames that can support an estimate (``able``),
+        a rotation-only one included, though only a points fit (a kept frame's image-only one
+        too) can be a hit."""
         if used.ref_T is None:
             return False
-        sup = [o for o in obs if o.index in able and not o.rotation_only
-               and o.pl.method not in ("origin", "prior")]
+        sup = [o for o in obs if o.index in able and not o.rotation_only]
         hits = 0
         for o in sup:
             T0, sp, sr = used.predict(o.P, *o.sigma_prior, o.sigma_tilt)
             sent = pose_residual(o.T, o.P)
             placed = pose_residual(o.T, T0)
-            if not sigmas.conflicts(*sent, o.sigma_prior, o.sigma_image) \
-                    and sigmas.conflicts(*placed, (sp, sr), o.sigma_image):
+            # the prior's tilt by its tilt sigma (map.md §1 "Prior rotation sigma")
+            if not sigmas.conflicts(*sent, o.sigma_prior, o.sigma_image,
+                                    tilt=sigmas.tilt_of(o.T[:3, :3], o.P[:3, :3], o.sigma_tilt)) \
+                    and sigmas.conflicts(*placed, (sp, sr), o.sigma_image,
+                                         tilt=sigmas.tilt_of(o.T[:3, :3], T0[:3, :3],
+                                                             o.sigma_tilt)):
                 hits += 1
-        return hits >= DRIFT_MIN_SUPPORT and 2 * hits > len(sup)
+        return hits >= DRIFT_MIN_SUPPORT and 2 * hits > len(able)
 
     def _one_view_rule(self, obs: list[_DriftObs], used: Drift) -> set[int]:
         """The frames the one-view rule holds (map.md §1 "No correction from one view",
@@ -5967,7 +6213,9 @@ class AnchoredMap:
         ``_close_drift`` (``_held``), their names for the next pass (``_held_names``) and the
         report (``_rule``: whether it held one, the views agreeing on the largest correction
         tested, and the kept views that agreed on an allowed one, consumed)."""
-        views = [DriftView.of(o) for o in obs if o.pl.method not in ("origin", "prior")]
+        # every observation is an independent image-only pose (``_drift_evidence``): a frame
+        # kept at its prior with one (method ``prior``) included
+        views = [DriftView.of(o) for o in obs]
         pool = views + [v for v in used.pending if v.name not in {w.name for w in views}]
         held: set[int] = set()
         largest: tuple[float, list[str]] | None = None
@@ -6009,7 +6257,10 @@ class AnchoredMap:
         if best is None:
             return None, _drift_outliers(used, obs, base)
         fitted = _refined_drift(best, [o for o in obs if o.index in best_in])
-        previous = used.ref_T is not None or self.created_with == "drifting"
+        # a first estimate, when the map has none yet (the identity: a map created with
+        # drifting priors, or restarted in a new odometry epoch, included), needs the same
+        # robust support as a large change (map.md §1 "Drift estimate")
+        previous = used.ref_T is not None
         ref = best.ref_prior
         assert ref is not None
         dp, dr = pose_residual(fitted.predict(ref, 0.0, 0.0)[0], used.predict(ref, 0.0, 0.0)[0])
@@ -6050,7 +6301,10 @@ class AnchoredMap:
                 continue  # (oms/2.18: a stale epoch's frame is no reference nor supporter)
             P = np.asarray(f.prior["T_map_cam"], np.float64)
             pl = out[i]
-            if pl.status == "registered" and pl.T is not None and pl.method != "linked":
+            # a linked-only pose, and the origin or a seed placed at its prior, has no
+            # independent image-only pose: no confirmation, no reference (map.md §1)
+            if pl.status == "registered" and pl.T is not None and pl.method != "linked" \
+                    and pl.method not in PRIOR_PLACED:
                 self.drift.confirm(pl.T, P, self.fixed_odo())
         obs = [o for o in self._drift_evidence(frames, out) if o.pl.status == "registered"]
         if obs:
@@ -6103,7 +6357,8 @@ class AnchoredMap:
         # the check wins the reason only: its image pose's conflict with the prior shows in its
         # detail (api.md §4, P30c)
         detail = CONFLICT_DETAIL if pl.detail == CONFLICT_DETAIL or (
-            pl.status == "rejected" and pl.reason == "prior_conflict") else None
+            pl.status == "rejected" and pl.reason == "prior_conflict") else \
+            LOOSE_DETAIL if pl.detail == LOOSE_DETAIL else None
         if f.unconfirmed is not None:
             return self.kept_at(f, f.unconfirmed, pl.inliers, pred=pred, detail=detail)
         return self.kept_at(f, "too_close", pl.inliers, scene, pred=pred, detail=detail)
@@ -6146,7 +6401,9 @@ class AnchoredMap:
             self._rereg_state[kf.id] = (kf.T.copy(), kf.sigma_pos_m, kf.sigma_rot_deg,
                                         kf.state, kf.method, kf.inliers, kf.rgb, kf.reason,
                                         kf.height_ok, kf.seed, kf.seed_sigma,
-                                        (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged))
+                                        (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged),
+                                        # its placement record as stored (``set_pose``)
+                                        (kf.own_sp, copy.deepcopy(kf.placed)))
             assert pl.T is not None and pl.sigma_pos_m is not None \
                 and pl.sigma_rot_deg is not None
             seed = self._seed_floor(pl)  # through a seeded component: its floor
@@ -6446,6 +6703,7 @@ class AnchoredMap:
         if kept != z:
             assert kept is not None
             z, sig = kept, floor_spread(self._floor_points()[:, 2], kept)
+            self._floor_convention = kept == 0.0  # the previous version's z 0
         self._last_floor = z
         return z, sig
 
@@ -6477,9 +6735,13 @@ class AnchoredMap:
         centres = np.array([k.centre for k in self.confirmed()]).reshape(-1, 3)
         below = float(centres[:, 2].min()) if len(centres) else 0.0
         floor = None
-        spread = pts[:, 2]  # the heights the floor's spread is taken over (``_floor_points``)
+        # the heights of the points under the robot, which the floor's spread is taken over on
+        # every map (map.md §6 "Floor sigma"), and its level where priors fixed the frame
+        spread = self._floor_points()[:, 2]
+        self._floor_convention = False
         if self.created_with == "none" and self.origin_height_m is not None:
             floor = 0.0
+            self._floor_convention = True
             if len(pts):
                 # the observed plane nearest the height's floor, accepted within
                 # FLOOR_BAND_SIGMAS of its own points' spread (map.md §6)
@@ -6488,9 +6750,12 @@ class AnchoredMap:
                     min_share=FLOOR_MIN_SHARE, sampled=True)]
                 if planes:
                     z = min(planes, key=abs)
-                    if abs(z) <= FLOOR_BAND_SIGMAS * floor_spread(pts[:, 2], z):
-                        floor = z
-        elif len(pts) and self.created_with in ("metric", "drifting"):
+                    if abs(z) <= FLOOR_BAND_SIGMAS * floor_spread(spread, z):
+                        floor, self._floor_convention = z, False
+        elif self.created_with in ("metric", "drifting") and not len(pts):
+            floor = 0.0  # priors and no points: z 0 (map.md §6)
+            self._floor_convention = True
+        elif self.created_with in ("metric", "drifting"):
             # priors fixed the frame: the plane the robot stands on, nearest their origin height
             # (z 0), among the planes under it (the points within FLOOR_NEAR_M of a camera: not
             # counters or a lower floor seen only past a worktop's edge), each at its level (the
@@ -6498,13 +6763,13 @@ class AnchoredMap:
             # (FLOOR_MIN_SHARE of those points), not only those with a share of the best one's:
             # the surface a robot stands on is often smaller than what it sees around it
             near = self._floor_points()
-            spread = near[:, 2]
             planes = floor_candidates(near - np.array([0.0, 0.0, below]), 0.0, level=True,
                                       min_share=FLOOR_MIN_SHARE)
             floor = below - min(planes, key=lambda h: abs(below - h)) if planes \
                 else lowest_layer(spread, below)
             if floor is None or abs(floor) <= floor_band_m(floor_spread(spread, floor)):
                 floor = 0.0  # z 0 itself within the floor band of it (map.md §6, oms/2.5)
+                self._floor_convention = True
         elif len(pts):
             planes = floor_candidates(pts - np.array([0.0, 0.0, below]), MAP_FLOOR_SHARE,
                                       min_share=FLOOR_MIN_SHARE, sampled=True)
@@ -6514,13 +6779,12 @@ class AnchoredMap:
         return floor, floor_spread(spread, floor)
 
     def _floor_points(self) -> NDArray[np.float64]:
-        """The cloud's points the floor and its spread are taken on (``floor_spread``): where
-        priors fixed the frame, those under the robot, within ``FLOOR_NEAR_M`` of an
-        image-confirmed camera (the floor's points, not walls or counters away from it that lie
-        within ``FLOOR_SPREAD_M`` of its height); else all of them."""
+        """The cloud's points the floor's spread is taken on (``floor_spread``, map.md §6
+        "Floor sigma"), and where priors fixed the frame its level too: those under the robot,
+        within ``FLOOR_NEAR_M`` of an image-confirmed camera (the floor's points, not walls or
+        counters away from it that lie within ``FLOOR_SPREAD_M`` of its height), on every
+        map."""
         pts = self.cloud.points()
-        if self.created_with not in ("metric", "drifting"):
-            return pts
         centres = np.array([k.centre for k in self.confirmed()]).reshape(-1, 3)
         return pts[_near_standpoints(pts, centres)]
 

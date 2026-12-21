@@ -15,7 +15,8 @@ volume is the previous one plus its new frames (``Volume.integrate``).
 * a voxel is a surface when ``hit >= OCC_RATIO * (hit + free)``, except a floor-like voxel
   (its hits' mean height, ``Volume.surface_z``, within the floor band, max(0.06 m, 3 floor
   sigmas), of the floor: ``core.constants.floor_band_m``);
-* a cell is ``occupied`` when a surface voxel's centre lies in the band, ``free`` when it is not
+* a cell is ``occupied`` when a surface voxel's surface height (its hits' mean, as the floor
+  band reads it, never the voxel's centre) lies in the band, ``free`` when it is not
   occupied and a ray passed through it in the band (or its floor was seen), else ``unknown``;
 * ``height_m`` is the highest surface at or below the height cap (the request's ``height_cap_m``,
   else its ``z_max``, else ``HEIGHT_CAP_M``); ``floor_observed`` is a floor-like voxel there;
@@ -58,7 +59,16 @@ on the other side within ``PASSAGE_FRONTIER_M`` (``_far_frontier``). A passage i
 door object shaped as a leaf lies within ``DOOR_OBJECT_M`` of its jamb line (``_door_leaves``: its
 leaves, each with its object id), else an ``opening``; ``narrow`` says whether it is narrower than
 twice the robot's footprint radius. Frontiers are the free cells next to unknown ones, in connected
-runs of at least ``MIN_FRONTIER_M``."""
+runs longer than ``MIN_FRONTIER_M``.
+
+**Passage sigmas** (``passage_sigmas``, oms/2.20). Each jamb's horizontal error is the sum of an
+own part, independent between the two jambs (the jamb cell's discretisation, ``cell`` / √12 per
+axis; the observers' depth noise over its distance, over the root of the frames that observed the
+occupied cells beside it; one more cell per axis when no occupied cell beside it was observed), a
+common part (the observing frames' position sigma per axis), and the scale's (the map's
+``scale_sigma_rel`` times its offset from the scale origin, fully correlated between the jambs).
+The centre, their midpoint, and the width along the gap follow with that covariance: a common
+shift moves both jambs and cancels in the width."""
 
 from __future__ import annotations
 
@@ -116,6 +126,9 @@ MIN_REGION_M2 = 0.25
 MIN_FRONTIER_M = 0.3
 CHORD_REFINE_DEG = 10.0
 PASSAGE_MAX_W = 2.0  # wider gaps are not narrowings
+SENSOR_DEPTH_REL = 0.01  # passage_sigmas: a depth image's relative noise
+MONO_DEPTH_REL = 0.05  # ... monocular depth's
+JAMB_UNSUPPORTED_CELLS = 1.0  # ... a jamb no observed occupied cell bounds: this many cells more
 DOOR_CHORD_MAX_W = 2.5  # ... unless a door object says so (a wide double door)
 MIN_PASSAGE_W = 0.2
 NMS_M = 0.3
@@ -149,7 +162,6 @@ FLOOR_BY_RULE = 2  # floor_observed: free by rule (camera stand, blind disc), fl
 FLOOR_DROP = 3  # floor_observed: a drop (oms/2.9): no floor seen, a surface below the floor band
 DROP = 3  # features: a drop cell's state there (not free, not unknown, never a wall or a jamb)
 BLIND_DISCS = ("full", "footprint", "none")  # the request's blind_disc (map.md §6)
-DROP_SIGHT_STEP = 0.5  # _past_drop: its rays' spacing and step, in cells
 DROP_STEP_BANDS = 0.5  # drop_step_m: a drop's step beside the floor, in floor bands,
 DROP_STEP_MIN_M = 0.06  # ... and at least (a smaller step continues the floor: _drops)
 DROP_MIN_M2 = 0.05  # a drop is at least this large (connected cells)
@@ -520,18 +532,24 @@ def layers(vol: Volume, floor_z: float, z_min: float, z_max: float,
     sz = vol.surface_z()
     floorlike = (vol.hit > 0) & (np.abs(sz - floor_z) <= floor_band_m(floor_sigma))
     surface &= ~floorlike
-    band = ((zc >= z_min) & (zc <= z_max))[:, None, None]
-    in_band = surface & band
+    # the height band, the height cap and the heights reported go by the surface's height too
+    # (map.md §6: only surfaces inside the band make a cell occupied); a voxel's surface lies
+    # inside the voxel, so the highest voxel holding one holds the highest surface
+    rel = sz - floor_z
+    in_band = surface & (rel >= z_min) & (rel <= z_max)
     occupied = in_band.any(axis=0)
-    kb = Z - 1 - np.argmax(in_band[::-1], axis=0)
-    band_top = np.where(occupied, zc[np.clip(kb, 0, max(Z - 1, 0))], np.nan).astype(
-        np.float32) if Z else np.full((Y, X), np.nan, np.float32)
+
+    def highest(m: NDArray[np.bool_], got: NDArray[np.bool_]) -> NDArray[np.float32]:
+        """Per column, ``rel`` of the highest voxel of ``m`` (NaN where ``got`` is False)."""
+        if not Z:
+            return np.full((Y, X), np.nan, np.float32)
+        kk = Z - 1 - np.argmax(m[::-1], axis=0)
+        return np.where(got, np.take_along_axis(rel, kk[None], 0)[0], np.nan).astype(np.float32)
+
+    band_top = highest(in_band, occupied)
     floor_obs = floorlike.any(axis=0)
-    top = (surface | floorlike) & (zc <= height_cap)[:, None, None]
-    has = top.any(axis=0)
-    k = Z - 1 - np.argmax(top[::-1], axis=0)
-    height = np.where(has, zc[np.clip(k, 0, max(Z - 1, 0))], np.nan).astype(np.float32) \
-        if Z else np.full((Y, X), np.nan, np.float32)
+    top = (surface | floorlike) & (rel <= height_cap)
+    height = highest(top, top.any(axis=0))
     # a drop (map.md §6, oms/2.9): no floor seen in the cell, and a surface (the evidence an
     # occupied cell needs) lower than the floor band, by its height as the band classifies;
     # but a cell where an obstacle of the band stands above the floor (a wall that rises from
@@ -545,7 +563,8 @@ def layers(vol: Volume, floor_z: float, z_min: float, z_max: float,
                                      np.nan),
                       np.where(floor_obs, np.take_along_axis(sz, kf[None], 0)[0], np.nan),
                       drop_step_m(floor_sigma), vol.voxel)
-        height = np.where(drop, zc[kd], height).astype(np.float32)
+        height = np.where(drop, highest(below, drop), height).astype(np.float32)
+    band = ((zc >= z_min) & (zc <= z_max))[:, None, None]  # rays through the band: by voxel
     free2 = (((vol.free > 0) & band).any(axis=0) | floor_obs) & ~occupied & ~drop
     state = np.where(occupied | drop, OCCUPIED, np.where(free2, FREE, UNKNOWN)).astype(np.uint8)
     floor_observed = np.where(drop, FLOOR_DROP, floor_obs).astype(np.uint8)
@@ -748,32 +767,49 @@ def _disc(lay: Layers, xy: Array, radius: float
 def _past_drop(lay: Layers, drop: NDArray[np.bool_], xy: Array, r: NDArray[np.int64],
                c: NDArray[np.int64], dist: Array) -> NDArray[np.bool_]:
     """Per cell (``r``, ``c``, its centre ``dist`` from ``xy``): whether it is a drop cell or the
-    straight segment from ``xy`` to it crosses one (map.md §6: such a cell is never free by
-    rule). From ``xy``, rays ``DROP_SIGHT_STEP`` cells apart at the farthest cell, stepped by as
-    much, give each direction's distance to its first drop cell; a cell is past a drop when its
-    centre is at least that far along its direction's ray (a quarter cell beside it at most)."""
+    straight segment from ``xy`` to its centre crosses one (map.md §6: such a cell is never free
+    by rule). Exact: each segment is tested against the square of every drop cell in the cells'
+    bounding box (a segment stays inside it), a segment that only touches a square's edge or
+    corner not crossing it."""
     out = np.zeros(r.shape, bool)
-    if not r.size or not drop[max(r.min() - 1, 0):r.max() + 2,
-                              max(c.min() - 1, 0):c.max() + 2].any():
-        return out  # no drop near these cells
+    if not r.size:
+        return out
+    me_r, me_c = lay.cell_of(xy)
+    r0, r1 = min(int(r.min()), me_r), max(int(r.max()), me_r)
+    c0, c1 = min(int(c.min()), me_c), max(int(c.max()), me_c)
     R, C = lay.shape
-    step = DROP_SIGHT_STEP * lay.cell
-    reach = float(dist.max()) + lay.cell
-    n = max(8, math.ceil(2 * math.pi * reach / step))
-    theta = (np.arange(n) + 0.5) * (2 * math.pi / n)
-    t = np.arange(0.0, reach + step, step)
-    cols = np.floor((xy[0] + np.cos(theta)[:, None] * t[None] - lay.origin[0]) / lay.cell
-                    ).astype(np.int64)
-    rows = np.floor((xy[1] + np.sin(theta)[:, None] * t[None] - lay.origin[1]) / lay.cell
-                    ).astype(np.int64)
-    inside = (rows >= 0) & (rows < R) & (cols >= 0) & (cols < C)
-    hit = np.zeros(inside.shape, bool)
-    hit[inside] = drop[rows[inside], cols[inside]]
-    horizon = np.where(hit.any(axis=1), t[np.argmax(hit, axis=1)], np.inf)
-    ang = np.arctan2(lay.origin[1] + (r + 0.5) * lay.cell - xy[1],
-                     lay.origin[0] + (c + 0.5) * lay.cell - xy[0]) % (2 * math.pi)
-    b = np.minimum((ang / (2 * math.pi / n)).astype(np.int64), n - 1)
-    past: NDArray[np.bool_] = drop[r, c] | (dist >= horizon[b])
+    sub = drop[max(r0, 0):min(r1, R - 1) + 1, max(c0, 0):min(c1, C - 1) + 1]
+    dr, dc = np.nonzero(sub)
+    if not dr.size:
+        return out  # no drop near these cells
+    cell, eps = lay.cell, 1e-9 * lay.cell
+    x0 = lay.origin[0] + (dc + max(c0, 0)) * cell + eps  # the drop squares, shrunk by eps
+    y0 = lay.origin[1] + (dr + max(r0, 0)) * cell + eps
+    x1, y1 = x0 + cell - 2 * eps, y0 + cell - 2 * eps
+    ex = lay.origin[0] + (c + 0.5) * cell - xy[0]  # each segment: xy + t (ex, ey), t in [0, 1]
+    ey = lay.origin[1] + (r + 0.5) * cell - xy[1]
+
+    def slab(lo: Array, hi: Array, p: float, e: Array) -> tuple[Array, Array]:
+        """The t range inside [lo, hi] along one axis, (segments, squares)."""
+        e2 = e[:, None]
+        flat = np.abs(e2) < 1e-12
+        with np.errstate(divide="ignore", invalid="ignore"):
+            a = (lo[None] - p) / np.where(flat, 1.0, e2)
+            b = (hi[None] - p) / np.where(flat, 1.0, e2)
+        inside = (lo[None] <= p) & (p <= hi[None])
+        tmin = np.where(flat, np.where(inside, -np.inf, np.inf), np.minimum(a, b))
+        tmax = np.where(flat, np.where(inside, np.inf, -np.inf), np.maximum(a, b))
+        return tmin, tmax
+
+    step = max(1, 2_000_000 // max(dr.size, 1))
+    for k in range(0, r.size, step):
+        sl = slice(k, k + step)
+        ax, bx = slab(x0, x1, float(xy[0]), ex[sl])
+        ay, by = slab(y0, y1, float(xy[1]), ey[sl])
+        lo = np.maximum(np.maximum(ax, ay), 0.0)
+        hi = np.minimum(np.minimum(bx, by), 1.0)
+        out[sl] = (lo <= hi).any(axis=1)
+    past: NDArray[np.bool_] = drop[r, c] | out
     return past
 
 
@@ -1582,6 +1618,59 @@ def _door_leaves(state: NDArray[np.uint8], lay: Layers, j1: Array, j2: Array,
     return sorted(out, key=lambda lf: -_area(lf["polygon_m"]))
 
 
+@dataclass
+class Observer:
+    """A frame of the version as a passage's sigmas see it: its camera's map x, y, its committed
+    position sigma (3-D RMS) and its depth's relative noise."""
+
+    xy: Array
+    sigma_pos_m: float
+    depth_rel: float
+
+
+def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Observer],
+                   scale_sigma_rel: float, origin: Sequence[float] = (0.0, 0.0)
+                   ) -> tuple[float, float, float]:
+    """(``sigma_centre_m``, ``sigma_width_m``, ``sigma_jambs_m``) of a passage found on ``lay``
+    (map.md §6, oms/2.20; see the module docstring): ``cell`` the answer's cell size (at least
+    the layers'), ``observers`` the version's frames with depth (those within ``MAX_RANGE_M`` of
+    a jamb see it; every one when none is that near), the scale's sigma about ``origin``."""
+    jambs = [np.asarray(j, np.float64)[:2] for j in p.jambs]
+    c = max(float(cell), float(lay.cell))
+    own: list[float] = []
+    seen_all: dict[int, Observer] = {}
+    for j in jambs:
+        seen = [o for o in observers if math.dist(o.xy, j) <= MAX_RANGE_M] or list(observers)
+        seen_all.update((id(o), o) for o in seen)
+        r, k = lay.cell_of(j)
+        win = (slice(max(r - 1, 0), max(r + 2, 0)), slice(max(k - 1, 0), max(k + 2, 0)))
+        occ = lay.state[win] == OCCUPIED
+        n = int(lay.observations[win][occ].max()) if occ.any() else 0
+        var = c * c / 12.0
+        if seen:  # the depth along its rays, per axis, over the frames that saw it
+            d2 = float(np.mean([(o.depth_rel * math.dist(o.xy, j)) ** 2 for o in seen]))
+            var += d2 / 2.0 / max(n, 1)
+        if n == 0:
+            var += (JAMB_UNSUPPORTED_CELLS * c) ** 2
+        own.append(var)
+    common = float(np.mean([o.sigma_pos_m ** 2 for o in seen_all.values()])) / 3.0 \
+        if seen_all else 0.0
+    o2 = np.asarray(origin, np.float64)[:2]
+    a = [j - o2 for j in jambs]
+    s2 = scale_sigma_rel ** 2
+    eye = np.eye(2)
+    S11 = (own[0] + common) * eye + s2 * np.outer(a[0], a[0])
+    S22 = (own[1] + common) * eye + s2 * np.outer(a[1], a[1])
+    S12 = common * eye + s2 * np.outer(a[0], a[1])
+    centre = (S11 + S22 + S12 + S12.T) / 4.0
+    gap = jambs[1] - jambs[0]
+    u = gap / float(np.linalg.norm(gap)) if float(np.linalg.norm(gap)) > 1e-9 \
+        else np.array([1.0, 0.0])
+    width = float(u @ (S11 + S22 - S12 - S12.T) @ u)
+    return (math.sqrt(float(np.trace(centre))), math.sqrt(max(width, 0.0)),
+            max(math.sqrt(float(np.trace(S11))), math.sqrt(float(np.trace(S22)))))
+
+
 def features(lay: Layers, footprint_radius: float | None = None,
              doors: Sequence[Sequence[float]] = (),
              leaves: Sequence[dict[str, Any]] = ()) -> Features:
@@ -1637,7 +1726,7 @@ def features(lay: Layers, footprint_radius: float | None = None,
     for i in range(1, nf + 1):
         cells = np.argwhere(flab == i)
         length = len(cells) * cell
-        if length < MIN_FRONTIER_M:
+        if round(length, 9) <= MIN_FRONTIER_M:  # longer than the minimum (map.md §6)
             continue
         mean = cells.mean(axis=0)
         r, c = cells[int(np.argmin(np.hypot(cells[:, 0] - mean[0], cells[:, 1] - mean[1])))]
@@ -1674,7 +1763,9 @@ def features(lay: Layers, footprint_radius: float | None = None,
         passages.append(Passage(
             centre, width, normal, (j1, j2), (sides[0] - 1, sides[1] - 1 if sides[1] else None),
             "door" if found else "opening", found[0] if found else None, leaves=found,
-            narrow=None if footprint_radius is None else bool(width < 2 * footprint_radius),
+            # on the width as answered (``width_m``, 4 decimals): narrow agrees with it
+            narrow=None if footprint_radius is None
+            else bool(round(width, 4) < 2 * footprint_radius),
             frontier=frontier))
     return Features(regions, passages, frontiers, near_lab)
 
@@ -1685,32 +1776,42 @@ def features(lay: Layers, footprint_radius: float | None = None,
 
 def object_region(feat: Features, lay: Layers, centre: Sequence[float], size: Sequence[float],
                   yaw_deg: float, seen_from: Sequence[Sequence[float]] = ()) -> int | None:
-    """The region index of an object (map.md §5): the region its footprint (or centre) overlaps
-    most, its boundary included (one cell around); else, for an object on a wall, the region of
-    the cameras that saw it (``seen_from``: their map x, y); None when it touches no region."""
+    """The region index of an object (map.md §5): the region its footprint (or centre) lies in
+    when it overlaps exactly one. An object on a wall, whose footprint overlaps several regions
+    (a door between two) or none (in the wall's own cells, then its boundary ring, one cell
+    around it, counts), belongs to the region the cameras that saw it stand in (``seen_from``:
+    their map x, y) among those it touches, else to the one it overlaps most (the footprint's
+    own overlap before the ring's); an object touching no region, to the cameras' region; None
+    when it touches no region and no camera stands in one."""
     R, C = lay.shape
     a = math.radians(yaw_deg)
     u = np.array([math.cos(a), math.sin(a)])
     v = np.array([-u[1], u[0]])
-    half = np.array([max(size[0], lay.cell) / 2 + lay.cell, max(size[1], lay.cell) / 2 + lay.cell])
+    own = np.array([max(size[0], lay.cell) / 2, max(size[1], lay.cell) / 2])
     c0 = np.asarray(centre[:2], np.float64)
-    reach = float(np.linalg.norm(half)) + lay.cell
+    reach = float(np.linalg.norm(own + lay.cell)) + lay.cell
     r0, cc0 = lay.cell_of(c0 - reach)
     r1, cc1 = lay.cell_of(c0 + reach)
     rr, cc = np.meshgrid(np.arange(max(r0, 0), min(r1, R - 1) + 1),
                          np.arange(max(cc0, 0), min(cc1, C - 1) + 1), indexing="ij")
     cx = lay.origin[0] + (cc + 0.5) * lay.cell - c0[0]
     cy = lay.origin[1] + (rr + 0.5) * lay.cell - c0[1]
-    inside = (np.abs(cx * u[0] + cy * u[1]) <= half[0]) & (np.abs(cx * v[0] + cy * v[1]) <= half[1])
-    labs = feat.labels[rr[inside], cc[inside]]
-    labs = labs[labs > 0]
-    if labs.size:
-        return int(np.bincount(labs).argmax()) - 1
     votes = []
     for xy in seen_from:
         r, c = lay.cell_of(xy)
         if 0 <= r < R and 0 <= c < C and feat.labels[r, c] > 0:
             votes.append(int(feat.labels[r, c]))
+    for half in (own, own + lay.cell):  # the footprint, then with its boundary
+        inside = (np.abs(cx * u[0] + cy * u[1]) <= half[0]) & \
+            (np.abs(cx * v[0] + cy * v[1]) <= half[1])
+        labs = feat.labels[rr[inside], cc[inside]]
+        labs = labs[labs > 0]
+        if labs.size:
+            # on a wall between regions: the one it was seen from, among those it touches
+            among = [x for x in votes if x in set(labs.tolist())]
+            if among and np.unique(labs).size > 1:
+                return int(np.bincount(among).argmax()) - 1
+            return int(np.bincount(labs).argmax()) - 1
     return int(np.bincount(votes).argmax()) - 1 if votes else None
 
 

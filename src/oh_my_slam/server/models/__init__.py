@@ -11,10 +11,13 @@ from typing import Any
 
 
 def select_device() -> str:
-    """MPS when available (spec §4: preferred, not mandatory), else the CPU."""
+    """MPS when available (spec §4: preferred, not mandatory), else CUDA on a CUDA host
+    (high_level_spec.md §10, Platforms), else the CPU."""
     import torch
 
-    return "mps" if torch.backends.mps.is_available() else "cpu"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 @dataclass

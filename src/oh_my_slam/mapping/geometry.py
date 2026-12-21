@@ -45,6 +45,7 @@ from oh_my_slam.mapping.objects import (
     label_map_for,
     load_vacated,
 )
+from oh_my_slam.mapping.validity import tau
 from oh_my_slam.reconstruction.borders import (
     BORDER_BAND,
     BORDER_STEP,
@@ -392,7 +393,16 @@ def _depth_views(frames: list[FrameData]) -> list[DepthView]:
 # pixel's ray is collected, and the cell takes the median of these and its own. Where at least
 # CONSENSUS_FREE_MIN keyframes see beyond the pixel's point (by more than CONSENSUS_FREE: it lies
 # in their free space), more than CONSENSUS_FREE_SHARE of those that see through it or see it, the
-# cell is left out of the fusion (``FrameData.drop``). The nearest keyframes by viewpoint alone
+# cell is left out of the fusion (``FrameData.drop``). A later update's view takes precedence
+# (map.md §3 "What a later observation does"): of the keyframes of later updates that see the
+# cell or see through it beyond the change tolerance (``validity.tau``: max(15 cm, 10 %), what
+# monocular depth of a static scene stays within), the latest in request order (update, then
+# input order) decides, never a majority: when it sees through the cell, the cell is left out,
+# even by that one view and whatever earlier views (its own update's, or of updates between)
+# vouch for; when it sees the cell's surface, an earlier later view that saw through it does not
+# carve it. A later view that sees through the cell by less than the tolerance gives no verdict
+# (noise). Consensus combines agreeing evidence, never keeps a stale sample against a later
+# contradiction. The nearest keyframes by viewpoint alone
 # (the sequence neighbours) agree with each other: the offset copies come from keyframes of other
 # passes 40-55° away (the office's monitors 9-15 % nearer from the start of the walk than from its
 # middle), so every keyframe in view counts.
@@ -420,12 +430,19 @@ def consensus_depths(frames: list[FrameData], step: int = CONSENSUS_STEP,
     unchanged; see ``CONSENSUS_STEP``). A keyframe vouches for its valid, edge-free pixels that
     are not left out (``_vouched``); every keyframe is judged against the others' depth as it was
     before. A keyframe of an older update is not one that sees through a pixel: what it saw
-    through may have been placed there since (latest wins).
+    through may have been placed there since (latest wins); of the keyframes of later updates,
+    the latest that sees the pixel or sees through it beyond the change tolerance decides alone
+    (``CONSENSUS_STEP``).
     Returns (pixels whose depth changed, pixels left out)."""
     if len(frames) < 2:
         return 0, 0
     order = viewpoint_order(_depth_views(frames), CONSENSUS_MAX_ANGLE_DEG)
     views = Views.of([fd.depth for fd in frames], _parallel(_vouched, frames))
+    # each keyframe's place in request order: update, then input order
+    rank = np.empty(len(frames), np.int64)
+    rank[sorted(range(len(frames)), key=lambda j: (frames[j].rec.update_id,
+                                                    frames[j].rec.index, j))] \
+        = np.arange(len(frames))
 
     def judge(i: int) -> tuple[NDArray[np.float32], NDArray[np.bool_]] | None:
         fd = frames[i]
@@ -438,20 +455,31 @@ def consensus_depths(frames: list[FrameData], step: int = CONSENSUS_STEP,
         if not n:
             return None
         along = np.full((n, len(nbs)), np.nan)
+        # the neighbours that see each sample, that see through it
         support = np.zeros(n, np.int64)
         through = np.zeros(n, np.int64)
+        # the latest later update's keyframe with a verdict on each sample: 2 x its rank, plus 1
+        # when it sees through the sample (-1: none)
+        latest = np.full(n, -1, np.int64)
         for b0 in range(0, len(nbs), CONSENSUS_BATCH):
             part = nbs[b0:b0 + CONSENSUS_BATCH]
             # an older update's keyframe does not carve: what it saw through may stand there now
             carves = np.array([frames[j].rec.update_id >= fd.rec.update_id for j in part])
-            kk, on, depth, thru = neighbour_views(
+            kk, on, depth, thru, kt, beyond = neighbour_views(
                 s, fd.rec.T_map_cam, views, part, [frames[j].rec.K_grid for j in part],
                 [frames[j].rec.T_map_cam for j in part], carves, CONSENSUS_SAME, CONSENSUS_FREE)
             along[on, b0 + kk] = depth
             support += np.bincount(on, minlength=n)
             through += np.bincount(thru, minlength=n)
+            later = np.array([frames[j].rec.update_id > fd.rec.update_id for j in part])
+            code = 2 * rank[np.asarray(part, np.int64)]
+            np.maximum.at(latest, on[later[kk]], code[kk[later[kk]]])
+            # seeing through by less than the change tolerance is no verdict (noise)
+            carve = later[kt] & (beyond > tau(s.z[thru]))
+            np.maximum.at(latest, thru[carve], code[kt[carve]] + 1)
         ratio = median_ratio(s.z, along)
-        drop = free_space(through, support, CONSENSUS_FREE_MIN, CONSENSUS_FREE_SHARE)
+        drop = free_space(through, support, CONSENSUS_FREE_MIN, CONSENSUS_FREE_SHARE) \
+            | ((latest >= 0) & (latest % 2 == 1))
         return spread_cells(fd.depth, own, s, ratio, drop, step, CONSENSUS_SAME)
 
     results = _parallel(judge, range(len(frames)))

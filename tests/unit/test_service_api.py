@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 from starlette.testclient import TestClient
@@ -27,6 +28,7 @@ from tests.fakes.service import (
     FakeBackend,
     FakeInference,
     multipart,
+    named,
     plain,
     png16,
     pose,
@@ -142,6 +144,7 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     doc = client.get("/api/openapi.json")
     assert doc["openapi"] == "3.1.0"
     assert set(doc["paths"]) == {"/api/health", "/api/openapi.json", "/api/maps/{name}/updates",
+                                 "/api/maps", "/api/jobs", "/api/maps/{name}/frames/image",
                                  "/api/jobs/{id}", "/api/maps/{name}", "/api/maps/{name}/frames",
                                  "/api/maps/{name}/grid", "/api/maps/{name}/points",
                                  "/api/maps/{name}/locate", "/api/maps/{name}/pose",
@@ -251,6 +254,38 @@ def test_a_conflicting_prior_is_rejected_and_the_frame_mapped_again_without_it(
     assert len(client.backend.calls) == 2 and len(client.backend.calls[1]) == 5
     assert client.get("/api/maps/m", "MapSummary")["frames"] == 5
     assert job["quality"]["rejected_share"] == pytest.approx(1 / 6, abs=1e-3)
+
+
+def test_a_re_run_s_drift_estimate_counts_the_frames_it_left_out(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1 "Drift estimate": n counts every drifting frame of the job that can support the
+    estimate, whatever its final status: the re-run without a drifting frame the first fit left
+    out (``prior_conflict``) keeps its measured image-only pose in its fit and its n (``held``,
+    map.md §1 "Across reruns, older mapper included")."""
+    seen: list[int] = []
+    real = Updater._drift_estimate
+
+    def spy(placed: Any, sim: Any, prev: Any = None, held: Any = (),
+            close: frozenset[int] = frozenset(), epoch: Any = None) -> Any:
+        seen.append(len(held))
+        assert all(fr.drift_obs is not None for fr in held)
+        return real(placed, sim, prev, held, close, epoch)
+
+    monkeypatch.setattr(Updater, "_drift_estimate", staticmethod(spy))
+
+    def prior(i: int, T: np.ndarray) -> dict[str, Any]:
+        P = T.copy()
+        if i == 2:
+            P[:3, 3] += [0.0, 0.0, 2.0]  # two metres off
+        return {"trust": "drifting", "T_map_cam": P.tolist(), "sigma_pos_m": 0.02,
+                "sigma_rot_deg": 1.0}
+
+    frames, files, _ = frames_of(client, 6, prior=prior)
+    job = client.update("m", frames, files, {"cam": CAMERA})
+    assert job["state"] == "committed"
+    assert (job["inputs"][2]["status"], job["inputs"][2]["reason"]) == ("rejected",
+                                                                        "prior_conflict")
+    assert len(client.backend.calls) == 2 and seen == [0, 1]
 
 
 def test_drifting_priors_fix_the_frame_and_report_their_residuals(client: Client) -> None:
@@ -394,6 +429,17 @@ def test_a_well_registered_frame_is_never_too_close(client: Client) -> None:
     assert job["inputs"][0]["status"] == "registered" and len(client.backend.calls) == 1
 
 
+def test_a_later_job_rejected_before_the_mapper_reports_scale_ratio_1(client: Client) -> None:
+    """map.md §4: null on a map's first update only; a later job that changes no scale reports
+    1, one rejected before any frame reached the engine included."""
+    frames, files, _ = frames_of(client, 3)
+    assert client.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
+    job = client.update("m", [{"name": "w", "image": "w", "camera_id": "cam"}], {"w": plain()},
+                        {"cam": CAMERA})
+    assert job["state"] == "rejected" and job["inputs"][0]["reason"] == "plain"
+    assert job["quality"]["scale_ratio_vs_prev"] == 1.0
+
+
 def test_nothing_registered_is_a_rejected_job_and_no_map(client: Client) -> None:
     frames, files, truth = frames_of(client, 2)
     client.backend.nothing = True
@@ -496,6 +542,16 @@ def test_a_name_or_an_image_already_in_the_map_is_a_duplicate(client: Client) ->
     assert job["state"] == "rejected"
 
 
+def test_a_name_the_map_holds_is_a_duplicate_whatever_the_image(client: Client) -> None:
+    frames, files, _ = frames_of(client, 2)
+    client.update("m", frames, files, {"cam": CAMERA})
+    again = [{"name": "f0_0", "image": "bad", "camera_id": "cam"},  # held, image unusable
+             {"name": "fresh", "image": "bad", "camera_id": "cam"}]  # new, image unusable
+    job = client.update("m", again, {"bad": b"not an image"})
+    assert [(i["reason"], i.get("duplicate_of")) for i in job["inputs"]] == \
+        [("duplicate", "f0_0"), ("unusable_image", None)]
+
+
 def test_a_mapper_that_keeps_no_stored_frame_keeps_the_previous_transform(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
     frames, files, _ = frames_of(client, 2)
@@ -533,7 +589,8 @@ def test_accept_if_rejects_without_committing(client: Client) -> None:
     assert set(job["quality"]["failed_checks"]) == {"max_residual_m", "max_gauge_shift_m",
                                                     "max_rejected_share"}
     assert client.get("/api/maps/m", "MapSummary")["latest_version"] == 1
-    job = client.update("m", frames[:1], files, accept_if={"max_residual_m": 10.0})
+    job = client.update("m", frames[:1], named(frames[:1], files),
+                        accept_if={"max_residual_m": 10.0})
     assert job["state"] == "committed"
 
 
@@ -579,8 +636,12 @@ def test_an_image_of_another_size_or_format_is_refused(client: Client) -> None:
 
     gif = io.BytesIO()
     Image.new("RGB", (320, 240)).save(gif, format="GIF")
+    # a colour image is 8-bit RGB (high_level_spec §4): not grey, not 16-bit
+    grey = cv2.imencode(".png", np.full((240, 320), 128, np.uint8))[1].tobytes()
+    deep = cv2.imencode(".png", np.full((240, 320, 3), 3000, np.uint16))[1].tobytes()
     frames, files, truth = frames_of(client, 3)
-    for k, data in enumerate((textured(1, 100, 80), gif.getvalue(), b"not an image")):
+    bad = (textured(1, 100, 80), gif.getvalue(), b"not an image", grey, deep)
+    for k, data in enumerate(bad):
         files[f"bad{k}"] = data
         frames.append({"name": f"bad{k}", "image": f"bad{k}", "camera_id": "cam"})
     frames.append({"name": "f0_0", "image": "img1", "camera_id": "cam"})  # a name sent twice
@@ -588,7 +649,7 @@ def test_an_image_of_another_size_or_format_is_refused(client: Client) -> None:
     # an unusable image or a repeated name is an input status, not an error (api.md §4)
     assert job["state"] == "committed"
     assert [(i["status"], i["reason"]) for i in job["inputs"][3:]] == \
-        [("rejected", "unusable_image")] * 3 + [("rejected", "duplicate")]
+        [("rejected", "unusable_image")] * len(bad) + [("rejected", "duplicate")]
 
 
 def test_bodies_that_are_not_multipart_requests_are_refused(client: Client) -> None:
@@ -609,6 +670,24 @@ def test_bodies_that_are_not_multipart_requests_are_refused(client: Client) -> N
     assert client.check(r, None)["error"]["details"]["field"] == "name"
     doc = client.post_update("m", one(), {"a": textured(1)}, status=400, query="?dry_run=1")
     assert doc["error"]["details"]["field"] == "dry_run"
+
+
+def test_a_part_no_field_names_is_refused_on_its_name(client: Client) -> None:
+    """api.md §1: every part but ``request`` is a file a ``PartName`` field names; the first one
+    none names (multipart order) is ``invalid_request`` on its name, after the request and its
+    parts were checked."""
+    files = {"a": textured(1), "spare": b"x", "other": b"y"}
+    doc = client.post_update("m", one(), files, status=400)
+    assert doc["error"]["code"] == "invalid_request"
+    assert doc["error"]["details"]["field"] == "spare"
+    # an error of the request itself comes first: here its frame's missing image part
+    doc = client.post_update("m", one(image="nope"), files, status=400)
+    assert doc["error"]["details"]["field"] == "frames[0].image"
+    # a part without a filename parameter is a file all the same
+    data, ctype = multipart(one(), {"a": textured(1)})
+    data = data.replace(b'; filename="a"', b"").replace(b'; filename="request"', b"")
+    r = client.http.post("/api/maps/m/updates", content=data, headers={"content-type": ctype})
+    assert r.status_code == 202, r.text
 
 
 def test_a_redefined_camera_is_a_conflict(client: Client) -> None:
@@ -697,7 +776,8 @@ def test_a_queued_job_shows_in_health_and_the_summary(client: Client,
     import threading
 
     frames, files, _ = frames_of(client, 2)
-    client.update("m", frames[:1], files, {"cam": CAMERA})
+    client.update("m", frames[:1], named(frames[:1], files), {"cam": CAMERA})
+    files = named(frames[1:], files)
     gate = threading.Event()
     real = client.backend.register
 
@@ -791,7 +871,7 @@ def test_heights_without_a_floor_and_a_map_without_a_cloud(client: Client,
 
 def test_health_lists_capabilities_and_default_then_measured_timings(client: Client) -> None:
     h = client.get("/api/health", "Health")
-    assert h["capabilities"] == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10"]
+    assert h["capabilities"] == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11"]
     reg = h["timings"]["registration_per_frame"]
     assert reg["source"] == "default" and reg["count"] == 0 and reg["median_s"] > 0
     frames, files, _ = frames_of(client, 3)
@@ -816,12 +896,13 @@ def test_eta_counts_the_queue_ahead_and_the_job_s_own_frames(
 
     monkeypatch.setattr(client.backend, "register", slow)
     frames, files, _ = frames_of(client, 3)
-    j1 = client.post_update("m", {"frames": frames[:2], "cameras": {"cam": CAMERA}}, files)
+    j1 = client.post_update("m", {"frames": frames[:2], "cameras": {"cam": CAMERA}},
+                            named(frames[:2], files))
     assert 0 < j1["eta_s"] <= 20.0
     deadline = time.monotonic() + 10
     while client.service.jobs.running is None and time.monotonic() < deadline:
         time.sleep(0.01)
-    j2 = client.post_update("m", {"frames": frames[2:]}, files)
+    j2 = client.post_update("m", {"frames": frames[2:]}, named(frames[2:], files))
     assert 20.0 < j2["eta_s"] <= 30.0  # the running job's remainder plus its own 10 s
     running = client.get(f"/api/jobs/{j1['job_id']}", "Job")
     assert running["eta_s"] <= 20.0 and running["ended_at"] is None
@@ -953,6 +1034,64 @@ def test_a_monocular_map_takes_the_first_height_anchor(client: Client) -> None:
         centre_error(truth[1], truth[0]), rel=1e-3)
 
 
+def test_a_camera_height_map_takes_the_first_depth_images(client: Client) -> None:
+    """map.md §1 Scale, the first available: depth images outrank camera heights, also when they
+    first come in a later update (the older mapper)."""
+    frames, files, truth = frames_of(client, 3)
+    for f in frames:
+        f["height_above_floor_m"] = 2.0  # twice the truth
+    first = client.update("m", frames, files, {"cam": CAMERA})
+    assert first["scale_source"] == "camera_height"
+    frames, files, _ = frames_of(client, 2, start=3)
+    for i, f in enumerate(frames):
+        files[f"d{i}"] = png16(np.full((240, 320), 2000))
+        f["depth"] = f"d{i}"
+    job = client.update("m", frames, files)
+    assert job["scale_source"] == "depth"
+    assert job["quality"]["scale_ratio_vs_prev"] == pytest.approx(0.5, rel=1e-3)
+    fr = client.get("/api/maps/m/frames", "Frames")["frames"]
+    assert centre_error(fr[1]["T_map_cam"], np.asarray(fr[0]["T_map_cam"])) == pytest.approx(
+        centre_error(truth[1], truth[0]), rel=1e-3)
+    again = client.update("m", *frames_of(client, 1, start=5)[:2])
+    assert again["scale_source"] == "depth"
+
+
+def test_depth_images_outrank_drifting_priors_for_the_scale(client: Client) -> None:
+    """map.md §1 Scale: drifting priors fix the frame, depth images the scale (only metric
+    priors come before depth images)."""
+    frames, files, truth = frames_of(client, 3, prior=lambda i, T: {
+        "trust": "drifting", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05, "sigma_rot_deg": 2.0})
+    for i, f in enumerate(frames):
+        files[f"d{i}"] = png16(np.full((240, 320), 2000))
+        f["depth"] = f"d{i}"
+    job = client.update("m", frames, files, {"cam": CAMERA})
+    assert job["scale_source"] == "depth"
+
+
+def test_a_drifting_priors_scale_takes_the_first_depth_images(client: Client) -> None:
+    """map.md §1 Scale: a map whose scale the drifting priors gave takes depth images when they
+    first come; a metric prior's scale keeps them out."""
+    def drift(i: int, T: np.ndarray) -> dict[str, Any]:
+        return {"trust": "drifting", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05,
+                "sigma_rot_deg": 2.0}
+
+    frames, files, _ = frames_of(client, 3, prior=drift)
+    assert client.update("m", frames, files, {"cam": CAMERA})["scale_source"] == "priors"
+    frames, files, _ = frames_of(client, 2, start=3, prior=drift)
+    for i, f in enumerate(frames):
+        files[f"d{i}"] = png16(np.full((240, 320), 2000))
+        f["depth"] = f"d{i}"
+    assert client.update("m", frames, files)["scale_source"] == "depth"
+    frames, files, _ = frames_of(client, 3, prior=lambda i, T: {
+        "trust": "metric", "T_map_cam": T.tolist()})
+    assert client.update("n", frames, files, {"cam": CAMERA})["scale_source"] == "priors"
+    frames, files, _ = frames_of(client, 2, start=3)
+    for i, f in enumerate(frames):
+        files[f"d{i}"] = png16(np.full((240, 320), 2000))
+        f["depth"] = f"d{i}"
+    assert client.update("n", frames, files)["scale_source"] == "priors"
+
+
 def test_masks_reach_the_mapper_with_their_frames(client: Client) -> None:
     import io
 
@@ -1044,6 +1183,34 @@ def test_frames_with_a_prior_the_mapper_does_not_place_are_kept_at_it(client: Cl
     nulls = gate({**base, "max_displacement_m": None, "max_displacement_deg": None}, True,
                  {"max_displacement_m": 0.1, "max_displacement_deg": 2.0})
     assert nulls["accepted"]  # a null value passes
+    # a kept keyframe's colour image is stored with the version (map.md §2, oms/2.20): the
+    # frame image read answers it, though no mapper map holds it
+    store = client.service.store
+    v = store.version("m")
+    for name in ("lost", "close"):
+        row = next(r for r in v["frames"] if r["name"] == name)
+        assert row["internal"] is None
+        r = client.http.get(f"/api/maps/m/frames/image?frame={name}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+        assert r.content == store.kept_image("m", row["added_version"], row["sha256"]).read_bytes()
+
+
+def test_a_kept_keyframe_s_image_is_kept_while_a_version_lists_it(tmp_path: Path) -> None:
+    """Retention (map.md §2) keeps a version's kept keyframe images while a kept version lists
+    such a keyframe added by it, and deletes them with the last version that does."""
+    from oh_my_slam.service.store import Store
+
+    store = Store(tmp_path, keep_versions=1)
+    store.create()
+    row = {"name": "k", "internal": None, "added_version": 1, "sha256": "ab",
+           "pose_state": "kept_at_prior"}
+    rec = {"frames": [row], "sim3": {}, "scale_source": "priors", "scale_sigma_rel": 0.01}
+    assert store.commit("m", rec, None, images={"ab": b"\xff\xd8\xffjpeg"}) == 1
+    path = store.kept_image("m", 1, "ab")
+    store.commit("m", rec, None)  # version 2 lists it: version 1's image stays
+    assert store.kept("m") == [2] and path.read_bytes() == b"\xff\xd8\xffjpeg"
+    store.commit("m", {**rec, "frames": []}, None)  # none lists it any more
+    assert store.kept("m") == [3] and not path.parent.exists()
 
 
 def test_old_versions_read_kept_frames_as_kept_at_prior(client: Client) -> None:
