@@ -132,9 +132,9 @@ The version seen from above: map +x to the right, +y up, as the bird's-eye image
 * **Accuracy.** An overlay is drawn within one screen pixel of its map position at every zoom.
   On the `image` base layer the overlays therefore lie on the footprints and cameras the
   bird's-eye image already draws.
-* **Reading values.** The pointer's map x and y are shown in metres to the centimetre. With a
-  grid loaded, so are the cell under it: `[row, col]`, its state, observation count, `height_m`
-  and `floor_observed`, in words.
+* **Reading values.** The pointer's map x and y are shown in metres, with the number format of
+  §10 (two decimals, three below 0.1 m). With a grid loaded, so are the cell under it:
+  `[row, col]`, its state, observation count, `height_m` and `floor_observed`, in words.
 * **Measuring.** Two points give their distance in metres and the bearing from the first to
   the second in degrees (counter-clockwise from +x), with `± distance × scale_sigma_rel`
   beside the distance.

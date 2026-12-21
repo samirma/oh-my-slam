@@ -1097,8 +1097,10 @@ becomes a job with a `job_id`. A job goes through these states:
     and samples and occupancy/free-space evidence that the later view contradicts (sees through
     as free space, or measures a different surface or obstacle position) are removed, carved or
     outvoted by the latest view under fusion's rules. A change means disagreement beyond the
-    fusion's depth/agreement tolerance, accounting for depth and pose sigmas and the effect of
-    `scale_sigma_rel` on the depth difference. A common map scale cancels in a same-scale
+    fusion's depth/agreement tolerance: on the prior-first engine it accounts for depth and pose
+    sigmas and the effect of `scale_sigma_rel` on the depth difference; on the older mapper it
+    is that fusion's fixed agreement margin and its strong-vote multiple, recorded in `README.md`
+    — never a per-pair composition of the keyframes' sigmas. A common map scale cancels in a same-scale
     visibility comparison; only differential scale uncertainty widens the tolerance.
     Sensor noise or voxel rounding alone is no change. Where later and earlier views
     agree within that tolerance on the same surface or object, cloud fusion **may and should
@@ -1109,7 +1111,12 @@ becomes a job with a `job_id`. A job goes through these states:
   * An object id or surface id persists for the lifetime of the map and is never reused, not
     even after a revert (§2).
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
-  gives the same objects and poses within the evaluator's targets.
+  gives the same objects within the evaluator's targets: the objects of each split run are
+  judged against the one-job run's (`objects.centre_error` and `objects.label_agreement`,
+  after the similarity the evaluator fits on the shared keyframes' centres, so the shared
+  keyframes' poses may differ only by what that alignment absorbs), and each run's own
+  stored-keyframe movement stays within `frame.shift` between its consecutive versions. There
+  is no separate cross-run pose metric.
 
 ## 4. Quality report and gate (O9)
 
@@ -1442,7 +1449,11 @@ these heights. A map of the older mapper lists none (§1, Every engine).
 * **Label choice.** A record's `label` is the engine's own choice among the labels of its
   `detection_votes` (its evidence rule, `README.md`; it need not be the highest `share`), with
   two exceptions (oms/2.4). A label with no share (share 0 or no `detection_votes` entry) is never
-  chosen: when the engine's choice has no share, the best-share label is chosen instead. And a
+  chosen: when the engine's choice has no share, the best-share label is chosen instead. A label
+  the record cannot carry by Doorways (below: an opening, or `door` on a box that is not a leaf)
+  never takes part in the choice, as a candidate or as the best-share label; when no voted label
+  can be carried — `detection_votes` empty, or every vote barred — the record keeps the engine's
+  own label. And a
   **client label** is a
   label equal (by the comparison above) to a label of the map's vocabulary, whether or not it
   also equals a default; every other label is a **default label**. A client label beats a default
@@ -1520,7 +1531,8 @@ seen there.
     image-confirmed cameras recorded in `README.md`), and z = 0 itself when there is none or
     it lies within max(0.06 m, 3 × `floor_sigma_m`) of z = 0 (with no plane there, the lowest
     dense layer of the points under the robot, else z = 0); a surface seen only past the
-    support's edge is a support surface, never the floor. Robots put that origin where they stand: on the
+    support's edge — one whose points lie beyond that distance of every image-confirmed camera,
+    so a support never seen changes nothing — is a support surface, never the floor. Robots put that origin where they stand: on the
     floor for a base or a humanoid, at the base link on the worktop for an arm;
   * without priors but with a camera height (`height_above_floor_m`), it is the floor plane the
     height defines (about 0, §1), refined by the observed large horizontal plane nearest it,
