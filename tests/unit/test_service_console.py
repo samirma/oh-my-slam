@@ -1,6 +1,6 @@
 """The operator console and its reads (O11, specs/ui.md; api.md §10): the files served at /ui/
 with their headers, the redirect and the typed errors; what the files may and may not do (one
-GET function, no other origin, no form, no wait_s, the size, the texts); the map list, the job
+GET function and one for the operator's writes, no other origin, no form, no wait_s, the size, the texts); the map list, the job
 list and the frame image; and the console's own logic through Node's test runner (tests/ui/)."""
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
@@ -69,7 +70,10 @@ class Console:
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
         assert r.status_code == 202, r.text
-        job_id = r.json()["job_id"]
+        return self.ended(r.json()["job_id"])
+
+    def ended(self, job_id: str) -> dict[str, Any]:
+        """The job once it has ended (``wait_s`` answers at any change of its state)."""
         deadline = time.monotonic() + 30
         while True:
             doc = self.http.get(f"/api/jobs/{job_id}?wait_s=5").json()
@@ -202,14 +206,22 @@ def test_no_file_names_another_origin() -> None:
         assert not hits, f"{p.relative_to(UI)} names another origin: {hits}"
 
 
-def test_one_function_of_one_module_sends_requests_and_it_sends_a_get() -> None:
+def test_two_functions_of_one_module_send_requests_a_get_and_the_operator_s_writes() -> None:
     network = re.compile(r"\bfetch\b|XMLHttpRequest|WebSocket|EventSource|sendBeacon")
     senders = [p.relative_to(UI).as_posix() for p in _files()
                if p.suffix in (".mjs", ".js", ".html") and network.search(_text(p))]
     assert senders == ["js/api.mjs"]
     api = _text(UI / "js" / "api.mjs")
     assert api.count("fetcher(") == 1 and "method: 'GET'" in api
-    assert not re.search(r"XMLHttpRequest|WebSocket|EventSource|sendBeacon", api)
+    assert not re.search(r"WebSocket|EventSource|sendBeacon", api)
+    # the writes (ui.md §12): one XMLHttpRequest, opened after the check against WRITES
+    assert api.count("new XMLHttpRequest(") == 1 and api.count("x.open(method, path)") == 1
+    assert api.index("if (!isWrite(method, path))") < api.index("x.open(method, path)")
+    # sent by the page's App alone, from the methods its dialogs call
+    users = {p.name: re.findall(r"\.send\(\.\.\.writes\.(\w+)\(", _text(p))
+             for p in _files() if p.suffix == ".mjs" and ("writes." in _text(p))}
+    assert {k: sorted(v) for k, v in users.items()} == {
+        "main.mjs": ["cancelJob", "check", "deleteMap", "update"]}
     for p in _files():
         if p.suffix in (".mjs", ".js", ".html", ".css"):
             text = _text(p)
@@ -225,19 +237,24 @@ def _sample(path: str) -> str:
 
 
 @pytest.mark.skipif(not NODE, reason=NO_NODE)
-def test_the_console_sends_nothing_that_changes_a_map_or_needs_a_model() -> None:
-    """ui.md §1 Read-only, §9 and D2, D10: no update, dry run, locate, frame analysis, revert,
-    cancel or delete. The console's routes (paths.mjs ROUTES, which every path it sends must
-    match, tests/ui/load.test.mjs) match the path of no endpoint but a GET one, the only method
-    it sends is GET, and no script names a write route or a held request."""
+def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> None:
+    """ui.md §1, §9, §12 and D2, D10. Reads: the console's routes (paths.mjs ROUTES, which every
+    path it reads must match, tests/ui/load.test.mjs) match the path of no endpoint but a GET one.
+    Writes: WRITES holds an update, its dry run, and the deletes of a map and of a job; no locate,
+    frame analysis, revert or any other write of the API, and no script but paths.mjs names one."""
     from oh_my_slam.service.routes import ENDPOINTS
 
     src = (UI / "js" / "paths.mjs").as_uri()
     r = subprocess.run(["node", "--input-type=module", "-e",
-                        f"import {{ ROUTES }} from '{src}';"
-                        "console.log(JSON.stringify(ROUTES.map((r) => r.source)))"],
+                        f"import {{ ROUTES, WRITES, writes }} from '{src}';"
+                        "console.log(JSON.stringify([ROUTES.map((r) => r.source),"
+                        "WRITES.map(([m, r]) => [m, r.source]),"
+                        "[writes.update('m'), writes.check('m'), writes.deleteMap('m'),"
+                        "writes.cancelJob('j1')]]))"],
                        capture_output=True, text=True, timeout=60, check=True)
-    routes = [re.compile(s.replace("\\/", "/")) for s in json.loads(r.stdout)]
+    reads, allowed, sent = json.loads(r.stdout)
+    routes = [re.compile(s.replace("\\/", "/")) for s in reads]
+    patterns = [(m, re.compile(s.replace("\\/", "/"))) for m, s in allowed]
     gets = {_sample(e.path) for e in ENDPOINTS if e.method == "GET"}
     for route in routes:
         assert any(route.match(p) for p in gets), route.pattern  # each names a GET read
@@ -246,12 +263,18 @@ def test_the_console_sends_nothing_that_changes_a_map_or_needs_a_model() -> None
                                            "delete_map", "post_analyse"}
     for e in writes:
         p = _sample(e.path)
-        # DELETE /api/maps/{name} shares its path with the summary read: GET is all it sends
+        # DELETE /api/maps/{name} and /api/jobs/{id} share their paths with reads
         assert p in gets or not any(route.match(p) for route in routes), (e.method, e.path)
+        may = any(m == e.method and w.match(p) for m, w in patterns)
+        assert may == (e.handler in ("post_update", "delete_map", "delete_job")), e.handler
+    assert sent == [["POST", "/api/maps/m/updates"], ["POST", "/api/maps/m/updates?dry_run=1"],
+                    ["DELETE", "/api/maps/m"], ["DELETE", "/api/jobs/j1"]]
+    for m, path in sent:
+        assert any(m == verb and w.match(path) for verb, w in patterns), path
     write_words = re.compile(r"/(updates|revert|locate|analyse|cancel)\b|dry_run|"
                              r"""\bmethod\s*:\s*['"](?!GET)|['"](POST|PUT|PATCH|DELETE)['"]""")
     for p in _files():
-        if p.suffix in (".mjs", ".js", ".html"):
+        if p.suffix in (".mjs", ".js", ".html") and p.name != "paths.mjs":
             hits = write_words.findall(_text(p))
             assert not hits, f"{p.relative_to(UI)} names a write: {hits}"
 
@@ -383,6 +406,8 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
         "body_link_reason": _enum(d["BodyLink"]["properties"]["reason"]),
         "pose_state": _enum(d["FrameRecord"]["properties"]["pose_state"]),
         "object_state": _enum(d["MapObject"]["properties"]["state"]),
+        "predicted": _enum(d["DryRunFrame"]["properties"]["predicted_status"]),
+        "predicted_reason": _enum(d["RejectReason"]),
         "passage_kind": _enum(d["Passage"]["properties"]["kind"]),
     }
     for field, values in want.items():
@@ -407,8 +432,8 @@ def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> Non
 # -- the console's logic, by Node's test runner (ui.md §11) ------------------------------------
 
 # the modules that compute from a body: no page element, so Node's runner tests them as they are
-LOGIC = ("api.mjs", "fields.mjs", "format.mjs", "fragment.mjs", "geom.mjs", "load.mjs",
-         "mat.mjs", "paths.mjs")
+LOGIC = ("api.mjs", "compose.mjs", "fields.mjs", "format.mjs", "fragment.mjs", "geom.mjs",
+         "images.mjs", "load.mjs", "mat.mjs", "paths.mjs")
 
 
 def test_the_logic_lives_in_modules_that_touch_no_page_element() -> None:
@@ -432,6 +457,76 @@ def test_the_console_logic_passes_node_s_test_runner() -> None:
     r = subprocess.run(["node", "--test", *files], capture_output=True, text=True, timeout=120,
                        cwd=ROOT)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
+
+
+# -- changing maps (ui.md §12) -------------------------------------------------------------------
+
+
+def test_the_limits_the_form_applies_are_the_service_s() -> None:
+    from oh_my_slam.service.app import ROTATION_TOLERANCE, UPLOAD_CAP_BYTES
+    from oh_my_slam.service.store import NAME
+
+    text = _text(UI / "js" / "compose.mjs")
+    cap = re.search(r"UPLOAD_CAP_BYTES = ([\d* ]+);", text)
+    assert cap and np.prod([int(n) for n in cap.group(1).split("*")]) == UPLOAD_CAP_BYTES
+    name = re.search(r"MAP_NAME = /(.+)/;", text)
+    assert name and name.group(1).strip("^$") == NAME.pattern.strip("^$")
+    near = re.search(r"const near = .* <= ([\de.-]+);", text)
+    assert near and float(near.group(1)) == ROTATION_TOLERANCE
+
+
+def test_every_text_the_writes_use_exists_and_none_is_unused() -> None:
+    texts = json.loads(_text(UI / "texts.json"))
+    code = " ".join(_text(p) for p in _files() if p.suffix == ".mjs")
+    for section in ("write", "advice"):
+        unused = [k for k in texts[section] if f"'{k}'" not in code]
+        assert unused == [], (section, unused)
+    used = re.findall(r"\b(?:say\((?:app\.|this\.app\.|this\.)?texts, |this\.t\(|\bt\(|"
+                      r"line\('\w+', )'(\w+)'", code)
+    assert len(used) > 60
+    assert [k for k in used if k not in texts["write"]] == []
+    for name in re.findall(r"image_problem', '(\w+)'|problem: [^\n]*'(not_\w+)'", code):
+        assert "".join(name) in texts["image_problem"]
+
+
+@pytest.mark.skipif(not NODE, reason=NO_NODE)
+def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
+    """The console's own multipart body, a new camera, a height, priors and labels, commits a map;
+    a second request naming that camera without its values adds to it."""
+    src = (UI / "js").as_uri()
+    prior = {"trust": "drifting", "T_map_cam": pose(0, 0, 0).tolist(), "sigma_pos_m": 0.1,
+             "sigma_rot_deg": 2.0}
+    script = f"""
+      import {{ cameraGroups, proposeCamera }} from '{src}/images.mjs';
+      import {{ chooseCameras, updateRequest }} from '{src}/compose.mjs';
+      const groups = cameraGroups([{{ width: 320, height: 240, focal35: 26 }}]);
+      const choose = (known) => chooseCameras(groups, new Map([[groups[0].key,
+        proposeCamera(groups[0], known)]]));
+      const first = choose({{}});
+      const id = first.ids.get(groups[0].key);
+      const again = choose(first.cameras);
+      console.log(JSON.stringify([
+        updateRequest([{{ name: 'a', cameraId: id, prior: {json.dumps(prior)} }},
+          {{ name: 'b', cameraId: id, prior: null }}],
+          {{ cameras: first.cameras, labels: ['mug'], height: 1, sigma: 0.05 }}),
+        updateRequest([{{ name: 'c', cameraId: again.ids.get(groups[0].key), prior: null }}],
+          {{ cameras: again.cameras }})]));"""
+    r = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True,
+                       text=True, timeout=60, check=True)
+    first, second = json.loads(r.stdout)
+    n = 0
+    for doc in (first, second):
+        assert schema.problems("UpdateRequest", doc) == [], doc
+        files = {}
+        for f in doc["frames"]:
+            files[f["image"]] = ui.backend.add(textured(900 + n), pose(10 * n, 0.4 * n, 0))
+            n += 1
+        data, ctype = multipart(doc, files)
+        r2 = ui.http.post("/api/maps/made/updates", content=data, headers={"content-type": ctype})
+        assert r2.status_code == 202, r2.text
+        job = ui.ended(r2.json()["job_id"])
+        assert job["state"] == "committed", job
+    assert "cameras" not in second  # the map knows it
 
 
 # -- the map list (api.md §10) -----------------------------------------------------------------

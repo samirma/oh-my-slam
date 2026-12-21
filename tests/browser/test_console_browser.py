@@ -3,10 +3,11 @@ its offline mapper double: every view draws with no script error and no refused 
 name that holds markup is shown as text; a link restores its selection; follow moves to a new
 version and pinned stays; ``version_gone`` is told; on the ``image`` base layer an object's
 overlay lies on the footprint the bird's-eye image draws, within 2 px; an object label that holds
-markup is shown as text; the session's requests are all ``GET`` of the console's files and of the
+markup is shown as text; a viewing session's requests are all ``GET`` of the console's files and of the
 reads of ui.md §9, within its reference session; every control is reached with the keyboard; a
 link to a map of 500 keyframes has its plan view drawn with keyframes and objects within 3 s of
-the navigation's start (ui.md §10 "Time to first view").
+the navigation's start (ui.md §10 "Time to first view"); and the operator's writes (ui.md §12): a map
+created from files, extended and deleted, a queued job cancelled, the dialogs' focus.
 
 Through Playwright (Edge, else Chrome, else its own Chromium); skipped when it or a browser is
 missing. The server listens on an ephemeral port of the loopback (never a fixed one)."""
@@ -109,13 +110,13 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     store = Store(data)
     store.create()
     timings = Timings()
-    jobs = Jobs(store.jobs, Updater(store, backend, timings, prior_first=False),
-                timings.predict_update)
+    updater = Updater(store, backend, timings, prior_first=False)
+    jobs = Jobs(store.jobs, updater, timings.predict_update)
     jobs.start()
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", derived=derived)
+                      version="test", dry_run=updater.dry_run, derived=derived)
     app = create_app(service)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))  # an ephemeral port
@@ -274,7 +275,7 @@ def status(pg: Any) -> str:
     return str(pg.locator("#status").inner_text())
 
 
-def test_every_view_draws_with_no_script_error_and_only_gets(site: Site, page: Page) -> None:
+def test_every_view_draws_with_no_script_error_and_viewing_only_gets(site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/")
     assert urlsplit(pg.url).path == "/ui/"
     pg.select_option("#map-picker", "house")
@@ -357,8 +358,8 @@ def tab_to(pg: Any, name: str | Callable[[str], bool], limit: int = 400) -> None
             return
     raise AssertionError(f"{name} is never reached with the Tab key")
 # the controls each view must hold, so that an empty list of controls cannot pass
-HEADER = ("map-filter", "map-picker", "version-picker", "plan", "3d", "jobs", "versions",
-          "service")
+HEADER = ("map-filter", "map-picker", "version-picker", "new-map", "add-images", "delete-map",
+          "plan", "3d", "jobs", "versions", "service")
 IN_VIEW = {
     "plan": ("plan-canvas", "plan-base", "plan-colour", "plan-compare", "plan-measure",
              "plan-fit", "plan-ov-keyframes", "grid-cell_m", "grid-blind_disc", "grid-apply",
@@ -630,4 +631,91 @@ def test_the_first_view_of_a_house_sized_map_is_drawn_within_3_s(
         assert time.monotonic() < deadline, ("the plan view is not drawn", got)
         time.sleep(0.02)
     assert got[0] <= 3000, f"first view after {got[0]:.0f} ms"
+    assert page.errors == []
+
+
+# -- changing maps (ui.md §12) -------------------------------------------------------------------
+
+
+def dialog_holds_the_focus(pg: Any) -> bool:
+    """Whether the focus never reaches the page under the open dialog in a full turn of Tab."""
+    for _ in range(40):
+        pg.keyboard.press("Tab")
+        if pg.evaluate("() => { const a = document.activeElement; return a !== document.body "
+                       "&& a.closest('dialog') === null; }"):
+            return False
+    return True
+
+
+def test_a_map_is_created_extended_and_deleted_from_the_page(
+        site: Site, page: Page, tmp_path: Path) -> None:
+    files = []
+    for k in range(3):
+        p = tmp_path / f"shot{k + 1}.jpg"
+        p.write_bytes(site.backend.add(textured(5000 + k), POSES[k]))
+        files.append(str(p))
+    pg = page.open(f"{site.url}/ui/")
+    until(pg, "!document.getElementById('new-map').disabled")
+    pg.focus("#new-map")
+    pg.keyboard.press("Enter")
+    pg.locator("dialog").wait_for()
+    assert dialog_holds_the_focus(pg)
+    pg.keyboard.press("Escape")
+    until(pg, "document.querySelector('dialog') === null")
+    assert pg.evaluate("() => document.activeElement.id") == "new-map"
+    assert all(m == "GET" for m, _ in page.requests)  # opening and closing sends nothing
+    pg.click("#new-map")
+    pg.fill("[data-key='form-name']", "created")
+    pg.set_input_files("[data-key='form-images']", files[:2])
+    until(pg, "!document.querySelector('[data-key=\"form-check\"]').disabled")
+    pg.click("[data-key='form-check']")
+    pg.locator("#form-status").get_by_text("would be accepted").wait_for()
+    pg.click("[data-key='form-send']")
+    until(pg, "document.getElementById('map-picker').value === 'created'", timeout=30)
+    pg.get_by_text("Map created created: version 1").wait_for()
+    pg.click("#add-images")
+    pg.set_input_files("[data-key='form-images']", files[2:])
+    until(pg, "!document.querySelector('[data-key=\"form-send\"]').disabled")
+    pg.click("[data-key='form-send']")
+    pg.get_by_text("Images added to created: version 2").wait_for()
+    frames = site.http.get("/api/maps/created/frames").json()["frames"]
+    assert [f["name"] for f in frames] == ["shot1.jpg", "shot2.jpg", "shot3.jpg"]
+    assert len({f["camera_id"] for f in frames}) == 1  # the map's camera, used again
+    pg.click("#delete-map")
+    assert pg.locator("[data-key='delete-go']").is_disabled()
+    pg.fill("[data-key='delete-name']", "created")
+    until(pg, "!document.querySelector('[data-key=\"delete-go\"]').disabled")
+    pg.click("[data-key='delete-go']")
+    pg.get_by_text("Map created was deleted.").wait_for()
+    assert pg.evaluate("() => document.getElementById('map-picker').value") == ""
+    assert site.http.get("/api/maps/created").status_code == 404
+    assert page.errors == []
+    assert [m for m, _ in page.requests if m != "GET"] == ["POST", "POST", "POST", "DELETE"]
+
+
+def test_a_running_job_is_cancelled_from_the_page(site: Site, page: Page,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    release = threading.Event()
+    register = site.backend.register
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        release.wait(30)
+        return register(*args, **kwargs)
+
+    monkeypatch.setattr(site.backend, "register", slow)
+    data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": [
+        {"name": "z0", "image": "z", "camera_id": "cam"}]},
+        {"z": site.backend.add(textured(6000), POSES[0])})
+    job = site.http.post("/api/maps/stopped/updates", content=data,
+                         headers={"content-type": ctype}).json()["job_id"]
+    try:
+        pg = page.open(f"{site.url}/ui/" + frag(view="jobs", job=job))
+        pg.click("[data-key='job-cancel']")
+        assert all(m == "GET" for m, _ in page.requests)  # not before it is confirmed
+        pg.click("[data-key='cancel-go']")
+        pg.get_by_text("Cancel asked").wait_for()
+    finally:
+        release.set()
+    pg.get_by_text("No map was created").wait_for()
+    assert site.http.get(f"/api/jobs/{job}").json()["state"] == "cancelled"
     assert page.errors == []

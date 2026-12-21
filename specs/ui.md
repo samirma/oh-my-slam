@@ -7,16 +7,17 @@ console and the three reads it needs (api.md §10) are group **O11**, added in o
 
 The console is a web page, served by `server.sh`, on which the **operator** (the person who runs
 the robot) checks the map the robot acts on: what a version holds, how far its numbers can be
-trusted, what each update did to it, and what the service is doing.
+trusted, what each update did to it, and what the service is doing. The operator also makes,
+extends and deletes maps on it (§12).
 
 * **Not a second client.** The console adds no map feature. Everything it shows comes from the
   public API of api.md, through the reads the skill's scripts use and the three operator reads
   (api.md §10). It has no private route. A number on the screen is a number of a response body,
   with its unit; the few values the console computes itself are defined here (§4, §6).
-* **Read-only.** The console changes nothing: it sends no update, dry run, locate, frame
-  analysis, revert, cancel or delete (§9).
+* **Changes only on request.** The console changes a map only by the actions of §12, each
+  started by the operator; viewing changes nothing. It sends no locate, frame analysis or revert.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
-  not, within the load bound of §9.
+  not, within the load bound of §9, until the operator uses an action of §12.
 * **Units.** Metres, degrees and seconds, with the unit written beside every number. Frames
   and angle conventions are those of high_level_spec.md §3.
 
@@ -45,9 +46,11 @@ trusted, what each update did to it, and what the service is doing.
   still works: reads of committed versions never need it (inference.md).
 * **Capability.** `GET /api/health` lists `O11` when `/ui/` and the operator reads are served.
   The console reads `capabilities` and disables, with the reason, a part whose group is
-  missing: versions (O2), last pose (O5), grid and points (O6), objects (O8).
+  missing: versions (O2), last pose (O5), grid and points (O6), objects (O8), and the actions of
+  §12.
 * **Access.** As the API: the LAN is trusted, there is no authentication (api.md §1). The
-  console is read-only, so it adds no way to change a map.
+  console gives no right the API does not: whoever can open it can already change a map through
+  the API.
 * **Browsers.** The current Safari, Chrome, Edge and Firefox, on a desktop or a tablet, from
   768 px of width. The 3-D view needs WebGL 2; without it that view says so and the others
   work.
@@ -234,14 +237,17 @@ The version in three dimensions, z up.
   `state` and a passage's `kind` are data, one JSON file of the console. Every value the schema
   lists has an entry (§11).
 * **Active jobs.** A queued or running job is polled (§9). When it commits a version and the
-  console follows, the views move to it.
+  console follows, the views move to it. It can be cancelled (§12).
+* **No version.** A job that ended without a commit is followed by what to try, in plain words
+  chosen from its inputs' reasons and `failed_checks`; one that was to make a new map says that
+  no map was created.
 
 ## 8. Versions and service views
 
 * **Versions.** A table of `GET …/versions`: `version`, `kind`, `created_at`, `job_id` (a link
   to the job when it is kept), `reverted_to`, `frames`, `objects`, with the latest marked. Two
-  actions per row: show it, and compare it with the version shown (§4). There is no revert
-  (§1).
+  actions per row: show it, and compare it with the version shown (§4). There is no revert:
+  undoing an update is the skill's own decision (C5).
 * **Service.** From `GET /api/health`:
   * the service state and its build `version`;
   * the inference server's state, device, memory in use against its cap, and error;
@@ -254,9 +260,9 @@ The version in three dimensions, z up.
 
 The console must never slow the robot's client. These limits hold per open page.
 
-* **Reads only.** Every request is a `GET` of a route of api.md §2. So the console never
-  enters a lane, never needs the inference server and never waits for an update
-  (high_level_spec.md §8).
+* **Viewing only reads.** Apart from the actions of §12, every request is a `GET` of a route of
+  api.md §2. So viewing never enters a lane, never needs the inference server and never waits
+  for an update (high_level_spec.md §8).
 * **No held requests.** The console never sends `wait_s`.
 * **Light reads** are the only ones polled: health, the map list, the selected map's summary,
   the job list, the watched job and the last pose.
@@ -277,7 +283,8 @@ The console must never slow the robot's client. These limits hold per open page.
     every 30 s. Until then the part shows the earlier version, marked stale.
   * The grid is read with the default parameters and at most one custom set at a time (§4).
 * **In flight.** At most 4 requests at once. When the selection changes, the reads of the
-  previous selection are cancelled or their answers dropped.
+  previous selection are cancelled or their answers dropped. A write (§12) is not counted: one
+  update or dry run at a time.
 * **Reference session.** The most one page asks while it follows a map, with an operator who
   opens a keyframe's panel every 10 s. The evaluator replays it to measure
   `operator.console_load` (evaluation.md). The periods of the first three lines are limits the
@@ -330,11 +337,13 @@ They are tested in three ways.
   * the routes, media types and headers of §2, the redirect, 404, 405 and the escaping path;
   * no file of the console names another origin (a `src`, `href`, `url(` or address with a
     scheme or `//`), XML namespace names and vendored files' comments apart;
-  * the console's own scripts send requests through one function of one module, which issues a
-    `GET`; nothing else calls `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` or
+  * the console's own scripts send requests through two functions of one module: one issues a
+    `GET`, the other only the writes of §12; nothing else calls `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` or
     `sendBeacon`, the page has no form, and no script names `wait_s`;
   * the size limit, and every vendored file listed in `THIRD_PARTY_LICENSES.md`;
   * the texts file has an entry for every value the schema lists for the fields of §7;
+  * the limits of §12 the page applies itself (request size, map name, rotation tolerance) are
+    the service's;
   * `O11` in `capabilities`, the operator reads in `/api/openapi.json`, the console's line in
     `SKILL.md` (api.md §10).
 * **Logic** (Node's built-in test runner, version 20 or later, with no package installed;
@@ -354,7 +363,12 @@ They are tested in three ways.
     back-off, one heavy read at a time, 4 in flight, the 5 s and 30 s spacings, no second
     request for a kept answer, the cancelled selection, every path within api.md §2 and
     `?version=` on every versioned read;
-  * an unknown field and an unknown enum value are shown, not dropped.
+  * an unknown field and an unknown enum value are shown, not dropped;
+  * of §12: the size, focal length and orientation read from JPEG and PNG headers; the cameras
+    proposed, one per image size, and a map's own reused; the order of the names; the checks of
+    a map name, a priors file, labels and a height; the request built, valid against the
+    schema; the split, its order and its stop at a failure; what disables each write; the
+    dialogs' confirmations, a single submission, and the content kept after an error.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
@@ -364,10 +378,72 @@ They are tested in three ways.
   * a frame name and a label that hold markup are shown as text;
   * a link restores its selection; follow moves to a new version and pinned stays;
     `version_gone` is told;
-  * the requests of the session are all `GET` and within the reference session of §9;
+  * the requests of a session that only views are all `GET` and within the reference session of §9;
   * every control is reached with the keyboard;
+  * a map is created from files, extended and deleted through the dialogs of §12, a dialog keeps
+    the focus and gives it back, and a queued job is cancelled;
   * the first view of §10: a link to a map of 500 keyframes (a synthetic one, committed
     through the mapper double) has its plan view drawn with keyframes and objects within 3 s
     of the navigation's start.
 * **Measured from a client** (evaluation.md): `operator.lists_latency`,
   `operator.frame_image_latency` and `operator.console_load`.
+
+## 12. Changing maps
+
+The operator can create a map, add images to one, delete one and cancel a job (U7, U8). Each is
+a request of the public API, sent only when the operator uses the control that names it.
+
+* **Requests.** An update, on a new name or an existing map; the same with `dry_run=1`; the
+  deletes of a map and of a job (api.md §4, §5). Nothing is sent when a dialog opens or while
+  a field changes, and nothing is sent again by itself.
+* **The robot's jobs.** Operator jobs take their turn with the robot's (high_level_spec.md §8).
+  Before an update the console lists the active jobs of every map, and when the target map has
+  one the operator must confirm. A map with an active job cannot be deleted (`map_busy`): the
+  dialog says so and lists the jobs.
+* **Unavailable.** An action whose group is missing, or that needs an inference server that is
+  not ready, is disabled with the reason. The form can still be filled in.
+* **Errors.** A refusal shows its `code` and `message`. The form keeps its content after any
+  error, rejection or closing, until the operator clears it or a job has committed it. A write
+  that got no answer is told as such: it may have been received.
+
+**Update form.** One form serves a new map and an existing one.
+
+* **Name.** Checked by the service's rule. A name already taken is refused, one that differs only
+  by case included, and adding to that map is offered.
+* **Images.** Chosen or dropped, JPEG or PNG, listed with a thumbnail, size and a control to
+  remove each. They are sent in the natural order of their file names or its reverse, since a
+  later frame wins (api.md §3). A name the map already holds is told, and can be replaced.
+* **Orientation.** The service ignores a photo's EXIF orientation. The console turns such a photo
+  upright before sending it, unless the operator declines; never one with a pose, which is the
+  pose of the stored pixels.
+* **Cameras.** One per image size and lens. Proposed in this order: a camera the map holds for
+  that size, the photo's EXIF focal length, a horizontal field of view labelled as a guess. The
+  operator may type calibrated values with distortion, and a camera height with its sigma. A new
+  camera gets an id of its own values, so it never conflicts with one the map holds.
+* **Priors.** An optional JSON file, an object of image file name to `Prior` (api.md §3), checked
+  before sending. The form says in plain words that images from a camera turning on the spot are
+  usually rejected without poses.
+* **Labels.** Optional, as api.md §3.
+* **Check first.** The dry run shows each image's prediction in one short plain line,
+  whether the update would be accepted, and what to try. It is marked outdated once the form
+  changes.
+* **Always in sight.** What the form is doing, the result of a check, an error and why a button
+  is disabled are told beside the buttons, whatever is scrolled; the details are brought into
+  view when they arrive.
+* **Sending.** One update at a time, with its upload progress, then its job in the jobs view. The
+  map is selected when it commits; a pinned version stays.
+* **Large sets.** Images beyond the service's request limit are sent as several updates, in
+  order, each after the one before has committed, telling which is under way. The first that
+  fails stops the rest, which stay in the form. The dry run covers the first part only.
+
+**No map.** Where a view would show a map and there is none, or none is chosen, it says so and
+offers a new one.
+
+**Deleting a map.** A dialog names the map, its kept versions, keyframes and objects, and says
+that it cannot be undone. The delete is enabled once the map's name is typed. Afterwards no map
+is selected and nothing read from the deleted one is kept.
+
+**Cancelling a job.** Confirmed in a dialog that says the job may be the robot's.
+
+**Dialogs.** Modal: the focus stays inside, Escape closes, and the focus returns to the control
+that opened the dialog.

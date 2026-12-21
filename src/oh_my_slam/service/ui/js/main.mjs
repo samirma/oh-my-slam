@@ -1,10 +1,11 @@
 // The operator console's page (specs/ui.md): the selection (map, version, view, item) kept in
-// the URL's fragment, the status bar, the pickers and the views. Every request goes through
-// api.mjs `get`, under the limits of load.mjs.
+// the URL's fragment, the status bar, the pickers and the views. Every read goes through
+// api.mjs `get`, under the limits of load.mjs; every write (ui.md §12) through its `send`, only
+// from a control the operator uses.
 
-import { get, ReadError } from './api.mjs';
+import { get, ReadError, send } from './api.mjs';
 import { Cancelled, LIMITS, Loader, PollSet, Spacer } from './load.mjs';
-import { paths } from './paths.mjs';
+import { paths, writes } from './paths.mjs';
 import { readFragment, writeFragment } from './fragment.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
@@ -12,6 +13,9 @@ import { JOB_ACTIVE, committedVersion, downBanner, entryExtra, has, jobEnded, ma
 import { PlanView } from './plan.mjs';
 import { View3d } from './view3d.mjs';
 import { renderJobs, renderService, renderSide, renderVersions } from './panels.mjs';
+import { UpdateRun, runLine, say, writeOff } from './compose.mjs';
+import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
+import { UpdateForm } from './update_form.mjs';
 
 const IMAGES_KEPT = 20; // keyframe images kept (each a stored image, read when its panel opens)
 const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, versions: 'O2', service: null };
@@ -47,6 +51,16 @@ export class App {
     this.versionsAt = null; // {map, version}: the latest version the versions read is asked at
     this.rendering = false;
     this.planOptions = { gridParams: null };
+    // the writes (ui.md §12)
+    this.send = send;
+    this.form = null; // the update form, its content kept while the page is open
+    this.modal = null; // the open dialog, or null
+    this.activeBody = null; // every map's jobs, read while a dialog is open
+    this.run = null; // the update this page sent last (compose.mjs UpdateRun), until dismissed
+    this.bar = null; // the notice's upload progress
+    this.note = null; // what the last deletion did, until dismissed
+    this.cancelled = new Set(); // the jobs this page asked to cancel
+    this.mapsEpoch = 0; // counts the deletions: a map list asked before one is dropped
   }
 
   // -- reads -------------------------------------------------------------------------------
@@ -346,18 +360,20 @@ export class App {
     // every polled read is marked so: it waits in the queue while the page is hidden
     const poll = (path) => this.loader.light(path, { poll: true });
     want.set('health', { key: 'health', read: () => poll(paths.health()), ok: (b) => this.onHealth(b), err: (e) => this.onHealthError(e) });
-    want.set('maps', { key: 'maps', read: () => poll(paths.maps()), ok: (b) => this.onMaps(b), err: (e) => { this.mapsError = e; this.changed(); } });
+    want.set('maps', { key: this.mapsEpoch ? `maps|${this.mapsEpoch}` : 'maps', read: () => poll(paths.maps()), ok: (b) => this.onMaps(b), err: (e) => { this.mapsError = e; this.changed(); } });
     const { map, shown, view } = this.state;
     if (map && shown) {
       want.set('summary', { key: `summary|${map}|${shown}`, read: () => poll(paths.summary(map, shown)), ok: (b) => this.onSummary(b), err: (e) => this.onSummaryError(e, shown) });
     }
-    if (view === 'jobs') {
-      const filter = this.jobsAll ? null : map;
-      want.set('jobs', { key: `jobs|${filter}`, read: () => poll(paths.jobs(filter, 50)), ok: (b) => { this.jobs = b; this.jobsError = null; this.changed(); }, err: (e) => { this.jobsError = e; this.changed(); } });
+    // a dialog needs every map's active jobs (ui.md §12), whatever the jobs view is filtered to
+    if (view === 'jobs' || this.modal) {
+      const filter = this.jobsAll || this.modal ? null : map;
+      want.set('jobs', { key: `jobs|${filter}`, read: () => poll(paths.jobs(filter, 50)), ok: (b) => this.onJobs(b, filter), err: (e) => { this.jobsError = e; this.changed(); } });
     }
     const watch = new Set();
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
+    if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
     for (const id of watch) {
       if (jobEnded(this.watched.get(id), this.jobErrors.get(id))) continue;
       want.set(`job:${id}`, { key: `job|${id}`, read: () => poll(paths.job(id)), ok: (b) => { this.jobErrors.delete(id); this.watched.set(id, b); this.onJob(b); }, err: (e) => this.onJobError(id, e) });
@@ -404,6 +420,13 @@ export class App {
     this.changed();
   }
 
+  onJobs(b, filter) {
+    if (filter === null) this.activeBody = b;
+    if (filter === (this.jobsAll ? null : this.state.map)) this.jobs = b;
+    this.jobsError = null;
+    this.changed();
+  }
+
   onSummary(b) {
     if (b.map !== this.state.map) return;
     const job = this.summary && this.summary.running_job;
@@ -431,6 +454,7 @@ export class App {
     const committed = committedVersion(b);
     if (map && committed !== null && committed > (map.latest_version || 0)) map.latest_version = committed;
     if (map && b.map === this.state.map && this.state.follow) this.syncVersion();
+    if (this.run) this.run.onJob(b);
     if (!JOB_ACTIVE.includes(b.state)) this.syncPollers();
     this.changed();
   }
@@ -442,8 +466,128 @@ export class App {
     this.jobErrors.set(id, e);
     const got = this.watched.get(id);
     if (!got || typeof got.state !== 'string') this.watched.set(id, { error: e, job_id: id });
-    if (jobEnded(this.watched.get(id), e)) this.syncPollers();
+    if (jobEnded(this.watched.get(id), e)) {
+      if (this.run) this.run.onGone(id, e);
+      this.syncPollers();
+    }
     this.changed();
+  }
+
+  // -- writes (ui.md §12): each from a control the operator used ------------------------------
+
+  get down() {
+    return this.downSince !== null;
+  }
+
+  openModal(owner) {
+    if (this.modal) return;
+    this.modal = owner;
+    this.activeBody = null; // read anew: the dialog warns of the jobs active now
+    this.jobsError = null;
+    owner.modal.open();
+    this.syncPollers();
+    owner.refresh();
+  }
+
+  closedModal(owner) {
+    if (this.modal !== owner) return;
+    this.modal = null;
+    this.syncPollers();
+    this.changed();
+  }
+
+  openForm(isNew) {
+    if (this.modal || (!isNew && !this.state.map)) return;
+    this.form ||= new UpdateForm(this);
+    this.openModal(this.form.open(isNew, isNew ? null : this.state.map));
+  }
+
+  openDelete() {
+    const entry = (this.maps || []).find((m) => m.name === this.state.map);
+    if (entry && !this.modal) this.openModal(new DeleteDialog(this, entry));
+  }
+
+  openCancel(job) {
+    if (!this.modal) this.openModal(new CancelDialog(this, job));
+  }
+
+  // The form again after an update that failed, with what it still holds.
+  reopenForm() {
+    const { map } = this.run;
+    const exists = this.latestOf(map) !== null;
+    if (exists) this.selectMap(map);
+    this.openForm(!exists);
+  }
+
+  sendCheck(map, body, options) {
+    return this.send(...writes.check(map), { body, ...options }).then((r) => r.body);
+  }
+
+  // Send an update in its parts and follow it: its job in the jobs view, its map once a part has
+  // committed.
+  startRun({ map, isNew, parts, priors, committed }) {
+    if (this.run && this.run.active) return;
+    this.note = null;
+    this.run = new UpdateRun({ map, isNew, parts,
+      post: (body, options) => this.send(...writes.update(map), { body, ...options }).then((r) => r.body),
+      changed: () => this.runChanged(),
+      committed: (part) => {
+        committed(part);
+        this.selectMap(map);
+      } });
+    this.run.priors = priors;
+    this.run.start();
+  }
+
+  runChanged() {
+    const { run } = this;
+    if (!run) return; // no longer followed
+    const id = run.phase === 'sending' || !run.job ? null : run.job.job_id;
+    if (id && run.shown !== id) {
+      run.shown = id;
+      this.watched.set(id, run.job);
+      if (this.modal && this.modal === this.form) this.form.modal.close();
+      this.showJob(id);
+    }
+    this.syncPollers();
+    this.changed();
+  }
+
+  // Whether a job can still be cancelled by this page: it is active and was not asked already.
+  cancellable(job) {
+    return JOB_ACTIVE.includes(job.state) && !this.cancelled.has(job.job_id);
+  }
+
+  async cancelJob(id) {
+    const { body } = await this.send(...writes.cancelJob(id));
+    this.cancelled.add(id);
+    this.watched.set(id, body);
+    this.onJob(body);
+  }
+
+  // Delete a map; one that no longer exists is gone all the same.
+  async deleteMap(name) {
+    let key = 'deleted';
+    try {
+      await this.send(...writes.deleteMap(name));
+    } catch (exc) {
+      if (exc.code !== 'map_not_found') throw exc;
+      key = 'deleted_before';
+    }
+    this.forgetMap(name);
+    if (this.run && !this.run.active) this.run = null;
+    this.note = say(this.texts, key, { map: name });
+    this.changed();
+  }
+
+  // Nothing read from a deleted map is kept: a new map of its name starts at version 1 again.
+  forgetMap(name) {
+    this.maps = (this.maps || []).filter((m) => m.name !== name);
+    this.mapsEpoch += 1;
+    if (this.state.map === name) this.selectMap(null);
+    this.loader.forget((key) => String(key).startsWith(`${name}|`));
+    if (this.view3d) this.view3d.drawn = { points: null, closer: null };
+    this.syncPollers();
   }
 
   // -- rendering ---------------------------------------------------------------------------
@@ -472,6 +616,9 @@ export class App {
       guard(status, () => this.renderStatus());
       guard(banner, () => this.renderBanner());
     });
+    guard(document.getElementById('notice'), () => this.renderNotice());
+    this.renderActions();
+    if (this.modal) this.modal.refresh();
     this.renderTabs();
     // while the service does not answer, what is on the screen stays, marked stale (ui.md §3)
     document.getElementById('main').classList.toggle('stale', this.downSince !== null);
@@ -480,6 +627,11 @@ export class App {
       const off = this.viewOff(v);
       if (off) {
         fill(view, h('p', { class: 'muted' }, off));
+        fill(side, '');
+      } else if (this.nothingToShow(v)) {
+        this.emptyPane ||= h('div', { class: 'empty-pane' });
+        if (view.firstChild !== this.emptyPane) fill(view, this.emptyPane);
+        guard(this.emptyPane, () => this.renderEmpty(this.emptyPane));
         fill(side, '');
       } else if (v === 'plan' || v === '3d') {
         const widget = v === 'plan' ? (this.plan ||= new PlanView(this)) : (this.view3d ||= new View3d(this));
@@ -595,6 +747,65 @@ export class App {
     fill(el, items);
   }
 
+  // Why each control that opens a dialog is disabled, or null (ui.md §12), by its id.
+  whyOff() {
+    const off = (write) => { const r = writeOff(write, this); return r && r.key !== 'off_inference' ? say(this.texts, r.key, r.vars) : null; };
+    const busy = this.run && this.run.active ? say(this.texts, 'off_run') : null;
+    const none = !this.state.map || this.latestOf(this.state.map) === null ? say(this.texts, 'off_no_map') : null;
+    return { 'new-map': off('update') || busy, 'add-images': off('update') || busy || none, 'delete-map': off('remove') || none };
+  }
+
+  renderActions() {
+    const why = this.whyOff();
+    for (const [id, reason] of Object.entries(why)) {
+      const b = document.getElementById(id);
+      b.disabled = reason !== null;
+      b.title = reason ?? '';
+    }
+    const note = document.getElementById('actions-note');
+    const text = why['new-map'] ?? '';
+    note.hidden = text === '';
+    if (note.textContent !== text) fill(note, text);
+  }
+
+  // What became of the operator's last write: the update being sent or followed, or a deletion.
+  renderNotice() {
+    const el = document.getElementById('notice');
+    const { note } = this; // told first: it is the newer, an update being followed comes back after
+    const run = note ? null : this.run;
+    const line = note ? { tone: 'good', text: note } : run ? runLine(this.texts, run, this.maps, run.priors) : null;
+    el.hidden = !line;
+    const more = run && run.active && !run.stopAfter && run.at + 1 < run.parts.length;
+    const t = (k) => say(this.texts, k);
+    const dismiss = (k) => button(t(k), () => { if (this.note) this.note = null; else this.run = null; this.syncPollers(); this.changed(); }, { 'data-key': 'notice-dismiss' });
+    redraw(el, [line, run ? [run.phase, more, run.at, run.job && run.job.job_id] : null], () => (!line ? [] : [
+      h('span', { class: line.tone }, line.text),
+      run && run.phase === 'sending' ? (this.bar = h('progress', { max: '1', 'aria-label': t('progress_label') })) : null,
+      run && run.phase === 'sending' ? button(t('stop'), () => run.stop(), { 'data-key': 'notice-stop' }) : null,
+      run && run.phase === 'waiting' && more ? button(t('stop_after'), () => run.stop(), { 'data-key': 'notice-stop-after' }) : null,
+      run && run.job ? button(t('show_job'), () => this.showJob(run.job.job_id), { 'data-key': 'notice-job' }) : null,
+      run && run.jobs.length ? button(t('show_map'), () => { this.selectMap(run.map); this.follow(); this.setView('plan'); }, { 'data-key': 'notice-map' }) : null,
+      run && ['failed', 'ended', 'stopped'].includes(run.phase) ? button(t('reopen'), () => this.reopenForm(), { 'data-key': 'notice-reopen' }) : null,
+      run && run.phase === 'waiting' && !more ? dismiss('unfollow') : null,
+      run && run.active ? null : dismiss('dismiss')]));
+    if (run && this.bar) this.bar.value = run.sent; // moves without the notice being told again
+  }
+
+  // Whether view `v` shows a map and none is chosen: the map list is read, and holds none or
+  // several.
+  nothingToShow(v) {
+    return ['plan', '3d', 'versions'].includes(v) && !this.state.map && Array.isArray(this.maps);
+  }
+
+  // In place of an empty view: that there is no map, or none chosen, and the way to make one.
+  renderEmpty(el) {
+    const none = !this.maps.length;
+    const off = this.whyOff()['new-map'];
+    redraw(el, [none, off], () => [h('p', {}, say(this.texts, none ? 'no_map_yet' : 'no_map_chosen')),
+      button(document.getElementById('new-map').textContent, () => this.openForm(true), { 'data-key': 'empty-new-map', class: 'primary', disabled: off !== null }),
+      off ? h('p', { class: 'muted' }, off) : null]);
+  }
+
   renderTabs() {
     for (const b of document.querySelectorAll('#tabs button')) {
       const v = b.dataset.view;
@@ -638,6 +849,10 @@ export class App {
       else this.pin(Number(e.target.value));
     });
     for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => this.setView(b.dataset.view));
+    document.getElementById('new-map').addEventListener('click', () => this.openForm(true));
+    document.getElementById('add-images').addEventListener('click', () => this.openForm(false));
+    document.getElementById('delete-map').addEventListener('click', () => this.openDelete());
+    window.addEventListener('beforeunload', (e) => { if (this.run && this.run.unsent) e.preventDefault(); });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return;
       this.loader.wake();

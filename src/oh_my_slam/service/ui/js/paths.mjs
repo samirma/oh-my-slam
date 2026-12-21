@@ -1,5 +1,6 @@
-// Every request path the console sends (ui.md §9): routes of api.md §2 only, all GET, and
-// `?version=<n>` on every versioned read so that one screen is one version (ui.md §3).
+// Every request path the console sends: the reads (ui.md §9), GETs of routes of api.md §2 with
+// `?version=<n>` on every versioned one so that one screen is one version (ui.md §3), and the
+// writes an operator asks for (ui.md §12).
 
 const q = encodeURIComponent;
 const m = (map) => `/api/maps/${q(map)}`;
@@ -43,4 +44,23 @@ export const ROUTES = [
 export function isApiRoute(path) {
   const bare = path.split('?')[0];
   return ROUTES.some((r) => r.test(bare));
+}
+
+// The writes (ui.md §12), each as [method, path].
+export const writes = {
+  update: (map) => ['POST', `${m(map)}/updates`],
+  check: (map) => ['POST', `${m(map)}/updates?dry_run=1`],
+  deleteMap: (map) => ['DELETE', m(map)],
+  cancelJob: (id) => ['DELETE', `/api/jobs/${q(id)}`],
+};
+
+// The only writes the console may send, as [method, pattern of the path and its query].
+export const WRITES = [
+  ['POST', /^\/api\/maps\/[^/?]+\/updates(\?dry_run=1)?$/],
+  ['DELETE', /^\/api\/maps\/[^/?]+$/],
+  ['DELETE', /^\/api\/jobs\/[^/?]+$/],
+];
+
+export function isWrite(method, path) {
+  return WRITES.some(([verb, r]) => verb === method && r.test(path));
 }

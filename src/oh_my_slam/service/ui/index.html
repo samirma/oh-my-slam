@@ -18,9 +18,16 @@
     <select id="version-picker"></select>
     <span id="version-note" role="status" hidden></span>
   </div>
+  <div class="actions" role="group" aria-label="Change maps">
+    <button type="button" id="new-map" data-key="new-map">New map</button>
+    <button type="button" id="add-images" data-key="add-images">Add images</button>
+    <button type="button" id="delete-map" data-key="delete-map">Delete map</button>
+    <span id="actions-note" class="muted" role="status" hidden></span>
+  </div>
   <div id="status" class="status" role="status" aria-live="polite"></div>
 </header>
 <div id="banner" class="banner" role="alert" hidden></div>
+<div id="notice" class="notice" role="status" hidden></div>
 <nav id="tabs" class="tabs" aria-label="Views">
   <button type="button" data-view="plan">Plan</button>
   <button type="button" data-view="3d">3-D</button>

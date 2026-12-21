@@ -60,9 +60,11 @@ def render() -> str:
         "Refuse what is missing instead of calling it.",
         "* Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that "
         "cannot be used is an input status, never an error.",
-        "* Operator console (O11): a person can look at a map, read-only, at "
+        "* Operator console (O11): a person can look at a map at "
         "`http://HOST:9091/ui/#map=<name>&version=<n>` (`version=latest` follows the newest); "
-        "give your user that link to show what the robot acts on.",
+        "give your user that link to show what the robot acts on. The operator can also create, "
+        "update and delete maps and cancel jobs there, so a map or a job of yours may be gone "
+        "(`map_not_found`, `cancelled`).",
         "",
         "## Endpoints",
         "",

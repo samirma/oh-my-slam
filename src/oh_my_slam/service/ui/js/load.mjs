@@ -112,6 +112,12 @@ export class Loader {
     }
   }
 
+  // Kept answers whose key `match(key)` are dropped: what they were read from is gone (a deleted
+  // map, whose name a new map may take with the same version numbers).
+  forget(match) {
+    for (const key of [...this.cache.keys()]) if (match(key)) this.cache.delete(key);
+  }
+
   // The page shows again: the polled reads that waited are sent.
   wake() {
     this._pump();

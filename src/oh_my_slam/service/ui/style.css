@@ -130,3 +130,42 @@ details.raw pre { max-height: 30vh; overflow: auto; font-size: 12px; background:
 table.grid th.unknown { font-style: italic; }
 .sources { display: flex; flex-direction: column; gap: 10px; }
 .sources details > summary, details.panel > summary { cursor: pointer; }
+
+/* the writes (ui.md §12): their controls, the notice of the last one, the dialogs */
+.actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.notice { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; background: var(--panel); padding: 6px 10px; border-bottom: 1px solid var(--control); }
+.notice[hidden] { display: none; }
+.notice .bad, .dialog .error { color: var(--bad); }
+.notice .good::before { content: "\2713  "; }
+.notice .bad::before { content: "!  "; font-weight: 700; }
+button.primary { border-color: var(--accent); font-weight: 600; }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.danger:disabled { border-color: var(--control); color: var(--muted); }
+.warn { color: var(--weak); }
+
+.dialog { width: min(860px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 14px 16px 0; overflow: hidden; background: var(--panel); color: var(--text); border: 1px solid var(--control); border-radius: 6px; }
+.dialog::backdrop { background: #000a; }
+.dialog h2 { font-size: 1.15em; margin: 0 0 8px; overflow-wrap: anywhere; }
+.dialog h3 { font-size: 1em; margin: 14px 0 4px; }
+.dialog p { margin: 4px 0; overflow-wrap: anywhere; }
+.dialog ul { margin: 4px 0; padding-left: 20px; }
+.dialog label { display: inline-block; margin: 2px 8px 2px 0; }
+.dialog fieldset { border: 1px solid var(--line); border-radius: 4px; margin: 6px 0; min-width: 0; }
+.dialog select { max-width: 100%; }
+.dialog textarea { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--control); border-radius: 4px; padding: 3px 8px; }
+.dialog .numbers input { width: 8em; }
+.dialog .drop { display: block; border: 1px dashed var(--control); border-radius: 4px; padding: 10px; margin: 4px 0; }
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog-body { overflow: auto; min-height: 0; padding: 3px; }
+.dialog-foot { flex: none; margin-top: 10px; padding: 8px 3px 12px; border-top: 1px solid var(--line); }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.dialog-foot progress { width: 100%; }
+.dialog-status .bad { color: var(--bad); }
+.dialog-status .good::before { content: "\2713  "; }
+.dialog-status .bad::before { content: "!  "; font-weight: 700; }
+.empty-pane { padding: 48px 16px; text-align: center; }
+.images ol { list-style-position: inside; max-height: 38vh; overflow: auto; margin: 6px 0; padding: 0; }
+.images li { display: flex; gap: 10px; align-items: center; padding: 4px; border-bottom: 1px solid var(--line); }
+.images li.flag { background: #3a2a1f; }
+.images img { object-fit: contain; background: var(--bg); flex: none; }
+.images .about { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-wrap: anywhere; }

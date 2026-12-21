@@ -5,6 +5,8 @@
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { INPUT_LINE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
+import { jobOutcome, say, writeOff } from './compose.mjs';
+import { adviceList } from './update_form.mjs';
 import { button, fieldList, fill, h, keptDetails, rawBody, recordTable, table } from './dom.mjs';
 
 const imageUrls = new Map(); // a keyframe image's body (Blob) -> its object URL
@@ -337,7 +339,7 @@ function jobDetail(app) {
   const vlinks = [['base', 'base_version'], ['provisional', 'provisional_version'], ['result', 'result_version'], ['latest', 'latest_version']]
     .filter(([, k]) => has(j, k)).map(([t, k], i) => [i ? ' · ' : '', `${t} `, versionLink(app, j.map, j[k])]);
   const timings = Object.entries(j.timings_s || {});
-  const parts = [readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
+  const parts = [jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
     fieldList(head), vlinks.length ? h('p', {}, vlinks) : null,
     timings.length ? table(['stage', 'seconds'], timings.map(([k, v]) => ({ cells: [k, fmt.seconds(v)] }))) : h('p', { class: 'empty' }, 'No timings yet.')];
   if (j.error) {
@@ -346,6 +348,21 @@ function jobDetail(app) {
   }
   parts.push(quality(app, j.quality), inputs(app, j));
   return panel(`Job ${id}`, null, parts, rawBody(j, { key: 'job' }));
+}
+
+// A job's cancel while it is active, and what one that ended without a commit left: whether a
+// map was made, and what to try (ui.md §12).
+function jobActions(app, j) {
+  if (['queued', 'registering', 'fusing'].includes(j.state)) {
+    const off = writeOff('cancel', app);
+    const asked = app.cancelled.has(j.job_id);
+    return h('p', {}, button(say(app.texts, 'cancel_job'), () => app.openCancel(j), { 'data-key': 'job-cancel', disabled: Boolean(off) || asked }),
+      off || asked ? h('span', { class: 'muted' }, ` ${off ? say(app.texts, off.key, off.vars) : say(app.texts, 'cancel_asked')}`) : null);
+  }
+  const run = app.run && app.run.job && app.run.job.job_id === j.job_id ? app.run : null;
+  const out = jobOutcome(j, app.maps, run ? run.priors : null);
+  if (!out) return null;
+  return h('div', {}, out.noMap ? h('p', { class: 'error' }, say(app.texts, 'no_map_created', { map: j.map })) : null, adviceList(app.texts, out.advice));
 }
 
 function quality(app, q) {
@@ -409,7 +426,7 @@ export function renderVersions(app, view, side) {
     body = [unknownFields(r.body, VERSIONS_KNOWN), vs.length ? recordTable(vs, cols) : h('p', { class: 'empty' }, 'No kept version.')];
   }
   fill(view, panel(`Versions of ${app.state.map ?? '—'}`, null, body, r.body ? rawBody(r.body, { key: 'versions' }) : null,
-    h('p', { class: 'muted' }, 'There is no revert here: the console only reads (ui.md D2).')));
+    h('p', { class: 'muted' }, 'There is no revert here: undoing an update is the robot skill\'s own decision (ui.md §8).')));
   fill(side, panel('Versions', null, h('p', { class: 'muted' }, 'Show a version to pin the console to it; follow latest is in the version picker.')));
 }
 

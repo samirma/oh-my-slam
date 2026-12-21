@@ -56,7 +56,7 @@ list, revert and retention: *Versions and revert*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
 status), **O5** (locate with uncertainty), **O6** (navigation grid, points near a place),
 **O7** (frame analysis: *Frame analysis*, below),
-**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run) and **O11** (the read-only operator console at `/ui/` and its reads: *Operator console*, below), with the service plumbing
+**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run) and **O11** (the operator console at `/ui/` and its reads: *Operator console*, below), with the service plumbing
 they need. New maps take the *prior-first registration* (below).
 
 ```sh
@@ -3693,6 +3693,20 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a keyframe's position and height
   carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
   height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
+* **Changing maps** (ui.md §12). `images.mjs` (headers, cameras) and `compose.mjs` (checks, request,
+  split, following) hold the logic, `update_form.mjs` and `dialogs.mjs` the dialogs, native
+  `<dialog>` elements; `api.mjs` `send` refuses any request that is not one of `paths.mjs`
+  `WRITES`. It uses XMLHttpRequest, the only browser interface that reports upload progress.
+  * The service's one limit on an update's size is `app.UPLOAD_CAP_BYTES` (512 MiB a request) and
+    the free disk (3 times the upload); it limits no frame count. The console splits at the cap
+    less 1 MiB, and counts 2 KiB an image for its JSON and headers. Polls stop while the page is hidden, so a split set waits
+    until the page shows.
+  * EXIF focal length: `fx = f35 / 36 × the longer side`, as the evaluator; a guess starts at 60°.
+    The camera id is `console-<W>x<H>-<hash of its values>`: the same lens gets the same id, another
+    one another id, and `camera_conflict` cannot arise from the form.
+  * A height is sent on each frame, never on the camera: the registry keeps a camera for good, and
+    the height belongs to these photos.
+  * Upright copies are JPEGs of quality 0.95 made by the browser, without EXIF.
 * **Browser tests** (ui.md §11): `tests/browser/test_console_browser.py` (marker `browser`),
   through Playwright with Edge, else Chrome, else Playwright's Chromium, against the service with
   its offline mapper double on an ephemeral loopback port; skipped when Playwright or a browser
@@ -3717,7 +3731,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | # | Decision | Reason |
   | --- | --- | --- |
   | D1 | The operator is a second audience, not a second client. The console is one more consumer of the public API. | The operator then checks exactly what the skill's scripts read, and the scope test stays one question: which contract row needs it. |
-  | D2 | Read-only: no revert, delete, cancel, update or locate from the console. | The service has no authentication, and the skill stores positions and version numbers: a click that commits or deletes a version behind the running skill breaks what it holds. Revert is the skill's own decision (C5), with its gate. The operator stops the robot through the skill. |
+  | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only; no revert and no locate. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and version numbers, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. Revert is the skill's own decision (C5), with its gate. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
   | D4 | A job list, and jobs kept as long as the versions they committed. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. A kept version must be explainable by its per-frame statuses. |
   | D5 | A frame image read, of the stored bytes. | A pose or a rejection is judged by looking at the picture. Serving the stored file costs no image processing. |
@@ -3725,7 +3739,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
   | D9 | The 3-D view uses the existing points read with a coarse voxel, and a 1 m box for a closer look. | There is no whole-map cloud read and none is added: the cap bounds the service's work and the page's memory. |
-  | D10 | Polling at 2 s, heavy reads one at a time and kept per version, no `wait_s`, no model work. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; reads of immutable versions need asking once. |
+  | D10 | Polling at 2 s, heavy reads one at a time and kept per version, no `wait_s`, no model work by viewing. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; reads of immutable versions need asking once. |
   | D11 | The scripts are tested by Node's built-in runner with no package, plus optional browser tests; no coverage threshold for them. | The coordinate arithmetic is where such a page goes wrong, and it is testable without a browser. Node 20, on the serving machine, has no coverage threshold flag, and a package manager is excluded by D7. |
   | D12 | The console shows unknown fields raw and tolerates missing ones; pruning follows the skill alone. | The console must not freeze the API: a field no skill script reads can still be removed. |
   | D13 | A rejected frame's image is not kept, so it cannot be shown. | Keeping every upload is a storage decision of its own; statuses with their numbers explain a rejection in most cases. A candidate for a later minor. |

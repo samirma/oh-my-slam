@@ -37,8 +37,9 @@ inference server process. Never edit files in `.staging/` of a map.
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
   camera pose priors and camera parameters. A second, human audience — the operator — gets a
-  read-only console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U6); it never commits,
-  deletes or triggers model work, and is no reason to keep a response field.
+  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U8); it creates, updates and deletes
+  maps and cancels jobs only on an explicit operator action, through the public API, and is no
+  reason to keep a response field.
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
 - **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/2.x; minors are

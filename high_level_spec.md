@@ -8,11 +8,12 @@ the scene, while a robot (a wheeled base, a humanoid or an arm, real or simulate
 that scene. oh-my-slam builds and keeps that map from the robot's camera frames, and answers
 the questions the skill's scripts ask about it.
 
-**The operator** (oms/2.20). One person also looks at the map: the operator, who runs the
-robot and must be able to check what it acts on. The operator is served by the **operator
-console** (§6, [specs/ui.md](specs/ui.md)), a read-only web page over the same API. The
-operator is not a second client: the console adds no map feature, changes no map and asks for
-no model work. It shows what the client contract already provides, and needs three reads of
+**The operator** (oms/2.20). One person also looks at the map and tends it: the operator, who
+runs the robot, must be able to check what it acts on, and makes, extends and deletes maps by
+hand. The operator is served by the **operator
+console** (§6, [specs/ui.md](specs/ui.md)), a web page over the same API. The
+operator is not a second client: the console adds no map feature. It changes a map only on an
+explicit action of the operator, never by itself or as a side effect of viewing. It shows what the client contract already provides, and needs three reads of
 its own (api.md §10): the map list, the job list and a keyframe's image.
 
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
@@ -71,7 +72,7 @@ Each row is something the skill needs. Each row's test is in §11.
 | C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
 
 **Operator contract** (oms/2.20). Each row is something the operator needs in order to check
-the map. Each row's test is in ui.md §11 or in §11 below.
+or tend the map. Each row's test is in ui.md §11 or in §11 below.
 
 | # | The operator needs | Provided by |
 | --- | --- | --- |
@@ -80,7 +81,9 @@ the map. Each row's test is in ui.md §11 or in §11 below.
 | U3 | To see how far each number can be trusted: the scale's source and sigma, pose, object, support-surface and passage sigmas, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
 | U4 | To see what became of each frame of an update, and why, beside the frame's image. | Job list and frame image (api.md §10); jobs view (ui.md §7) |
 | U5 | To see whether the service is healthy and what it is busy with. | Service view (ui.md §8) |
-| U6 | To look without changing the map and without slowing the robot's client. | Read-only console with bounded load (ui.md §1, §9) |
+| U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
+| U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
+| U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
 
 ## 3. Frames and units
 
@@ -207,9 +210,11 @@ behaviour of each entry is specified in the sections named, and only there.
   order.
 * **Disconnects.** A job continues when its client disconnects. Only a cancel request or a stop
   of the service ends it.
-* **Operator console.** The console only reads, within the per-page bounds of ui.md §9, so it
-  never enters a lane. The robot's client is measured with consoles open:
-  `operator.console_load` (specs/evaluation.md).
+* **Operator console.** Viewing only reads, within the per-page bounds of ui.md §9, and enters no
+  lane. The robot's client is measured with consoles open: `operator.console_load`
+  (specs/evaluation.md). An update or a dry run the operator sends has no lane of its own: it
+  takes its turn with the robot's, so the console shows the active jobs and warns first
+  (ui.md §12).
 * **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
   * upload to frame readable in a map version: `update.readable_latency`;
   * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
@@ -243,8 +248,8 @@ The console shows each of these beside the estimate it belongs to, never the est
 * **Code.** Shared logic lives in one package. Any language or runtime that serves the
   targets is allowed, CUDA included. Models adapted for another runtime are third-party
   components like any other.
-* **Console.** The console is static files inside the package (ui.md §2). It reads the map
-  only through the public API, so it reimplements no concern of an owner module.
+* **Console.** The console is static files inside the package (ui.md §2). It reads and
+  changes maps only through the public API, so it reimplements no concern of an owner module.
 * **Platforms.**
   * **The serving machine is where targets are measured.** It is the Mac that serves the
     episodes: an Apple M3 Pro with 18 GB, at 192.168.0.106 on the user's LAN. Every target holds
@@ -318,7 +323,7 @@ These features are removed because the client never uses them.
 * The rule that the HTTP API mirrors the command line byte for byte.
 * The web application and the 3D viewer: an application of its own, with its own routes and
   actions (reconstruct, segment, update a map) beside the command line. The operator console
-  (O11, ui.md) is not that application: it is a read-only page over the public API, with no
+  (O11, ui.md) is not that application: it is a page over the public API, with no
   route of its own beyond its files.
 * Video input and frame sampling (`-fps`).
 * PLY and PNG variants of update and locate, the bird's-eye layers option, and the "last known
