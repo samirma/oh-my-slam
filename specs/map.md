@@ -143,7 +143,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   contributes; on the older mapper for depth only).
   The older mapper is exempt from exactly these, all documented limits that `README.md`
   records: static-content exclusion, standpoint grouping, the match graph (§2) and the
-  dry-run drift refit (§4), the texture-aliasing guards (§2, oms/2.13) and the one-view
+  dry-run registration and drift refit (§4; status prediction limits in api.md §4),
+  the texture-aliasing guards (§2, oms/2.13) and the one-view
   drift rule (Drift estimate below,
   No correction from one view, oms/2.13), the oms/2.18 fixed-reference Reference sigma
   composition (§2, Reference sigma: its frames are solved jointly in COLMAP bundle adjustment
@@ -153,7 +154,9 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   the unconstrained-translation omission of New-frame displacement below (on it a prior-less
   frame's committed pose is its aligned image-only pose, so the residual is 0 by construction
   and no parallax test is needed), body links (oms/2.15: it accepts them and uses none,
-  api.md §4), the detections of the too-close exception (§2: its objects and their votes come
+  api.md §4), Keyframe depth scale below (it fits its own scales, casts no motion-stereo
+  scale votes and reports no `stereo_scale` in jobs or dry runs), the detections of the
+  too-close exception (§2: its objects and their votes come
   from its own keyframes only), the support surfaces and relations of §5 (it estimates none:
   `surfaces[]` is empty and every `supported_by` and `inside_of` is null, which there means
   not estimated, never that nothing supports the object; this exemption covers surfaces and
@@ -548,7 +551,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     body link path (Body links, below; both mounts fresh) is a neighbour whatever the trust of
     the two priors, or without priors: its relative pose, σ_t and rotation sigma are the path's,
     and the two priors' difference is not used for that pair. The order gap is the path's length
-    (at most `LINK_PATH_MAX`, 4 links), the 60° limit applies to the path's relative rotation,
+    (at most `LINK_PATH_MAX`, 4 links), the 60° limit applies to the angle between the optical
+    axes given by the path's relative camera rotation R (`acos(R[2,2])`, zero-based indices),
     and the pair takes part when σ_t / |t| is at most `KEYFRAME_BASELINE_REL_MAX`, as above.
     Body-link pairs are chosen before prior pairs among the `KEYFRAME_SCALE_PAIRS`.
   * **Each pair** is the motion stereo of frame analysis (api.md §7, oms/2.11): matches, the

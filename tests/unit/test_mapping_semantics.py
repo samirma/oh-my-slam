@@ -175,7 +175,10 @@ def test_keyframe_order_within_an_update_does_not_matter(tmp_path: Path) -> None
     ids = match_ids(a, b)  # ids follow capture order: bookkeeping
     # the same cloud, colours and object membership where the keyframes agree (depth as rendered):
     # the order decides only where a keyframe contradicts an earlier one, and the later one wins
-    # (spec §2.3; with ±3 % depth noise, bands along some silhouettes seen from far apart)
+    # (spec §2.3; with ±3 % depth noise, bands along some silhouettes seen from far apart). Even
+    # as rendered, two later keyframes may contradict a silhouette cell beyond the margin after
+    # one re-observed it: the latest wins there too, an earlier re-observation vetoing nothing
+    # (map.md §3, C13; ``validity.contradicted_cells``), so a few such cells follow the order
     clean = shoot(room, ring(14))
     c1 = known_pose_update(tmp_path / "c1", clean, tmp_path / "wc1")
     c2 = known_pose_update(tmp_path / "c2", [clean[i] for i in perm], tmp_path / "wc2")
@@ -183,7 +186,7 @@ def test_keyframe_order_within_an_update_does_not_matter(tmp_path: Path) -> None
     relabel = np.vectorize(lambda x: cids.get(int(x), 0) if x else 0, otypes=[np.int64])
     dist, j = cKDTree(c2.cloud.xyz).query(c1.cloud.xyz)
     same = dist == 0
-    assert same.mean() > 0.999 and abs(len(c1.cloud) - len(c2.cloud)) < 0.001 * len(c1.cloud)
+    assert same.mean() > 0.995 and abs(len(c1.cloud) - len(c2.cloud)) < 0.001 * len(c1.cloud)
     assert np.mean(relabel(c1.cloud.label[same]) == c2.cloud.label[j[same]]) > 0.999
     assert np.mean((c1.cloud.rgb[same] == c2.cloud.rgb[j[same]]).all(axis=1)) > 0.99
     # the same objects: labels, evidence, confirmation, points and boxes
@@ -435,6 +438,30 @@ def test_removal_needs_the_update_as_a_whole() -> None:
     assert objects._absence([one], {4: through[:1]}) == [] and one.strikes == 1
     # from poses few matches support: a strike
     assert objects._absence([obj()], {4: [objects.Verdict(f, 0.95, False) for f in (0, 1)]}) == []
+
+
+def test_an_earlier_re_observation_vetoes_no_later_contradiction() -> None:
+    """map.md §3, C13 (R0400 ruling): the latest observation of a cell wins in request order;
+    an earlier keyframe that re-observed it within the margin does not keep it against two later
+    keyframes that contradict it beyond the margin (plain votes, not beyond 1.5 times it), while
+    one plain vote alone stays noise and a re-observation after the votes ends them."""
+    d = np.full((8, 8), 2.0, np.float32)
+    old = validity.View(d, d > 0, K, Pose.identity())
+    gh, gw = 2, 2
+    none = np.zeros((gh, gw), bool)
+    cell = none.copy()
+    cell[0, 0] = True
+    agree, plain = (none, cell, none), (cell, none, none)
+
+    def judged(*verdicts: tuple[np.ndarray, ...]) -> bool:
+        return bool(validity.contradicted_cells(
+            old, [old] * len(verdicts), lambda f, vs: list(verdicts))[0, 0])
+
+    assert judged(agree, plain, plain)
+    assert judged(plain, plain)
+    assert not judged(agree, plain)
+    assert not judged(plain, plain, agree)
+    assert judged(agree, (cell, none, cell))  # one vote beyond 1.5 times the margin
 
 
 def test_pixels_are_invalidated_when_the_latest_view_contradicts_them() -> None:

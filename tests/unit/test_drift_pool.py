@@ -5,6 +5,7 @@ placed in map metres through the estimate's odometry scale."""
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -125,3 +126,98 @@ def test_a_later_keyframe_carves_what_it_sees_through(tmp_path: Path) -> None:
     m3._fuse(rgb, None, an.Keyframe("k000003", "d", "cam", Kg, T, 0.01, 0.1, "fused", None,
                                     "mono"), depth, Kg)
     assert np.linalg.norm(m3.cloud.points() - [0.0, 0.0, 1.0], axis=1).min() > 0.02
+
+
+def test_the_cloud_is_fused_in_request_order(tmp_path: Path) -> None:
+    """map.md §3 "Order of addition" (C13, R0400): the frames of a job register in canonical
+    name order, but the later one in the request wins in the cloud: what it sees through goes,
+    whatever the names; an agreeing pair gives the same cloud either way. The order is kept
+    with the map (a re-fusion follows it) and never changes the registration's."""
+    from tests.unit.test_anchored import frame
+
+    def with_box(name: str, yaw: float) -> Any:
+        """A view with something 0.4 of the way to the wall in its middle."""
+        f = frame(name, base_pose(yaw))
+        assert f.depth is not None
+        d = f.depth.copy()
+        h, w = d.shape
+        d[h // 2 - 12:h // 2 + 12, w // 2 - 12:w // 2 + 12] *= 0.6
+        f.depth = d
+        return f
+
+    def run(folder: str, frames: list[Any]) -> tuple[AnchoredMap, Any]:
+        m = AnchoredMap(tmp_path / folder)
+        pls = m.update(frames)
+        assert [pl.status for pl in pls] == ["registered"] * 2
+        assert [k.name for k in m.keyframes] == ["a", "z"]  # canonical, as before
+        return m, {k.name: k.order for k in m.keyframes}
+
+    def stale(m: AnchoredMap) -> int:
+        """Voxels where the box stood, in the frame that saw it."""
+        T = base_pose(0)
+        z = frame("t", T).depth
+        assert z is not None
+        h, w = z.shape
+        X = (m.cloud.points() - T[:3, 3]) @ T[:3, :3]
+        near = np.abs(X[:, :2]).max(axis=1) < 0.05
+        return int((near & (np.abs(X[:, 2] - 0.6 * z[h // 2, w // 2]) < 0.1)).sum())
+
+    m, order = run("gone", [with_box("z", 0.0), frame("a", base_pose(5.0))])
+    assert order == {"z": 0, "a": 1} and stale(m) == 0
+    m.save(final=True)
+    back = AnchoredMap.load(m.root)
+    assert {k.name: k.order for k in back.keyframes} == order
+    back._refuse(set())
+    assert stale(back) == 0
+    there, order = run("there", [frame("a", base_pose(5.0)), with_box("z", 0.0)])
+    assert order == {"a": 0, "z": 1} and stale(there) > 0
+    # a map stored before the order was kept: its keyframes in their list's, then the job's
+    for k in m.keyframes:
+        k.order = None
+    m.update([frame("c", base_pose(20.0)), frame("b", base_pose(25.0))])
+    assert m._addition() == {k.id: {"a": 0, "z": 1, "c": 2, "b": 3}[k.name] for k in m.keyframes}
+    # agreeing observations: the same cloud in either order
+    x, _ = run("x", [frame("z", base_pose(0.0)), frame("a", base_pose(5.0))])
+    y, _ = run("y", [frame("a", base_pose(5.0)), frame("z", base_pose(0.0))])
+    np.testing.assert_array_equal(x.cloud.keys, y.cloud.keys)
+    np.testing.assert_allclose(x.cloud.points(), y.cloud.points(), atol=1e-9)
+
+
+def test_the_service_gives_the_engines_the_request_order(tmp_path: Path) -> None:
+    """``service.prior_first``: the order of fusion is the request's over both engines' frames,
+    a frame rejected before registration left out."""
+    from oh_my_slam.service.store import Store
+    from oh_my_slam.service.update import Updater
+
+    seen: list[str] = []
+    real = AnchoredMap._fuse
+
+    def spy(self: AnchoredMap, image: Any, ignore: Any, kf: Any, *a: Any) -> None:
+        seen.append(kf.name)
+        real(self, image, ignore, kf, *a)
+
+    from oh_my_slam.service.jobs import Job
+    from oh_my_slam.service.update import FrameWork, UpdateWork
+    from tests.fakes.service import FakeBackend
+    from tests.unit.test_service_prior_first import CAM, prior, shot
+
+    store = Store(tmp_path / "data")
+    store.create()
+    backend = FakeBackend()
+    work = []
+    for i, (name, dy) in enumerate([("c", -0.6), ("a", 0.0), ("b", 0.6)]):
+        T = base_pose(0, dy)
+        img, dep, z = shot(T)
+        backend.mono_depth[hashlib.sha256(img).hexdigest()] = z
+        # "a" without a prior nor depth: MapAnything's
+        backend.mv_add(img, T)
+        work.append(FrameWork(i, name, "cam", img, None if name == "a" else dep,
+                              None if name == "a" else prior(T)))
+    job = Job("j", "m", 0.0)
+    job.work = UpdateWork("m", work, cameras={"cam": CAM})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("OH_MY_SLAM_NONE_ENGINE", "mapanything")
+        mp.setattr(AnchoredMap, "_fuse", spy)
+        Updater(store, backend)(job, lambda: None)
+    assert job.state == "committed", (job.error, job.quality)
+    assert seen == ["c", "a", "b"]

@@ -79,6 +79,8 @@ from oh_my_slam.mapping.anchored import (
     own_floor,
     pose_residual,
     prior_epoch,
+    reanchor_hit,
+    reanchored,
     recorded_scale_sigma,
     version_floor,
 )
@@ -265,12 +267,15 @@ class _Anchored:
 
 
 def mapper_drift_correction(frames: list[_Frame], drift_sim: Sim3 | None,
-                            epoch: int | None = None) -> dict[str, Any] | None:
+                            epoch: int | None = None, restarted: bool = False,
+                            detected: bool = False) -> dict[str, Any] | None:
     """``quality.drift_correction`` (map.md §4, oms/2.5) on the older mapper: its frames'
     ``drifting`` priors as sent against as placed through the drift estimate (``drift_sim``
     maps the map frame onto the odometry's: a prior is placed by its inverse; the identity
     without one; a prior of another odometry epoch than the estimate's ``epoch`` as sent);
-    None without such a frame."""
+    ``restarted`` ``signalled`` when the job's priors named a newer odometry epoch
+    (``job_epoch``, map.md §1 "Odometry epochs"), ``detected`` when its images showed an
+    unsignalled re-anchor (``Updater._reanchored``); None without such a frame."""
     to_map = Sim3() if drift_sim is None else drift_sim.inverse()
     moved = []
     for fr in frames:
@@ -279,7 +284,8 @@ def mapper_drift_correction(frames: list[_Frame], drift_sim: Sim3 | None,
         P = _mat(fr.work.prior["T_map_cam"])
         stale = epoch is not None and prior_epoch(fr.work.prior) != epoch
         moved.append((0.0, 0.0) if stale else pose_residual(P, to_map.pose(P)))
-    return drift_correction(moved, to_map.s)
+    return drift_correction(moved, to_map.s, restarted="detected" if detected
+                            else "signalled" if restarted else None)
 
 
 def _mat(T: Any) -> NDArray[np.float64]:
@@ -752,7 +758,10 @@ class Updater:
         # pool and its n (map.md §1 "Across reruns, older mapper included")
         held: dict[int, _Frame] = {}
         result: tuple[Path, InternalMap, _Anchored, int] | None = None
-        attempt = 0
+        attempt = runs = 0
+        # the job's odometry epoch and whether it restarts the drift estimate: signalled by a
+        # newer epoch, or detected by an attempt (map.md §1 "Odometry epochs")
+        epoch, detected = job_epoch(frames, prev), False
         while True:
             todo = [fr for fr in frames if fr.path is not None and pre[fr.work.index] is None
                     and fr.work.index not in exclude]
@@ -760,9 +769,9 @@ class Updater:
                 break
             for fr in todo:  # a second attempt starts again from the checks' verdicts
                 fr.reason, fr.internal, fr.pose, fr.prior_residual = None, None, None, None
-                fr.unconfirmed = None
+                fr.unconfirmed = fr.detail = fr.duplicate_of = fr.drift_obs = None
             t = time.perf_counter()
-            mapper = workdir / f"mapper{attempt}"
+            mapper = workdir / f"mapper{runs}"
             if self.store.mapper_dir(w.map).exists():
                 clone_tree(self.store.mapper_dir(w.map), mapper)
             elif prev is not None:  # a new mapper map past every id the map gave (map.md §2)
@@ -771,7 +780,7 @@ class Updater:
             intrinsics = {fr.path: fr.cam.canonical() for fr in todo if fr.path is not None}
             try:
                 reg = self.backend.register(  # its detections prompt with the vocabulary
-                    mapper, paths, intrinsics, workdir / f"mapper{attempt}.log",
+                    mapper, paths, intrinsics, workdir / f"mapper{runs}.log",
                     {fr.path: fr.mask_path for fr in todo if fr.path and fr.mask_path},
                     labels=map_labels(prev, w.labels))
             except NothingRegisteredError:
@@ -787,11 +796,8 @@ class Updater:
             self.timings.add("registration_per_frame", max(wall - fusion, 0.0) / len(todo),
                              len(todo))
             self.timings.add("fusion_per_frame", fusion / len(todo), len(todo))
-            # a registration result exists: a cancel from here on ends the job at its last
-            # checkpoint, after its quality report (map.md §4)
-            job.registered = True
             job.progress = 0.8
-            changed()
+            changed()  # a cancel requested while the mapper ran ends the job here (api.md §4)
             t = time.perf_counter()
             by_source = {f.source: f for f in internal.frames}
             for fr in todo:
@@ -804,7 +810,18 @@ class Updater:
                 break
             anchored = self._anchor(placed, prev, internal, sorted(
                 held.values(), key=lambda fr: (natural_key(fr.work.name), fr.work.camera_id,
-                                               fr.work.index)), job_epoch(frames, prev))
+                                               fr.work.index)), epoch)
+            if self._reanchored([*placed, *held.values()], prev, epoch):
+                # an unsignalled re-anchor (map.md §1): no change is fitted; the estimate
+                # restarts at the identity, its epoch number unchanged, and the whole job is
+                # registered again under it, every frame an attempt set aside included
+                log.info("job %s: an unsignalled odometry re-anchor: the drift estimate "
+                         "restarts and the job registers again", job.id)
+                epoch, detected = (epoch[0], True), True
+                exclude, held, attempt, runs = set(), {}, 0, runs + 1
+                tm["anchor"] = round(tm.get("anchor", 0.0) + time.perf_counter() - t, 3)
+                changed()
+                continue
             post = self._post_check(placed, anchored, internal, prev)
             held |= {fr.work.index: fr for fr in post if _conflict_set_aside(fr)
                      and fr.drift_obs is not None}
@@ -813,8 +830,39 @@ class Updater:
             if not post or attempt:
                 break
             exclude |= {fr.work.index for fr in post}
-            attempt += 1
-        self._finish(job, w, frames, prev, result)
+            attempt, runs = attempt + 1, runs + 1
+            changed()  # before another registration, a work step of its own (api.md §4)
+        # the job's registration result exists (its last attempt anchored): its next checkpoint
+        # is its last, after its quality report, where a pending cancel ends it (map.md §4)
+        self._finish(job, w, frames, prev, result, detected)
+
+    @staticmethod
+    def _reanchored(frames: Sequence[_Frame], prev: dict[str, Any] | None,
+                    epoch: tuple[int, bool]) -> bool:
+        """Whether the job shows an unsignalled re-anchor of the odometry (map.md §1 "Odometry
+        epochs", every engine; ``anchored.reanchor_hit``, ``anchored.reanchored``): under the
+        previous version's drift estimate, over the job's frames that can support one, placed or
+        set aside (``drift_obs``: their image-only poses, all points fits on this mapper, a
+        frame placed by ``pose_matches`` having no reference overlap). False without an estimate
+        or when the job restarts it (``epoch``, ``job_epoch``)."""
+        sim, sigma, support = (None, None, None) if epoch[1] else Updater._previous_drift(prev)
+        if sim is None:
+            return False
+        hits = []
+        for fr in frames:
+            if fr.drift_obs is None:
+                continue
+            assert fr.work.prior is not None
+            T, hp, hr = fr.drift_obs
+            P = _mat(fr.work.prior["T_map_cam"])
+            sp, sr = _prior_sigmas(fr.work.prior)
+
+            def floored(p: float, r: float) -> tuple[float, float]:  # as ``_conflicts``
+                return max(p, anchor.MIN_SIGMA_POS_M), max(r, anchor.MIN_SIGMA_ROT_DEG)
+
+            hits.append(reanchor_hit(T, P, floored(sp, sr), (hp, hr), _tilt(fr.work.prior), (
+                sim.inverse().pose(P), *floored(*drift_grown(sp, sr, P, sigma, support)))))
+        return reanchored(hits, len(hits))
 
     @staticmethod
     def _unregistered(fr: _Frame) -> None:
@@ -1183,7 +1231,8 @@ class Updater:
         inliers of the fit that produced the estimate in force (the job kept it,
         ``drift_kept``, or its new fit changed it) and every drifting frame the images confirmed
         under it, this job's registered ones (fit inliers or not) in canonical order, each once
-        and without a count bound. Without an estimate (the identity), none."""
+        and without a count bound; the new fit's outliers (``drift_outlier``) never join.
+        Without an estimate (the identity), none."""
         if not anchored.drift_kept and anchored.drift_sim is None:
             return
         support = list(anchored.drift_support or [])
@@ -1193,6 +1242,8 @@ class Updater:
             if fr.internal is None or p is None or p["trust"] != "drifting" \
                     or prior_epoch(p) != anchored.drift_epoch:
                 continue  # (a stale epoch's frame is no supporting frame, map.md §1)
+            if fr.drift_outlier:
+                continue  # the fit's outliers never join the support (map.md §1)
             c = [round(float(v), 4) for v in _mat(p["T_map_cam"])[:3, 3]]
             if c not in support:
                 support.append(c)
@@ -1304,7 +1355,21 @@ class Updater:
             assert e.rgb is not None  # a registered frame of the request has its image
             return features(e.rgb, e.ignore)
 
+        cands = Updater._stored_views(prev, lambda: internal)
+        cands += [(e.work.name, e.work.camera_id, e.pose, functools.partial(of_rgb, e))
+                  for e in earlier if e.pose is not None]
+        return duplicate_among(fr.work.camera_id, fr.pose, of_rgb(fr), cands)
+
+    @staticmethod
+    def _stored_views(prev: dict[str, Any] | None, read: Callable[[], InternalMap | None]
+                      ) -> list[tuple[str, str, Any, Callable[[], Features | None]]]:
+        """The previous version's image-confirmed frames as pose-duplicate candidates
+        (``anchored.duplicate_among``; the job's and the dry run's): name, camera, committed
+        pose and the features of their stored image in the mapper map ``read`` gives, asked only
+        for a frame within the limits."""
+
         def of_image(name: str | None) -> Features | None:
+            internal = read()
             p = None if internal is None or not name else internal.image(name)
             if p is None or not p.exists():
                 return None
@@ -1315,26 +1380,26 @@ class Updater:
             return None if bgr is None else features(
                 np.asarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), np.uint8), internal.ignore(name))
 
-        cands: list[tuple[str, str, Any, Callable[[], Features | None]]] = [
-            (r["name"], r.get("camera_id", ""), _mat(r["T_map_cam"]),
-             functools.partial(of_image, r.get("internal")))
-            for r in (prev["frames"] if prev else [])
-            if r.get("pose_state", "fused") != "kept_at_prior"]
-        cands += [(e.work.name, e.work.camera_id, e.pose, functools.partial(of_rgb, e))
-                  for e in earlier if e.pose is not None]
-        return duplicate_among(fr.work.camera_id, fr.pose, of_rgb(fr), cands)
+        return [(r["name"], r.get("camera_id", ""), _mat(r["T_map_cam"]),
+                 functools.partial(of_image, r.get("internal")))
+                for r in (prev["frames"] if prev else [])
+                if r.get("pose_state", "fused") != "kept_at_prior"]
 
     # -- result ----------------------------------------------------------------------------------
 
     def _finish(self, job: Job, w: UpdateWork, frames: list[_Frame], prev: dict[str, Any] | None,
-                result: tuple[Path, InternalMap, _Anchored, int] | None) -> None:
+                result: tuple[Path, InternalMap, _Anchored, int] | None,
+                detected: bool = False) -> None:
+        """The job's result; ``detected``: it restarted the drift estimate on an unsignalled
+        re-anchor (``_reanchored``)."""
         t = time.perf_counter()
         registered = [fr for fr in frames if fr.reason is None and fr.internal is not None]
         record: dict[str, Any] | None = None
         anchored = None if result is None else result[2]
         kept = [fr for fr in frames if fr.reason is None and fr.unconfirmed is not None]
         drift = (anchored.drift_sim, anchored.drift_sigma, anchored.drift_support) \
-            if anchored is not None else self._previous_drift(prev, frames)
+            if anchored is not None else (None, None, None) if detected \
+            else self._previous_drift(prev, frames)
         epoch = anchored.drift_epoch if anchored is not None else job_epoch(frames, prev)[0]
         for fr in kept:
             self._keep_at_prior(fr, *drift, epoch=epoch)
@@ -1365,7 +1430,7 @@ class Updater:
         # is rejected ``prior_frames_rejected`` (map.md §1 "With priors", the engine allowance)
         quality = self._quality(frames, registered, kept, prev,
                                 anchored, w.accept_if, result is not None and result[1].rebuilt,
-                                no_prior, bool(bad), rotation_pairs, drift[0], epoch)
+                                no_prior, bool(bad), rotation_pairs, drift[0], epoch, detected)
         job.quality = quality
         if anchored is not None:
             job.scale_source, job.scale_sigma_rel = anchored.scale_source, round(
@@ -1708,7 +1773,8 @@ class Updater:
                  accept_if: dict[str, float] | None, rebuilt: bool, no_prior: bool,
                  rotations_bad: bool = False,
                  rotation_pairs: list[dict[str, Any]] | None = None,
-                 drift_sim: Sim3 | None = None, epoch: int | None = None) -> dict[str, Any]:
+                 drift_sim: Sim3 | None = None, epoch: int | None = None,
+                 detected: bool = False) -> dict[str, Any]:
         rejected = len(frames) - len(registered) - len(kept)
         low = sum((fr.sigma_pos_m or 0.0) > LOW_CONFIDENCE_SIGMA_M
                   or (fr.internal is not None and fr.internal.low_confidence) for fr in registered)
@@ -1738,7 +1804,8 @@ class Updater:
             # the depth-consistency limit is not the older mapper's (map.md §4, P30)
             "depth_pairs": [],
             "suspect_keyframes": [],
-            "drift_correction": mapper_drift_correction(frames, drift_sim, epoch),
+            "drift_correction": mapper_drift_correction(frames, drift_sim, epoch,
+                                                        job_epoch(frames, prev)[1], detected),
             "prior_residuals": prior_res, "previous_residuals": prev_res,
             "rejected_share": round(rejected / len(frames), 4),
             "low_confidence_share": round(low / len(registered), 4) if registered else 0.0,

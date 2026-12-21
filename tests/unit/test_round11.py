@@ -426,6 +426,59 @@ def test_the_older_mapper_counts_no_masked_view(tmp_path: Any) -> None:
     assert not o.confirmed
 
 
+def test_the_older_mapper_s_masked_views_enter_no_count_no_extent_and_no_verdict() -> None:
+    """map.md §5 "Ignored pixels" on the older mapper (R1368): a masked view is no observation
+    (the removal test's establishment, the merge gates and the record), shapes no box, and its
+    depth judges nothing."""
+    from types import SimpleNamespace
+
+    from oh_my_slam.mapping import objects as ob
+
+    rng = np.random.default_rng(0)
+    own = rng.uniform(-0.1, 0.1, (200, 3))
+    far = own + [0.6, 0.0, 0.0]  # where the masked view put it
+
+    def seen(f: int, p: Any) -> Any:
+        lo, hi = p.min(0), p.max(0)
+        return ob.Sighting(f, len(p), 0.0, tuple(p.mean(0)), tuple(lo), tuple(hi))
+
+    n = ob.FEW_MIN_OBSERVATIONS
+    frames = list(range(n))
+    o = ob.MapObject(1, "box", {"box": 1.0}, [0.9], np.concatenate([own, far]).astype(np.float32),
+                     frames=frames, sightings=[seen(f, own) for f in frames[:-1]]
+                     + [seen(n - 1, far)], obs_depth=1.0)
+    gone = [ob.Verdict(f, 1.0, supported=True) for f in (10, 11)]
+    assert o.observations == n and o.to_dict()["observations"] == n
+    assert ob._judgement(o, gone) == "gone"
+    o.masked = [n - 1]
+    assert o.observations == n - 1 and o.to_dict()["observations"] == n - 1
+    assert o.reliable_frames() == set(frames[:-1])
+    assert ob._judgement(o, gone) == "strike"  # no longer established
+    # two views, too few for a consensus: only the mask tells which is the object's
+    two = ob.MapObject(3, "box", {"box": 1.0}, [0.9], o.points, frames=[0, 1],
+                       sightings=[seen(0, own), seen(1, far)], obs_depth=1.0)
+    ob.refit(two, None)
+    assert two.obb is not None and two.obb.size.max() > 0.7  # both places in one box
+    two.masked = [1]
+    assert len(ob.fit_points(two)) == 200
+    ob.refit(two, None)
+    assert two.obb.size.max() < 0.3
+    # every view masked: it keeps the box of all of them, and counts none
+    o.masked = frames
+    assert o.observations == 0 and len(o.views()) == n
+    # merged: the masked views of both
+    other = ob.MapObject(2, "box", {"box": 1.0}, [0.9], own.astype(np.float32), frames=[20],
+                         masked=[20], sightings=[seen(20, own)])
+    o.masked = [n - 1]
+    o.absorb(other)
+    assert o.masked == [n - 1, 20] and o.observations == n - 1
+    # a masked keyframe judges nothing (gone, in place or partial)
+    asked: list[int] = []
+    places = SimpleNamespace(verdict=lambda o, f, d, occluded: asked.append(f))
+    assert ob._Places.verdicts(places, o, [19, 20, 21]) == []  # type: ignore[arg-type]
+    assert asked == [19, 21]
+
+
 def test_a_later_hypothesis_can_be_the_confirmed_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """``two_view``: the first hypothesis the depth images reject, the next confirmed is the
     fit; one without a rotation fit or too little overlap is passed over."""

@@ -75,10 +75,6 @@ class Job:
     queued_view: dict[str, Any] | None = None
     cancel_requested: bool = False  # ``DELETE /api/jobs/{id}`` while it ran
     committing: bool = False  # past its last checkpoint: a cancel changes nothing
-    # its registration result exists: a cancel takes effect at the commit's checkpoint only,
-    # once the job has its quality report (map.md §4: every job that completes registration
-    # reports one)
-    registered: bool = False
 
     @property
     def active(self) -> bool:
@@ -87,10 +83,10 @@ class Job:
     def checkpoint(self, commit: bool = False) -> None:
         """``JobCancelledError`` when a cancel was requested and the job has not committed; with
         ``commit``, the job's last checkpoint, just before its commit: a cancel requested after
-        it changes nothing. Once the job is ``registered``, only that last checkpoint ends it
-        (with its quality report, map.md §4)."""
+        it changes nothing. Once its registration is complete a job has no other checkpoint, so
+        a cancel then ends it with its quality report (map.md §4)."""
         with _CANCEL:
-            if self.cancel_requested and not self.committing and (commit or not self.registered):
+            if self.cancel_requested and not self.committing:
                 raise JobCancelledError(self.id)
             self.committing = self.committing or commit
 

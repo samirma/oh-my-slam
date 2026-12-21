@@ -246,7 +246,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 
   **Choosing a status.** Registration runs over the job's match graph (map.md §2, Match graph),
   which gives each frame its fitted pose, or none. The outcome does not depend on frame order,
-  and a dry run predicts the same statuses. A frame with no prior placed by a linked edge
+  and a dry run predicts the same statuses subject to the limits under Dry run below.
+  A frame with no prior placed by a linked edge
   (oms/2.15, map.md §2) is `registered` like any frame its images place. These rules give the
   status:
   * A hypothesis's support is its inlier count over the best image hypothesis's inlier count;
@@ -495,7 +496,13 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   ahead of fusion on a single worker before `O3` (inference.md). It predicts with the
   procedure of map.md §2 (Match graph,
   steps 7 and 8), within the limit documented there for the frames a job places with the
-  MapAnything engine.
+  MapAnything engine. The older mapper skips registration and drift refitting (map.md §4),
+  so statuses that depend on the image fit, including `no_overlap` and `prior_conflict`,
+  can differ. On first and later updates it applies the input checks and predicts pose
+  duplicates for frames predicted `registered` with a prior: use metric priors as sent and
+  drifting priors as placed under map.md §4 `drift_correction`, testing against stored
+  image-confirmed keyframes and earlier predictions in canonical name order with the same
+  camera, pose and image-agreement rules as above.
   Per frame it gives:
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered`,

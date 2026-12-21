@@ -95,3 +95,81 @@ def test_the_height_gate_on_the_older_mapper(client: Client) -> None:
     assert job["quality"]["height_inconsistent"] == ["t2"]
     rows = {r["name"]: r for r in client.service.store.version("m")["frames"]}
     assert rows["t2"]["height_inconsistent"] and "height_inconsistent" not in rows["t1"]
+
+
+def _drifting(T: np.ndarray, epoch: int = 0) -> dict[str, Any]:
+    return {**_metric(T), "trust": "drifting", "odometry_epoch": epoch}
+
+
+def test_a_dry_run_predicts_duplicates_of_stored_frames(client: Client) -> None:
+    """api.md §4 "Dry run" (R0368): on a later update of the older mapper's map, a pose
+    duplicate of a stored image-confirmed frame is predicted from a metric prior as sent and a
+    drifting one as placed through the previous version's estimate, when the images agree; the
+    job then gives the same statuses. No registration runs."""
+    T = [pose(30.0 * k, 0.5 * k, 0.0) for k in range(3)]
+    img = {f"m{k}": client.backend.add(textured(k), T[k]) for k in range(3)}
+    client.update("m", [{"name": n, "image": n, "camera_id": "cam", "prior": _metric(t)}
+                        for n, t in zip(img, T, strict=True)], img, {"cam": CAMERA})
+    drift = np.eye(4)
+    drift[0, 3] = 1.0  # the odometry's frame: 1 m along x
+    D = [pose(25.0 * k, 0.4 * k, 0.3) for k in range(3)]
+    dimg = {f"d{k}": client.backend.add(textured(20 + k), D[k]) for k in range(3)}
+    client.update("m", [{"name": n, "image": n, "camera_id": "cam",
+                         "prior": _drifting(drift @ t)}
+                        for n, t in zip(dimg, D, strict=True)], dimg)
+    # a kept frame, no duplicate of which is predicted
+    k_img = plain()
+    client.update("m", [{"name": "kept", "image": "k", "camera_id": "cam",
+                         "prior": _metric(pose(200.0, 0.0, 2.0))}], {"k": k_img})
+    calls = len(client.backend.calls)
+    near = pose(200.0, 0.0, 2.0)
+    files = {"a": img["m0"], "b": dimg["d1"],
+             "c": client.backend.add(textured(90), T[1]),  # m1's place, its image changed
+             "n": client.backend.add(textured(91), near)}
+    frames = [
+        {"name": "a", "image": "a", "camera_id": "cam", "prior": _metric(T[0])},
+        {"name": "b", "image": "b", "camera_id": "cam", "prior": _drifting(drift @ D[1])},
+        {"name": "c", "image": "c", "camera_id": "cam", "prior": _metric(T[1])},
+        {"name": "n", "image": "n", "camera_id": "cam", "prior": _metric(near)},
+    ]
+    out = dry(client, "m", frames, files)
+    assert len(client.backend.calls) == calls  # nothing registered
+    rows = [(r["predicted_status"], r["predicted_reason"], r.get("duplicate_of"))
+            for r in out["frames"]]
+    assert rows == [("rejected", "duplicate", "m0"), ("rejected", "duplicate", "d1"),
+                    ("registered", None, None), ("registered", None, None)]
+    job = client.update("m", frames, files)
+    assert [(i["status"], i["reason"], i.get("duplicate_of")) for i in job["inputs"]] == rows
+
+
+def test_a_dry_run_places_drifting_priors_by_the_epoch_rules() -> None:
+    """The pose a duplicate is predicted at: a metric prior as sent; a drifting one through the
+    previous estimate, as sent without one or when of another epoch than the estimate's; none
+    without a prior."""
+    from types import SimpleNamespace
+
+    from oh_my_slam.mapping.anchor import Sim3
+    from oh_my_slam.service.dry_run import _predicted_pose
+
+    def at(p: dict[str, Any] | None, sim: Sim3 | None, epoch: int = 0) -> Any:
+        work = SimpleNamespace(prior=p, trust="none" if p is None else p["trust"])
+        return _predicted_pose(SimpleNamespace(work=work), None, False,  # type: ignore[arg-type]
+                               sim, epoch)
+
+    P = pose(30, 1.0, 2.0)
+    sim = Sim3(1.0, np.eye(3), np.array([0.5, 0.0, 0.0]))
+    np.testing.assert_allclose(at(_metric(P), sim), P)
+    np.testing.assert_allclose(at(_drifting(P), None), P)
+    np.testing.assert_allclose(at(_drifting(P), sim)[:3, 3], P[:3, 3] - [0.5, 0.0, 0.0])
+    np.testing.assert_allclose(at(_drifting(P), sim, 1), P)
+    assert at(None, sim) is None and at({"trust": "none"}, sim) is None
+
+
+def test_a_dry_run_measures_every_suspicious_frame(client: Client) -> None:
+    """The input checks are the job's: the monocular depth of every suspicious frame is
+    measured (``too_close``), however many the request holds."""
+    img = _suspicious()
+    client.backend.mono = 0.2
+    out = dry(client, "m", [{"name": f"s{i}", "image": "s", "camera_id": "cam"}
+                            for i in range(6)], {"s": img}, cameras={"cam": CAMERA})
+    assert [r["predicted_reason"] for r in out["frames"]] == ["too_close"] * 6

@@ -21,6 +21,7 @@ from oh_my_slam.service.update import (
     mapper_drift_correction,
 )
 from tests.synth.room import base_pose
+from tests.unit.test_dry_run_mapper import client  # noqa: F401  (the older mapper's service)
 from tests.unit.test_round7 import _drifting
 
 
@@ -152,3 +153,132 @@ def test_each_trial_judges_by_drift_grown_prior_sigmas() -> None:
     g = grown([0])
     assert g[0].sigma_pos_m == pytest.approx(0.05)  # the trial's own reference: as sent
     assert g[4].sigma_pos_m > 1.0  # 12 m from it
+
+
+def test_the_older_mapper_reports_a_signalled_restart() -> None:
+    """map.md §1 "Odometry epochs": ``quality.drift_correction.restarted`` is ``signalled`` on
+    the older mapper when the job's drifting priors name a newer epoch than the previous
+    version's estimate (``job_epoch``), on a job and on a dry run; null otherwise (R0936)."""
+    from oh_my_slam.service.dry_run import _mapper_drift
+
+    frames = _shifted(2, epoch=2)
+    got = mapper_drift_correction(frames, None, 2, True)
+    assert got is not None and got["restarted"] == "signalled"
+    assert mapper_drift_correction(frames, None, 2)["restarted"] is None
+    before = Sim3(1.0, np.eye(3), np.array([5.0, 0.0, 0.0]))
+    prev = {"drift_sim": before.to_dict(), "drift_sigma": [0.01, 0.1],
+            "drift_support": [[0.0, 0.0, 0.0]], "drift_epoch": 1}
+    dry = _mapper_drift(Updater, frames, prev)  # type: ignore[arg-type]
+    assert dry is not None and dry["restarted"] == "signalled"
+    assert dry["translation_m"] == 0.0  # the identity of the new epoch
+    same = _mapper_drift(Updater, _shifted(2, epoch=1), prev)  # type: ignore[arg-type]
+    assert same is not None and same["restarted"] is None
+
+
+# -- an unsignalled re-anchor (map.md §1 "Odometry epochs", R0936) --------------------------------
+
+
+def _reanchored_job(hits: int, n: int) -> list[Any]:
+    """``n`` frames measured at their true poses, ``hits`` with priors as sent there, the
+    others with priors that the previous estimate (1 m along x) places there."""
+    out = []
+    shift = np.eye(4)
+    shift[0, 3] = 1.0
+    for k in range(n):
+        T = base_pose(20 * k)
+        fr = _drifting(f"d{k}", T, T if k < hits else shift @ T, k, 500)
+        fr.drift_obs = (T, 0.02, 0.5)
+        out.append(fr)
+    return out
+
+
+def test_the_unsignalled_test_needs_support_and_a_majority() -> None:
+    prev = {"drift_sim": Sim3(1.0, np.eye(3), np.array([1.0, 0.0, 0.0])).to_dict(),
+            "drift_sigma": [0.01, 0.1], "drift_epoch": 0,
+            "drift_support": [base_pose(0)[:3, 3].tolist()]}
+    found = Updater._reanchored
+    assert found(_reanchored_job(3, 3), prev, (0, False))
+    assert found(_reanchored_job(3, 5), prev, (0, False))
+    assert not found(_reanchored_job(3, 6), prev, (0, False))  # half of them, not more
+    assert not found(_reanchored_job(2, 2), prev, (0, False))  # below DRIFT_MIN_SUPPORT
+    frames = _reanchored_job(3, 3)
+    assert not found(frames, {"drift_epoch": 0}, (0, False))  # no estimate
+    assert not found(frames, prev, (1, True))  # signalled: restarted already
+    frames[0].drift_obs = None  # it cannot support an estimate: neither a hit nor counted
+    assert not found(frames, prev, (0, False))
+    assert found([*frames, *_reanchored_job(3, 3)], prev, (0, False))
+
+
+def _drift_job(c: Any, tag: str, seed: int, dx: float, extra: float = 0.0) -> dict[str, Any]:
+    """Three drifting frames whose priors lie ``dx`` m along x off their true poses."""
+    from tests.fakes.service import pose, textured
+
+    frames, files = [], {}
+    for k in range(3):
+        T = pose(25.0 * k, 0.4 * k + extra, 0.3)
+        files[f"{tag}{k}"] = c.backend.add(textured(seed + k), T)
+        P = T.copy()
+        P[0, 3] += dx
+        frames.append({"name": f"{tag}{k}", "image": f"{tag}{k}", "camera_id": "cam",
+                       "prior": {"trust": "drifting", "T_map_cam": P.tolist(),
+                                 "sigma_pos_m": 0.02, "sigma_rot_deg": 1.0}})
+    return {"frames": frames, "files": files}
+
+
+def _drifted_map(c: Any) -> None:
+    """A map of metric frames, then a drift estimate of 1 m along x."""
+    from tests.fakes.service import CAMERA, pose, textured
+
+    frames, files = [], {}
+    for k in range(3):
+        T = pose(30.0 * k, 0.5 * k, 0.0)
+        files[f"m{k}"] = c.backend.add(textured(k), T)
+        frames.append({"name": f"m{k}", "image": f"m{k}", "camera_id": "cam",
+                       "prior": {"trust": "metric", "T_map_cam": T.tolist(),
+                                 "sigma_pos_m": 0.02, "sigma_rot_deg": 1.0}})
+    c.update("m", frames, files, {"cam": CAMERA})
+    job = c.update("m", **_drift_job(c, "d", 20, 1.0))
+    assert job["quality"]["drift_correction"]["translation_m"] == pytest.approx(1.0, abs=0.02)
+    assert job["quality"]["drift_correction"]["restarted"] is None
+
+
+def test_an_unsignalled_reanchor_restarts_and_registers_again(client: Any) -> None:  # noqa: F811
+    """The priors jump back 1 m without a new epoch: the older mapper restarts the estimate,
+    registers the whole job again under it and reports ``detected``; nothing conflicts."""
+    _drifted_map(client)
+    calls = len(client.backend.calls)
+    job = client.update("m", **_drift_job(client, "r", 40, 0.0, 0.1))
+    assert [i["status"] for i in job["inputs"]] == ["registered"] * 3
+    got = job["quality"]["drift_correction"]
+    assert got["restarted"] == "detected"
+    assert got["translation_m"] == pytest.approx(0.0, abs=0.02)
+    assert client.backend.calls[calls:] == [client.backend.calls[calls]] * 2  # all, twice
+    v = client.service.store.version("m")
+    assert v["drift_epoch"] == 0
+    assert Updater._previous_drift(v)[0].t == pytest.approx([0.0] * 3, abs=0.02)
+    # the next job runs under the restarted estimate: no second restart
+    job = client.update("m", **_drift_job(client, "s", 60, 0.0, 0.2))
+    assert job["quality"]["drift_correction"]["restarted"] is None
+
+
+def test_a_restarted_job_the_mapper_then_leaves_unplaced_keeps_its_priors_as_sent(
+        client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """The second registration places nothing: the frames are kept at their priors under the
+    restarted estimate (the identity), never the previous one."""
+    _drifted_map(client)
+    real = client.backend.register
+
+    def once(*a: Any, **k: Any) -> Any:
+        out = real(*a, **k)
+        client.backend.nothing = True
+        return out
+
+    monkeypatch.setattr(client.backend, "register", once)
+    req = _drift_job(client, "r", 40, 0.0, 0.1)
+    job = client.update("m", **req)
+    assert [i["status"] for i in job["inputs"]] == ["kept_at_prior"] * 3
+    for row, f in zip(job["inputs"], req["frames"], strict=True):
+        np.testing.assert_allclose(row["T_map_cam"], f["prior"]["T_map_cam"], atol=1e-6)
+    assert job["quality"]["drift_correction"]["restarted"] == "detected"
+    assert job["quality"]["drift_correction"]["translation_m"] == 0.0
+    assert client.service.store.version("m")["drift_sim"] is None

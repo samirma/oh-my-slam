@@ -7,10 +7,11 @@ Two tests on a 4-px grid, both directions (design step 10):
 * occlusion of old free space — a new surface lies in front of what an old keyframe observed along
   the same ray (the old ray would carve the new surface).
 Margin τ(z) = max(0.15 m, 0.10 z); on the old keyframe's far field, at least the disagreement that
-the two keyframes show there (``far_tolerance``). The newer keyframes judge as one observation of
-the scene, so a cell is invalidated only when they contradict it together: votes from 2 of them, or
-1 vote beyond 1.5 times the margin, and more of them contradicting the cell than re-observing it
-within the margin. Depth-edge pixels never vote.
+the two keyframes show there (``far_tolerance``). The newer keyframes judge in request order and
+the latest verdict decides (map.md §3, C13): a cell is invalidated when the keyframes after the
+latest that re-observed it within the margin contradict it, votes from 2 of them or 1 vote beyond
+1.5 times the margin (noise is no contradiction); an earlier re-observation vetoes nothing.
+Depth-edge pixels never vote.
 
 * Across updates (``apply_latest_wins``, before the objects): the keyframes of an update judge the
   map's older keyframes.
@@ -238,11 +239,10 @@ def contradicted_cells(old: View, new_views: list[View], mapper: Any = map
         agreed[r[ok], c[ok]] = True
         return voted, agreed, strong
 
-    # the keyframes contradicting the cell since the latest that re-observed it, whether one of
-    # them did so beyond 1.5 times the margin, and whether any keyframe re-observed it
+    # the keyframes contradicting the cell since the latest that re-observed it, and whether one
+    # of them did so beyond 1.5 times the margin: a re-observation before them vetoes nothing
     votes = np.zeros((gh, gw), np.int32)
     strong = np.zeros((gh, gw), bool)
-    confirmed = np.zeros((gh, gw), bool)
     for voted, agreed, s in mapper(verdicts, new_views):
         # a keyframe that both contradicts and re-observes parts of a cell (an edge seen from
         # aside) gives it no verdict
@@ -250,9 +250,7 @@ def contradicted_cells(old: View, new_views: list[View], mapper: Any = map
         again = agreed & ~voted  # re-observed within the margin: the contradictions before end
         votes = np.where(vote, votes + 1, np.where(again, 0, votes))
         strong = np.where(vote, strong | s, strong & ~again)
-        confirmed |= again
-    # a cell another keyframe re-observed is contradicted beyond the wider margin only
-    return (strong & (votes >= 1)) | ((votes >= 2) & ~confirmed)
+    return (strong & (votes >= 1)) | (votes >= 2)
 
 
 def cells_to_pixels(cells: NDArray[Any], shape: tuple[int, int]) -> NDArray[np.bool_]:

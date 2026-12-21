@@ -248,6 +248,12 @@ def test_the_older_mapper_s_supporting_frames() -> None:
     # a changed estimate: its new fit's inliers, then the job's registered drifting frames
     # confirmed under it, fit inliers or not (map.md §1 "Supporting frames")
     assert changed.drift_support == [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
+    # the new fit's outliers never join the support, even registered (map.md §1, R0896)
+    outlier = _older("o", _moved(np.eye(4), 8.0), 6)
+    outlier.drift_outlier = True
+    changed.drift_support = [[1.0, 0.0, 0.0]]
+    Updater._confirmed_support(changed, [*regs, outlier])  # type: ignore[arg-type]
+    assert changed.drift_support == [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
     identity = _Anchored(Sim3(), "priors", 0.01, 0.0)  # no estimate: no supporting frame
     Updater._confirmed_support(identity, regs)  # type: ignore[arg-type]
     assert identity.drift_support is None

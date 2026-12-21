@@ -245,7 +245,11 @@ longer while a version they committed is kept (its `job_id`, read from the map's
 **Cancel** (`DELETE /api/jobs/{id}`, map.md §3) answers the job as it then is. A queued job ends
 `cancelled` at once. A registering one is asked to stop: it ends `cancelled` at its next
 checkpoint (each progress or state change, and just before its commit, `Job.checkpoint`),
-committing nothing, so a cancel takes effect within one mapper step, not at once. A cancel that
+committing nothing, so a cancel takes effect within one work step, not at once; no checkpoint is
+skipped, and the older mapper has one before each further registration attempt. Once the job's
+registration is complete (the prior-first engine: registration and fusion done; the older
+mapper: its last attempt anchored) its next checkpoint is its last, once the quality report
+exists: a cancel then ends the job there, with its `quality` (map.md §4). A cancel that
 arrives once the job has passed its last checkpoint, or after it ended, changes nothing: the job
 ends as it would have. With one phase (`O3-jobs`) there is no fusion phase to stop, so a
 cancelled job never leaves a provisional version.
@@ -325,8 +329,12 @@ the version. A rejected or failed job leaves the map as it was.
     `anchored_objects.masked_by` (`MapObject.masked`, on the box as fitted and again as it rests
     on its support; `detection_votes`, `extent_seen`). Older mapper:
     `objects.masked_frames` (each record's mask beside the map's frames, `record_ignore`;
-    recorded as `masked_frames`) leaves those keyframes out of `objects.count_views` and of the
-    views `derived` records for `extent_seen`.
+    recorded as `masked_frames`; `MapObject.masked`) leaves those keyframes out of
+    `objects.count_views`, of the views `derived` records for `extent_seen`, of the object's
+    `observations` and `reliable_frames` (so of the confirmation, merge and removal tests that
+    count them), of the sightings and points its box is fitted to (`MapObject.views`, all of them
+    when every view is masked, `fit_points`), of its support level and of the verdicts on its
+    place (`_Places.verdicts`).
 * **The map frame.** The mapper keeps its own internal frame, which a rebuild may define again.
   The service frame is reached from it by one similarity `S` per version (`versions/<n>.json →
   sim3`), fitted to *anchors* (`mapping.anchor`):
@@ -559,8 +567,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   largest committed rotation error the client measured on such calls was 17.7° (W2; 10.0° W1,
   7.0° W3, ≤ 1.9° on the walker), and 3 × 6° = 18° covers it; the former floor (1.5°, 1.25°
   calibrated) was 5-10× overconfident, which dropped `update.sigma_containment` from 0.77 to
-  0.719. The noise floor of `mapping.sigmas` is added in quadrature on top. This internal order is free (map.md §3): the objects are fused in request order after
-  every frame is placed, so a later observation still wins. One MapAnything call per 4 new frames with up to 4 anchors (the most similar keyframes by
+  0.719. The noise floor of `mapping.sigmas` is added in quadrature on top. This internal order is free (map.md §3): the objects and the cloud are fused in request order after
+  every frame is placed (`AnchoredMap.job_order`), so a later observation still wins. One MapAnything call per 4 new frames with up to 4 anchors (the most similar keyframes by
   thumbnail among the 60 most recent); anchors closer than 0.30 m leave a call without depth images
   unposed (a turn in place). Its output is aligned rigidly on the anchors and scaled by the frames'
   depth images, else by the anchors' stored depth: the map's own depth scale, whose camera-height
@@ -1570,9 +1578,12 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   `max_displacement_*`, `prior_disagreement_deg`, `height_inconsistent` and `reregistered` as the
   engine computed them, `rotation_inconsistent` on its committed poses. Dry-run frames carry no
   `detail`. On a map of the older mapper no registration is predicted: features and neighbour
-  links run 6 frames at a time (`dry_run.DRY_THREADS`), the monocular depth of at most 4
-  suspicious frames is measured, pose duplicates are predicted among the frames with a metric or
-  drifting prior on a first update (at their priors). Its `scale_source` / `scale_sigma_rel`: the
+  links run 6 frames at a time (`dry_run.DRY_THREADS`), the monocular depth of
+  the suspicious frames is measured (as the job's checks do), and pose duplicates are predicted
+  on a first or later update for the frames with a prior, a metric one as sent, a drifting one as
+  placed through the previous version's drift estimate (as sent without one or when of another
+  odometry epoch: `_predicted_pose`), against the stored image-confirmed keyframes and the earlier
+  predictions in canonical order, image agreement included (`Updater._stored_views`). Its `scale_source` / `scale_sigma_rel`: the
   engine's (`AnchoredMap.scale_summary`), a mapper map's version's, else on a new mapper map
   metric priors spanning 0.3 m (σ √2 · median prior σ / span), else depth images (1 %), else
   camera heights (the median height σ over height, never divided by √n: map.md §1; before it
@@ -2074,7 +2085,11 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
   job's supporting-eligible frames, and more than half of all of them (rotation-only ones counted,
   though only a points fit can be a hit), within the conflict bound of their priors as sent and
   beyond it as placed (the tilt by its tilt sigma): the fit returns the identity as an accepted change (the job is registered
-  again under it) and `drift_correction.restarted` is `detected`.
+  again under it) and `drift_correction.restarted` is `detected`. The older mapper runs the same
+  test (`anchored.reanchor_hit`, `reanchored`; `Updater._reanchored`) after each anchoring under
+  the previous version's estimate, over its placed and set-aside frames that can support one: a
+  detected re-anchor restarts the estimate at the identity and the mapper registers the whole job
+  again, the frames set aside included (one more mapper run, at most once a job).
 * **Follow-up of the spec audit.** A drifting prior of another epoch than the estimate's gives
   no drift evidence (not a fit observation, reference, supporter, one of the n, a view, nor a
   hit of the unsignalled test: `_drift_evidence`, `_close_drift`, `_fit_drift`). A detected
@@ -2299,11 +2314,16 @@ called by `service.prior_first` after the engine placed and fused the update's k
   Before a keyframe's depth is fused, the cloud's voxels it sees through are removed: those that
   project inside its view in front of the surface it measures along their ray (the smallest
   depth of the 3 × 3 pixels around, over its usable, unignored pixels, so an edge or a masked
-  person carves nothing) by more than `CARVE_SIGMAS` (3) × (√(depth noise² + `scale_sigma_rel`²)
-  × that depth + its position sigma), never less than `CARVE_MIN_VOXELS` (3) voxels of 2 cm;
+  person carves nothing) by more than `CARVE_SIGMAS` (3) × (depth noise
+  × that depth + its position sigma; the map's common scale cancels in a comparison at one scale,
+  so `scale_sigma_rel` is not in it), never less than `CARVE_MIN_VOXELS` (3) voxels of 2 cm;
   the depth noise is 1 % on a depth image, 5 % on monocular depth. Voxels at its surface are
-  averaged with its samples, those behind it (occluded) or outside its view stay. On a monocular
-  map (`scale_sigma_rel` 0.65) the tolerance is wide enough that only a gross change carves.
+  averaged with its samples, those behind it (occluded) or outside its view stay.
+  "Later" is the order of addition (map.md §3), not the canonical registration order:
+  `end_job` fuses a job's keyframes in request order (`AnchoredMap.job_order`, given by the
+  service over both engines' frames), and each keyframe keeps its place (`Keyframe.order`), which
+  a re-fusion of the whole map follows (`_refuse`; a map stored before it was kept: its list's
+  order).
 * **See-through objects.** Monocular depth looks past glass and foliage, and per detection it
   shows no sign of it (the depth inside a globe's or a window's mask matched its own points within
   1-7 % on `office_sequence`). So an object is treated as see-through by its history: a keyframe
@@ -3827,11 +3847,12 @@ which replaces most files, widens that window.
   is left. The judging keyframes are taken in request order (update, then input order) and the
   latest observation of a cell wins, never a majority (`validity.contradicted_cells`): a cell is
   contradicted by the keyframes that contradict it after the last one that re-observed it
-  within the margin — two of them, or one beyond 1.5 times the margin, and only one beyond 1.5
-  times the margin once any of them re-observed it (a static scene's occlusion edges give pairs
-  of plain votes behind re-observations; on the mapping room a majority used to hide them) —
-  and an earlier keyframe that re-observed the cell never keeps it against such a later
-  contradiction. The fusion's consensus (`geometry.consensus_depths`) follows the same order:
+  within the margin — two of them, or one beyond 1.5 times the margin (the fixed agreement margin
+  and strong-vote multiple: one plain vote is noise) — and an earlier keyframe that re-observed
+  the cell never keeps it against such a later contradiction, nor raises the margin the later
+  ones must exceed. A static scene's occlusion edges can give pairs of plain votes after a
+  re-observation; there the latest wins too, so on the clean mapping room about 0.4 % of the
+  cloud follows the keyframes' order (`test_keyframe_order_within_an_update_does_not_matter`). The fusion's consensus (`geometry.consensus_depths`) follows the same order:
   of the later updates' keyframes that see a pixel or see through it by more than the same
   margin max(15 cm, 10 %), the latest decides; one that sees through it by less gives no verdict
   (monocular depth of a removed cup's empty place disagrees by up to 12 % between the latest

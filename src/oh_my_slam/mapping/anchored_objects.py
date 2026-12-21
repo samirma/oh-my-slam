@@ -1023,10 +1023,15 @@ class ObjectMap:
     # -- an update ------------------------------------------------------------------------------
 
     def update(self, views: list[View], version: int, floor_z: float | None,
-               floor_sigma: float = FLOOR_SIGMA_DEFAULT_M) -> list[Struck]:
+               floor_sigma: float = FLOOR_SIGMA_DEFAULT_M,
+               cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
+               = None) -> list[Struck]:
         """Fold the new keyframes ``views`` (request order) into the objects of ``version``, on
         the version's floor estimate (``floor_z``, ``floor_sigma``: map.md §5); returns the
-        objects struck, for carving."""
+        objects struck, for carving. ``cameras``: the map's keyframes that detect (as
+        ``finish`` takes them), against which each object's box as the update leaves it is
+        masked (map.md §5 "Ignored pixels"); without them, the masking ``finish`` stored and
+        the new views'."""
         self.version = version
         self.floor_z, self.floor_sigma = floor_z, floor_sigma
         self.objects = [o for o in self.objects if o.state != "struck"]
@@ -1061,14 +1066,16 @@ class ObjectMap:
                         events.setdefault(o.id, []).append((*verdict, view))
         struck: list[tuple[MapObject, list[View]]] = []
         dropped: set[int] = set()
-        cameras = [(v.kid, v.T, v.K, v.ignore) for v in views]
+        new = [(v.kid, v.T, v.K, v.ignore) for v in views]
+        every = None if cameras is None else list({c[0]: c for c in [*cameras, *new]}.values())
         for o in self.objects:
-            # its sightings from the views that are views of it (map.md §5 "Ignored pixels":
-            # a view where it lies mostly in ignored pixels enters no view count): the
-            # publication's
-            hidden = set(o.masked) | masked_by(o, cameras)
+            # its sightings and verdicts from the views that are views of it (map.md §5
+            # "Ignored pixels": a view where it lies mostly in ignored pixels enters no view
+            # count, seen, gone or in place), its box as the update leaves it
+            hidden = masked_by(o, every) if every is not None \
+                else set(o.masked) | masked_by(o, new)
             viewed = [x for x in o.sightings if x.kid not in hidden]
-            ev = events.get(o.id, [])
+            ev = [e for e in events.get(o.id, []) if e[2].kid not in hidden]
             log.debug("object %d %s: %s", o.id, o.label,
                       [(e[0], round(e[1], 2), e[2].kid) for e in ev])
             last = max((i for i, e in enumerate(ev) if e[0] == "seen"), default=-1)
@@ -1590,14 +1597,14 @@ def fuse_objects(am: AnchoredMap,
     # the version's one floor estimate (map.md §5): the objects' and, through the version
     # record, the grid's (``run_anchored``: ``om.floor_z``, ``om.floor_sigma``)
     floor, floor_sigma = am.floor()
-    struck = om.update(views, version, floor, floor_sigma)
+    cameras = [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()]
+    struck = om.update(views, version, floor, floor_sigma, cameras=cameras)
     if struck:
         am.cloud.drop(om.carve(struck, am.cloud.points()))
     confirmed = am.confirmed()
     top = max((float(k.centre[2]) for k in confirmed), default=None)
     om.finish(am.cloud.points(), top, version,
-              np.array([k.centre for k in confirmed]).reshape(-1, 3), floor,
-              [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()],
+              np.array([k.centre for k in confirmed]).reshape(-1, 3), floor, cameras,
               [Observer(k.T, k.K, k.sigma_pos_m,
                         SENSOR_DEPTH_REL if k.depth_kind == "sensor" else MONO_DEPTH_REL)
                for k in confirmed], am.scale_summary()[1])

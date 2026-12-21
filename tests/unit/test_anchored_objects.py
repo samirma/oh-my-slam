@@ -214,6 +214,52 @@ def test_a_masked_view_does_not_count_toward_listing(tmp_path: Path) -> None:
     assert om.objects[0].published
 
 
+def test_the_update_masks_the_box_as_it_is_against_every_camera(tmp_path: Path) -> None:
+    """map.md §5 "Ignored pixels" (R1368): given the map's cameras, the update judges which
+    views are views of an object against its box as the update leaves it, not the masking an
+    earlier ``finish`` stored for an earlier box: a stale ``masked`` no longer hides a view."""
+    sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
+    om = ObjectMap(tmp_path)
+    a = view("a", EYES[0], sc)
+    a.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in a.dets]
+    om.update([a], 1, 0.0)
+    assert not om.objects[0].published
+    om.objects[0].masked = {"a"}  # stale: "a" is a view of the box as it is
+    c = view("c", EYES[2], sc)
+    c.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in c.dets]
+    om.update([c], 2, 0.0, cameras=[("a", a.T, a.K, None)])
+    assert om.objects[0].published
+
+
+def test_a_masked_view_s_absence_strikes_nothing(tmp_path: Path,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §5 "Ignored pixels" (R1368): a view where the object lies mostly in ignored
+    pixels enters no view count, its verdicts (gone, in place) included: the apple taken away,
+    seen gone only from views where it lies masked, is not struck; the masking is judged over
+    the map's cameras and the update's views together, a view's own entry winning."""
+    _, (root, cloud) = _first()
+    import shutil
+
+    shutil.copytree(root, tmp_path / "m")
+    items = default_items()
+    items[3].boxes = []  # the apple taken away
+    sc = TableScene(items=items)
+    om = ObjectMap.load(tmp_path / "m")
+    views = [view(f"n{i}", e, sc) for i, e in enumerate(EYES[:3])]
+    seen: list[list[str]] = []
+
+    def masked(o: MapObject, cams: list[Any]) -> set[str]:
+        seen.append([c[0] for c in cams])
+        return {v.kid for v in views} if o.label == "apple" else set()
+
+    monkeypatch.setattr(ao, "masked_by", masked)
+    stored = [("k0", views[0].T, K_TABLE, None), ("n0", np.eye(4), K_TABLE, None)]
+    assert om.update(views, 2, 0.0, cameras=stored) == []
+    assert seen and seen[0] == ["k0", "n0", "n1", "n2"]
+    apple = next(o for o in om.objects if o.label == "apple")
+    assert apple.state != "struck" and apple.misses == 0
+
+
 def test_the_floor_named_as_an_object_is_dropped(tmp_path: Path) -> None:
     sc = TableScene(items=[])
     T = look_at(EYES[0], TARGET)

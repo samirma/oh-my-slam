@@ -755,6 +755,28 @@ def duplicate_among(camera_id: str, T: Array, feats: Features | None,
     return None
 
 
+def reanchor_hit(T: Array, P: Array, sigma_prior: tuple[float, float],
+                 sigma_image: tuple[float, float], sigma_tilt: float | None,
+                 placed: tuple[Array, float, float]) -> bool:
+    """Whether a frame is a hit of the unsignalled re-anchor test (map.md §1 "Odometry epochs",
+    oms/2.18; every engine): its points-fit image pose ``T`` lies within the conflict bound of
+    its drifting prior as sent (``P``, ``sigma_prior``) and beyond that of the prior as placed
+    through the drift estimate (``placed``: its pose and drift-grown sigmas); the prior's tilt by
+    its tilt sigma (map.md §1 "Prior rotation sigma")."""
+    T0, sp, sr = placed
+    return not sigmas.conflicts(*pose_residual(T, P), sigma_prior, sigma_image,
+                                tilt=sigmas.tilt_of(T[:3, :3], P[:3, :3], sigma_tilt)) \
+        and sigmas.conflicts(*pose_residual(T, T0), (sp, sr), sigma_image,
+                             tilt=sigmas.tilt_of(T[:3, :3], T0[:3, :3], sigma_tilt))
+
+
+def reanchored(hits: list[bool], able: int) -> bool:
+    """Whether a job's ``hits`` (``reanchor_hit``) show an unsignalled re-anchor (map.md §1
+    "Odometry epochs"): at least ``DRIFT_MIN_SUPPORT``, and more than half of the job's ``able``
+    frames that can support a drift estimate."""
+    return sum(hits) >= DRIFT_MIN_SUPPORT and 2 * sum(hits) > able
+
+
 def images_agree(a: Features, b: Features) -> bool:
     """Whether image ``a`` agrees with image ``b`` as a pose duplicate's must (api.md §4): at
     least ``DUPLICATE_REMATCH`` of its features re-matched (ratio test) in ``b``; no detection
@@ -1633,6 +1655,10 @@ class Keyframe:
     # position sigma before its references' were composed in (``Placement.own_sigmas``)
     placed: dict[str, Any] | None = None
     own_sp: float | None = None
+    # its place in the map's order of addition (map.md §3 "Order of addition": later jobs after
+    # earlier ones, a job's frames in request order), which the cloud is fused in whatever the
+    # registration order (``AnchoredMap._addition``); None for one stored before it was kept
+    order: int | None = None
 
     def reference(self) -> bool:
         """Whether it is a registration reference (map.md §2): image-confirmed (``usable``) and
@@ -1703,7 +1729,7 @@ class Keyframe:
                 "stereo_sigma": self.stereo_sigma, "stereo_pairs": self.stereo_pairs,
                 "stereo_judged": self.stereo_judged, "body": self.body,
                 "stereo_links": self.stereo_links, "suspect": self.suspect,
-                "placed": self.placed}
+                "placed": self.placed, "order": self.order}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Keyframe:
@@ -1726,7 +1752,8 @@ class Keyframe:
                         stereo_pairs=d.get("stereo_pairs"),
                         stereo_judged=bool(d.get("stereo_judged", False)),
                         body=d.get("body"), stereo_links=d.get("stereo_links"),
-                        suspect=d.get("suspect"), placed=d.get("placed"))
+                        suspect=d.get("suspect"), placed=d.get("placed"),
+                        order=d.get("order"))
 
     @property
     def centre(self) -> Array:
@@ -3059,6 +3086,9 @@ class AnchoredMap:
         # the priors of every frame of the running job's request, rejected by the input checks
         # included (set by the service): the epochs a job's priors name (``_new_epoch``)
         self.job_priors: list[dict[str, Any]] = []
+        # the running job's frames' places in its request, by name (set by the service when
+        # several engines share the job, else by ``update``): the order of their fusion
+        self.job_order: dict[str, int] = {}
         # the running job's one-view rule (map.md §1, oms/2.13; ``_one_view_rule``): the views it
         # held (kept by ``_close_drift``), their names (still observations in the next pass) and
         # its report (held, the views agreeing on the largest correction, those consumed)
@@ -5154,6 +5184,8 @@ class AnchoredMap:
             self.reanchored = None
         self._new_epoch(frames)
         self.set_bodies(frames)
+        for f in frames:
+            self.job_order.setdefault(f.name, len(self.job_order))
         prep = self._prepared(frames, static)
         snap = self._snapshot()
         self._keep_s = 0.0
@@ -5233,7 +5265,8 @@ class AnchoredMap:
                 ) -> tuple[dict[str, Placement], float]:
         """The end of a job's registration (``update``; after the other engine's frames when it
         held the job open): the pose-duplicate pass (``_job_duplicates``), then the fusion of
-        the keyframes left, in the order the job kept them, the depth scale, and a new
+        the keyframes left, in request order whatever order they registered in (``_addition``:
+        the later observation wins, map.md §3, C13), the depth scale, and a new
         camera-only map levelled by its floor (``_level_by_floor``, ``pls`` turned with it);
         the job's caches and its second-registration plan are dropped. Without ``fuse`` (a dry
         run) nothing is fused, so nothing is levelled by the cloud's floor either.
@@ -5241,6 +5274,7 @@ class AnchoredMap:
         t = time.perf_counter()
         dups, gone = self._drop_duplicates(self._job_duplicates())
         pending, self._defer = self._defer or [], None
+        self._order_added()
         # the prior scale, decided once the job's statuses are final, and the keyframes that
         # rest on their priors re-placed when it changed (map.md §1 "Prior scale", oms/2.18)
         self.replaced = []
@@ -5252,7 +5286,9 @@ class AnchoredMap:
         self.scale.links = [[float(k.stereo_scale), float(k.stereo_sigma)]
                             for k in self.confirmed() if k.depth_kind == "mono"
                             and k.link_measured() and k.stereo_scale and k.stereo_sigma]
-        for kf, image, ignore, depth, K_grid in pending if fuse else []:
+        at = self._addition()
+        for kf, image, ignore, depth, K_grid in sorted(
+                pending if fuse else [], key=lambda e: at.get(e[0].id, -1)):
             if kf.id not in gone and kf.contributes():
                 got = self.content_grid(kf) if kf.id in judged else depth
                 assert got is not None
@@ -5268,7 +5304,23 @@ class AnchoredMap:
         self._close_base = None
         self._evidence_from, self._rereg_by, self._rereg_state = set(), {}, {}
         self._mine, self._job_used, self.reran, self._retried_drifting = [], None, set(), False
+        self.job_order = {}
         return dups, time.perf_counter() - t
+
+    def _addition(self) -> dict[str, int]:
+        """Each keyframe's place in the order of addition (``Keyframe.order``), by id; one
+        stored before it was kept, its place in the map's list."""
+        return {k.id: i if k.order is None else k.order for i, k in enumerate(self.keyframes)}
+
+    def _order_added(self) -> None:
+        """The job's new keyframes take their places in the order of addition: after every
+        stored one, in request order (``job_order``)."""
+        new = [k for k in self.keyframes if k.id not in self._stored_ids]
+        at = self._addition()
+        start = max((at[k.id] + 1 for k in self.keyframes if k.id in self._stored_ids), default=0)
+        last = len(self.job_order)
+        for i, k in enumerate(sorted(new, key=lambda k: self.job_order.get(k.name, last))):
+            k.order = start + i
 
     def _replace(self, pls: list[Placement], pending: set[str]) -> list[dict[str, Any]]:
         """The re-placement under a changed prior scale (map.md §1 "Prior scale",
@@ -5349,7 +5401,8 @@ class AnchoredMap:
         now, from their stored images and depth grids as fused (a re-placement, map.md §1
         "Prior scale"); the job's own (``pending``) are fused by ``end_job``."""
         self.cloud = Cloud()
-        for k in self.keyframes:
+        at = self._addition()  # as they were first fused: the later observation wins (C13)
+        for k in sorted(self.keyframes, key=lambda k: at[k.id]):
             path = self.image_path(k.id)
             grid = self.root / KF_DIR / f"{k.id}.depth.npy"
             if k.id in pending or not k.contributes() or path is None or not grid.exists() \
@@ -6190,19 +6243,9 @@ class AnchoredMap:
         if used.ref_T is None:
             return False
         sup = [o for o in obs if o.index in able and not o.rotation_only]
-        hits = 0
-        for o in sup:
-            T0, sp, sr = used.predict(o.P, *o.sigma_prior, o.sigma_tilt)
-            sent = pose_residual(o.T, o.P)
-            placed = pose_residual(o.T, T0)
-            # the prior's tilt by its tilt sigma (map.md §1 "Prior rotation sigma")
-            if not sigmas.conflicts(*sent, o.sigma_prior, o.sigma_image,
-                                    tilt=sigmas.tilt_of(o.T[:3, :3], o.P[:3, :3], o.sigma_tilt)) \
-                    and sigmas.conflicts(*placed, (sp, sr), o.sigma_image,
-                                         tilt=sigmas.tilt_of(o.T[:3, :3], T0[:3, :3],
-                                                             o.sigma_tilt)):
-                hits += 1
-        return hits >= DRIFT_MIN_SUPPORT and 2 * hits > len(able)
+        return reanchored([reanchor_hit(o.T, o.P, o.sigma_prior, o.sigma_image, o.sigma_tilt,
+                                        used.predict(o.P, *o.sigma_prior, o.sigma_tilt))
+                           for o in sup], len(able))
 
     def _one_view_rule(self, obs: list[_DriftObs], used: Drift) -> set[int]:
         """The frames the one-view rule holds (map.md §1 "No correction from one view",

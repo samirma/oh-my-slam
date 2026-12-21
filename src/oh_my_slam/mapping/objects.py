@@ -554,10 +554,11 @@ class MapObject:
     _memo: dict[str, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def memo(self, name: str, compute: Callable[[], Any]) -> Any:
-        """``compute()``, once per state of the object's evidence: its points, sightings and
-        keyframes, which are replaced, never modified in place, when evidence arrives (the merge
-        tests compare every pair of objects, most of them unchanged since the last round)."""
-        state = (self.points, self.sightings, self.frames)
+        """``compute()``, once per state of the object's evidence: its points, sightings,
+        keyframes and masked views, which are replaced, never modified in place, when evidence
+        arrives (the merge tests compare every pair of objects, most of them unchanged since the
+        last round)."""
+        state = (self.points, self.sightings, self.frames, self.masked)
         held = self._memo.get("")
         if held is None or any(x is not y for x, y in zip(held, state, strict=True)):
             self._memo = {"": state}
@@ -567,14 +568,24 @@ class MapObject:
 
     @property
     def observations(self) -> int:
-        """Keyframes in which the object was detected."""
-        return len(self.frames)
+        """Keyframes in which the object was detected, but those whose view is no view of it
+        (``masked``, map.md §5 "Ignored pixels": it enters no view count)."""
+        return len(set(self.frames) - set(self.masked))
 
     def reliable_frames(self) -> set[int]:
-        """Keyframes with a reliable detection (``Sighting.reliable``); keyframes without a
-        sighting (maps written before sightings were recorded) count as reliable."""
+        """Keyframes with a reliable detection (``Sighting.reliable``), but the ``masked`` ones;
+        keyframes without a sighting (maps written before sightings were recorded) count as
+        reliable."""
         seen = {s.frame for s in self.sightings}
-        return {s.frame for s in self.sightings if s.reliable} | (set(self.frames) - seen)
+        return ({s.frame for s in self.sightings if s.reliable} | (set(self.frames) - seen)) \
+            - set(self.masked)
+
+    def views(self) -> list[Sighting]:
+        """Its sightings from views of it: the ``masked`` keyframes' aside (map.md §5 "Ignored
+        pixels": no extent evidence); all of them when every one is masked, so that it keeps a
+        box."""
+        masked = set(self.masked)
+        return [s for s in self.sightings if s.frame not in masked] or self.sightings
 
     def _add_sightings(self, new: list[Sighting]) -> None:
         self.sightings = sorted([*self.sightings, *new], key=Sighting.key)
@@ -644,6 +655,7 @@ class MapObject:
     def absorb(self, gone: MapObject) -> None:
         """Merge another object's evidence into this one (its support is found again)."""
         self.support = None
+        self.masked = sorted(set(self.masked) | set(gone.masked))
         for lab, v in gone.label_votes.items():
             self.label_votes[lab] = self.label_votes.get(lab, 0.0) + v
         self.label = max(self.label_votes.items(), key=lambda kv: (kv[1], kv[0]))[0]
@@ -1230,7 +1242,7 @@ def shaping_sightings(obj: MapObject) -> list[Sighting]:
     detection mostly in the image-border band is cut off and its monocular depth unreliable, as
     for confirmation. The others still count as evidence (label, keyframes, confirmation); they
     shape the box only while nothing better saw the object."""
-    s = obj.sightings
+    s = obj.views()
     confident = [x for x in s if x.confident]
     if len(confident) >= SHAPE_MIN:
         s = confident
@@ -1268,8 +1280,9 @@ def agreeing_sightings(obj: MapObject) -> list[Sighting]:
 def fit_points(obj: MapObject) -> NDArray[np.float32]:
     """The points a box is fitted to (all of them unless every detection has its sighting
     recorded): the points of the kinds of detection that shape the box (``shaping_sightings``,
-    ``SRC_*``), and when some of those disagree (``agreeing_sightings``), only those inside the
-    bounds (plus ``CONSENSUS_MARGIN``) of the agreeing ones."""
+    ``SRC_*``), and when some of those disagree (``agreeing_sightings``), or some views are
+    masked (``MapObject.views``), only those inside the bounds (plus ``CONSENSUS_MARGIN``) of the
+    agreeing ones."""
     def compute() -> NDArray[np.float32]:
         s = obj.sightings
         if not s or {x.frame for x in s} != set(obj.frames):
@@ -1283,7 +1296,7 @@ def fit_points(obj: MapObject) -> NDArray[np.float32]:
                 allowed |= source_of(x.reliable, x.confident, x.through)
             ok = (obj.point_sources() & allowed) != 0
         # none agreeing: sightings stored inside out (``rescale_objects`` before it moved corners)
-        if keep and len(keep) < len(shaping):
+        if keep and (len(keep) < len(shaping) or len(obj.views()) < len(s)):
             lo = np.min([x.lo for x in keep], axis=0) - CONSENSUS_MARGIN
             hi = np.max([x.hi for x in keep], axis=0) + CONSENSUS_MARGIN
             ok &= np.all((obj.points >= lo) & (obj.points <= hi), axis=1)
@@ -1384,7 +1397,8 @@ def support_level(obj: MapObject, views: _Views, others: Iterable[OBB] = ()) -> 
     objects (candidates too): their points are not its support, unless one is what it stands on
     (``_beneath``)."""
     box = obj.obb
-    frames = [(f, v) for f in obj.frames if (v := views.get(f)) is not None
+    frames = [(f, v) for f in obj.frames if f not in obj.masked
+              and (v := views.get(f)) is not None
               and not getattr(views.records.get(f), "low_confidence", False)]
     if box is None or not frames:
         return None
@@ -1461,8 +1475,9 @@ def confirm(obj: MapObject) -> None:
     "Ignored pixels") counts in neither."""
     need = CONFIRM_DETECTIONS if obj.views_in_frustum > 1 else 1
     masked = set(obj.masked)
-    agreeing = {s.frame for s in _agreeing(obj.sightings, obj.obs_depth)} - masked
-    obj.confirmed = (obj.published or len(obj.reliable_frames() - masked) >= need
+    agreeing = {s.frame for s in _agreeing([s for s in obj.sightings if s.frame not in masked],
+                                           obj.obs_depth)}
+    obj.confirmed = (obj.published or len(obj.reliable_frames()) >= need
                      or len(agreeing) >= CONFIRM_AGREEING)
 
 
@@ -1682,6 +1697,7 @@ def update_objects(ctx: Any, records: list[Any], progress: Any,
     for o in state.objects:  # provisional boxes: the merge test compares boxes of new objects too
         if o.id in touched:
             refit(o, state.floor_z)
+            o.masked = masked_frames(o, records, ignore_of)  # the merge tests count views too
 
     # 3. merge duplicates (lower id kept; keepers are refitted), then count the keyframes of the
     #    whole map that have each object in view and confirm
@@ -1724,8 +1740,6 @@ def update_objects(ctx: Any, records: list[Any], progress: Any,
     for o in state.objects:
         o.forget_tree()
         o.masked = masked_frames(o, records, ignore_of)
-        o.views_in_frustum = count_views(o, records)
-        confirm(o)
     # boxes whose lower part no keyframe saw rest on the surface beneath (``support_level``),
     # found again for every object with new evidence: from the box of its points alone, beside
     # the other objects' boxes as they are before any of these rests (whatever the order)
@@ -1739,6 +1753,11 @@ def update_objects(ctx: Any, records: list[Any], progress: Any,
         o.support = found[o.id]
         if o.support is not None:
             refit(o, state.floor_z)
+    # the views of each box as the update leaves it (map.md §5 "Ignored pixels"), counted
+    for o in state.objects:
+        o.masked = masked_frames(o, records, ignore_of)
+        o.views_in_frustum = count_views(o, records)
+        confirm(o)
 
     # 4. drop non-physical objects, and let the latest keyframes win (``_Places``): every object is
     #    judged by this update's keyframes added after its last detection that could have detected
@@ -2946,7 +2965,7 @@ def _same_rays(a: MapObject, b: MapObject, masks: _Masks) -> float:
     """>= 1 when two objects are one placed at two depths along the same rays (see above): the
     smaller share of either's points on the other's detections over ``SEEN_ON``."""
     if not compatible(a.label, b.label) or set(a.frames) & set(b.frames) \
-            or min(len(a.frames), len(b.frames)) < CONFIRM_DETECTIONS \
+            or min(a.observations, b.observations) < CONFIRM_DETECTIONS \
             or not len(a.points) or not len(b.points):
         return 0.0
     key = ("rays", a.id, b.id, len(a.points), len(b.points), tuple(a.frames), tuple(b.frames))
@@ -3070,7 +3089,7 @@ def _merge_strength(a: MapObject, b: MapObject, views: _Views | None = None,
         return 0.0
     surface = _one_surface(a, b, surfaces)
     if not same_kind:
-        if len(a.frames) < CONFIRM_DETECTIONS and len(b.frames) < CONFIRM_DETECTIONS:
+        if a.observations < CONFIRM_DETECTIONS and b.observations < CONFIRM_DETECTIONS:
             return surface  # two single sightings: no label is seen to flicker (FLICKER)
         if _part_whole(a, b) is not None:
             if surface < 1.0 and views is not None:
@@ -3253,7 +3272,7 @@ def _ray_pairs(objects: list[MapObject], touched: set[int], masks: _Masks
     along the same rays (``_same_rays``), with their strength; first gated by direction: seen
     from the centre of the first one's sightings, the two lie within their angular radii of each
     other."""
-    objs = sorted((o for o in objects if len(o.points) and len(o.frames) >= CONFIRM_DETECTIONS),
+    objs = sorted((o for o in objects if len(o.points) and o.observations >= CONFIRM_DETECTIONS),
                   key=lambda o: o.id)
     out: dict[tuple[int, int], float] = {}
     for i, a in enumerate(objs):
@@ -3662,9 +3681,10 @@ class _Places:
         that see less than ``VISIBLE_SHARE`` of the object's place unoccluded (a vase in front of
         a cup) judge too, by what they see, when together with the others they see that share of
         its samples: a place half hidden from the latest keyframe is judged by it and the
-        keyframes before it, as one judges it whole."""
+        keyframes before it, as one judges it whole. A keyframe whose view is no view of the
+        object (``MapObject.masked``, map.md §5 "Ignored pixels") gives none."""
         out = []
-        for f in frames:
+        for f in (f for f in frames if f not in o.masked):
             v = self.verdict(o, f, detectable, occluded=occluded)
             if v is not None:
                 out.append(v)

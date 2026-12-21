@@ -683,6 +683,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         # priors name (map.md §1 "Odometry epochs", as the older mapper's ``job_epoch``)
         am.job_priors = [fr.work.prior for fr in frames
                          if _trusted(fr) and fr.work.prior is not None]
+        # whichever engine registers a frame, the cloud takes the request's order (map.md §3)
+        am.job_order = {fr.work.name: fr.work.index for fr in todo}
         # the stored-to-stored pairs' fits are kept with the map (map.md §1, P27)
         pairs.cache = am.pair_cache
         tm["clone"] = round(time.perf_counter() - t, 3)
@@ -848,11 +850,9 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                              late, placements, fused, tm["fusion"] - fuse_s)
     # api.md §4 (oms/2.4): the seconds measuring stored-to-stored pairs (part of register)
     tm["stored_pairs"] = round(pairs.stored_s, 3)
-    # registration is complete: a cancel from here on ends the job at its last checkpoint,
-    # after its quality report (map.md §4)
-    job.registered = True
+    # registration is complete: the job's next checkpoint is its last, once it has its quality
+    # report (map.md §4), so a pending cancel ends it there; no checkpoint here to skip
     job.progress = 0.95
-    changed()
     t = time.perf_counter()
     # no frame reached the mapper: the links of the frames the checks rejected are still
     # reported against the stored body records (``link_map``)

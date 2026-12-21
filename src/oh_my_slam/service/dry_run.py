@@ -2,8 +2,8 @@
 
 It runs synchronously and writes nothing (no camera, version, job or mapper file):
 
-* the per-frame checks of an update (``Updater._check``), with the monocular median depth of the
-  first ``DRY_DEPTH_FRAMES`` suspicious frames (``too_close``);
+* the per-frame checks of an update (``Updater._check``), with the monocular median depth of its
+  suspicious frames (``too_close``);
 * per kept frame, its link to the map: on a map the prior-first engine registers (an anchored
   map, or a new map while ``Updater.prior_first`` holds), the job's own registration
   (``AnchoredMap.update``: the match graph, the drift fit, the distance limit, pose duplicates,
@@ -11,7 +11,9 @@ It runs synchronously and writes nothing (no camera, version, job or mapper file
   depth asked only when a frame needs it, so the predicted statuses are the update's (map.md
   §2); the snapshot is discarded. ``map_inliers`` are its inliers. Frames without a prior that
   the update would give MapAnything (``prior_first.none_engine``) are predicted by the same
-  geometric registration. On a map of the mapper, null;
+  geometric registration. On a map of the mapper, null: no registration and no drift refit
+  (map.md §4), so what depends on the image fit (``no_overlap``, ``prior_conflict``) can differ
+  from the job; pose duplicates are tested at the priors as placed (``_predicted_pose``);
 * its links to its neighbours in the request (the previous and the next frame): the inliers of a
   fundamental matrix (RANSAC) on their ratio-test SIFT matches;
 * the predicted status (``registered``, ``kept_at_prior`` or ``rejected``) and reason, with
@@ -60,6 +62,7 @@ from oh_my_slam.mapping.anchored import (
     match,
     natural_key,
     pose_residual,
+    prior_epoch,
     recorded_scale_sigma,
 )
 from oh_my_slam.mapping.quality import (
@@ -91,11 +94,11 @@ from oh_my_slam.service.prior_first import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from oh_my_slam.mapping.anchor import Sim3
     from oh_my_slam.service.update import Updater, UpdateWork, _Frame
 
 NEIGHBOUR_PX = 3.0  # the fundamental matrix's RANSAC threshold
 DRY_THREADS = 6
-DRY_DEPTH_FRAMES = 4
 
 
 def link(a: Features, b: Features) -> int:
@@ -110,6 +113,8 @@ def link(a: Features, b: Features) -> int:
 
 def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
     """The ``DryRun`` body of an update request."""
+    from oh_my_slam.service.update import job_epoch
+
     up = copy.copy(up)
     up.backend = up.backend.interactive()  # served ahead of fusion (inference.md)
     store = up.store
@@ -124,10 +129,9 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         up._check(frames, masks, prev, indir)
         engine = up._is_anchored(prev, frames)
         if not engine:
-            # the monocular median depth of at most DRY_DEPTH_FRAMES suspicious frames
-            # (too_close): a dry run of the mapper stays a few seconds; the others are predicted
-            # by their other checks. The engine measures them itself, as the job's does
-            up._resolve_deferred([fr for fr in frames if fr.deferred][:DRY_DEPTH_FRAMES])
+            # the monocular median depth of the suspicious frames (too_close), as the job's
+            # checks. The engine measures them itself, as the job's does
+            up._resolve_deferred(frames)
         with ThreadPoolExecutor(DRY_THREADS) as pool:
             got = list(pool.map(lambda fr: None if fr.rgb is None else features(fr.rgb, fr.ignore),
                                 frames))
@@ -139,15 +143,22 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         out, kept, prior_res = [], [], []
         first_kept = True
         rows = []
+        # the older mapper's drift estimate as the job starts from it: the previous version's,
+        # the identity when a newer odometry epoch restarts it (map.md §4 ``drift_correction``)
+        drift_sim, epoch = up._previous_drift(prev, frames)[0], job_epoch(frames, prev)[0]
         for k, fr in enumerate(frames):
             row, pl = _frame(fr, links[k], placed.get(fr.work.index), engine,
                              prev is None, first_kept)
             first_kept = first_kept and row["predicted_status"] == "rejected"
-            rows.append((row, pl, _predicted_pose(fr, pl, engine, prev is None)))
+            rows.append((row, pl, _predicted_pose(fr, pl, engine, drift_sim, epoch)))
         # without the engine, one pose-duplicate pass over the predicted registered frames in
-        # canonical name order (api.md §4; the engine's own pass is ``AnchoredMap.end_job``):
-        # name, camera, pose, features of the duplicate's candidates
-        earlier: list[tuple[str, str, Any, Callable[[], Features | None]]] = []
+        # canonical name order (api.md §4; the engine's own pass is ``AnchoredMap.end_job``),
+        # against the stored image-confirmed frames, then the earlier predictions: name, camera,
+        # pose, features of the duplicate's candidates (the mapper's map read when one is asked)
+        mapper = workdir / "mapper"
+        earlier: list[tuple[str, str, Any, Callable[[], Features | None]]] = [] if engine \
+            else up._stored_views(prev, functools.cache(
+                lambda: up.backend.read(mapper) if mapper.exists() else None))
         for k in sorted(range(len(frames)) if not engine else [],
                         key=lambda j: (natural_key(frames[j].work.name),
                                        frames[j].work.camera_id, j)):
@@ -252,17 +263,21 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
             "labels": vocabulary(_map_labels(prev, w.labels))}
 
 
-def _predicted_pose(fr: _Frame, pl: Placement | None, anchored: bool, new_map: bool
-                    ) -> Any:
+def _predicted_pose(fr: _Frame, pl: Placement | None, anchored: bool, drift_sim: Sim3 | None,
+                    epoch: int) -> Any:
     """A frame's predicted registered pose, for the pose-duplicate test (api.md §4): its
-    placement on an anchored map; on a map's first update, the prior of a frame with a metric or
-    drifting prior (the priors' frame is the map frame, and the origin's registration keeps the
-    prior); None otherwise (a camera-only first update, a map of the older mapper)."""
+    placement on an anchored map; on the older mapper its prior, a metric one as sent, a drifting
+    one as placed through the previous version's drift estimate ``drift_sim`` (as sent without
+    one, or when of another odometry epoch than the estimate's ``epoch``); None without a
+    prior."""
     if anchored:
         return None if pl is None else pl.T
-    if new_map and fr.work.trust in ("metric", "drifting") and fr.work.prior is not None:
-        return np.asarray(fr.work.prior["T_map_cam"], np.float64)
-    return None
+    if fr.work.trust not in ("metric", "drifting") or fr.work.prior is None:
+        return None
+    P = np.asarray(fr.work.prior["T_map_cam"], np.float64)
+    if fr.work.trust == "metric" or drift_sim is None or prior_epoch(fr.work.prior) != epoch:
+        return P
+    return drift_sim.inverse().pose(P)
 
 
 def _classes(frames: list[_Frame]) -> dict[str, int]:
@@ -313,7 +328,7 @@ def _mapper_drift(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None
     from oh_my_slam.service.update import job_epoch, mapper_drift_correction
 
     return mapper_drift_correction(frames, up._previous_drift(prev, frames)[0],
-                                   job_epoch(frames, prev)[0])
+                                   *job_epoch(frames, prev))
 
 
 def _engine(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None, workdir: Path
