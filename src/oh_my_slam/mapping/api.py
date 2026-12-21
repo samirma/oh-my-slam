@@ -3098,6 +3098,7 @@ def _update(map_dir: Path, inputs: list[Path], client: Any, progress: Progress,
             elif model is None:
                 model = _place(ctx, is_video, client, progress)
             if model is not None:
+                _backend_notes(ctx.notes, model)
                 with stage(timing.Stage.PERSIST_FRAMES):
                     model.write(tx.stage(store.SFM_MODEL))
             records, objs, geo = integrate(ctx, progress)
@@ -3130,6 +3131,14 @@ def _update(map_dir: Path, inputs: list[Path], client: Any, progress: Progress,
                                 sorted(set(ctx.rejected) & ctx.unmatched), published)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _backend_notes(notes: dict[str, Any], model: SfmModel) -> None:
+    """The update's record names the incremental mapper that posed the map on the ``visloc``
+    back end, and why COLMAP did instead (README "SfM back end")."""
+    for k in ("sfm_backend", "sfm_backend_fallback"):
+        if k in model.notes:
+            notes[k] = model.notes[k]
 
 
 def _place(ctx: UpdateContext, is_video: bool, client: Any, progress: Progress) -> SfmModel:

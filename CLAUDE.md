@@ -22,6 +22,8 @@ Commands:
 - `SKILL.md`: `uv run python -m oh_my_slam.service.skill` regenerates it after any API change;
   `tests/unit/test_service_skill.py` fails while it is stale.
 - Mapping features are SIFT (Homebrew `colmap` CLI); poses through pycolmap.
+  `OH_MY_SLAM_SFM_BACKEND=visloc` maps a new map's incremental step with the visloc-rs binary
+  instead (README "SfM back end"); everything else stays COLMAP.
 - Evaluators (client-side, outside the package and its coverage rule; tests in
   `tests/replay_eval/`): `python tools/replay_eval/replay_eval.py ...` and
   `python tools/evaluate/evaluate.py [--url URL]` (specs/evaluation.md); thresholds in

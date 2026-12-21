@@ -4636,6 +4636,38 @@ of a video in maps an earlier tool built from one (a keyframe whose source is `<
    every fusion setup, and the fusion of fewer points saves about as much. Both the consensus
    and the border correction change the depth in memory only: the stored depth is unchanged.
 
+### SfM back end (`OH_MY_SLAM_SFM_BACKEND`)
+
+`colmap` (the default) or `visloc`. With `visloc`, the incremental mapping of a *new* map in the
+older mapper (the fallback after GLOMAP places fewer than 60 %, the plane seeds, the held-focal
+retry, a small rebuild) runs the visloc-rs v0.6.0 mapper `colmap_incremental_mapper`
+(`OH_MY_SLAM_VISLOC_MAPPER`, else the `PATH`; a missing binary fails at the mapper's start)
+as a subprocess (`mapping/sfm_visloc.py`): the COLMAP database's keypoints and verified pairs
+(≥ 15 inliers) are exported to it, and its models come back as COLMAP reconstructions on the
+database's camera, image ids and keypoints, so every COLMAP step after it works unchanged.
+Everything else stays on COLMAP: features, matching and verification, GLOMAP (the first mapper
+of a new map), every extension of a stored map (visloc-rs cannot hold frames fixed: the map
+frame would move), triangulation with held poses and `/locate`'s PnP (visloc's has no focal
+estimation). The prior-first engine and the service's `/locate` use no SfM at all.
+COLMAP maps instead, in the same call, when:
+
+* the images do not share one camera with a focal-length prior (visloc-rs models every camera
+  as calibrated); a lens (`SIMPLE_DIVISION`) is held, its keypoints exported where its pinhole
+  sees them;
+* the mapper exits non-zero (its output goes to the update's `colmap.log`);
+* its largest model places fewer than 60 % of the images: its pipeline keeps the first
+  reconstruction and drops every later one under 10 images (not configurable), which on the
+  10–11 photo subsets of office_sequence left 2–3 images in 7 of 15 runs.
+
+The seed is always explicit (0 unless a caller gives one): the mapper repeats a run exactly. The
+largest model is taken and the others kept, as for COLMAP. The update's notes in `map.json`
+record `sfm_backend` (`visloc`, or `colmap` with `sfm_backend_fallback`, the reason) whenever
+the posing model came from the switched call; with `colmap` nothing changes.
+Measured (`~/oh-my-slam-data/experiments/visloc/results/ab.md`, `worktree_smoke.md`): as
+accurate as COLMAP's incremental mapper on exact poses, 8× faster on 79 frames (2 s against 17 s)
+and about as fast on 13 photos, but less complete on real photos (office_sequence 10–12 of 13
+against 12–13) and as seed-dependent; mapper time is seconds of an update dominated by
+extraction and inference, so the default stays `colmap`.
 
 ### Ownership
 
@@ -5033,3 +5065,5 @@ is not installed.
 | `OH_MY_SLAM_RUNTIME_DIR` | Replaces `~/Library/Caches/oh-my-slam` (the inference server's socket, log, state, scratch): a second service can run its own inference server. |
 | `OH_MY_SLAM_INFERENCE_CMD` | Replaces the inference server's command line that `server.sh` starts (the tests' no-op). |
 | `OH_MY_SLAM_TEST_REAL_SERVER=1` | Lets the `models` tests use the running real server. |
+| `OH_MY_SLAM_SFM_BACKEND` | `colmap` (default) or `visloc`: the new-map incremental mapper (*SfM back end*). |
+| `OH_MY_SLAM_VISLOC_MAPPER` | The visloc-rs `colmap_incremental_mapper` binary (else the `PATH`). |

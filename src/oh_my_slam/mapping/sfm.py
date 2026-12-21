@@ -585,6 +585,12 @@ class Sfm:
         self.work.mkdir(parents=True, exist_ok=True)
         self.log_path = self.work / "colmap.log"
         _colmap_logs_to(self.log_path)
+        from oh_my_slam.mapping import sfm_visloc
+
+        # ``OH_MY_SLAM_SFM_BACKEND``: the mapper of a new map's incremental mapping; a back end
+        # set without its binary fails here, not silently as COLMAP
+        self.backend = sfm_visloc.backend()
+        self.visloc_bin = sfm_visloc.mapper_bin() if self.backend == "visloc" else None
 
     # -- features & matching ---------------------------------------------------------------------
 
@@ -1034,9 +1040,19 @@ class Sfm:
         """Incremental mapping; with ``input_path``, an extension of that reconstruction (its
         frames fixed with ``fix_existing``, the intrinsics of ``constant_cameras`` held), with a
         fixed random seed so that the same input extends a map the same way. ``hold_focal``: the
-        cameras keep their (prior) focal length. ``seed``: COLMAP's random seed (else by time)."""
+        cameras keep their (prior) focal length. ``seed``: COLMAP's random seed (else by time).
+
+        A new map (no ``input_path``) on the ``visloc`` back end is mapped by visloc-rs
+        (``_map_incremental_visloc``), and by COLMAP when that cannot take it, fails or places
+        too few images; ``notes["sfm_backend"]`` names the mapper that posed it."""
         import pycolmap
 
+        fallback = None
+        if input_path is None and self.backend == "visloc":
+            visloc = self._map_incremental_visloc(out, hold_focal, seed)
+            if isinstance(visloc, SfmModel):
+                return visloc
+            fallback = visloc
         opts = pycolmap.IncrementalPipelineOptions()
         opts.extract_colors = False
         opts.fix_existing_frames = fix_existing
@@ -1060,11 +1076,47 @@ class Sfm:
                                             input_path=str(input_path) if input_path else "")
         if not input_path:
             rec = self._largest(recs)
-            return None if rec is None else self._with_others(SfmModel(rec, "sfm-incremental"),
-                                                              recs)
+            if rec is None:
+                return None
+            model = self._with_others(SfmModel(rec, "sfm-incremental"), recs)
+            if fallback is not None:
+                model.notes.update(sfm_backend="colmap", sfm_backend_fallback=fallback)
+            return model
         base = SfmModel(pycolmap.Reconstruction(str(input_path)), "input")
         rec = self._largest(recs, set(base.registered))
         return None if rec is None else _back_onto(SfmModel(rec, "sfm-incremental"), base)
+
+    def _map_incremental_visloc(self, out: Path, hold_focal: bool, seed: int | None
+                                ) -> SfmModel | str:
+        """A new map's incremental mapping through the visloc-rs mapper (``sfm_visloc``): its
+        largest model as a reconstruction on the database's camera, ids and keypoints, the others
+        kept; or why COLMAP maps instead. The seed is ``EXTEND_SEED`` when none is given: the
+        mapper repeats itself exactly for a seed, so the same frames give the same map."""
+        from oh_my_slam.mapping import sfm_visloc
+
+        assert self.visloc_bin is not None
+        work = out / "visloc"
+        port = sfm_visloc.export(self.db, work / "port", self.only, hold_focal)
+        if isinstance(port, str):
+            log.info("the visloc-rs mapper cannot take this map (%s): COLMAP maps it", port)
+            return port
+        try:
+            dirs = sfm_visloc.run(self.visloc_bin, work / "port", work / "out",
+                                  EXTEND_SEED if seed is None else seed, self.log_path)
+        except SfmError as e:
+            log.warning("%s; COLMAP's incremental mapper maps instead", e)
+            return "visloc-rs mapper failed"
+        recs = {k: sfm_visloc.to_colmap(d, port) for k, d in enumerate(dirs)}
+        rec = self._largest(recs)
+        placed = 0 if rec is None else rec.num_reg_images()
+        if placed < MIN_PLACED_FRACTION * len(port.ids):
+            # its pipeline drops every reconstruction after the first below 10 images
+            log.info("visloc-rs placed %d of %d images: COLMAP's incremental mapper maps instead",
+                     placed, len(port.ids))
+            return f"visloc-rs placed {placed} of {len(port.ids)} images"
+        model = self._with_others(SfmModel(rec, "sfm-incremental"), recs)
+        model.notes["sfm_backend"] = "visloc"
+        return model
 
     @staticmethod
     def model_cameras(path: Path) -> set[int]:
