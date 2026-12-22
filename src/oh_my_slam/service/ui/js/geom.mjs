@@ -445,3 +445,20 @@ export function maxOf(data) {
   for (const v of data) if (v > m) m = v;
   return m;
 }
+
+// Which labels are drawn (ui.md §4), as indices in drawing order: boxes {x, y, w, h, rank} in
+// screen pixels, (x, y) their top left corner. Rank 0 is always drawn; another only when it
+// overlaps none drawn before it, the lowest rank first, then in the order given.
+export function placeLabels(boxes) {
+  const order = boxes.map((_, i) => i).sort((a, b) => boxes[a].rank - boxes[b].rank || a - b);
+  const placed = [];
+  for (const i of order) {
+    const b = boxes[i];
+    const free = placed.every((j) => {
+      const p = boxes[j];
+      return b.x >= p.x + p.w || p.x >= b.x + b.w || b.y >= p.y + p.h || p.y >= b.y + b.h;
+    });
+    if (b.rank === 0 || free) placed.push(i);
+  }
+  return placed;
+}

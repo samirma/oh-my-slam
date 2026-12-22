@@ -118,7 +118,8 @@ The version seen from above: map +x to the right, +y up, as the bird's-eye image
     order of addition (api.md §10). It is labelled as an order, not a trajectory: frames carry
     no time;
   * **last pose**: the recorded pose of `GET …/pose`, with its name, age, sigmas and the
-    version it was located in; marked stale when that is not the version shown;
+    version it was located in; marked stale when that is not the version shown. A map with no
+    recorded pose (`no_pose`) is told in a neutral note, not as an error;
   * **objects**: each record's footprint, the rectangle of `size_m` x and y about `centre_m`
     turned by `yaw_deg`, outlined in its `color`, with its label and id. An axis whose
     `extent_seen` is `partial` has its two end sides dashed, those the axis crosses (for `x`,
@@ -132,6 +133,9 @@ The version seen from above: map +x to the right, +y up, as the bird's-eye image
     one highlighted;
   * **frontiers**: `centre_m` with `length_m`;
   * the map origin with its axes, a scale bar, and optional 1 m lines.
+* **Labels.** A label that would overlap another is left out, and the legend says so. Passages
+  keep theirs first, then regions, objects, surfaces and frontiers. The label of the selected
+  item and of the one under the pointer is always drawn.
 * **Accuracy.** An overlay is drawn within one screen pixel of its map position at every zoom.
   On the `image` base layer the overlays therefore lie on the footprints and cameras the
   bird's-eye image already draws.
@@ -172,12 +176,18 @@ The version in three dimensions, z up.
   as in the plan view.
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
+* **Layers.** The cameras, the object boxes and the object labels are each switched on or off (on
+  by default); what is hidden cannot be picked and has no legend entry. The size of the points on
+  the screen can be set, from 1 to 8 px.
 * **References.** The floor at `floor_z_m` as 1 m squares, and the map axes at the origin:
   x red, y green, z blue.
 * **Clip.** A height above which points are hidden, set in the browser with no request. By
   default it is the highest keyframe camera plus 0.3 m, so a ceiling does not hide a room.
 * **Moving about.** Orbit with z kept up, pan, zoom, a top view and a fit to the bounds. A
   click selects a camera or an object.
+* **Another map.** Selecting another map clears everything of the previous one at once, in this
+  view and in the plan, and fits the view to the new map's bounds when they are read. A new
+  version of the same map keeps the view.
 
 ## 6. Detail panels
 
@@ -355,6 +365,8 @@ They are tested in three ways.
     several zooms, within the accuracy of §4;
   * heading, pitch, roll and height of §6, the near-vertical case included;
   * an object's footprint and box corners, and a camera's frustum corners;
+  * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
+    stays when another is selected, their versions and object counts equal;
   * the comparison of two versions and the measured distance with its sigma (§4);
   * the `voxel_m` of §5 and the number formats of §10;
   * the fragment of §3, written and read back, with names that hold `&`, `#`, `/`, spaces and

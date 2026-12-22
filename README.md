@@ -3723,7 +3723,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   at the highest camera + 0.3 m, the weak-scale bound 0.10, and the file budget 2 MiB.
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
-  for the console. Points are drawn as 2 px points, cameras as 0.25 m frustums: a provisional
+  for the console. Points are drawn 3 px wide (1-8 px, a control of the view), cameras as 0.25 m frustums: a provisional
   keyframe's 0.15 m, a `kept_at_prior` one open (its image rectangle and one ray), a
   depth-suspect one with its rectangle crossed. Objects are boxes in their display colour: a
   struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every

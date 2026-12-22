@@ -234,6 +234,10 @@ export class App {
     this.poseError = null;
     this.gone = null;
     this.planOptions.gridParams = null;
+    if (!this.jobsAll) this.jobs = null; // the previous map's jobs
+    // the views drop what they hold of the previous map and fit the new one
+    if (this.plan) this.plan.reset();
+    if (this.view3d) this.view3d.reset();
     this.syncVersion();
     this.syncPollers();
     this.changed();
@@ -586,7 +590,6 @@ export class App {
     this.mapsEpoch += 1;
     if (this.state.map === name) this.selectMap(null);
     this.loader.forget((key) => String(key).startsWith(`${name}|`));
-    if (this.view3d) this.view3d.drawn = { points: null, closer: null };
     this.syncPollers();
   }
 

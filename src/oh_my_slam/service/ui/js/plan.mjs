@@ -37,10 +37,25 @@ export class PlanView {
     this.measuring = false;
     this.marks = [];
     this.pointer = null;
-    this.layers = new Map(); // grid layer canvases by key
-    this.decoded = new Map(); // decoded grid layers by key
-    this.images = new Map(); // bird's-eye bitmaps by key
+    this.hover = null; // {kind, id}: the item under the pointer, its label always drawn
+    this.labels = []; // the labels of the drawing under way, placed at its end
+    // kept per body, never by a map's name and version: a map deleted and made again has both equal
+    this.layers = new WeakMap(); // grid body -> its layers' canvases by kind
+    this.decoded = new WeakMap(); // grid body -> its decoded layers
+    this.images = new WeakMap(); // bird's-eye PNG (Blob) -> its bitmap, null while it is decoded
     this.build();
+  }
+
+  // Another map is selected: nothing of the previous one stays (its points measured included), and
+  // the view is fitted to the new one once its bounds are read.
+  reset() {
+    this.d = null;
+    this.view = null;
+    this.fitted = null;
+    this.fittedReal = false;
+    this.marks = [];
+    this.hover = null;
+    fill(this.readout, '');
   }
 
   build() {
@@ -172,7 +187,9 @@ export class PlanView {
       if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: showing version ${r.version} (stale) `));
     }
     const pe = this.app.poseError;
-    if (this.overlays.pose && pe) notes.push(h('span', { class: 'error' }, `last pose: ${pe.code}: ${pe.message} `));
+    // a map with no recorded pose is no failure: told as an empty list is (ui.md §10 "Feedback")
+    if (this.overlays.pose && pe && pe.code === 'no_pose') notes.push(h('span', { class: 'muted' }, 'last pose: none recorded for this map '));
+    else if (this.overlays.pose && pe) notes.push(h('span', { class: 'error' }, `last pose: ${pe.code}: ${pe.message} `));
     else if (this.overlays.pose && this.app.poseLoading()) notes.push(h('span', { class: 'loading' }, 'last pose: loading… '));
     const behind = this.app.staleText();
     if (behind) notes.push(h('span', { class: 'stale-mark' }, `${behind} `));
@@ -281,6 +298,7 @@ export class PlanView {
     if (this.overlays.origin) item(swatch((ctx) => { ctx.lineWidth = 2; ctx.strokeStyle = PALETTE.axisX; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(24, 11); ctx.stroke(); ctx.strokeStyle = PALETTE.axisY; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(4, 1); ctx.stroke(); }), 'map origin: x red, y green, each 1 m long');
     if (this.overlays.scalebar) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.fused; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(25, 10); ctx.moveTo(3, 6); ctx.lineTo(3, 13); ctx.moveTo(25, 6); ctx.lineTo(25, 13); ctx.stroke(); }), 'scale bar, its length in metres');
     if (this.overlays.metre) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(14, 14); ctx.moveTo(0, 7); ctx.lineTo(28, 7); ctx.stroke(); }), '1 m lines, 1 m apart (from 8 px per metre)');
+    if (['objects', 'surfaces', 'regions', 'passages', 'frontiers', 'order'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
     if (this.measuring) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.pose; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(4, 7); ctx.lineTo(24, 7); ctx.stroke(); }), 'measured line; the cross at the centre is where Enter or Space places a point');
     fill(this.legend, items);
   }
@@ -296,18 +314,16 @@ export class PlanView {
   // -- layers -------------------------------------------------------------------------------
 
   layer(grid, kind) {
-    const key = `${grid.map}|${grid.map_version}|${grid.cell_m}|${grid.z_band_m}|${grid.height_cap_m}|${grid.blind_disc}`;
     if (kind === 'raw') {
-      if (!this.decoded.has(key)) {
-        if (this.decoded.size > 3) this.decoded.clear();
+      if (!this.decoded.has(grid)) {
         const L = grid.layers;
-        this.decoded.set(key, { state: g.decodeBinary(L.state), observations: g.decodeBinary(L.observations), height: g.decodeBinary(L.height_m), floor: g.decodeBinary(L.floor_observed) });
+        this.decoded.set(grid, { state: g.decodeBinary(L.state), observations: g.decodeBinary(L.observations), height: g.decodeBinary(L.height_m), floor: g.decodeBinary(L.floor_observed) });
       }
-      return this.decoded.get(key);
+      return this.decoded.get(grid);
     }
-    const ckey = `${key}|${kind}`;
-    if (this.layers.has(ckey)) return this.layers.get(ckey);
-    if (this.layers.size > 6) this.layers.clear();
+    if (!this.layers.has(grid)) this.layers.set(grid, new Map());
+    const drawn = this.layers.get(grid);
+    if (drawn.has(kind)) return drawn.get(kind);
     const raw = this.layer(grid, 'raw');
     const [rows, cols] = grid.shape;
     const K = g.layerScale(rows * cols);
@@ -344,17 +360,15 @@ export class PlanView {
     }
     ctx.putImageData(img, 0, 0);
     const out = { canvas: c, K };
-    this.layers.set(ckey, out);
+    drawn.set(kind, out);
     return out;
   }
 
-  bitmap(png, meta) {
-    const key = `${meta.map}|${meta.map_version}`;
-    if (this.images.has(key)) return this.images.get(key);
-    this.images.set(key, null);
+  bitmap(png) {
+    if (this.images.has(png)) return this.images.get(png);
+    this.images.set(png, null);
     createImageBitmap(png).then((bmp) => {
-      if (this.images.size > 2) for (const k of [...this.images.keys()]) if (k !== key) this.images.delete(k);
-      this.images.set(key, bmp);
+      this.images.set(png, bmp);
       this.draw();
     }, () => {});
     return null;
@@ -365,13 +379,19 @@ export class PlanView {
   draw() {
     const cv = this.canvas;
     const w = cv.clientWidth, hgt = cv.clientHeight;
-    if (!w || !hgt || !this.d) return;
+    if (!w || !hgt) return;
     const dpr = window.devicePixelRatio || 1;
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(hgt * dpr)) {
       cv.width = Math.round(w * dpr);
       cv.height = Math.round(hgt * dpr);
     }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = PALETTE.bg;
+    ctx.fillRect(0, 0, w, hgt);
+    this.labels = [];
     const d = this.d;
+    if (!d) return;
     const s = d.summary;
     // Fit once per map, and once more when its real bounds arrive after a fit to the default box.
     const real = s ? boundsOf(s) : null;
@@ -382,10 +402,6 @@ export class PlanView {
     }
     if (!this.view) return;
     this.view = { ...this.view, width: w, height: hgt };
-    const ctx = cv.getContext('2d');
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = PALETTE.bg;
-    ctx.fillRect(0, 0, w, hgt);
     ctx.imageSmoothingEnabled = false;
     safely(() => this.drawBase(ctx));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -407,6 +423,7 @@ export class PlanView {
     if (o.pose && this.app.pose) safely(() => this.drawPose(ctx, this.app.pose));
     if (o.origin) this.drawOrigin(ctx);
     if (o.scalebar) this.drawScaleBar(ctx);
+    this.drawLabels(ctx);
     if (this.measuring) this.drawMeasure(ctx);
   }
 
@@ -415,7 +432,7 @@ export class PlanView {
     const dpr = window.devicePixelRatio || 1;
     if (this.base === 'image') {
       if (!d.birdseye || !d.birdseye.body || !d.png || !d.png.body) return;
-      const bmp = this.bitmap(d.png.body, d.birdseye.body);
+      const bmp = this.bitmap(d.png.body);
       if (!bmp) return;
       // screen = S(A [u v 1]): the pixel (u, v) centre lands on its map point
       ctx.setTransform(...g.imageTransform(v, d.birdseye.body.pixel_to_map).map((x) => x * dpr));
@@ -445,14 +462,31 @@ export class PlanView {
     ctx.setLineDash([]);
   }
 
-  // text in its colour, lightened when needed to 4.5:1 on the page (ui.md §10), with a dark edge
-  label(ctx, text, x, y, colour = PALETTE.fused) {
+  // A label at (x, y), drawn at the end of the drawing (drawLabels). `rank` 0 is always drawn; of
+  // the others that would overlap, the lowest rank wins, then the first.
+  label(text, x, y, colour = PALETTE.fused, rank = 0) {
+    this.labels.push({ text, x, y, colour, rank });
+  }
+
+  // The rank of an item's label: the selected one and the one under the pointer always show.
+  rank(kind, id, rank) {
+    const hover = this.hover && this.hover.kind === kind && this.hover.id === String(id);
+    return hover || this.isSelected(kind, id) ? 0 : rank;
+  }
+
+  // The labels, those that would overlap one drawn left out (ui.md §4): text in its colour,
+  // lightened when needed to 4.5:1 on the page (ui.md §10), with a dark edge.
+  drawLabels(ctx) {
     ctx.font = '12px system-ui, sans-serif';
     ctx.lineWidth = 3;
-    ctx.strokeStyle = PALETTE.bg;
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = textColour(colour);
-    ctx.fillText(text, x, y);
+    const boxes = this.labels.map((l) => ({ x: l.x, y: l.y - 10, w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
+    for (const i of g.placeLabels(boxes)) {
+      const { text, x, y, colour } = this.labels[i];
+      ctx.strokeStyle = PALETTE.bg;
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = textColour(colour);
+      ctx.fillText(text, x, y);
+    }
   }
 
   poly(points, close = true) {
@@ -487,7 +521,7 @@ export class PlanView {
       this.stroke(ctx, this.poly(r.polygon_m), sel ? PALETTE.select : PALETTE.region, sel ? 3 : 1.5, [6, 3]);
       const c = g.polygonCentre(r.polygon_m);
       const [sx, sy] = this.S(c[0], c[1]);
-      this.label(ctx, `region ${r.id} · ${fmt.squareMetres(r.area_m2)} · ${fmt.percent(r.coverage_share)}`, sx, sy, PALETTE.region);
+      this.label(`region ${r.id} · ${fmt.squareMetres(r.area_m2)} · ${fmt.percent(r.coverage_share)}`, sx, sy, PALETTE.region, this.rank('region', r.id, 2));
     });
   }
 
@@ -496,7 +530,7 @@ export class PlanView {
       const sel = this.isSelected('surface', s.id);
       this.stroke(ctx, this.poly(s.polygon_m), sel ? PALETTE.select : PALETTE.surface, sel ? 3 : 1.5);
       const [sx, sy] = this.S(...s.polygon_m[0]);
-      this.label(ctx, `surface ${s.id} · ${fmt.metres(s.height_m)}`, sx + 3, sy - 3, PALETTE.surface);
+      this.label(`surface ${s.id} · ${fmt.metres(s.height_m)}`, sx + 3, sy - 3, PALETTE.surface, this.rank('surface', s.id, 4));
     });
   }
 
@@ -506,7 +540,7 @@ export class PlanView {
       const p = new Path2D();
       p.arc(sx, sy, this.isSelected('frontier', f.id) ? 7 : 5, 0, 2 * Math.PI);
       this.stroke(ctx, p, PALETTE.frontier, 2);
-      this.label(ctx, `frontier ${f.id} · ${fmt.metres(f.length_m)}`, sx + 7, sy + 4, PALETTE.frontier);
+      this.label(`frontier ${f.id} · ${fmt.metres(f.length_m)}`, sx + 7, sy + 4, PALETTE.frontier, this.rank('frontier', f.id, 5));
     });
   }
 
@@ -539,8 +573,8 @@ export class PlanView {
         this.stroke(ctx, this.arrow([cx, cy], [cx + 0.4 * Math.cos(a), cy + 0.4 * Math.sin(a)]), colour, 1.5);
       }
       const unobserved = Array.isArray(p.regions) && p.regions[1] === null;
-      if (unobserved) this.label(ctx, '?', sx - 12, sy + 4, colour);
-      this.label(ctx, `${p.kind ?? 'passage'} ${p.id} · ${fmt.metres(p.width_m)}${p.narrow ? ' · narrow' : ''}${unobserved ? ' · to an unobserved side' : ''}`, sx + 6, sy - 6, colour);
+      if (unobserved) this.label('?', sx - 12, sy + 4, colour);
+      this.label(`${p.kind ?? 'passage'} ${p.id} · ${fmt.metres(p.width_m)}${p.narrow ? ' · narrow' : ''}${unobserved ? ' · to an unobserved side' : ''}`, sx + 6, sy - 6, colour, this.rank('passage', p.id, 1));
     });
   }
 
@@ -562,7 +596,7 @@ export class PlanView {
         this.stroke(ctx, this.arrow(o.moved_from_m.slice(0, 2), o.centre_m.slice(0, 2)), colour, 1.5, [4, 2]);
       }
       const [sx, sy] = this.S(o.centre_m[0], o.centre_m[1]);
-      this.label(ctx, `${o.label ?? 'object'} #${o.id}${o.state === 'struck' ? ' (struck)' : o.state === 'moved' ? ' (moved)' : ''}`, sx + 4, sy - 4, colour);
+      this.label(`${o.label ?? 'object'} #${o.id}${o.state === 'struck' ? ' (struck)' : o.state === 'moved' ? ' (moved)' : ''}`, sx + 4, sy - 4, colour, this.rank('object', o.id, 3));
     });
   }
 
@@ -613,7 +647,7 @@ export class PlanView {
         const ring = new Path2D();
         ring.arc(sx, sy, 10, 0, 2 * Math.PI);
         this.stroke(ctx, ring, PALETTE.select, 2);
-        this.label(ctx, f.name, sx + 12, sy - 8, PALETTE.select);
+        this.label(f.name, sx + 12, sy - 8, PALETTE.select);
       }
     });
   }
@@ -629,7 +663,7 @@ export class PlanView {
       this.stroke(ctx, this.poly(pts, false), PALETTE.ghost, 1, [2, 3]);
       // labelled as an order of addition, not a trajectory: frames carry no time
       const [sx, sy] = this.S(...pts[0]);
-      this.label(ctx, `${cam}: order of addition (not a trajectory)`, sx + 6, sy + 14, PALETTE.ghost);
+      this.label(`${cam}: order of addition (not a trajectory)`, sx + 6, sy + 14, PALETTE.ghost, 5);
     }
   }
 
@@ -663,7 +697,7 @@ export class PlanView {
     }
     this.stroke(ctx, ring, PALETTE.pose, 2, stale ? [3, 3] : []);
     const age = fmt.age((Date.now() - Date.parse(pose.recorded_at)) / 1000);
-    this.label(ctx, `last pose ${pose.name} · ${age} ago · ± ${fmt.metres(pose.sigma_pos_m)}, ${fmt.degrees(pose.sigma_rot_deg)} · located in v${pose.map_version}${stale ? ' (stale)' : ''}`, sx + 12, sy + 16, PALETTE.pose);
+    this.label(`last pose ${pose.name} · ${age} ago · ± ${fmt.metres(pose.sigma_pos_m)}, ${fmt.degrees(pose.sigma_rot_deg)} · located in v${pose.map_version}${stale ? ' (stale)' : ''}`, sx + 12, sy + 16, PALETTE.pose);
   }
 
   drawOrigin(ctx) {
@@ -674,8 +708,8 @@ export class PlanView {
     const py = new Path2D(); py.moveTo(ox, oy); py.lineTo(yx, yy);
     this.stroke(ctx, px, PALETTE.axisX, 2);
     this.stroke(ctx, py, PALETTE.axisY, 2);
-    this.label(ctx, 'x', xx + 3, xy + 4, PALETTE.axisX);
-    this.label(ctx, 'y', yx + 3, yy - 3, PALETTE.axisY);
+    this.label('x', xx + 3, xy + 4, PALETTE.axisX);
+    this.label('y', yx + 3, yy - 3, PALETTE.axisY);
   }
 
   drawScaleBar(ctx) {
@@ -688,7 +722,7 @@ export class PlanView {
     p.moveTo(16, v.height - 21); p.lineTo(16, v.height - 11);
     p.moveTo(16 + len, v.height - 21); p.lineTo(16 + len, v.height - 11);
     this.stroke(ctx, p, PALETTE.fused, 2);
-    this.label(ctx, fmt.metres(nice), 20, v.height - 24);
+    this.label(fmt.metres(nice), 20, v.height - 24);
   }
 
   drawMeasure(ctx) {
@@ -742,8 +776,18 @@ export class PlanView {
     return null;
   }
 
+  // The item under the pointer (none when it left), its label drawn whatever it overlaps.
+  setHover(hit) {
+    const next = hit ? { kind: hit[0], id: String(hit[1]) } : null;
+    const same = next && this.hover ? next.kind === this.hover.kind && next.id === this.hover.id : next === this.hover;
+    if (same) return;
+    this.hover = next;
+    this.draw();
+  }
+
   showPointer(sx, sy) {
-    if (!this.view) return;
+    if (!this.view || !this.d) return;
+    this.setHover(this.pick(sx, sy));
     const [x, y] = g.screenToMap(this.view, sx, sy);
     let cell = null;
     const grid = this.d && this.d.grid && this.d.grid.body;
@@ -801,6 +845,7 @@ export class PlanView {
       drag = null;
     };
     cv.addEventListener('pointerup', up);
+    cv.addEventListener('pointerleave', () => this.setHover(null));
     cv.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); drag = null; pinch = null; });
     cv.addEventListener('wheel', (e) => {
       if (!this.view) return;

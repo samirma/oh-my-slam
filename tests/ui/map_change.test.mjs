@@ -1,0 +1,242 @@
+// ui.md §4 "Labels" and the last pose, §5 "Layers" and "Another map": nothing of a map stays when
+// another is selected, even one of equal version and object count; the view is fitted anew then,
+// not at a new version; the 3-D layers and point size; labels that would overlap; no recorded pose.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
+import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
+import { VersionHold } from '../../src/oh_my_slam/service/ui/js/load.mjs';
+import { PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
+import { View3d, legend3d, lineArrays } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
+
+class FakeNode {
+  constructor() { this.children = []; }
+  append(...cs) { this.children.push(...cs); }
+  replaceChildren(...cs) { this.children = cs; }
+  get textContent() { return this.text ?? this.children.map((c) => c.textContent).join(''); }
+  set textContent(v) { this.text = String(v); this.children = []; }
+}
+class FakeElement extends FakeNode {
+  constructor(tag) { super(); Object.assign(this, { tag, attrs: {}, on: {}, className: '', style: {}, dataset: {}, value: '', clientWidth: 400, clientHeight: 400, drawn: [] }); }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(k, fn) { this.on[k] = fn; }
+  get options() { return this.children; }
+  all(test_) { return [test_(this) ? [this] : [], ...this.children.filter((c) => c instanceof FakeElement).map((c) => c.all(test_))].flat(); }
+  // a 2-D context that notes the texts drawn since the last clear; WebGL 2 as a stand-in
+  getContext(kind) {
+    if (kind === 'webgl2') return new Proxy({}, { get: (_, k) => (/^[A-Z_]+$/.test(String(k)) ? k : (...a) => { this.drawn.push([k, ...a]); return {}; }) });
+    return new Proxy({}, { set: () => true, get: (_, k) => (...a) => {
+      if (k === 'clearRect' || k === 'fillRect') this.drawn = [];
+      if (k === 'fillText') this.drawn.push(a[0]);
+      return k === 'measureText' ? { width: a[0].length * 7 } : undefined;
+    } });
+  }
+}
+const GLOBALS = { Node: FakeNode, requestAnimationFrame: () => {}, ResizeObserver: class { observe() {} }, Path2D: class { moveTo() {} lineTo() {} closePath() {} arc() {} rect() {} }, window: { devicePixelRatio: 1 },
+  document: { hidden: false, createElement: (tag) => new FakeElement(tag), createTextNode: (t) => Object.assign(new FakeNode(), { text: t }) } };
+function withDom(fn) {
+  Object.assign(globalThis, GLOBALS);
+  try { return fn(); } finally { for (const k of Object.keys(GLOBALS)) delete globalThis[k]; }
+}
+
+const bin = (dtype, shape, array) => ({ dtype, shape, order: 'C', encoding: 'base64', data: Buffer.from(array.buffer).toString('base64') });
+const points = (map, x) => ({ map, map_version: 1, voxel_m: 0.04, truncated: false, xyz: bin('float32', [1, 3], new Float32Array([x, 0, 0])),
+  rgb: bin('uint8', [1, 3], new Uint8Array([255, 0, 0])), object_id: bin('uint32', [1], new Uint32Array([1])) });
+const box = (id, extra = {}) => ({ id, label: 'cup', centre_m: [0, 0, 0.5], size_m: [0.2, 0.2, 0.2], yaw_deg: 0, state: 'confirmed', color: [10, 20, 30], ...extra });
+const summary = (map, hi, version = 1) => ({ map, map_version: version, latest_version: version, floor_z_m: 0, cameras: {}, bounds_m: { min: [0, 0, 0], max: [hi, hi, 1] } });
+
+// an app of maps a and b, both at version 1 with one object, whose reads answer from `bodies`
+function setup() {
+  const app = new App();
+  app.syncPollers = () => {};
+  app.maps = [{ name: 'a', latest_version: 1 }, { name: 'b', latest_version: 1 }];
+  const bodies = { 'a|points|1': points('a', 1), 'b|points|1': points('b', 2), 'a|objects|1': { objects: [box(1)] }, 'b|objects|1': { objects: [box(1, { color: [200, 0, 0] })] } };
+  app.want = (kind, version = app.state.shown) => {
+    const body = bodies[`${app.state.map}|${kind}|${version}`];
+    return body ? { state: 'ok', body } : { state: 'loading' };
+  };
+  app.selectMap('a');
+  app.summary = summary('a', 4);
+  return { app, bodies };
+}
+
+function view3dOf(app) {
+  const view = (app.view3d = new View3d(app));
+  view.pointsHold = new VersionHold(0);
+  view.fills = [];
+  const real = view.fillMesh;
+  view.fillMesh = function (m, xyz, rgb) { if (m === this.buffers.points) this.fills.push([xyz[0], ...rgb]); real.call(this, m, xyz, rgb); };
+  return view;
+}
+const drew = (view) => { view.canvas.drawn = []; view.draw(); return view.canvas.drawn.filter((c) => c[0] === 'drawArrays').map((c) => c[1]); };
+
+test('two maps of equal version and object count: the second map\'s points replace the first\'s', () => withDom(() => {
+  const { app } = setup();
+  const view = view3dOf(app);
+  view.update();
+  view.update(); // nothing changed: not filled again
+  assert.deepEqual(view.fills.map((f) => f[0]), [1]);
+  app.selectMap('b');
+  app.summary = summary('b', 4);
+  view.update();
+  assert.deepEqual(view.fills.map((f) => f[0]), [1, 2]);
+  assert.equal(view.buffers.points.count, 1);
+}));
+
+test('while another map loads nothing of the previous one is drawn; a new version keeps the earlier points, stale', () => withDom(() => {
+  const { app, bodies } = setup();
+  const view = view3dOf(app);
+  view.update();
+  assert.deepEqual(drew(view), ['POINTS', 'LINES']);
+  assert.deepEqual(view.labels.drawn, ['cup #1']);
+  view.clip = 0.5;
+  view.closer = { centre: [0, 0, 0] };
+  // version 2 of the same map, its points not read yet
+  app.maps[0].latest_version = 2;
+  app.state.shown = 2;
+  app.summary = summary('a', 4, 2);
+  view.update();
+  assert.equal(view.buffers.points.count, 1);
+  assert.deepEqual([view.d.points.state, view.d.points.version, view.d.points.stale], ['loading', 1, true]);
+  delete bodies['b|points|1'];
+  delete bodies['b|objects|1'];
+  app.selectMap('b');
+  assert.deepEqual(drew(view), []);
+  view.update(); // no summary yet
+  assert.deepEqual(view.labels.drawn, []);
+  assert.deepEqual(drew(view), []);
+  app.summary = summary('b', 4);
+  view.update();
+  assert.equal(view.buffers.points.count, 0);
+  assert.deepEqual([view.clip, view.closer, view.d.points.state], [null, null, 'loading']);
+}));
+
+test('the closer look and the points coloured by object follow the bodies they are drawn from', () => withDom(() => {
+  const { app, bodies } = setup();
+  const view = view3dOf(app);
+  view.colourMode = 'object';
+  view.update();
+  bodies['a|objects|1'] = { objects: [box(1, { color: [0, 255, 0] })] }; // as many objects, other colours
+  view.update();
+  assert.deepEqual(view.fills.at(-1).slice(1), [0, 1, 0]);
+  view.closer = { centre: [0, 0, 0] };
+  view.update();
+  assert.equal(view.buffers.closer.count, 1);
+  view.closer = null;
+  view.update();
+  assert.equal(view.buffers.closer.count, 0);
+}));
+
+test('both views are fitted when the map changes and kept at a new version of it', () => withDom(() => {
+  const { app } = setup();
+  const view = view3dOf(app);
+  const plan = (app.plan = new PlanView(app));
+  view.update();
+  plan.update();
+  assert.deepEqual(view.orbit.target, [2, 2, 0.5]);
+  view.orbit = { ...view.orbit, yaw: 10 };
+  plan.view = { ...plan.view, cx: 9 };
+  plan.marks = [[0, 0]];
+  app.setShown(2);
+  app.summary = summary('a', 8, 2);
+  view.update();
+  plan.update();
+  assert.deepEqual([view.orbit.yaw, view.orbit.target[0], plan.view.cx], [10, 2, 9]);
+  app.selectMap('b');
+  assert.deepEqual([plan.marks, plan.view, view.orbit], [[], null, null]);
+  app.summary = summary('b', 20);
+  view.update();
+  plan.update();
+  assert.deepEqual(view.orbit.target, [10, 10, 0.5]);
+  assert.equal(plan.view.cx, 10);
+}));
+
+test('grid layers and bird\'s-eye bitmaps are kept per body: a map made again under its name has its own', () => withDom(() => {
+  const plan = new PlanView(setup().app);
+  const grid = (v) => ({ map: 'a', map_version: 1, cell_m: 0.05, z_band_m: [0, 1], height_cap_m: 2, blind_disc: 'full', shape: [1, 1], layers: {
+    state: bin('uint8', [1, 1], new Uint8Array([v])), observations: bin('uint16', [1, 1], new Uint16Array([v])),
+    height_m: bin('float32', [1, 1], new Float32Array([v])), floor_observed: bin('uint8', [1, 1], new Uint8Array([1])) } });
+  const [a, b] = [grid(1), grid(2)];
+  assert.equal(plan.layer(a, 'raw').state.data[0], 1);
+  assert.equal(plan.layer(b, 'raw').state.data[0], 2);
+  assert.equal(plan.layer(a, 'raw'), plan.layer(a, 'raw'));
+  globalThis.createImageBitmap = () => new Promise(() => {});
+  const [p, q] = [{}, {}];
+  plan.bitmap(p);
+  plan.images.set(p, 'bitmap of p');
+  assert.equal(plan.bitmap(q), null);
+  assert.equal(plan.bitmap(p), 'bitmap of p');
+  delete globalThis.createImageBitmap;
+}));
+
+test('the job list of the previous map is dropped when only the selected map\'s jobs are listed', () => withDom(() => {
+  const { app } = setup();
+  app.jobs = { jobs: [] };
+  app.selectMap('b');
+  assert.ok(app.jobs); // every map's jobs
+  app.jobsAll = false;
+  app.selectMap('a');
+  assert.equal(app.jobs, null);
+}));
+
+test('cameras, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
+  const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+  const s = { cameras: { c: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 } } };
+  const segs = (o) => lineArrays(s, [{ name: 'f', camera_id: 'c', T_map_cam: I }], [box(1)], o)[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ cameras: false }), segs({ boxes: false }), segs({ cameras: false, boxes: false })], [20, 12, 8, 0]);
+  const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
+  assert.match(legend({}), /keyframe fused.*objects: box.*object label/);
+  assert.doesNotMatch(legend({ cameras: false }), /keyframe fused|depth suspect/);
+  assert.doesNotMatch(legend({ boxes: false }), /objects: box|extent partial/);
+  assert.doesNotMatch(legend({ labels: false }), /object label/);
+  const { app } = setup();
+  const view = view3dOf(app);
+  view.update();
+  const control = (key) => view.root.all((e) => e.attrs['data-key'] === key)[0];
+  const at = () => { const c = view.vp; const w = c[15] + c[11] * 0.5; return [(1 + (c[8] * 0.5 + c[12]) / w) * 200, (1 - (c[9] * 0.5 + c[13]) / w) * 200]; };
+  assert.deepEqual(view.pick(...at()), ['object', 1]);
+  const lines = view.buffers.lines.count;
+  control('3d-show-boxes').on.change({ target: { checked: false } });
+  assert.equal(view.buffers.lines.count, lines - 24);
+  assert.deepEqual(view.pick(...at()), ['object', 1]); // its label still shows
+  control('3d-show-labels').on.change({ target: { checked: false } });
+  assert.deepEqual(view.labels.drawn, []);
+  assert.equal(view.pick(...at()), null);
+  control('3d-point-size').on.input({ target: { value: '6' } });
+  assert.equal(view.pointPx, 6);
+  assert.ok(view.canvas.drawn.some((c) => c[0] === 'uniform1f' && c[2] === 6));
+}));
+
+test('a map with no recorded pose is told neutrally, another failure of that read as an error', () => withDom(() => {
+  const { app } = setup();
+  const plan = new PlanView(app);
+  const note = (code) => {
+    app.poseError = { code, message: 'm' };
+    plan.update();
+    return plan.note.all((e) => /last pose/.test(e.textContent) && e.tag === 'span').map((e) => [e.className, e.textContent.trim()]);
+  };
+  assert.deepEqual(note('no_pose'), [['muted', 'last pose: none recorded for this map']]);
+  assert.deepEqual(note('internal'), [['error', 'last pose: internal: m']]);
+}));
+
+test('plan labels that would overlap are left out; the selected and the pointed item keep theirs', () => withDom(() => {
+  const b = (x, rank) => ({ x, y: 0, w: 50, h: 13, rank });
+  assert.deepEqual(g.placeLabels([b(0, 3), b(10, 3), b(50, 3), b(20, 1)]), [3]);
+  assert.deepEqual(g.placeLabels([b(0, 3), b(10, 3), b(50, 3)]), [0, 2]);
+  assert.deepEqual(g.placeLabels([b(0, 0), b(10, 0), b(20, 3)]), [0, 1]);
+  const { app, bodies } = setup();
+  bodies['a|objects|1'] = { objects: [box(1, { centre_m: [2, 2, 0] }), box(2, { centre_m: [2.05, 2, 0] })] };
+  const plan = new PlanView(app);
+  plan.update();
+  const shown = () => plan.canvas.drawn.filter((t) => t.startsWith('cup'));
+  assert.deepEqual(shown(), ['cup #1']);
+  assert.match(plan.legend.textContent, /label that would overlap another is left out/);
+  app.state.select = { kind: 'object', id: '2' };
+  plan.draw();
+  assert.deepEqual(shown(), ['cup #2']);
+  app.state.select = null;
+  plan.setHover(['object', 2]);
+  assert.deepEqual(shown(), ['cup #2']);
+  plan.canvas.on.pointerleave();
+  assert.deepEqual(shown(), ['cup #1']);
+}));
