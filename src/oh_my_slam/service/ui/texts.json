@@ -50,7 +50,7 @@
     "max_rejected_share": "Too large a share of the frames was rejected.",
     "hard_limit": "A hard limit of the service refused the update.",
     "prior_frames_rejected": "Frames with metric priors were rejected on the map's first update.",
-    "rotation_inconsistent": "The images' relative rotations contradict the priors' beyond the limit.",
+    "rotation_inconsistent": "The images contradict the committed rotations between frames beyond the limit.",
     "depth_inconsistent": "The new frames' depth contradicts the map's keyframes."
   },
   "body_link_state": {
@@ -134,7 +134,7 @@
     "name_missing": "Give the map a name.",
     "name_invalid": "\"{name}\" is not a map name: use 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or a digit.",
     "name_taken": "A map named {name} already exists (or a job is making it). Choose another name, or add the images to that map.",
-    "name_case": "A map whose name differs from {name} only by upper and lower case exists: on some disks they are the same map. Choose another name.",
+    "name_case": "A map whose name differs from {name} only by upper and lower case exists: on some disks they are the same map. Choose another name, or add the images to that map.",
     "name_add_instead": "Add the images to {name}",
     "title_new": "New map",
     "title_add": "Add images to {map}",

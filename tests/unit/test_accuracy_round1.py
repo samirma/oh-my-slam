@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import itertools
 import math
+import random
 from pathlib import Path
 from typing import Any
 
@@ -24,13 +25,20 @@ from oh_my_slam.mapping import vertex_cover as vc
 from oh_my_slam.mapping.anchored import AnchoredMap, Keyframe, Placement
 from oh_my_slam.service.backend import read_anchored
 from oh_my_slam.service.prior_first import stereo_scale
+from oh_my_slam.service.timings import Timings
 from tests.synth import rooms
 from tests.synth.room import base_pose
 from tests.synth.stereo import Shot
 from tests.unit import test_depth_resolution as dr
 from tests.unit import test_keyframe_scale as ks
 from tests.unit.test_service_api import client as old  # noqa: F401
-from tests.unit.test_service_prior_first import CAM, client, dry, frames_for  # noqa: F401
+from tests.unit.test_service_prior_first import (  # noqa: F401
+    CAM,
+    client,
+    dry,
+    frames_for,
+    png_depth,
+)
 
 walk = ks.walk  # the fixture
 
@@ -219,10 +227,26 @@ def test_every_frame_of_a_minimum_cover_is_rejected() -> None:
             assert vc.minimum_covers(reversed(pairs)) == parts
 
 
-def test_a_component_beyond_the_budget_loses_both_frames(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(vc, "MAX_STEPS", 6)
-    ring = [(f"f{i}", f"f{(i + 1) % 7}") for i in range(7)]
-    assert vc.minimum_covers([*ring, ("a", "b"), ("b", "c")]) == {f"f{i}" for i in range(7)} | {"b"}
+def test_a_component_beyond_the_search_budget_has_the_same_answer(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget changes the algorithm, never the frames rejected."""
+    rng = np.random.default_rng(1)
+    graphs = [[(f"f{i}", f"f{j}") for i in range(n) for j in range(i + 1, n) if rng.random() < p]
+              for n in (5, 8, 10) for p in (0.2, 0.4, 0.8) for _ in range(6)]
+    monkeypatch.setattr(vc, "MAX_STEPS", 0)  # the integer programme alone
+    for pairs in filter(None, graphs):
+        assert vc.minimum_covers(pairs) == _brute(pairs)
+    monkeypatch.undo()
+    # larger than the search ends: 45 frames of which 27 are in a smallest cover, then 50 and 29
+    draw = random.Random(3)
+    got = {}
+    for n in (45, 50):
+        for p in (0.08, 0.12):
+            for _ in range(3):
+                pairs = [(f"f{i}", f"f{j}") for i, j in itertools.combinations(range(n), 2)
+                         if draw.random() < p]
+                got[n, len(pairs)] = len(vc.minimum_covers(pairs))
+    assert got[45, 113] == 27 and got[50, 90] == 29
 
 
 def test_new_new_failures_reject_the_fewest_metric_frames() -> None:
@@ -470,12 +494,17 @@ def test_a_dry_run_marks_the_frames_mapanything_may_place(
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
     poses = [base_pose(0.0), base_pose(20.0), base_pose(40.0)]
     mono, mono_files = frames_for(client, poses, tag="o", trust=None, depth=False)
-    assert marks(mono, mono_files) == [True] * 3  # predicted registered or not
+    # the origin is the job's own; the others are uncertain, predicted registered or not
+    assert marks(mono, mono_files) == [False, True, True]
     deep, files = frames_for(client, poses, tag="d", trust=None)
     assert marks(deep, files) == [False] * 3  # the job registers them as the dry run does
-    # with a monocular frame, registered after them in the job: any of them may be left to it
-    assert marks([*deep[:2], mono[2]], {k: v for k, v in {**files, **mono_files}.items()
-                                        if k in ("d0", "d0d", "d1", "d1d", "o2")}) == [True] * 3
+    # with a monocular frame, registered after them in the job: all but the origin may be left
+    # to it
+    mixed = {k: v for k, v in {**files, **mono_files}.items()
+             if k in ("d0", "d0d", "d1", "d1d", "o2")}
+    assert marks([*deep[:2], mono[2]], mixed) == [False, True, True]
+    assert marks([deep[0]], {k: files[k] for k in ("d0", "d0d")}) == [False]
+    assert marks(mono[:1], {"o0": mono_files["o0"]}) == [False]
     known, known_files = frames_for(client, poses, tag="p", depth=False)
     assert marks(known, known_files) == [False] * 3
     real = an.AnchoredMap.depth_confirms
@@ -485,3 +514,49 @@ def test_a_dry_run_marks_the_frames_mapanything_may_place(
         assert marks(deep, files) == [False, False, True]  # left unplaced
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "geometric")
     assert marks(mono, mono_files) == [False] * 3
+
+
+def test_the_job_never_hands_mapanything_a_certain_prediction(
+        client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """api.md §4 ``prediction_uncertain``: an origin too close hands over to the next frame, those
+    with depth first, as in the job; neither counts as MapAnything's in ``predicted_s``."""
+    from oh_my_slam.service import prior_first
+
+    monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
+    counted: list[int] = []
+    real = Timings.predict_phases
+
+    def phases(self: Any, sent: int, geometric: int, mapanything: int, *a: Any) -> Any:
+        counted.append(mapanything)
+        return real(self, sent, geometric, mapanything, *a)
+
+    monkeypatch.setattr(Timings, "predict_phases", phases)
+    sent: list[int] = []
+    late = prior_first._late
+
+    def spy(up: Any, am: Any, geo: Any, ins: Any, frames: Any, *a: Any) -> Any:
+        sent.extend(fr.work.index for fr in frames)
+        return late(up, am, geo, ins, frames, *a)
+
+    monkeypatch.setattr(prior_first, "_late", spy)
+    poses = [base_pose(0.0), base_pose(20.0), base_pose(40.0), base_pose(60.0)]
+    near = png_depth(np.full((240, 320), 0.15, np.float32))
+    for tag, with_depth, close, origins in (
+            ("a", (0,), (0,), [0, 1]),  # the next monocular one
+            ("b", (0, 2), (0,), [0, 2]),  # the next with depth, before the monocular ones
+            ("c", (0, 1), (0, 1), [0, 1, 2]),
+            ("d", (0, 1, 2, 3), (0, 1, 2, 3), [0, 1, 2, 3])):  # none can be it
+        mono, files = frames_for(client, poses, tag=tag, trust=None, depth=False)
+        deep, deep_files = frames_for(client, poses, tag=tag, trust=None)
+        fr = [deep[i] if i in with_depth else mono[i] for i in range(4)]
+        files |= {f"{tag}{i}d": near if i in close else deep_files[f"{tag}{i}d"]
+                  for i in with_depth}
+        counted.clear()
+        sent.clear()
+        pred = dry(client, tag, fr, files, cameras={"cam": CAM})["frames"]
+        certain = [i for i, f in enumerate(pred) if "prediction_uncertain" not in f]
+        assert certain == origins and [pred[i]["predicted_reason"] for i in close] == [
+            "too_close"] * len(close)
+        assert counted == [4 - len(set(origins) | set(with_depth))]
+        client.update(tag, fr, files, cameras={"cam": CAM})
+        assert set(sent) == set(range(4)) - set(origins)

@@ -784,6 +784,13 @@ def test_out_of_memory_halves_a_joint_call_then_mapanything_takes_over(tmp_path:
     assert not ma
 
 
+def test_the_licence_notice_says_when_loopmap_is_used() -> None:
+    notice = (Path(me.__file__).parents[3] / "THIRD_PARTY_LICENSES.md").read_text("utf-8")
+    part = notice.split("### External multi-view engines")[1].split("\n## ")[0]
+    assert me.DEFAULT_NONE_ENGINE == "loopmap" and "opt-in" not in part
+    assert "the default where it is installed" in part and f"{me.NONE_ENGINE_ENV}=mapanything" in part
+
+
 def test_a_cancelled_job_starts_no_other_engine(client: Client, monkeypatch: pytest.MonkeyPatch
                                                 ) -> None:
     """map.md §3: the cancel ends the engine's call, and the job at that checkpoint."""
@@ -798,3 +805,24 @@ def test_a_cancelled_job_starts_no_other_engine(client: Client, monkeypatch: pyt
     fr, files = ma_frames(client, [base_pose(0, 0.0), base_pose(0, 0.3)], trust=None, depth=False)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "cancelled" and not client.backend.mv_calls
+
+
+def test_a_cancelled_job_starts_no_further_mapanything_call(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.md §4: a cancel during a call ends the job at that call's end."""
+    monkeypatch.setenv(me.NONE_ENGINE_ENV, "mapanything")
+    monkeypatch.setattr(register_ma, "MAX_VIEWS", register_ma.MAX_ANCHORS + 1)  # one frame a call
+    jobs, real = client.service.jobs, client.backend.geometry_views
+    calls: list[str] = []
+
+    def geometry(images: Any, Ks: Any, poses: Any, out: Path) -> Any:
+        calls.append(jobs.running)
+        got = real(images, Ks, poses, out)
+        jobs.cancel(jobs.running)
+        return got
+
+    monkeypatch.setattr(client.backend, "geometry_views", geometry)
+    fr, files = ma_frames(client, [base_pose(0, 0.3 * k) for k in range(4)], trust=None,
+                          depth=False)
+    assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "cancelled"
+    assert len(calls) == 1

@@ -201,6 +201,38 @@ test('a taken name offers the map; adding warns of its active job and of names i
   assert.equal(key('form-send').disabled, false);
 });
 
+test('a name that differs only by case offers the map by its own name, whose camera is typed still', async () => {
+  const { app, key, type, click, jobs } = page({ maps: [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }] });
+  app.selectMap = (m) => {
+    app.state.map = m;
+    app.summary = { map: m, cameras: { [`${m}-cam`]: { width: 320, height: 240, fx: 200, fy: 200, cx: 160, cy: 120 } } };
+  };
+  app.openForm(true);
+  jobs();
+  const files = { target: { files: [png('a.png'), png('b.png', 640, 480)] } };
+  await key('form-images').fire('change', files);
+  await flush();
+  const [small, large] = app.form.gather().groups.map((g) => g.key);
+  await key(`form-cam-${small}`).fire('change', { target: { value: 'manual' } });
+  for (const [k, v] of [['fx', '300'], ['fy', '301'], ['distortion', '0.1 0 0 0']]) await type(`form-cam-${k}-${small}`, v);
+  await type('form-name', 'Hal');
+  assert.equal(key('form-add-instead'), null);
+  await type('form-name', 'Room');
+  assert.match(key('form-add-instead').textContent, /to room$/);
+  click('form-add-instead');
+  assert.equal(app.form.map, 'room');
+  const typed = () => { const c = app.form.gather().cameras; return Object.values(c).map((x) => [x.fx, x.fy, x.distortion]); };
+  assert.deepEqual(typed()[0], [300, 301, { model: 'opencv', coefficients: [0.1, 0, 0, 0] }]);
+  // a camera chosen from one map is not another's: only that choice goes
+  await key(`form-cam-${large}`).fire('change', { target: { value: 'known:room-cam' } });
+  assert.equal(app.form.choices.get(large).known, 'room-cam');
+  click('form-close');
+  app.selectMap('hall');
+  app.openForm(false);
+  assert.deepEqual(typed()[0], [300, 301, { model: 'opencv', coefficients: [0.1, 0, 0, 0] }]);
+  assert.notEqual(app.form.choices.get(large).mode, 'known');
+});
+
 test('the check sends a dry run, shows each image\'s prediction, and is outdated by a change', async () => {
   const { app, body, sent, key, type, click, jobs } = page();
   app.openForm(true);

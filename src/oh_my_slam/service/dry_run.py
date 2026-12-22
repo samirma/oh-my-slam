@@ -181,6 +181,9 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         ma_on = multiview_none() and (prev is None or am is not None)
         free = [fr for fr in frames if ma_on and fr.reason is None
                 and fr.work.trust not in ("metric", "drifting")]
+        if prev is None:
+            origins = _origins(frames, rows)
+            free = [fr for fr in free if all(fr is not x for x in origins)]
         mono = [fr for fr in free if not _has_depth(fr)]
         unsure = free if mono else []
         for fr, (row, pl, _) in zip(frames, rows, strict=True):
@@ -273,6 +276,23 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
             # the vocabulary detection would use (map.md §5): the defaults and the map's with
             # the request's labels
             "labels": vocabulary(_map_labels(prev, w.labels))}
+
+
+def _origins(frames: list[_Frame], rows: list[tuple[dict[str, Any], Any, Any]]) -> list[_Frame]:
+    """The frames the job offers as a new camera-only map's origin (``prior_first.run_anchored``),
+    never MapAnything's: the first in canonical order, then, while the one before is too close
+    to be it, those with depth and the monocular ones. None on a map a prior fixes."""
+    todo = [(fr, row["too_close"]) for fr, (row, _, _) in zip(frames, rows, strict=True)
+            if fr.reason is None]
+    if not todo or any(fr.work.trust in ("metric", "drifting") for fr, _ in todo):
+        return []
+    todo.sort(key=lambda x: _canonical(x[0]))
+    out = []
+    for fr, close in [todo[0], *sorted(todo[1:], key=lambda x: not _has_depth(x[0]))]:
+        out.append(fr)
+        if not close:
+            break
+    return out
 
 
 def _predicted_pose(fr: _Frame, pl: Placement | None, anchored: bool, drift_sim: Sim3 | None,

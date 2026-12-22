@@ -192,6 +192,7 @@ class _MaRun:
         return self._place(self.frames)
 
     def _mapanything(self, images: list[Path], Ks: list[Intrinsics], poses: list[Any]) -> Any:
+        self.check()  # a cancelled job starts no call
         return self._timed(register_ma.MAPANYTHING, lambda out: self.up.backend.geometry_views(
             images, Ks, poses, out))
 

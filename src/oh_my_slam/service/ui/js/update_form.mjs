@@ -253,8 +253,7 @@ export class UpdateForm {
     if (isNew !== this.isNew || map !== this.map) {
       this.isNew = isNew;
       this.map = map;
-      this.choices = new Map(); // the cameras known are another map's
-      this.rename = false;
+      for (const [key, c] of this.choices) if (c.mode === 'known') this.choices.delete(key); // another map's camera
       this.edited();
     }
     this.modal = new Modal('', { onClose: () => { this.modal = null; this.app.closedModal(this); } });
@@ -323,8 +322,9 @@ export class UpdateForm {
     this.bar.hidden = !sending;
     this.bar.value = sending ? app.run.sent : 0;
     const nameBad = this.isNew && this.text.name !== '' ? nameProblem(this.text.name, this.takenMaps()) : null;
-    redraw(el.name, [nameBad, nameBad ? this.text.name : ''], () => (nameBad ? [h('p', { class: 'error' }, this.t(nameBad, { name: this.text.name })),
-      nameBad === 'name_taken' && app.latestOf(this.text.name) ? button(this.t('name_add_instead', { name: this.text.name }), () => this.addInstead(), { 'data-key': 'form-add-instead' }) : null] : []));
+    const there = nameBad ? this.sameMap() : null;
+    redraw(el.name, [nameBad, nameBad ? this.text.name : '', there], () => (nameBad ? [h('p', { class: 'error' }, this.t(nameBad, { name: this.text.name })),
+      there ? button(this.t('name_add_instead', { name: there }), () => this.addInstead(there), { 'data-key': 'form-add-instead' }) : null] : []));
     this.nameField.setAttribute('aria-invalid', String(Boolean(nameBad)));
     this.refreshImages(g);
     this.refreshCameras(g);
@@ -366,9 +366,16 @@ export class UpdateForm {
     redraw(this.el.status, [now && [now.tone, now.text, now.warn], why], () => [now ? h('p', { class: now.tone }, now.text) : null, now && now.warn ? h('p', { class: 'warn' }, now.warn) : null, why.map((x) => h('p', { class: 'muted' }, x))]);
   }
 
-  // A new map's name is one there is: the same content, added to that map.
-  addInstead() {
+  // The map that has the name typed, or one that differs only by case (`nameProblem`); null when
+  // there is none, or a job is still making it.
+  sameMap() {
     const name = this.text.name;
+    const names = (this.app.maps || []).map((m) => m.name).filter((n) => this.app.latestOf(n));
+    return names.find((n) => n === name) ?? names.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
+  }
+
+  // A new map's name is one there is: the same content, added to that map.
+  addInstead(name) {
     this.app.selectMap(name);
     this.modal.close();
     this.app.openForm(false);
