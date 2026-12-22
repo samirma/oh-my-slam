@@ -4,7 +4,8 @@ The request holds ``images`` (absolute paths, in call order), ``repo`` (the veri
 ``weights`` (the verified files), ``device`` and ``out_dir``. The response holds one entry per
 view: ``pose`` (4x4 camera to world, OpenCV axes, any world and any one scale), ``depth`` (float32
 z-depth ``.npy`` in the same units, 0 = none) and ``grid_to_image`` (``u_img = sx u + ox``,
-pixel corners at 0), plus ``load_s`` and ``wall_s``; or ``error``. The process ends with its
+pixel corners at 0) and ``fx_px`` (the engine's own horizontal focal length in pixels of the
+image, its grid undone; null without a finite one), plus ``load_s`` and ``wall_s``; or ``error``. The process ends with its
 answer, which gives its device memory back, and at once when the inference server is gone."""
 
 from __future__ import annotations
@@ -44,14 +45,16 @@ def answer(path: Path, req: dict[str, Any]) -> dict[str, Any]:
     t0 = time.perf_counter()
     model = runner.load(req["weights"], req["device"])
     t1 = time.perf_counter()
-    poses, depths, grids = runner.run(model, req["images"], req["device"])
+    poses, depths, grids, focals = runner.run(model, req["images"], req["device"])
     views = []
-    for i, (T, d, g) in enumerate(zip(poses, depths, grids, strict=True)):
+    for i, (T, d, g, f) in enumerate(zip(poses, depths, grids, focals, strict=True)):
         path = Path(req["out_dir"]) / f"joint_depth_{i:04d}.npy"
         ok = np.isfinite(d) & (d > 0)
         np.save(path, np.where(ok, d, 0.0).astype(np.float32))
+        fx = float(f) * float(g[0])
         views.append({"pose": np.asarray(T, np.float64).tolist(), "depth": str(path),
-                      "grid_to_image": [float(v) for v in g]})
+                      "grid_to_image": [float(v) for v in g],
+                      "fx_px": fx if np.isfinite(fx) and fx > 0 else None})
     return {"views": views, "load_s": t1 - t0, "wall_s": time.perf_counter() - t1}
 
 

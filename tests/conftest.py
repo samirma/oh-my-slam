@@ -62,6 +62,8 @@ def _offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
         return
     for key, value in OFFLINE_ENV.items():
         monkeypatch.setenv(key, value)
+    # whatever external multi-view engine this machine has: the tests have none but their own
+    monkeypatch.setenv("OH_MY_SLAM_MULTIVIEW_HOME", "/nonexistent")
     # urlopen's opener keeps the proxies it read when built: one built under OFFLINE_ENV is this
     # test's only (a later browser test reaches its local server directly)
     monkeypatch.setattr(urllib.request, "_opener", None)

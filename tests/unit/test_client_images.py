@@ -157,7 +157,7 @@ def test_multiview_intrinsics_reach_the_model_unchanged(photo: Path, tmp_path: P
     K = [[1401.37, 0.0, 799.5], [0.0, 1399.91, 600.25], [0.0, 0.0, 1.0]]
     seen: list[tuple[list[str], list[np.ndarray | None]]] = []
 
-    def post(route: str, req: Any, model: type) -> Any:  # while the files exist
+    def post(route: str, req: Any, model: type, *rest: Any) -> Any:  # while the files exist
         assert req.intrinsics is not None
         seen.append((req.image_paths, [None if k is None else server_K(i, k)
                                        for i, k in zip(req.image_paths, req.intrinsics, strict=True)]))

@@ -7,6 +7,7 @@ run ``./server.sh``). Queue-full responses (503) are retried with back-off.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 from typing import TypeVar
@@ -118,7 +119,8 @@ class InferenceClient:
 
     # -- requests ----------------------------------------------------------------------------------
 
-    def _post(self, route: str, req: BaseModel, model: type[M]) -> M:
+    def _post(self, route: str, req: BaseModel, model: type[M],
+              cancelled: Callable[[], bool] = lambda: False) -> M:
         t0 = time.perf_counter()
         data = req.model_dump()
         deadline = time.monotonic() + BUSY_RETRY_S
@@ -141,6 +143,8 @@ class InferenceClient:
                 return out
             body = _error_body(r)
             if r.status_code == 503:
+                if cancelled():
+                    raise MultiviewEngineError("cancelled while the server was busy")
                 if time.monotonic() > deadline:
                     raise ServerBusyError(f"{route}: server busy ({body})")
                 time.sleep(delay)
@@ -194,9 +198,13 @@ class InferenceClient:
             if K is not None:  # the server scales them to the file it reads, in float32
                 K = [k if k is None or not s.downscaled else
                      _scaled_intrinsics(k, s.scale) for k, s in zip(K, sent, strict=True)]
-            return self._post(p.ROUTE_MULTIVIEW, req.model_copy(update={
+            res = self._post(p.ROUTE_MULTIVIEW, req.model_copy(update={
                 "image_paths": [str(s.path) for s in sent], "intrinsics": K}),
-                p.MultiviewResponse)
+                p.MultiviewResponse, lambda: p.cancel_requested(req))
+            for v, s in zip(res.views, sent, strict=False):
+                if v.fx_px is not None and s.downscaled:
+                    v.fx_px /= s.scale[0]
+            return res
 
 
 def _scaled_intrinsics(K: list[list[float]], scale: tuple[float, float]) -> list[list[float]]:

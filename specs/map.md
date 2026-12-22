@@ -794,7 +794,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     kept. Within a job, a job frame counts as an edge once it is registered (match graph,
     below). A keyframe marked suspect by the depth-consistency limit (oms/2.16, §4) is no
     reference either, from the round of the job that marks it on: not for new frames,
-    re-registration, the pose-duplicate pass, a body link's `from` frame, MapAnything's
+    re-registration, the pose-duplicate pass, a body link's `from` frame, the multi-view engine's
     anchors, the standpoint joins or the rotation check's stored pairs (§1, §4). Its pose and
     content stay (§4).
   * **A `floor_not_judged` keyframe as a reference** (oms/2.6). An image-confirmed keyframe whose
@@ -882,7 +882,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     pose's inliers that are floor points (null without a points fit or without a map floor).
   * **Reference sigma** (oms/2.18; prior-first engine, older mapper exempt by §1 Every engine).
     This fixed-reference composition applies on the prior-first engine to its points-fit,
-    MapAnything, linked and standpoint placements as stated below. The older mapper does not
+    multi-view, linked and standpoint placements as stated below. The older mapper does not
     apply it: its frames are solved jointly in COLMAP bundle adjustment with stored frames
     re-estimated alongside them, it has no fixed reference set with independent committed
     variances and no fixed-reference prior share `a` for the frame, and its sigmas already
@@ -962,7 +962,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        no confirmed keyframe is seeded at one frame's prior. Its frames' reported sigmas cover
        the seed prior's sigma combined with each frame's fusion, and are never tighter than the
        seed prior's. This floor applies to every frame whose placement depends on the component,
-       whatever the engine or pass (MapAnything, a retry, re-registration), until the
+       whatever the engine or pass (multi-view registration, a retry, re-registration), until the
        component links to a confirmed keyframe.
        **A linked pose** (oms/2.15): a frame with a linked edge to a placed frame has a candidate
        pose there, the partner's pose composed with the edge's relative pose. Its sigmas are
@@ -978,7 +978,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        the no-prior minimums of inliers and inlier share; with a prior, when the prior checks
        would find it loose or in a conflict below the measurable-pair threshold
        (`conflict_unsupported`), the linked pose takes its place in those checks, as for a fit
-       outside the bound. MapAnything placements are not tested against
+       outside the bound. Multi-view placements are not tested against
        a linked pose (documented limit, as for the guards: they are no points fit).
     3. The prior checks (`prior_conflict` with the combined bound, and the looseness tests)
        apply frame by frame to the component's fitted poses, a linked pose with its own sigmas
@@ -1011,16 +1011,28 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        still needed (the origin frame, the seed frame, the pose-duplicate pass), frames are
        taken in canonical name order. A dry run applies the same procedure and predicts the
        same statuses, except for monocular frames and frames the geometric engine leaves
-       unplaced (item 8), which a job may place with the MapAnything engine: it predicts
+       unplaced (item 8), which a job may place with the multi-view engine: it predicts
        them with geometric registration, so their statuses and poses, and the
        `rotation_pairs` they enter, can differ. Flag those predictions as uncertain
        (api.md §4): even the update's acceptance can change.
-    8. **Engine order in a job.** Frames that carry depth images register with the geometric
-       engine first, as a dry run does. MapAnything takes the monocular frames and the frames
-       the geometric engine leaves unplaced. A MapAnything call with a single anchor has no
-       anchor residual to estimate its rotation noise from, so it reports `sigma_rot_deg` no
-       tighter than a rotation sigma floor, a constant in `README.md`, calibrated so that
-       `update.sigma_containment` (evaluation.md) holds;
+    8. **Engine order in a job.** Of frames without priors, those carrying depth images
+       register with the geometric engine first, as a dry run does. The multi-view engine
+       takes monocular frames and those the geometric engine leaves unplaced. `README.md`
+       specifies the default engine. If a selected external engine is missing, fails
+       verification or fails to answer after any retries, automatically use MapAnything
+       for the remaining work, except on cancellation or shutdown. A rejected placement
+       is an answer. Use the supplied camera calibration for lifting depth and checking
+       poses throughout (api.md §4, `focal_warnings`).
+
+       Calibrate position and rotation noise floors for the engine that supplied the pose.
+       Separate unposed and posed calls and single-anchor cases: a single anchor gives no
+       rotation residual. To lower a floor, measure 3-D RMS position and angular errors
+       against ground truth in the call's reference frame on representative real and
+       rendered captures, including turns and all accepted outliers. Use at least the larger
+       of the real and rendered RMS values for each quantity. Keep the existing conservative
+       floors where evidence is missing. Record samples, measurements and floors in `README.md`.
+       Retain alignment, scale, seed and reference uncertainty and verify `update.sigma_containment`
+       (evaluation.md) on held-out captures for that engine;
   * the objects;
   * the grid inputs;
   * the scale;
@@ -1037,12 +1049,15 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   ignored region exceeds `IGNORED_DETECTION_MAX_SHARE` (`README.md`, 0.5): the share of its
   mask, or of its box when it has no mask. On every engine, a view where the object lies mostly
   in ignored pixels, by that same share, is not a view of it (§5, Ignored pixels).
-  Every model (monocular depth, MapAnything, detection, segmentation) gets the image unaltered
+  Every model (monocular depth, multi-view registration, detection, segmentation) gets the image unaltered
   on its ignored pixels, rectified only; their outputs on those pixels are dropped after
   inference, and so is any image-level comparison of them (thumbnails). The image is never
   filled or painted over before a model sees it. Only keypoint extraction may see them filled,
   so that no keypoint lies on the outline of the robot's body. The ignored region's border is
   an occlusion edge for the range scan's beam support (api.md §7, Unsupported beams).
+* **Glass.** Apply normal depth and fusion rules without automatically masking windows.
+  Depth may place the scene beyond a pane on the pane itself in the cloud and grid.
+  Neither glass detection nor reliable geometry behind glass is guaranteed.
 * **Reads.**
   * A read without `?version=` answers from the latest committed version at the moment the
     request arrives.
@@ -1254,7 +1269,7 @@ becomes a job with a `job_id`. A job goes through these states:
       joint solve. It uses the pair's images, its depth images when both frames carry them,
       and the cycle-consistency rule (§1, Measurable pair), nothing else.
     * **Repair** (oms/2.22). After depth resolution, unless it rejects the whole update,
-      the prior-first and MapAnything engines together check all registered frames of the
+      the prior-first and multi-view engines together check all registered frames of the
       update, whatever engine placed them. A dry run predicts this with its geometric poses.
       The older mapper applies the hard limit directly. A median over 3° rejects immediately.
       Start repair only if a measurable pair exceeds 10°.
@@ -1397,7 +1412,7 @@ becomes a job with a `job_id`. A job goes through these states:
         keyframe is never deleted.
       * From then on the keyframe is not paired by the depth-consistency limit, and it is no
         registration reference: not for new frames, re-registration, the pose-duplicate pass,
-        a body link's `from` frame (`body_link.reason` `from_unconfirmed`), MapAnything's
+        a body link's `from` frame (`body_link.reason` `from_unconfirmed`), the multi-view engine's
         anchors, the standpoint joins and the rotation check's stored pairs (§1), nor locate
         (api.md §6).
       * Its pose, sigmas and content stay: its cloud points, grid evidence, heights, objects

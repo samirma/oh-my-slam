@@ -36,7 +36,7 @@ gives no image feature inliers, so ``inliers`` (agreeing depth points) never cou
 300-inlier exemption (api.md §4: depth never overrides ``too_close``).
 
 **An external engine** (``Joint``; README "External multi-view engines") takes MapAnything's place
-when ``OH_MY_SLAM_NONE_ENGINE`` names one. It sees up to ``max_views`` views at once, unposed, in
+where one is selected. It sees up to ``max_views`` views at once, unposed, in
 capture order: at most ``overlap`` anchors that together resemble the chunk best, then the new
 frames. More frames than fit go in further calls, which overlap through their anchors, the frames
 registered before among them: each call's similarity onto the map is the fit above, and the same
@@ -76,15 +76,6 @@ MIN_JOINT_NEW = 4  # an external engine's smallest call after halving (as one of
 MIN_ANCHORS = 2  # an out-of-memory retry keeps at least this many
 RECENT_POOL = 60  # anchors among the most recent registered keyframes
 POSED_BASELINE_M = 0.30  # anchors closer than this leave a call without depth images unposed
-MA_SIGMA_POS_M = 0.05  # floors of MapAnything's pose sigma
-MA_SIGMA_ROT_DEG = 1.5
-MA_SIGMA_POS_REL = 0.03  # of the frame's median depth
-UNPOSED_SIGMA_POS_REL = 0.10  # an unposed call's, whose positions drift in a turn
-UNPOSED_SIGMA_ROT_DEG = 5.0  # an unposed call's rotations in a turn: up to 15 deg at 120 deg
-# map.md §2 step 8 (P20): a call with a single anchor has no anchor residual to estimate its
-# rotation noise from; its frames report no tighter (README "Camera-only frames": the largest
-# rotation error such calls committed on the client's wheeled turns, 17.7 deg, within 3 sigma)
-SINGLE_ANCHOR_SIGMA_ROT_DEG = 6.0
 DEPTH_TOL = 0.10  # relative depth agreement against depth images
 CALL_DEPTH_TOL = 0.15  # between MapAnything's depths of one call (0.76 / 0.88 at 10 / 20 %)
 MIN_DEPTH_M = 0.05
@@ -93,6 +84,31 @@ SIGMA_ROT_FLOOR_DEG = 0.1
 MIN_SCALE_SIGMA_REL = 0.005
 FEW_FEATURES = 150
 
+
+@dataclass(frozen=True)
+class SigmaFloors:
+    """The least pose noise an engine's placements report before calibration (map.md §2 step 8):
+    of a posed call, of an unposed one, and of a call with a single anchor, which has no anchor
+    residual to estimate its rotation noise from."""
+
+    pos_m: float = 0.05
+    pos_rel: float = 0.03  # of the frame's median depth
+    rot_deg: float = 1.5
+    unposed_pos_rel: float = 0.10  # positions drift in a turn
+    unposed_rot_deg: float = 5.0  # up to 15 deg at a turn of 120 deg
+    # README "Camera-only frames": the largest rotation error such calls committed on the
+    # client's wheeled turns, 17.7 deg, within 3 sigma (P20)
+    single_anchor_rot_deg: float = 6.0
+
+
+# MapAnything's, conservative for the external engines too: a tighter set needs an engine's errors
+# against ground truth on real *and* rendered captures (README "External multi-view engines")
+CONSERVATIVE = SigmaFloors()
+FLOORS: dict[str, SigmaFloors] = {MAPANYTHING: CONSERVATIVE}
+
+
+def floors(engine: str) -> SigmaFloors:
+    return FLOORS.get(engine, CONSERVATIVE)
 
 
 @dataclass
@@ -104,6 +120,7 @@ class MvView:
     pose: NDArray[np.float64]
     depth: NDArray[np.float32]
     K: NDArray[np.float64]
+    fx_px: float | None = None  # the engine's own focal length in pixels of the image, if any
 
 
 def out_of_memory(exc: BaseException) -> bool:
@@ -192,9 +209,9 @@ class Placement:
 
     @property
     def sigma_rot_floor(self) -> float:
-        """The rotation sigma it reports at least (``SINGLE_ANCHOR_SIGMA_ROT_DEG`` for a call of
-        a single anchor), whatever pass refines it (a standpoint's rotation sigma)."""
-        return SINGLE_ANCHOR_SIGMA_ROT_DEG if len(self.anchors) == 1 else 0.0
+        """The rotation sigma it reports at least (``SigmaFloors.single_anchor_rot_deg`` for a
+        call of a single anchor), whatever pass refines it (a standpoint's rotation sigma)."""
+        return floors(self.engine).single_anchor_rot_deg if len(self.anchors) == 1 else 0.0
 
 
 @dataclass
@@ -361,6 +378,11 @@ class Registration:
         # the pool's size when each frame was inferred (``retry``: again only once it grew)
         self.pool_at: dict[int, int] = {}
 
+    @property
+    def engine(self) -> str:
+        """The engine of the calls now."""
+        return MAPANYTHING if self.joint is None else self.joint.name
+
     def _thumb(self, key: str, path: Path, ignore: Callable[[], NDArray[np.bool_] | None]
                ) -> NDArray[np.float32] | None:
         if key not in self._thumbs:
@@ -443,10 +465,11 @@ class Registration:
         res = [anchor.residual(S, a) for a in refs]
         rp = float(np.sqrt(np.mean([r[0] ** 2 for r in res])))
         rr = float(np.sqrt(np.mean([r[1] ** 2 for r in res])))
-        floor_r = UNPOSED_SIGMA_ROT_DEG if self.unposed else MA_SIGMA_ROT_DEG
+        least = floors(self.engine)
+        floor_r = least.unposed_rot_deg if self.unposed else least.rot_deg
         if len(anchors) == 1:  # no residual to estimate from (map.md §2 step 8)
-            floor_r = max(floor_r, SINGLE_ANCHOR_SIGMA_ROT_DEG)
-        return S, src, (max(rp, MA_SIGMA_POS_M), max(rr, floor_r))
+            floor_r = max(floor_r, least.single_anchor_rot_deg)
+        return S, src, (max(rp, least.pos_m), max(rr, floor_r))
 
     def _place_chunk(self, chunk: list[New], out: list[MvView], anchors: list[_Posed], S: Sim3,
                      ma_sigma: tuple[float, float]) -> None:
@@ -469,7 +492,8 @@ class Registration:
                 else (ma_depth, v.K)
             med = median_depth(depth)
             self.scenes[f.index] = med
-            rel = UNPOSED_SIGMA_POS_REL if self.unposed else MA_SIGMA_POS_REL
+            least = floors(self.engine)
+            rel = least.unposed_pos_rel if self.unposed else least.pos_rel
             sig = (max(ma_sigma[0], rel * (med or 0.0)), ma_sigma[1])
             cand[f.index] = (f, T, sig, depth, Kd, ma_depth, v.K)
         changed = True
@@ -607,7 +631,7 @@ class Registration:
                 continue
             for f in chunk:
                 self.pool_at[f.index] = len(self.pool)
-                self.engine_of[f.index] = MAPANYTHING if self.joint is None else self.joint.name
+                self.engine_of[f.index] = self.engine
             out = _without_ignored(out, [a.ignore() for a in anchors] + [f.ignore for f in chunk])
             S, src, ma_sigma = self._align(anchors, chunk, out)
             self._place_chunk(chunk, out, anchors, S, ma_sigma)

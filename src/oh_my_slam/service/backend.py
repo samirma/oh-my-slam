@@ -263,8 +263,8 @@ def _tail(path: Path) -> str:
 
 
 def _views(res: list[MultiviewResult]) -> list[MvView]:
-    return [MvView(r.pose.matrix(), np.load(str(r.depth_path)).astype(np.float32), r.K)
-            for r in res]
+    return [MvView(r.pose.matrix(), np.load(str(r.depth_path)).astype(np.float32), r.K,
+                   r.fx_px) for r in res]
 
 
 CANCEL_POLL_S = 0.5
@@ -277,6 +277,7 @@ class MapperBackend:
         self.priority = priority  # of its inference requests (``client.protocol.PRIORITIES``)
         self._proc: subprocess.Popen[bytes] | None = None
         self._lock = threading.Lock()
+        self._stopping = threading.Event()  # ``terminate``: the service stops
 
     def interactive(self) -> MapperBackend:
         """A backend whose inference requests the server serves before fusion's; it runs no
@@ -358,7 +359,7 @@ class MapperBackend:
 
         def watch() -> None:  # a call takes up to minutes: a cancel ends it (map.md §3)
             while not done.wait(CANCEL_POLL_S):
-                if stop():
+                if stop() or self._stopping.is_set():
                     (out_dir / CANCEL_FILE).touch()
                     return
 
@@ -371,6 +372,9 @@ class MapperBackend:
             finally:
                 client.close()
         except MultiviewEngineError as exc:
+            if self._stopping.is_set():  # no engine takes over
+                raise ApiError("internal", "the service stopped while this job ran; send the "
+                               "update again", {"stage": "service_stop"}) from exc
             raise JointFailedError(str(exc)) from exc
         except OhMySlamError as exc:
             raise api_error(exc) from exc
@@ -538,6 +542,7 @@ class MapperBackend:
                             for k in ("moved", "removed")})
 
     def terminate(self) -> None:
+        self._stopping.set()  # an external engine's call ends too (``joint_views``)
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 self._proc.terminate()

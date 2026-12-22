@@ -15,7 +15,7 @@ import gc
 import os
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,9 +40,16 @@ GIB = float(1 << 30)
 # (a request then has under a tenth of the cap for its own tensors), and from which a successful
 # job also releases the allocator's cache.
 NEAR_LIMIT = 0.9
+CANCEL_POLL_S = 0.5  # a queued external multi-view call's cancel (inference.md: once a second)
 # CPU threads for the device-free part of the calls (``CpuFinish``): the mapper keeps two frames
 # in flight
 CPU_THREADS = 2
+
+
+class CancelledCallError(RuntimeError):
+    """An external engine's call whose caller cancelled it before it started."""
+
+    code = p.MULTIVIEW_ENGINE
 
 
 def is_out_of_memory(exc: BaseException) -> bool:
@@ -139,7 +146,7 @@ def create_app(state: ServerState) -> FastAPI:
     app = FastAPI(title="oh-my-slam inference server", docs_url=None, redoc_url=None)
 
     async def dispatch(key: str, call: Callable[[Any], dict[str, Any]], model: type,
-                       request: Request) -> Any:
+                       request: Request, cancelled: Callable[[], bool] | None = None) -> Any:
         status = state.status()
         if status in ("loading", "stopping"):
             return _error(503, f"server {status}")
@@ -156,9 +163,11 @@ def create_app(state: ServerState) -> FastAPI:
         except WorkerStoppedError:
             return _error(503, "server stopping")
         try:
-            result = await asyncio.wrap_future(fut)
+            result = await _wait(fut, cancelled)
             if isinstance(result, CpuFinish):
-                result = await _finish(result)
+                result = await _finish(result, cancelled)
+        except WorkerStoppedError:
+            return _error(503, "server stopping")
         except (InputError, FileNotFoundError, ValueError) as exc:
             return _error(400, type(exc).__name__, str(exc))
         except Exception as exc:
@@ -166,10 +175,22 @@ def create_app(state: ServerState) -> FastAPI:
                           else getattr(exc, "code", type(exc).__name__), str(exc))
         return model.model_validate(result)
 
-    async def _finish(part: CpuFinish) -> dict[str, Any]:
+    async def _wait(fut: Future[Any], cancelled: Callable[[], bool] | None) -> Any:
+        """``fut``'s result. With ``cancelled``, a call still queued ends within
+        ``CANCEL_POLL_S`` of its cancel or the server's stop; one that runs looks itself."""
+        got = asyncio.wrap_future(fut)
+        while cancelled is not None and not got.done():
+            await asyncio.wait({got}, timeout=CANCEL_POLL_S)
+            if (state.stopping or cancelled()) and fut.cancel():
+                if state.stopping:
+                    raise WorkerStoppedError("server stopping")
+                raise CancelledCallError("cancelled while queued")
+        return await got
+
+    async def _finish(part: CpuFinish, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
         """``part``'s response, computed on a CPU thread; its time adds to the device part's."""
         t0 = time.perf_counter()
-        out = await asyncio.get_running_loop().run_in_executor(state.cpu_pool, part.finish)
+        out = await _wait(state.cpu_pool.submit(part.finish), cancelled)
         out["timings"] = {"queue_s": part.queue_s,
                           "compute_s": part.compute_s + time.perf_counter() - t0}
         return out
@@ -192,6 +213,8 @@ def create_app(state: ServerState) -> FastAPI:
 
     @app.post(p.ROUTE_MULTIVIEW, response_model=p.MultiviewResponse)
     async def multiview(req: p.MultiviewRequest, request: Request) -> Any:
-        return await dispatch("multiview", lambda a: a.run(req), p.MultiviewResponse, request)
+        return await dispatch("multiview", lambda a: a.run(req), p.MultiviewResponse, request,
+                              None if req.engine == p.MAPANYTHING
+                              else lambda: p.cancel_requested(req))
 
     return app

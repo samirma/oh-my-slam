@@ -102,6 +102,16 @@ def serve(make_registry: Callable[[], Registry], device: str | None = None) -> i
             state.stopping = True
             server.should_exit = True
 
+        handle_exit = server.handle_exit
+
+        def stop(signum: int, frame: FrameType | None) -> None:
+            """uvicorn's handler waits for the open requests: an external engine's process ends
+            first, or its call would hold the stop for minutes."""
+            state.stopping = True
+            registry.close()
+            handle_exit(signum, frame)
+
+        server.handle_exit = stop  # type: ignore
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
         worker.submit(_load_models, state, device)

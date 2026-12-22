@@ -7,6 +7,7 @@ as COCO RLE on the same pixel grid as the geometry output for the same ``max_sid
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -192,6 +193,11 @@ class MultiviewRequest(BaseModel):
     want_depth: bool = True
 
 
+def cancel_requested(req: MultiviewRequest) -> bool:
+    """Whether the caller of an external engine wants no answer any more (``CANCEL_FILE``)."""
+    return req.engine != MAPANYTHING and (Path(req.out_dir) / CANCEL_FILE).exists()
+
+
 class MultiviewView(BaseModel):
     pose: list[list[float]]  # 4x4 cam-to-world (OpenCV axes), metres
     intrinsics: list[list[float]]  # 3x3 on the processed grid
@@ -199,6 +205,9 @@ class MultiviewView(BaseModel):
     height: int
     depth_path: str | None = None  # float32 (H, W) z-depth on the processed grid
     conf_path: str | None = None
+    # the engine's own estimate of the horizontal focal length, in pixels of the image file sent
+    # (``InferenceClient.multiview``: of the original one); None when it estimates none
+    fx_px: float | None = None
 
 
 class MultiviewResponse(BaseModel):

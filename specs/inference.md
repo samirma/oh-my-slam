@@ -6,20 +6,30 @@ Part of the [high-level specification](../high_level_spec.md) (§8, §10).
   * monocular depth;
   * gravity and intrinsics;
   * segmentation;
-  * multi-view registration fallbacks;
+  * multi-view registration;
   * whatever else mapping needs.
 
   Requests pay no start-up cost for resident models. `server.sh` starts and stops the server
-  and talks to it over a local socket. No other process loads a model, with one exception:
-  the older mapper's COLMAP subprocess may load its built-in CPU `SIFT_LIGHTGLUE`
-  matcher to re-match weak or loosely verified SIFT pairs during updates.
+  and talks to it over a local socket. Only the inference server loads models, except:
+  * The older mapper's COLMAP subprocess may load its built-in CPU `SIFT_LIGHTGLUE`
+    matcher to re-match weak or loosely verified SIFT pairs during updates.
+  * For an external multi-view engine the server may start one isolated, offline child per
+    call, at most one at a time, after verifying the pinned commit and SHA-256 digests of
+    sources and weights. The server owns and reaps it, terminating it on cancellation,
+    shutdown or timeout. Each process confines MPS work to one thread. In this configuration
+    the external engine and MapAnything load on demand; release MapAnything before starting
+    the child.
 * **Lanes.** These two lanes and the bulk step bound are required once `O3` itself is
   claimed. `O3-jobs` alone permits the single worker below (high_level_spec.md §12).
   * The **interactive** lane serves locate, frame analysis, dry runs and the registration phase
     of jobs.
   * The **bulk** lane serves fusion.
-  * Bulk work is split into steps short enough that an interactive request waits at most one
-    step. Each step runs one frame's inference, so a step is bounded by that frame's model time.
+  * Bulk work holding the device thread is split into steps short enough that an interactive
+    request waits at most one step, bounded by one frame's model time.
+    A joint registration call in the child may span many frames. The server must wait off
+    the device thread, keep serving interactive requests and check cancellation at least
+    once per second, including while queued. The engine manifest sets a finite wall timeout
+    per call including loading (`timeout_s`, 300 s for LoopMap). C12 still applies.
   * On a device that cannot run two models at once, such as the single MPS queue of Apple
     silicon, the lanes are priority queues: the interactive lane always runs first.
   * On a CUDA host they may run concurrently.

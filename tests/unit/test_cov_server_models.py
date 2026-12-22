@@ -52,7 +52,9 @@ def test_mps_is_preferred_when_available(available: bool, cuda: bool, device: st
         assert models.select_device() == device
 
 
-def test_the_registry_holds_one_adapter_per_server_route() -> None:
+def test_the_registry_holds_one_adapter_per_server_route(monkeypatch: pytest.MonkeyPatch
+                                                         ) -> None:
+    monkeypatch.setenv("OH_MY_SLAM_NONE_ENGINE", "mapanything")
     reg = models.build_registry()
     assert list(reg.adapters) == ["geometry", "gravity", "segment_yoloe", "multiview"]
     assert [type(a) for a in reg.adapters.values()] == [
@@ -335,7 +337,10 @@ def test_mapanything_views_carry_the_known_intrinsics_and_poses(
     assert res.metric_scale == 1.25 and len(res.views) == 2
     for i, view in enumerate(res.views):
         assert (view.width, view.height) == (6, 4)
-        assert view.pose[0][3] == float(i) and view.intrinsics[0][0] == 90.0
+        assert view.pose[0][3] == float(i) and len(view.intrinsics) == 3
+        # the known camera on the grid, never the model's own focal length (90)
+        np.testing.assert_allclose(np.diag(view.intrinsics), [
+            1500 * 6 / 2048, 1490 * 4 / 1536, 1.0] if i == 0 else [90.0, 90.0, 1.0])
         depth = np.load(view.depth_path or "")
         assert depth.dtype == np.float32 and view.depth_path.endswith(f"mv_depth_{i:04d}.npy")
         assert depth[0, 0] == 0.0 and depth[1, 1] == 0.0 and np.all(depth[2:] == 2.0 + i)
@@ -359,6 +364,49 @@ def test_mapanything_on_the_cpu_without_depth_or_scale(mapanything: mv.MapAnythi
     assert res["metric_scale"] == 1.0 and len(res["views"]) == 9
     assert all("depth_path" not in v and "conf_path" not in v for v in res["views"])
     assert not list((tmp_path / "o").iterdir()) and torch.calls == []
+
+
+def test_every_reader_of_mapanything_s_depth_finds_the_pixel_it_asks_for(
+        mapanything: mv.MapAnythingMultiview, tmp_path: Path) -> None:
+    """A depth grid whose focal length is the model's (0.54 of the camera's, as on
+    examples/camera) and whose margins are cropped: once out of the adapter, projecting a
+    camera's pixel onto it (``sample_depth``, ``motion.pair_scale``'s reading) gives the depth
+    the model saw at that pixel, and lifting it, a point on that pixel's ray."""
+    from oh_my_slam.core.types import Intrinsics
+    from oh_my_slam.mapping.anchored import own_grid, project, rays, sample_depth
+
+    W, H, w, h = 640, 360, 56, 28  # covered at 0.0875: 31.5 rows, 1.75 cut on each side
+    img = _image(tmp_path / "wide.png", W, H)
+    s = w / W
+    # a smooth surface whose depth tells the pixel: 2 m at the left to 4 m at the right
+    cols = (np.arange(w) + 0.5) / s
+    seen = np.tile(2.0 + 2.0 * cols / W, (h, 1)).astype(np.float32)
+    pred = _prediction(0)
+    pred["depth_z"] = Tensor(seen[None, ..., None], "mps")
+    pred["mask"] = Tensor(np.ones((1, h, w, 1), bool), "mps")
+    pred["conf"] = Tensor(np.ones((1, h, w), np.float32), "mps")
+    cam = Intrinsics(464.0, 464.0, W / 2, H / 2, W, H)
+    model_K = Intrinsics(0.54 * 464.0 * s, 0.54 * 464.0 * s, w / 2, h / 2, w, h)
+    pred["intrinsics"] = Tensor(model_K.K()[None], "mps")
+    mapanything.load("mps")
+    _MapAnything.last.preds = [pred]
+    v = mapanything.run(p.MultiviewRequest(image_paths=[str(img)], out_dir=str(tmp_path / "o"),
+                                           intrinsics=[cam.K().tolist()]))["views"][0]
+    depth, K = np.load(v["depth_path"]), np.array(v["intrinsics"])
+    G = Intrinsics(K[0, 0], K[1, 1], K[0, 2], K[1, 2], v["width"], v["height"])
+    uv = np.array([[80.0, 180.0], [200.0, 60.0], [320.0, 180.0], [560.0, 300.0]])
+    want = 2.0 + 2.0 * uv[:, 0] / W
+    z = sample_depth(depth, G, cam, uv)
+    np.testing.assert_allclose(z, want, atol=0.04)  # a cell is 0.036 m
+    back, _ = project(rays(cam, uv) * z[:, None], cam.K())
+    np.testing.assert_allclose(back, uv, atol=1e-6)
+    assert (depth[0] == 0).all() and (depth[-1] == 0).all() and (depth[2:-2] > 0).all()
+    # with the model's focal length the same readers take another pixel's depth
+    wrong = sample_depth(seen, model_K, cam, uv)
+    assert abs(wrong[0] - want[0]) > 0.3
+    # so a keyframe stored with it is read with its camera's; any other grid as it is
+    assert own_grid(cam, model_K) == cam.resized(w, h)
+    assert own_grid(cam, G) is G
 
 
 class _Weight:

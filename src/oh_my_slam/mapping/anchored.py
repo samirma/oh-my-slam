@@ -282,6 +282,7 @@ PARALLAX_SIN_MIN = 0.3  # map.md §1 "Two-view parallax": the sine is floored at
 PARALLAX_PLAUSIBLE_MARGIN = 2.0
 EDGE_REL = 0.06  # a depth sample whose 3x3 neighbourhood spans more than this is a depth edge
 GN_ITERATIONS = 15
+GRID_FOCAL_REL = 0.02  # a stored grid's focal length this far from its camera's is a model's
 BEHIND_PX = 1e6  # the pixel of a point behind the camera (a residual Huber ignores)
 HUBER_PX = 2.0
 HUBER_SIGMAS = 2.0
@@ -888,6 +889,15 @@ def valid_depth(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
     lo, hi = DEPTH_VALID_RANGE_M
     out: NDArray[np.bool_] = np.isfinite(depth) & (depth >= lo) & (depth <= hi)
     return out
+
+
+def own_grid(K: Intrinsics, G: Intrinsics) -> Intrinsics:
+    """The intrinsics of a stored depth grid ``G`` over the image of the camera ``K``: the
+    camera's own. A keyframe MapAnything placed before its grids took them was stored with the
+    model's focal length, which sends every reader (``sample_depth``, ``motion.pair_scale``) to
+    the depth of another pixel."""
+    own = K.resized(G.width, G.height)
+    return G if abs(G.fx / own.fx - 1.0) < GRID_FOCAL_REL else own
 
 
 def sample_depth(depth: NDArray[np.float32], K_grid: Intrinsics, K: Intrinsics,
@@ -1796,12 +1806,13 @@ class Keyframe:
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Keyframe:
-        return Keyframe(d["id"], d["name"], d["camera_id"], Intrinsics.from_dict(d["K"]),
+        K = Intrinsics.from_dict(d["K"])
+        return Keyframe(d["id"], d["name"], d["camera_id"], K,
                         np.asarray(d["T"], np.float64), float(d["sigma_pos_m"]),
                         float(d["sigma_rot_deg"]), d["state"], d["prior"], d["depth_kind"],
                         float(d["k_used"]), d["median_depth"], d["method"], int(d["inliers"]),
                         K_grid=None if d.get("K_grid") is None
-                        else Intrinsics.from_dict(d["K_grid"]), reason=d.get("reason"),
+                        else own_grid(K, Intrinsics.from_dict(d["K_grid"])), reason=d.get("reason"),
                         height_ok=bool(d.get("height_ok", True)), height_m=d.get("height_m"),
                         height_sigma_m=d.get("height_sigma_m"), seed=d.get("seed"),
                         seed_sigma=None if d.get("seed_sigma") is None

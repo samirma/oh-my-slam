@@ -179,6 +179,19 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     `total` spans the HTTP request: neither is a job execution stage, so they are not added to
     `timings_s` or folded into its `total` (they are reported in `Server-Timing`, §1, for the
     requests that measure them).
+    When an external multi-view engine is selected, `multiview_<engine>` totals seconds
+    spent calling each engine attempted, including failed attempts and retries.
+    `multiview_mapanything` then signals fallback. These stages are part of registration;
+    they do not identify which frames were placed.
+  * `focal_warnings` (oms/2.23), optional on the job, including a rejected job. For each
+    multi-view call that estimates focal length independently, group distinct views by
+    `camera_id` before placement checks. Convert estimated horizontal focal lengths to
+    rectified input pixels (undo crop and resize). With at least 8 finite positive estimates,
+    let m be their median. If their median absolute deviation is ≤ 3% of m and
+    `abs(m / stated_fx_px − 1) > 0.08`, report `{camera_id, stated_fx_px, estimated_fx_px,
+    views}` with estimate m and the number of valid views. Keep one warning per camera
+    (largest absolute ratio deviation, first on ties); omit the field if none qualify.
+    This suggests checking calibration. It changes no intrinsics, checks or statuses.
   * An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
     passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
     answers at once, whatever `wait_s`.
@@ -329,7 +342,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`, here and in [`Frames`]) include the
   image-registration noise, calibrated so that the containment targets
   (`update.sigma_containment`, evaluation.md) are met. Since oms/2.18 a registered frame's
-  sigmas on the prior-first engine (points fits, MapAnything, linked and standpoint placements,
+  sigmas on the prior-first engine (points fits, multi-view, linked and standpoint placements,
   map.md §2 Reference sigma) also carry its references' own: a frame resting on a loosely
   placed keyframe reports that looseness. The older mapper is exempt from that fixed-reference
   composition (map.md §1, Every engine, and §2 Reference sigma): its poses come from joint
@@ -499,7 +512,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   ahead of fusion on a single worker before `O3` (inference.md). It predicts with the
   procedure of map.md §2 (Match graph,
   steps 7 and 8), within the limit documented there for the frames a job places with the
-  MapAnything engine. The older mapper skips registration and drift refitting (map.md §4),
+  multi-view engine. The older mapper skips registration and drift refitting (map.md §4),
   so statuses that depend on the image fit, including `no_overlap` and `prior_conflict`,
   can differ. On first and later updates it applies the input checks and predicts pose
   duplicates for frames predicted `registered` with a prior: use metric priors as sent and
@@ -510,7 +523,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered`,
     `kept_at_prior` or `rejected`), `predicted_reason`;
-  * `prediction_uncertain: true` (oms/2.22) whenever the job may use MapAnything for
+  * `prediction_uncertain: true` (oms/2.22) whenever the job may use the multi-view engine for
     this frame but the dry run uses geometry alone (map.md §2, Match graph steps 7–8).
     Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
     predicted acceptance may change;
@@ -1003,7 +1016,7 @@ where to look at the map.
   * `map` keeps one map's jobs. A name that is not a valid map name is `invalid_request`; a
     valid name with no job, or of a map that does not exist, answers an empty list.
   * `limit` (default 50, at most 500) caps the list, and `truncated` says whether it did.
-  * Each [`JobEntry`] is the job without its `inputs`, `quality` and `timings_s`: `job_id`,
+  * Each [`JobEntry`] is the job without its `inputs`, `quality`, `focal_warnings` and `timings_s`: `job_id`,
     `map`, `state`, `progress`, `eta_s`, `created_at`, `ended_at`, `base_version`,
     `provisional_version`, `result_version`, `latest_version`, and:
 

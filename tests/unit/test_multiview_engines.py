@@ -30,11 +30,11 @@ from oh_my_slam.mapping import register_ma
 from oh_my_slam.reconstruction.multiview import run_joint
 from oh_my_slam.server import models
 from oh_my_slam.server.app import ServerState, create_app
-from oh_my_slam.server.gpu_worker import CpuFinish, GpuWorker
+from oh_my_slam.server.gpu_worker import CpuFinish, GpuWorker, WorkerStoppedError
 from oh_my_slam.server.models import multiview_external as mx
 from oh_my_slam.server.runners import launch
 from oh_my_slam.service import backend as be
-from oh_my_slam.service import prior_first
+from oh_my_slam.service import focal_check, prior_first
 from oh_my_slam.service.errors import ApiError
 from tests.fakes.fake_torch import installed, make_torch
 from tests.fakes.service import FakeBackend
@@ -68,7 +68,8 @@ def run(model, images, device):
     n = len(images)
     d = np.full((12, 16), 2.0)
     d[0, 0], d[0, 1] = np.nan, -1.0
-    return [np.eye(4)] * n, [d] * n, [(20.0, 20.0, 0.0, 10.0)] * n
+    focals = [9.0, np.nan, 0.0, 9.0, 9.0, 9.0][:n]
+    return [np.eye(4)] * n, [d] * n, [(20.0, 20.0, 0.0, 10.0)] * n, focals
 '''
 
 
@@ -126,8 +127,27 @@ def test_every_manifest_pins_its_engine_and_has_a_runner(monkeypatch: pytest.Mon
         assert e.home == Path(me.DEFAULT_HOME).expanduser() / e.folder
         assert 0 < e.overlap < e.max_views and e.timeout_s < 900  # the client's timeout
         assert (mx.RUNNERS / f"run_{name.replace('-', '_')}.py").is_file()
+        assert (me.MANIFESTS / f"{name}.txt").is_file()  # its environment's versions
     monkeypatch.setenv(me.NONE_ENGINE_ENV, "mapanything")
-    assert me.selected() is None
+    assert me.selected() is None and me.preferred() is None
+
+
+def test_the_default_engine_is_used_where_it_is_installed(
+        engine: me.Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``DEFAULT_NONE_ENGINE`` is the one switch: an external engine where it is installed, else
+    MapAnything; a name in the environment is taken as it is."""
+    monkeypatch.delenv(me.NONE_ENGINE_ENV)
+    monkeypatch.setattr(me, "DEFAULT_NONE_ENGINE", me.MAPANYTHING)  # every engine opt-in
+    assert me.none_engine() == me.MAPANYTHING and me.selected() is me.preferred() is None
+    monkeypatch.setattr(me, "DEFAULT_NONE_ENGINE", NAME)
+    assert me.none_engine() == NAME and me.selected() == me.preferred() == engine
+    engine.weight_files()[0].unlink()
+    assert me.none_engine() == me.MAPANYTHING and me.selected() is None
+    assert me.preferred() == engine  # the server says what is wrong with it
+    monkeypatch.setenv(me.NONE_ENGINE_ENV, NAME)
+    assert me.none_engine() == NAME and me.selected() == engine
+    monkeypatch.setenv(me.NONE_ENGINE_ENV, "geometric")
+    assert me.none_engine() == "geometric" and me.selected() is None
 
 
 def test_an_engine_is_verified_against_its_pins(engine: me.Engine) -> None:
@@ -163,6 +183,8 @@ def test_the_launcher_answers_or_reports_the_error(engine: me.Engine, tmp_path: 
     assert launch.main([runner, str(req), str(res)]) == 0
     got = json.loads(res.read_text())
     assert len(got["views"]) == 2 and got["views"][1]["grid_to_image"] == [20.0, 20.0, 0.0, 10.0]
+    # its own focal length in pixels of the image (20 a sample), when it is one
+    assert [v["fx_px"] for v in got["views"]] == [180.0, None]
     d = np.load(got["views"][1]["depth"])
     assert d.dtype == np.float32 and d[0, 0] == d[0, 1] == 0.0 and d[1, 1] == 2.0
     req.write_text(json.dumps({**ask, "images": ["bad"]}))
@@ -227,7 +249,7 @@ def test_the_slot_runs_the_engine_in_its_own_process(slot: mx.ExternalMultiview,
     v = got.views[0]
     # our intrinsics on the depth's grid (20 px a sample, 10 rows cropped), never the engine's
     assert v.intrinsics == [[8.0, 0.0, 8.0], [0.0, 8.0, 5.5], [0.0, 0.0, 1.0]]
-    assert (v.width, v.height) == (16, 12)
+    assert (v.width, v.height) == (16, 12) and v.fx_px == 180.0
 
 
 def test_mapanything_is_loaded_on_demand_and_released(slot: mx.ExternalMultiview, tmp_path: Path
@@ -271,11 +293,127 @@ def test_a_cancel_and_a_stopping_server_end_the_process(slot: mx.ExternalMultivi
     reg.add(type("Plain", (), {"key": "plain"})())
     threading.Timer(0.5, reg.close).start()
     t = time.monotonic()
-    with pytest.raises(mx.EngineFailedError, match="test-joint: "):
+    with pytest.raises(WorkerStoppedError):  # no failure of the engine: nothing takes over
         _joint(slot, _ask(tmp_path, ["slow"]))
     assert time.monotonic() - t < 20
     slot._proc = None
     slot.close()  # nothing runs
+
+
+def _serving(slot: mx.ExternalMultiview, worker: GpuWorker) -> tuple[ServerState, TestClient]:
+    reg = models.Registry()
+    reg.add(slot)
+    worker.submit(reg.load_all, "cpu").result(timeout=10)
+    state = ServerState(registry=reg, worker=worker, loading=False)
+    return state, TestClient(create_app(state))
+
+
+def _wait_for(done: Any) -> None:
+    end = time.monotonic() + 20
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("queued", ["device", "threads", "process"])
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_queued_call_ends_within_a_second_of_its_cancel_or_the_stop(
+        slot: mx.ExternalMultiview, tmp_path: Path, queued: str, stop: bool) -> None:
+    """inference.md: cancellation is checked at least once per second, including while queued:
+    behind another request of the device thread, of the CPU threads, of the engine's process."""
+    worker = GpuWorker()
+    worker.start()
+    state, http = _serving(slot, worker)
+    hold = threading.Event()
+    if queued == "device":
+        worker.submit(hold.wait)
+    elif queued == "threads":
+        for _ in range(2):
+            state.cpu_pool.submit(hold.wait)
+    else:
+        slot._one.acquire()
+    got: list[httpx.Response] = []
+    call = threading.Thread(target=lambda: got.append(
+        http.post(p.ROUTE_MULTIVIEW, json=_ask(tmp_path, ["a"]).model_dump())))
+    try:
+        call.start()
+        time.sleep(0.7)  # it waits, whatever is polled
+        assert not got
+        t = time.monotonic()
+        if stop:
+            state.stopping = True
+            state.registry.close()
+        else:
+            (tmp_path / "o").mkdir(exist_ok=True)
+            (tmp_path / "o" / p.CANCEL_FILE).touch()
+        call.join(10)
+        assert time.monotonic() - t < 2 and slot._proc is None  # never started
+        assert (got[0].status_code, got[0].json()["error"]) == (
+            (503, "server stopping") if stop else (500, p.MULTIVIEW_ENGINE))
+    finally:
+        hold.set()
+        if queued == "process":
+            slot._one.release()
+        worker.stop()
+        state.cpu_pool.shutdown()
+
+
+def test_a_cancelled_or_killed_process_is_reaped(slot: mx.ExternalMultiview, tmp_path: Path
+                                                 ) -> None:
+    """The process ends with the cancel, within a second; one killed from outside is a failure
+    of the engine."""
+    worker = GpuWorker()
+    worker.start()
+    state, http = _serving(slot, worker)
+    try:
+        for kill in (True, False):
+            slot._proc = None
+            got: list[httpx.Response] = []
+            call = threading.Thread(target=lambda got=got: got.append(
+                http.post(p.ROUTE_MULTIVIEW, json=_ask(tmp_path, ["slow"]).model_dump())))
+            call.start()
+            _wait_for(lambda: slot._proc is not None)
+            proc = slot._proc
+            assert proc is not None
+            if kill:
+                proc.kill()
+            else:
+                (tmp_path / "o" / p.CANCEL_FILE).touch()
+            call.join(5)
+            assert proc.returncode is not None and got[0].status_code == 500
+            assert ("ended with code -9" if kill else "cancelled") in got[0].json()["detail"]
+    finally:
+        worker.stop()
+        state.cpu_pool.shutdown()
+
+
+def test_the_client_gives_focal_lengths_of_the_original_image_and_stops_waiting(
+        tmp_path: Path) -> None:
+    from PIL import Image
+
+    sock, big, small = tmp_path / "s.sock", tmp_path / "big.jpg", tmp_path / "small.jpg"
+    sock.touch()
+    Image.new("RGB", (4000, 3000)).save(big)
+    Image.new("RGB", (320, 240)).save(small)
+    sizes: list[int] = []
+
+    def answer(r: httpx.Request) -> httpx.Response:
+        paths = json.loads(r.content)["image_paths"]
+        for i in paths:
+            with Image.open(i) as im:
+                sizes.append(im.width)
+        v = {"pose": np.eye(4).tolist(), "intrinsics": np.eye(3).tolist(), "width": 4, "height": 3}
+        return httpx.Response(200, json={"engine": NAME, "views": [
+            {**v, "fx_px": 0.7 * sizes[0]}, {**v, "fx_px": 200.0}, v]})
+
+    got = run_joint(NAME, [big, small, big], tmp_path, [K] * 3, served(sock, answer))
+    assert sizes[0] < 4000 and sizes[1] == 320
+    assert got[0].fx_px == pytest.approx(2800.0) and got[1].fx_px == 200.0
+    assert got[2].fx_px is None
+    (tmp_path / p.CANCEL_FILE).touch()
+    with pytest.raises(MultiviewEngineError, match="cancelled while the server was busy"):
+        run_joint(NAME, [small], tmp_path, [K], served(sock, lambda _: httpx.Response(
+            503, json={"error": "busy"})))
 
 
 def test_a_missing_engine_leaves_the_server_ready_and_answers_typed(
@@ -284,6 +422,7 @@ def test_a_missing_engine_leaves_the_server_ready_and_answers_typed(
     without the engine (it answers with MapAnything: found out, not taken for the engine's)."""
     engine.weight_files()[0].unlink()
     monkeypatch.setattr(mx, "MapAnythingMultiview", _MapAnything)
+    _MapAnything.loads = []
     reg = models.Registry()
     reg.add(mx.ExternalMultiview(engine))
     worker = GpuWorker()
@@ -293,6 +432,8 @@ def test_a_missing_engine_leaves_the_server_ready_and_answers_typed(
         http = TestClient(create_app(ServerState(registry=reg, worker=worker, loading=False)))
         h = http.get(p.ROUTE_HEALTH).json()
         assert h["status"] == "ready" and "missing" in h["models"]["multiview"]["detail"]
+        assert h["models"]["multiview"]["detail"].startswith("MapAnything (test) answers")
+        assert _MapAnything.loads == ["cpu"]  # resident: no engine needs its memory
         r = http.post(p.ROUTE_MULTIVIEW, json=_ask(tmp_path, ["a"]).model_dump())
         assert r.status_code == 500 and r.json()["error"] == p.MULTIVIEW_ENGINE
     finally:
@@ -361,6 +502,10 @@ def test_joint_views_types_its_errors_and_passes_a_cancel_on(
     with pytest.raises(ApiError) as err:
         b.joint_views(NAME, [tmp_path / "a"], [K], tmp_path / "o2")
     assert err.value.code == "inference_unavailable"
+    monkeypatch.setattr(mv, "run_joint", cancelled)  # the service stops: no other engine either
+    threading.Timer(0.05, b.terminate).start()
+    with pytest.raises(ApiError, match="the service stopped"):
+        b.joint_views(NAME, [tmp_path / "a"], [K], tmp_path / "o3")
 
 
 # -- registration --------------------------------------------------------------------------------
@@ -409,6 +554,78 @@ def test_mapanything_takes_over_from_a_failed_engine(client: Client,
     assert {f["method"] for f in rows[1:]} == {register_ma.MAPANYTHING}
     assert "multiview_mapanything" in job["timings_s"]  # it took over
     assert "test-joint failed (missing (test)): MapAnything" in caplog.text
+
+
+def test_focal_warnings_say_when_the_engine_disagrees_with_the_calibration(
+        client: Client) -> None:
+    """api.md §4 (oms/2.23): one warning per camera, on the job, its record and a rejected job,
+    never in the job list; nothing else changes."""
+    from oh_my_slam.service.jobs import Job
+
+    fx = CAM["fx"]
+    client.backend.joint_fx = 1.1 * fx
+    engine = me.selected()
+    assert engine is not None
+    text = json.loads((me.MANIFESTS / f"{NAME}.json").read_text())
+    (me.MANIFESTS / f"{NAME}.json").write_text(json.dumps({**text, "max_views": 12}))
+    poses = [base_pose(4.0 * k, 0.15 * k - 0.6) for k in range(9)]
+    fr, files = ma_frames(client, poses, trust=None, depth=False)
+    job = client.update("m", fr, files, cameras={"cam": CAM})
+    assert job["state"] == "committed"
+    (w,) = job["focal_warnings"]
+    assert (w["camera_id"], w["views"]) == ("cam", 9)
+    assert w["estimated_fx_px"] / w["stated_fx_px"] == pytest.approx(1.1)
+    kept = client.service.jobs.get(job["job_id"])
+    assert Job.from_record(kept.record()).focal_warnings == [w]
+    entries, _ = client.service.jobs.entries("m", 5)
+    assert "focal_warnings" not in entries[0]
+    client.backend.joint_fx = 1.05 * fx
+    job = client.update("m2", fr, files, cameras={"cam": CAM})
+    assert job["state"] == "committed" and "focal_warnings" not in job
+    # nothing registers: rejected, and the reason to look at is still there
+    client.backend.joint_fx = 0.8 * fx
+    client.backend.mv_pose = {k: base_pose(180.0 * (i % 2), 40.0 * i) for i, k in enumerate(
+        client.backend.mv_pose)}
+    job = client.update("m3", fr, files, cameras={"cam": CAM},
+                        accept_if={"max_rejected_share": 0.5})
+    assert job["state"] == "rejected" and job["focal_warnings"][0]["views"] >= 8
+
+
+def test_the_rule_of_the_focal_warnings() -> None:
+    small = Intrinsics(80.0, 80.0, 80.0, 60.0, 160, 120)  # the same camera's stored half
+    base = [("c", K, 180.0)] * 7
+    assert focal_check.of_call([*base, ("c", K, None), ("c", K, float("nan")), ("c", K, 0.0),
+                                ("d", K, 180.0)]) == []  # 7 estimates
+    (w,) = focal_check.of_call([("c", small, 90.0), *base])
+    assert w == {"camera_id": "c", "stated_fx_px": 160.0, "estimated_fx_px": 180.0, "views": 8}
+    assert focal_check.of_call([("c", K, 172.7)] * 8) == []  # under 8 %
+    spread = [("c", K, 180.0 * (1 + s * 0.031)) for s in (-1, 1)] * 4
+    assert focal_check.of_call(spread) == []  # deviates more than 3 % of the median
+    low = {**w, "estimated_fx_px": 120.0}
+    tie = {**w, "estimated_fx_px": 140.0}
+    assert focal_check.merged([], [w]) == [w]
+    assert focal_check.merged([w], [tie]) == [w]
+    assert focal_check.merged([w], [low, {**w, "camera_id": "d"}]) == [
+        low, {**w, "camera_id": "d"}]
+
+
+def test_failed_calls_and_retries_count_in_the_job_s_seconds(client: Client,
+                                                             monkeypatch: pytest.MonkeyPatch
+                                                             ) -> None:
+    def oom(*a: Any) -> Any:
+        time.sleep(0.05)
+        raise ApiError("out_of_memory", "no room (test)")
+
+    monkeypatch.setattr(client.backend, "joint_views", oom)
+    monkeypatch.setattr(client.backend, "geometry_views", oom)
+    text = json.loads((me.MANIFESTS / f"{NAME}.json").read_text())
+    (me.MANIFESTS / f"{NAME}.json").write_text(json.dumps({**text, "max_views": 12}))
+    fr, files = ma_frames(client, [base_pose(0, 0.1 * k - 0.5) for k in range(10)], trust=None,
+                          depth=False)
+    job = client.update("m", fr, files, cameras={"cam": CAM})
+    assert job["state"] == "failed" and job["error"]["code"] == "out_of_memory"
+    assert job["timings_s"]["multiview_test-joint"] >= 0.1  # halved, called again
+    assert job["timings_s"]["multiview_mapanything"] >= 0.05
 
 
 def _registration(tmp_path: Path, n: int, joint: Any, max_views: int = 12

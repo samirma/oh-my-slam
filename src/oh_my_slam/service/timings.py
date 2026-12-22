@@ -25,7 +25,7 @@ DEFAULTS: dict[str, float] = {
     # a job's phases: the checks of every frame sent, MapAnything's registration of a
     # camera-only frame, and what a job costs beyond its frames (clone, save, commit)
     "checks_per_frame": 0.02,
-    "registration_mapanything_per_frame": 1.9,
+    "registration_multiview_per_frame": 1.9,
     "job_overhead": 0.4,
     # fusion per kept frame by class (``fusion_class``: the prior's trust class and the depth
     # kind), its objects included: camera-only frames (MapAnything) fuse 5.8-11.2 s per frame,
@@ -121,7 +121,7 @@ class Timings:
             return 0.0, 0.0
         reg = (self.median("job_overhead") + sent * self.median("checks_per_frame")
                + geometric * self.median("registration_per_frame")
-               + mapanything * self.median("registration_mapanything_per_frame"))
+               + mapanything * self.median("registration_multiview_per_frame"))
         if classes:
             share = kept / max(sum(classes.values()), 1)  # the classes of the sent frames
             fus = sum(n * share * self.fusion_median(c) for c, n in classes.items())

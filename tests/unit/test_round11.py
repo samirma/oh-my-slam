@@ -218,11 +218,11 @@ def test_a_monocular_frame_of_a_single_anchor_call_reports_the_sigma_floor(
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed", job["quality"]
     got = [i for i in job["inputs"][1:] if i["status"] == "registered"]
-    assert got and all(i["sigma_rot_deg"] >= register_ma.SINGLE_ANCHOR_SIGMA_ROT_DEG
+    assert got and all(i["sigma_rot_deg"] >= register_ma.CONSERVATIVE.single_anchor_rot_deg
                        for i in got)
-    assert job["inputs"][0]["sigma_rot_deg"] < register_ma.SINGLE_ANCHOR_SIGMA_ROT_DEG
+    assert job["inputs"][0]["sigma_rot_deg"] < register_ma.CONSERVATIVE.single_anchor_rot_deg
     placed = register_ma.Placement("registered", anchors=("k1",))
-    assert placed.sigma_rot_floor == register_ma.SINGLE_ANCHOR_SIGMA_ROT_DEG
+    assert placed.sigma_rot_floor == register_ma.CONSERVATIVE.single_anchor_rot_deg
     assert register_ma.Placement("registered", anchors=("k1", "k2")).sigma_rot_floor == 0.0
 
 

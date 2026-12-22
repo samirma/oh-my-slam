@@ -75,12 +75,13 @@ class Registry:
 
 
 def build_registry() -> Registry:
-    """The adapters, one per route; the multi-view one with the external engine that
-    ``OH_MY_SLAM_NONE_ENGINE`` selects, else MapAnything alone."""
+    """The adapters, one per route; the multi-view one with the external engine of
+    ``OH_MY_SLAM_NONE_ENGINE`` or the default one (it answers with MapAnything when that is not
+    installed), else MapAnything alone."""
     from oh_my_slam.core import multiview_engines
 
     reg = Registry()
-    engine = multiview_engines.selected()
+    engine = multiview_engines.preferred()
     from oh_my_slam.server.models.geometry_moge import MoGeGeometry
     from oh_my_slam.server.models.gravity_geocalib import GeoCalibGravity
     from oh_my_slam.server.models.multiview_external import ExternalMultiview

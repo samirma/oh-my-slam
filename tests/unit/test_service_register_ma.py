@@ -18,6 +18,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import register_ma
 from oh_my_slam.service import prior_first
 from oh_my_slam.service.errors import ApiError
+from oh_my_slam.service.jobs import Job
 from oh_my_slam.service.update import FrameWork, UpdateWork
 from tests.fakes.service import FakeBackend
 from tests.synth.room import base_pose
@@ -45,7 +46,7 @@ def ma_frames(c: Client, poses: list[np.ndarray], **kw: Any
 
 def test_engine_switch_and_camera_only_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(prior_first.NONE_ENGINE_ENV, raising=False)
-    assert prior_first.none_engine() == prior_first.DEFAULT_NONE_ENGINE
+    assert prior_first.none_engine() == "mapanything"  # no external engine here (conftest)
     w = UpdateWork("m", [FrameWork(0, "a", "cam", b""),
                          FrameWork(1, "b", "cam", b"", prior={"trust": "metric"}),
                          FrameWork(2, "c", "cam", b"", prior={"trust": "none"})])
@@ -89,7 +90,7 @@ def test_a_camera_only_map_turning_in_place(client: Client) -> None:
     q = job["quality"]
     assert q["max_displacement_m"] is None and q["max_displacement_deg"] == 0.0
     h = client.get("/api/health", "Health")["timings"]
-    assert h["registration_mapanything_per_frame"]["count"] == 5
+    assert h["registration_multiview_per_frame"]["count"] == 5
     assert h["checks_per_frame"]["source"] == "measured"
 
 
@@ -177,7 +178,8 @@ def test_too_close_and_a_new_map_without_origin(client: Client, tmp_path: Path) 
     am.root.mkdir()
     work = type("W", (), {"name": "f", "camera_id": "cam", "index": 0})()
     got, reg_s, fuse_s = prior_first._register_none(
-        None, am, [type("F", (), {"work": work})()], tmp_path, print)  # type: ignore[arg-type]
+        None, am, [type("F", (), {"work": work})()], tmp_path, print,  # type: ignore[arg-type]
+        Job("j", "m", 0.0))
     assert [(p.status, p.reason) for p in got] == [("rejected", "no_overlap")] and fuse_s == 0.0
 
 

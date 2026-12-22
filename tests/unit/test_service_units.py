@@ -511,7 +511,7 @@ def test_timings_persist_and_predict(tmp_path: Path) -> None:
     d = DEFAULTS
     assert t.predict_update(2, 1) == pytest.approx(
         d["job_overhead"] + 2 * d["checks_per_frame"] + d["registration_per_frame"]
-        + d["registration_mapanything_per_frame"] + 2 * d["fusion_per_frame"]
+        + d["registration_multiview_per_frame"] + 2 * d["fusion_per_frame"]
         + 2 * d["commit_per_keyframe"])
     assert t.predict_phases(0, 0, 0, 0) == (0.0, 0.0)
     # R25: fusion by class (trust class, depth kind), the commit per keyframe of the version

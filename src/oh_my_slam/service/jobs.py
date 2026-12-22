@@ -65,7 +65,8 @@ class Job:
     error: dict[str, Any] | None = None
     ended: float | None = None
     frames: int = 0  # frames sent
-    camera_only: int = 0  # ... of them registered by MapAnything (``prior_first.none_engine``)
+    focal_warnings: list[dict[str, Any]] = field(default_factory=list)  # ``focal_check``
+    camera_only: int = 0  # ... of them for the multi-view engine (``prior_first.none_engine``)
     classes: dict[str, int] = field(default_factory=dict)  # ... by fusion class (``timings``)
     keyframes: int = 0  # the map's keyframes when it was queued
     started: float | None = None
@@ -107,6 +108,7 @@ class Job:
             "quality": self.quality, "scale_source": self.scale_source,
             "scale_sigma_rel": self.scale_sigma_rel, "timings_s": self.timings_s,
             "error": self.error,
+            **({"focal_warnings": self.focal_warnings} if self.focal_warnings else {}),
         }
 
     def record(self) -> dict[str, Any]:
@@ -119,7 +121,8 @@ class Job:
         return Job(d["job_id"], d["map"], float(d["created"]), d["state"], float(d["progress"]),
                    d["eta_s"], d.get("base_version"), d["result_version"], d["inputs"],
                    d["quality"], d.get("scale_source"), d.get("scale_sigma_rel"),
-                   d.get("timings_s", {}), d["error"], d.get("ended"), int(d.get("frames", 0)))
+                   d.get("timings_s", {}), d["error"], d.get("ended"), int(d.get("frames", 0)),
+                   focal_warnings=d.get("focal_warnings", []))
 
 
 Runner = Callable[[Job, Callable[[], None]], None]
@@ -318,7 +321,8 @@ class Jobs:
             return [self._entry(j) for j in kept[:limit]], len(kept) > limit
 
     def _entry(self, job: Job) -> dict[str, Any]:
-        """A job's ``JobEntry``: the job without its inputs, quality and timings."""
+        """A job's ``JobEntry``: the job without its inputs, quality, focal
+        warnings and timings."""
         b = self.view(job)
         q = job.quality
         return {**{k: b[k] for k in ENTRY_KEYS},

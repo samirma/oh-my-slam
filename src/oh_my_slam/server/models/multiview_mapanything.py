@@ -53,6 +53,20 @@ def build_on_meta(cls: Any, config: dict[str, Any], weights: str, device: str) -
     return model.to(torch.device(device)).eval()
 
 
+def on_full_image(grid: Any, width: int, height: int) -> Any:
+    """``grid`` (MapAnything's: the image of ``width`` x ``height`` resized by one factor to cover
+    it, its margins cropped evenly) on a grid of the same shape over the whole image (nearest; 0
+    where the crop saw nothing), so that the image's intrinsics resized to it are the grid's."""
+    h, w = grid.shape
+    s = max(w / width, h / height)
+    u, v = (np.floor((np.arange(n) + 0.5) * size * s / n - (size * s - n) / 2).astype(int)
+            for n, size in ((w, width), (h, height)))
+    out = np.zeros_like(grid)
+    iu, iv = np.flatnonzero((u >= 0) & (u < w)), np.flatnonzero((v >= 0) & (v < h))
+    out[np.ix_(iv, iu)] = grid[np.ix_(v[iv], u[iu])]
+    return out
+
+
 class MapAnythingMultiview:
     key = "multiview"
     name = "MapAnything (apache)"
@@ -86,12 +100,13 @@ class MapAnythingMultiview:
         import torch
         from mapanything.utils.image import preprocess_inputs
 
-        views = []
+        views, sizes = [], []
         n = len(req.image_paths)
         for i, p in enumerate(req.image_paths):
             path = Path(p)
             rgb = load_rgb(path, max_side=_LOAD_SIDE)
             ow, oh = upright_size(path)
+            sizes.append((ow, oh))
             view: dict[str, Any] = {"img": torch.from_numpy(rgb)}
             K = None if req.intrinsics is None else req.intrinsics[i]
             if K is not None:
@@ -127,6 +142,15 @@ class MapAnythingMultiview:
             mask = pred["mask"][0, ..., 0].detach().cpu().numpy().astype(bool)
             conf = pred["conf"][0].detach().float().cpu().numpy()
             depth = np.where(mask & np.isfinite(depth), depth, 0.0).astype(np.float32)
+            given = None if req.intrinsics is None else req.intrinsics[i]
+            if given is not None:
+                # the depth goes with the camera's own calibration (map.md §2 step 8): the
+                # model's focal length, which can be far from the one it is given (756 px for a
+                # camera of 1392 on examples/camera), would send a reader of the grid to the
+                # depth of another pixel
+                (ow, oh), (gh, gw) = sizes[i], depth.shape
+                depth, conf = (on_full_image(g, ow, oh) for g in (depth, conf))
+                K = np.asarray(given, np.float64) * [[gw / ow], [gh / oh], [1.0]]
             entry: dict[str, Any] = {
                 "pose": pose.tolist(),
                 "intrinsics": K.tolist(),

@@ -29,6 +29,7 @@ class MultiviewResult:
     height: int
     depth_path: Path | None
     conf_path: Path | None
+    fx_px: float | None = None  # the engine's own estimate, in pixels of the image
 
 
 def run_multiview(
@@ -67,6 +68,7 @@ def _results(res: p.MultiviewResponse) -> list[MultiviewResult]:
             height=v.height,
             depth_path=Path(v.depth_path) if v.depth_path else None,
             conf_path=Path(v.conf_path) if v.conf_path else None,
+            fx_px=v.fx_px,
         )
         for v in res.views
     ]

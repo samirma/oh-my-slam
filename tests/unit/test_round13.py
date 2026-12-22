@@ -443,7 +443,7 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/2.22"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
+    assert schema.SCHEMA_VERSION == "oms/2.23"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(

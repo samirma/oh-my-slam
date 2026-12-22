@@ -1,0 +1,24 @@
+# LoopMap's environment (Python 3.12), the versions it was measured with: README "External
+# multi-view engines". The package itself runs from its checkout.
+einops==0.8.2
+filelock==4.7.0
+fsspec==2026.9.0
+hf-xet==1.8.2
+huggingface-hub==2.8.0
+jinja2==3.1.6
+markupsafe==3.0.4
+mpmath==1.3.0
+networkx==3.7
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+packaging==26.4
+pillow==13.0.0
+pyyaml==6.0.5
+safetensors==0.8.0
+scipy==1.18.1
+setuptools==84.2.1
+sympy==1.14.0
+torch==2.16.0
+torchvision==0.29.2
+tqdm==4.70.2
+typing-extensions==4.16.0

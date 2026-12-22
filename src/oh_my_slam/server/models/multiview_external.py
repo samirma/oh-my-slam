@@ -21,10 +21,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from oh_my_slam.client.protocol import CANCEL_FILE, MAPANYTHING, MULTIVIEW_ENGINE, MultiviewRequest
+from oh_my_slam.client.protocol import (
+    MAPANYTHING,
+    MULTIVIEW_ENGINE,
+    MultiviewRequest,
+    cancel_requested,
+)
 from oh_my_slam.core.multiview_engines import Engine, EngineUnavailableError
 from oh_my_slam.server import runners
-from oh_my_slam.server.gpu_worker import CpuFinish
+from oh_my_slam.server.gpu_worker import CpuFinish, WorkerStoppedError
 from oh_my_slam.server.models.multiview_mapanything import MapAnythingMultiview
 
 log = logging.getLogger(__name__)
@@ -66,15 +71,18 @@ class ExternalMultiview:
 
     def load(self, device: str) -> None:
         """Verify the pinned checkout and weights; nothing is loaded. A missing engine is no
-        failed server: its requests answer ``MULTIVIEW_ENGINE``."""
+        failed server: MapAnything is loaded in its place, and requests that name the engine
+        answer ``MULTIVIEW_ENGINE``."""
         self.device = device
         try:
             self.engine.verify()
             self.detail = f"{self.engine.name} at commit {self.engine.commit[:12]}, on demand"
         except EngineUnavailableError as exc:
             self.problem = str(exc)
-            self.detail = f"unavailable: {exc}"
-            log.error("multi-view engine unavailable: %s", exc)
+            self.detail = f"{self.fallback.name} answers; unavailable: {exc}"
+            log.warning("multi-view engine unavailable, %s in its place: %s",
+                        self.fallback.name, exc)
+            self._load_fallback()
 
     def warmup(self) -> None:
         pass
@@ -87,10 +95,7 @@ class ExternalMultiview:
 
     def run(self, req: MultiviewRequest) -> dict[str, Any] | CpuFinish:
         if req.engine == MAPANYTHING:
-            if not self.fallback_loaded:
-                log.info("loading %s on demand", self.fallback.name)
-                self.fallback.load(self.device)
-                self.fallback_loaded = True
+            self._load_fallback()
             return self.fallback.run(req)
         if req.engine != self.engine.name:
             raise EngineFailedError(f"this server runs {self.engine.name}, not {req.engine}")
@@ -98,6 +103,12 @@ class ExternalMultiview:
             raise EngineFailedError(self.problem)
         self._release()
         return CpuFinish(lambda: self._joint(req))
+
+    def _load_fallback(self) -> None:
+        if not self.fallback_loaded:
+            log.info("loading %s", self.fallback.name)
+            self.fallback.load(self.device)
+            self.fallback_loaded = True
 
     def _release(self) -> None:
         """Give the device back what this process holds and does not need meanwhile."""
@@ -123,24 +134,30 @@ class ExternalMultiview:
             "images": req.image_paths, "repo": str(e.checkout), "device": self.device,
             "weights": [str(w) for w in e.weight_files()], "out_dir": str(out)}))
         runner = RUNNERS / f"run_{e.name.replace('-', '_')}.py"
-        with self._one:
+        while not self._one.acquire(timeout=POLL_S):  # another call's process runs
+            self._check(req)
+        try:
+            self._check(req)
             t0 = time.perf_counter()
             why = None
             with said.open("wb") as fh:
                 self._proc = subprocess.Popen(
                     [str(e.python), "-P", str(RUNNERS / "launch.py"), str(runner), str(ask),
                      str(got)], stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=engine_env())
-                while self._proc.poll() is None and why is None:
-                    if self._closed or (out / CANCEL_FILE).exists():
-                        why = "cancelled"
-                    elif time.perf_counter() - t0 > e.timeout_s:
-                        why = f"no answer after {e.timeout_s:.0f} s"
-                    else:
-                        time.sleep(POLL_S)
-                if why is not None:
+                try:
+                    while self._proc.poll() is None and why is None:
+                        self._check(req)
+                        if time.perf_counter() - t0 > e.timeout_s:
+                            why = f"no answer after {e.timeout_s:.0f} s"
+                        else:
+                            time.sleep(POLL_S)
+                finally:  # however it ended, it is reaped here
                     self._proc.kill()
-                code = self._proc.wait()
+                    code = self._proc.wait()
+            self._check(req)  # ``close`` ended it
             took = time.perf_counter() - t0
+        finally:
+            self._one.release()
         res = json.loads(got.read_text()) if why is None and got.exists() else {}
         if "views" not in res:
             why = why or res.get("error") or (f"it ended with code {code}: "
@@ -151,6 +168,14 @@ class ExternalMultiview:
                  res["load_s"], res["wall_s"])
         return {"views": [self._view(req, i, v) for i, v in enumerate(res["views"])],
                 "engine": e.name, "metric_scale": 1.0, "timings": {}}
+
+    def _check(self, req: MultiviewRequest) -> None:
+        """Raise when the call is not wanted any more: the server stops (no failure of the
+        engine: nothing takes over), or the job was cancelled."""
+        if self._closed:
+            raise WorkerStoppedError("server stopping")
+        if cancel_requested(req):
+            raise EngineFailedError(f"{self.engine.name}: cancelled")
 
     @staticmethod
     def _view(req: MultiviewRequest, i: int, v: dict[str, Any]) -> dict[str, Any]:
@@ -164,5 +189,6 @@ class ExternalMultiview:
             raise EngineFailedError("an external engine needs every view's intrinsics")
         sx, sy, ox, oy = v["grid_to_image"]
         return {"pose": v["pose"], "width": w, "height": h, "depth_path": v["depth"],
+                "fx_px": v["fx_px"],
                 "intrinsics": [[K[0][0] / sx, 0.0, (K[0][2] - ox) / sx],
                                [0.0, K[1][1] / sy, (K[1][2] - oy) / sy], [0.0, 0.0, 1.0]]}

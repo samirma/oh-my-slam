@@ -1,5 +1,6 @@
 """The external multi-view engines (README "External multi-view engines"): joint models that
-replace MapAnything for frames without a prior, opt-in through ``OH_MY_SLAM_NONE_ENGINE``.
+take MapAnything's place for frames without a prior (``DEFAULT_NONE_ENGINE``,
+``OH_MY_SLAM_NONE_ENGINE``).
 
 Their code and weights are not part of this repository (their licences forbid it or make it
 unwise): each engine is a manifest here (``core/engines/<name>.json``) that pins an external
@@ -17,6 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 NONE_ENGINE_ENV = "OH_MY_SLAM_NONE_ENGINE"  # ``service.prior_first.none_engine``
+MAPANYTHING = "mapanything"  # what a machine without the default engine runs
+# The one switch of the engine without that variable, in the service and the inference server
+# alike: a manifest's name (used where it is installed) or ``MAPANYTHING``, which makes every
+# external engine opt-in.
+DEFAULT_NONE_ENGINE = "loopmap"
 HOME_ENV = "OH_MY_SLAM_MULTIVIEW_HOME"
 DEFAULT_HOME = "~/oh-my-slam-data/ports"
 MANIFESTS = Path(__file__).parent / "engines"
@@ -50,7 +56,7 @@ class Engine:
     weights: tuple[Weights, ...]
     max_views: int  # the views of one call
     overlap: int  # the views of the map each later call repeats, at most
-    timeout_s: float
+    timeout_s: float  # wall time of one call, loading included
 
     @property
     def home(self) -> Path:
@@ -67,13 +73,17 @@ class Engine:
     def weight_files(self) -> list[Path]:
         return [hub_cache() / w.path for w in self.weights]
 
+    def missing(self) -> list[Path]:
+        """What is not there at all of the environment, the checkout and the weights."""
+        return [p for p in (self.python, self.checkout / self.package, *self.weight_files())
+                if not p.exists()]
+
     def verify(self) -> None:
         """``EngineUnavailableError`` unless the environment, the checkout (its commit and the
         digest of its sources) and the weights (their SHA-256) are the pinned ones."""
         where = f"{self.title} ({self.name}) under {self.home} ({HOME_ENV})"
-        for p in (self.python, self.checkout / self.package, *self.weight_files()):
-            if not p.exists():
-                raise EngineUnavailableError(f"{where}: {p} is missing")
+        for p in self.missing():
+            raise EngineUnavailableError(f"{where}: {p} is missing")
         head = subprocess.run(["git", "-C", str(self.checkout), "rev-parse", "HEAD"],
                               capture_output=True, text=True).stdout.strip()
         if head != self.commit:
@@ -117,7 +127,28 @@ def load(name: str) -> Engine:
     return Engine(**{**d, "name": name, "weights": tuple(Weights(**w) for w in d["weights"])})
 
 
+def asked() -> str:
+    """The name ``OH_MY_SLAM_NONE_ENGINE`` gives, "" when it is unset."""
+    return os.environ.get(NONE_ENGINE_ENV, "").strip().lower()
+
+
+def preferred() -> Engine | None:
+    """The external engine asked for or the default, installed or not; None for a built-in one
+    (the inference server's: it verifies the engine and says what is wrong with it)."""
+    v = asked() or DEFAULT_NONE_ENGINE
+    return load(v) if v in names() else None
+
+
+def none_engine() -> str:
+    """The engine's name: the one asked for, else the default where it is installed, else
+    ``MAPANYTHING``. An installed engine that the inference server does not verify still
+    answers with a typed failure, and MapAnything takes over."""
+    e = preferred()
+    return MAPANYTHING if e is not None and not asked() and e.missing() \
+        else asked() or DEFAULT_NONE_ENGINE
+
+
 def selected() -> Engine | None:
-    """The external engine ``OH_MY_SLAM_NONE_ENGINE`` names, None for the built-in ones."""
-    v = os.environ.get(NONE_ENGINE_ENV, "").strip().lower()
+    """The external engine ``none_engine`` names, None for the built-in ones."""
+    v = none_engine()
     return load(v) if v in names() else None

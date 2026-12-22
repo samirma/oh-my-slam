@@ -125,6 +125,7 @@ class FakeBackend:
     # an external engine (``joint_views``): as MapAnything's double, without poses
     joint_calls: list[list[str]] = field(default_factory=list)
     joint_error: Exception | None = None
+    joint_fx: float | None = None  # the focal length it estimates for every view
     # sha256 of an image -> its detections (masks on any grid: resampled to the one asked)
     detections: dict[str, list[Any]] = field(default_factory=dict)
     detected: list[tuple[str, tuple[int, int]]] = field(default_factory=list)
@@ -221,6 +222,8 @@ class FakeBackend:
             raise self.joint_error
         out = self.geometry_views(images, intrinsics, [None] * len(images), out_dir)
         self.mv_calls.pop()
+        for v in out:
+            v.fx_px = self.joint_fx
         return out
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Any = (),

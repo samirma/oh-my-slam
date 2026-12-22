@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.22. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.23. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
@@ -1402,6 +1402,22 @@
             "null"
           ]
         },
+        "focal_warnings": {
+          "description": "oms/2.23. Possible calibration mismatches, one per affected camera (api.md section 4). Horizontal focal lengths in rectified input pixels; estimates are advisory.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["camera_id", "stated_fx_px", "estimated_fx_px", "views"],
+            "properties": {
+              "camera_id": {"type": "string", "minLength": 1},
+              "stated_fx_px": {"type": "number", "exclusiveMinimum": 0},
+              "estimated_fx_px": {"type": "number", "exclusiveMinimum": 0},
+              "views": {"type": "integer", "minimum": 8}
+            }
+          }
+        },
         "timings_s": {
           "type": "object",
           "description": "Seconds spent per stage. Stage names are additive; ignore unknown ones.",
@@ -1494,7 +1510,7 @@
         },
         "prediction_uncertain": {
           "const": true,
-          "description": "oms/2.22. Present when the job may use MapAnything for this frame but the dry run uses geometry alone. The frame status and update acceptance may change."
+          "description": "oms/2.22. Present when the job may use the multi-view engine for this frame but the dry run uses geometry alone. The frame status and update acceptance may change."
         },
         "predicted_status": {
           "enum": [
