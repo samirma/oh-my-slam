@@ -29,7 +29,10 @@ Part of the [high-level specification](../high_level_spec.md) (§8, §10).
     A joint registration call in the child may span many frames. The server must wait off
     the device thread, keep serving interactive requests and check cancellation at least
     once per second, including while queued. The engine manifest sets a finite wall timeout
-    per call including loading (`timeout_s`, 300 s for LoopMap). C12 still applies.
+    per call including loading (`timeout_s`, 300 s for LoopMap). C12 still applies: the
+    server may suspend the child while an interactive request waits for or uses the device.
+    Each pause and their sum per call are bounded and do not count toward `timeout_s`; a
+    suspended child still ends on cancel, stop, timeout or a crash of the server.
   * On a device that cannot run two models at once, such as the single MPS queue of Apple
     silicon, the lanes are priority queues: the interactive lane always runs first.
   * On a CUDA host they may run concurrently.
