@@ -4942,6 +4942,9 @@ are not in this repository:
   28 of 57 (41 before), median error 0.08 m (0.25), largest 0.23 m (0.55), but 353 dangerous free
   cells (198); `examples/camera` 3 of 36 (16; the job is rejected either way); `ainex` 69 of 79
   (69). The frame of `examples/camera` without a prior, which it had put 0.78 m off, is rejected.
+  An independent harness on the same code placed 41 of 57 (0.25 m, 11.6 % dangerous free against
+  25.9 %); each harness repeats its own result and the cause is not known. LoopMap gives the same
+  map in both.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`). The engine's own estimate
   per view, its resize and crop undone, against the calibration sent. Measured with LoopMap
   (2026-12-22):
@@ -4975,6 +4978,14 @@ are not in this repository:
   warning in the service's log, `timings_s` of the job (`multiview_<engine>`, the seconds of every
   call by engine, failed ones and retries included: `multiview_mapanything` appears when it took
   over) and the `method` of the frame in the stored version.
+* *Known limits, LoopMap, maps without priors.* Do not drive on such a map alone. On the rendered
+  house 3.7 % of the obstacle cells are called free (1.5 % with a camera height; the target is
+  1 %), and 0.85 m² of them lie over 10 cm from any blocked cell (MapAnything 0.46 m², which
+  also blocks 5-7 m² where nothing stands). True depth and metric priors give 0.89 m², so most of
+  it is the grid's reading of furniture seen from one side, not the engine. The view through a
+  window is drawn on the pane: on the office photos the median reprojection error is 29.7 px
+  against MapAnything's 12.3. No capture of a robot's own rooms with measured ground truth exists
+  yet: real photos have shown consistency, not accuracy.
 
 ### Ownership
 
