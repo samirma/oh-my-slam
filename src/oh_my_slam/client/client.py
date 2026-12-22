@@ -23,6 +23,7 @@ from oh_my_slam.core.errors import (
     DeviceMemoryError,
     InferenceError,
     InputError,
+    MultiviewEngineError,
     ServerBusyError,
     ServerLoadingError,
     ServerModelsFailedError,
@@ -151,6 +152,8 @@ class InferenceClient:
             if r.status_code == 500 and (body.startswith(f"{p.OUT_OF_MEMORY}:")
                                          or "out of memory" in body):
                 raise DeviceMemoryError(f"{route} failed: {body}")
+            if body.startswith(f"{p.MULTIVIEW_ENGINE}:"):
+                raise MultiviewEngineError(body.partition(": ")[2])
             raise InferenceError(f"{route} failed: {body}")
 
     # The image of a request is sent at the size the server reads it (``client.images``); what

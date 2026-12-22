@@ -553,7 +553,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
 
 * **Camera-only frames** (prior `none`) take the engine `OH_MY_SLAM_NONE_ENGINE` names:
   `mapanything` (default, `service.register_ma`, ported from the MapAnything candidate
-  `cand/mapanything-priors`) or `geometric` (`mapping.anchored`, as frames with priors).
+  `cand/mapanything-priors`), `geometric` (`mapping.anchored`, as frames with priors) or an
+  external engine in MapAnything's place (*External multi-view engines*).
   *Engine order* (map.md §2 step 8, oms/2.4 P20): the frames with priors and every frame
   carrying a depth image are registered by the geometric engine first, as a dry run registers
   them; MapAnything takes the monocular frames without a prior and the frames without a prior
@@ -4789,6 +4790,44 @@ and about as fast on 13 photos, but less complete on real photos (office_sequenc
 against 12–13) and as seed-dependent; mapper time is seconds of an update dominated by
 extraction and inference, so the default stays `colmap`.
 
+### External multi-view engines (`OH_MY_SLAM_NONE_ENGINE`)
+
+An opt-in network in the place of MapAnything for the frames without a prior (*Prior-first
+registration*). Both the service and the inference server read the variable: start both with it
+(`server.sh` passes its environment on). The default stays `mapanything`. An engine is a manifest
+(`core/engines/<name>.json`) and a runner (`server/runners/run_<name>.py`); its code and weights
+are not in this repository:
+
+| Name | Checkout, package and environment | Views per call | Licence |
+|---|---|---|---|
+| `loopmap` | `loopmap/repo` (`loopmap`), `loopmap/.venv` | 32 | FAIR Noncommercial Research License v1: research only, **the outputs (poses, depth, so the maps built with it) included** |
+
+* *Where.* The folders are under `OH_MY_SLAM_MULTIVIEW_HOME` (default `~/oh-my-slam-data/ports`),
+  the weights in the Hugging Face cache (`HF_HUB_CACHE`, `HF_HOME`), never downloaded. The
+  inference server verifies the commit, the SHA-256 of the package's sources (two checkouts carry
+  a Metal port) and of the weights when it loads (about 10 s), and says what is missing in the
+  detail of `multiview` in its `/health` and in its log.
+* *Its process.* Each call is a process of the engine's own environment
+  (`server/runners/launch.py`), started and awaited by the inference server on a thread beside the
+  GPU worker (`CpuFinish`): the device's memory goes back when it ends, interactive requests are
+  served meanwhile, and Metal's one-thread rule holds within each process. MapAnything is not
+  resident then: it is loaded when a request needs it (the older mapper, the fallback) and freed
+  before the engine runs. One call at a time; the process ends after `timeout_s`, on a job's
+  cancel (within about 0.6 s) and with the server.
+* *Windows* (`register_ma.Joint`). MapAnything's scheme with larger calls: at most `overlap` (6)
+  anchors that together resemble the new frames best, then the new frames in canonical order, no
+  poses given. Each call is aligned on its anchors by one similarity and scaled by depth images,
+  else by the anchors' stored depth; the calls overlap through the frames registered before. The
+  engine's metres and focal lengths are never read: its depth is lifted with the camera's own
+  intrinsics, `scale_source` and `scale_sigma_rel` come from where they came before, and the same
+  depth agreement, `too_close` and map-consistency checks decide on every frame. The sigmas are
+  those of MapAnything's unposed calls.
+* *Failure.* Out of memory halves the new frames of a call, down to 4. After that, or when the
+  engine is missing or fails, MapAnything takes the job's frames left. It is never silent: a
+  warning in the service's log, `timings_s` of the job (`multiview_<engine>`, the seconds of the
+  calls by engine: `multiview_mapanything` appears when it took over) and the `method` of the
+  frame in the stored version.
+
 ### Ownership
 
 import-linter contracts in `pyproject.toml` and `tests/unit/test_ownership.py` enforce it:
@@ -5185,5 +5224,7 @@ is not installed.
 | `OH_MY_SLAM_RUNTIME_DIR` | Replaces `~/Library/Caches/oh-my-slam` (the inference server's socket, log, state, scratch): a second service can run its own inference server. |
 | `OH_MY_SLAM_INFERENCE_CMD` | Replaces the inference server's command line that `server.sh` starts (the tests' no-op). |
 | `OH_MY_SLAM_TEST_REAL_SERVER=1` | Lets the `models` tests use the running real server. |
+| `OH_MY_SLAM_NONE_ENGINE` | `mapanything` (default), `geometric` or an external engine: what registers the frames without a prior (*External multi-view engines*). |
+| `OH_MY_SLAM_MULTIVIEW_HOME` | The folder with the external engines' checkouts and environments (default `~/oh-my-slam-data/ports`). |
 | `OH_MY_SLAM_SFM_BACKEND` | `colmap` (default) or `visloc`: the new-map incremental mapper (*SfM back end*). |
 | `OH_MY_SLAM_VISLOC_MAPPER` | The visloc-rs `colmap_incremental_mapper` binary (else the `PATH`). |

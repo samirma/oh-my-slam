@@ -10,7 +10,8 @@ It runs synchronously and writes nothing (no camera, version, job or mapper file
   re-registration and the height gate) on the snapshot of the current version, its monocular
   depth asked only when a frame needs it, so the predicted statuses are the update's (map.md
   §2); the snapshot is discarded. ``map_inliers`` are its inliers. Frames without a prior that
-  the update would give MapAnything (``prior_first.none_engine``) are predicted by the same
+  the update would give MapAnything or the external engine in its place
+  (``prior_first.multiview_none``) are predicted by the same
   geometric registration. On a map of the mapper, null: no registration and no drift refit
   (map.md §4), so what depends on the image fit (``no_overlap``, ``prior_conflict``) can differ
   from the job; pose duplicates are tested at the priors as placed (``_predicted_pose``);
@@ -87,7 +88,7 @@ from oh_my_slam.service.prior_first import (
     job_bodies,
     job_drift_correction,
     job_priors,
-    none_engine,
+    multiview_none,
     stereo_scale,
     without_ignored,
 )
@@ -177,7 +178,7 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         # ``prediction_uncertain``, oms/2.22): without a prior, monocular; with depth when the
         # geometric engine leaves them unplaced, which without those monocular ones (the job
         # registers them later) may be more frames than here
-        ma_on = none_engine() == "mapanything" and (prev is None or am is not None)
+        ma_on = multiview_none() and (prev is None or am is not None)
         free = [fr for fr in frames if ma_on and fr.reason is None
                 and fr.work.trust not in ("metric", "drifting")]
         mono = [fr for fr in free if not _has_depth(fr)]

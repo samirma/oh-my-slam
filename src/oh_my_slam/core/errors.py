@@ -113,6 +113,10 @@ class DeviceMemoryError(InferenceError):
     """The server's device ran out of memory for a request; a smaller one may fit."""
 
 
+class MultiviewEngineError(InferenceError):
+    """The external multi-view engine is missing or gave no answer; MapAnything may."""
+
+
 class NotAMapError(OhMySlamError):
     exit_code = ExitCode.NOT_A_MAP
 

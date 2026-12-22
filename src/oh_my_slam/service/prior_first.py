@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from numpy.typing import NDArray
 
+from oh_my_slam.core import multiview_engines
 from oh_my_slam.core.images import on_grid, size_at_max_side
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import register_ma, sigmas, standpoint
@@ -83,24 +84,32 @@ INFERENCE_IN_FLIGHT = 2
 # recent, after the stored keyframes and this engine's own frames
 ANCHOR_ORDER = 2 * 10 ** 9
 LOW_CONFIDENCE_SIGMA_M = 0.10  # as update.LOW_CONFIDENCE_SIGMA_M
-NONE_ENGINE_ENV = "OH_MY_SLAM_NONE_ENGINE"
-DEFAULT_NONE_ENGINE = "mapanything"
+NONE_ENGINE_ENV = multiview_engines.NONE_ENGINE_ENV
+DEFAULT_NONE_ENGINE = register_ma.MAPANYTHING
 
 
 def none_engine() -> str:
-    """The engine of the frames without a prior (``register_ma``): ``OH_MY_SLAM_NONE_ENGINE``,
-    else ``DEFAULT_NONE_ENGINE``."""
+    """The engine of the frames without a prior (``register_ma``): ``OH_MY_SLAM_NONE_ENGINE``
+    (``mapanything``, ``geometric`` or an external engine, ``core.multiview_engines``), else
+    ``DEFAULT_NONE_ENGINE``."""
     v = os.environ.get(NONE_ENGINE_ENV, DEFAULT_NONE_ENGINE).strip().lower()
-    if v not in register_ma.ENGINES:
-        raise ValueError(f"{NONE_ENGINE_ENV}={v!r}: expected one of {register_ma.ENGINES}")
+    engines = (*register_ma.ENGINES, *multiview_engines.names())
+    if v not in engines:
+        raise ValueError(f"{NONE_ENGINE_ENV}={v!r}: expected one of {engines}")
     return v
+
+
+def multiview_none() -> bool:
+    """Whether a multi-view network (MapAnything, or the external engine in its place) takes
+    the frames map.md §2 step 8 gives it, not the geometric engine alone."""
+    return none_engine() != register_ma.GEOMETRIC
 
 
 def camera_only(w: UpdateWork) -> int:
     """The frames of a request MapAnything registers (``none_engine``): the monocular ones
     without a metric or drifting prior (map.md §2 step 8: frames with depth images go to the
     geometric engine first)."""
-    if none_engine() != "mapanything":
+    if not multiview_none():
         return 0
     return sum(f.trust not in ("metric", "drifting") and f.depth is None for f in w.frames)
 
@@ -133,10 +142,16 @@ class _MaRun:
     (``Registration.recheck``), and infers one again only while the pool of anchors grew
     since its last call (``Registration.retry``). The frames go in canonical order
     (name, camera). ``feats``: the frames' features by request index, the job's static content
-    left out (``job_features``)."""
+    left out (``job_features``). With an external engine selected, it takes MapAnything's place
+    (``register_ma.Joint``); ``check`` is the job's checkpoint around its long calls and
+    ``engine_s`` the seconds of the calls by engine."""
 
     def __init__(self, up: Updater, am: AnchoredMap, frames: list[_Frame], workdir: Path,
-                 pairs: standpoint.Pairs, feats: dict[int, Features]) -> None:
+                 pairs: standpoint.Pairs, feats: dict[int, Features],
+                 check: Callable[[], None] = lambda: None) -> None:
+        self.check = check
+        self.engine_s: dict[str, float] = {}
+        self.calls = 0
         self.up, self.am, self.workdir, self.pairs, self.feats = up, am, workdir, pairs, feats
         self.frames = sorted(frames, key=_canonical)  # canonical order (map.md §2 step 7)
         self.got: dict[int, Placement] = {}
@@ -166,14 +181,8 @@ class _MaRun:
             new.append(register_ma.New(fr.work.index, fr.path, fr.cam.canonical(),
                                        fr.depth_m if _has_depth(fr) else None,
                                        fr.measures.features, fr.ignore))
-        calls = [0]
-
-        def multiview(images: list[Path], Ks: list[Intrinsics], poses: list[Any]) -> Any:
-            calls[0] += 1
-            return self.up.backend.geometry_views(images, Ks, poses,
-                                                  self.workdir / f"mv{calls[0]}")
-
-        self.reg = register_ma.Registration(multiview, new, stored, self._ambiguous)
+        self.reg = register_ma.Registration(self._mapanything, new, stored, self._ambiguous,
+                                            self._joint())
         self.reg.run()
         self.reg.recheck()  # across the calls: what later calls registered
         # a frame still unconfirmed is inferred again, once each time the pool grew since its
@@ -181,6 +190,35 @@ class _MaRun:
         self.reg.retry()
         self.reg_s += time.perf_counter() - t
         return self._place(self.frames)
+
+    def _mapanything(self, images: list[Path], Ks: list[Intrinsics], poses: list[Any]) -> Any:
+        return self._timed(register_ma.MAPANYTHING, lambda out: self.up.backend.geometry_views(
+            images, Ks, poses, out))
+
+    def _joint(self) -> register_ma.Joint | None:
+        """The external engine in MapAnything's place, None without one."""
+        e = multiview_engines.selected()
+        if e is None:
+            return None
+
+        def views(images: list[Path], Ks: list[Intrinsics]) -> Any:
+            self.check()  # a cancelled job starts no call
+            try:
+                return self._timed(e.name, lambda out: self.up.backend.joint_views(
+                    e.name, images, Ks, out, self.am.stop))
+            except register_ma.JointFailedError:
+                self.check()  # the cancel ended it: no engine takes over
+                raise
+
+        return register_ma.Joint(e.name, e.max_views, e.overlap, views)
+
+    def _timed(self, engine: str, call: Callable[[Path], Any]) -> Any:
+        self.calls += 1
+        t = time.perf_counter()
+        try:
+            return call(self.workdir / f"mv{self.calls}")
+        finally:
+            self.engine_s[engine] = self.engine_s.get(engine, 0.0) + time.perf_counter() - t
 
     def _ambiguous(self, f: register_ma.New, key: str, T: Any) -> bool:
         """The registration gate's rule (map.md §1 "Symmetric scenes", "Translational twins",
@@ -270,7 +308,7 @@ class _MaRun:
             # displacement (map.md §1): the committed pose against MapAnything's image-only
             # one, 0 unless a standpoint turned it or its height moved it
             pl = Placement(fr.work.name, "registered", None, T, round(sp, 4), round(sr, 3),
-                           p.inliers, "rotation" if fr.work.index in turned else "mapanything",
+                           p.inliers, "rotation" if fr.work.index in turned else p.engine,
                            align_T=p.T,
                            map_residual=(round(float(np.linalg.norm(T[:3, 3] - p.T[:3, 3])), 4)
                                          if ht else 0.0,
@@ -310,15 +348,16 @@ def _canonical(fr: _Frame) -> tuple[Any, ...]:
 def _late(up: Updater, am: AnchoredMap, geo: list[_Frame], ins: list[FrameIn],
           late: list[_Frame], feats: dict[int, Features], placements: dict[int, Placement],
           stored: list[Keyframe], workdir: Path, progress: Callable[[str], None],
-          pairs: standpoint.Pairs) -> tuple[float, float]:
+          pairs: standpoint.Pairs, check: Callable[[], None] = lambda: None
+          ) -> tuple[float, float, dict[str, float]]:
     """The frames without a prior by MapAnything after the others (``_MaRun``), then one match
     graph over both engines (map.md §2: the same fixed point whatever the request order): the
     job's frames with a prior still kept for want of an image pose are placed again against the
     frames MapAnything registered (``AnchoredMap.retry_kept``), and the frames MapAnything left
     unplaced are tested again against those (never inferred again), until neither adds a frame.
     The stored kept keyframes the new frames overlap are re-registered (map.md §2). Returns the
-    registration and fusion seconds."""
-    run = _MaRun(up, am, late, workdir, pairs, feats)
+    registration and fusion seconds, and those of the network's calls by engine."""
+    run = _MaRun(up, am, late, workdir, pairs, feats, check)
     added = run.first()
     new = list(added)
     while added:
@@ -340,7 +379,7 @@ def _late(up: Updater, am: AnchoredMap, geo: list[_Frame], ins: list[FrameIn],
         pl = placements[fr.work.index] = run.got[fr.work.index]
         progress(f"{fr.work.name}: {pl.status} ({pl.reason or pl.method})")
     am.reregistered += am.reregister([k for k in stored if not k.usable()], new)
-    return run.reg_s, run.fuse_s
+    return run.reg_s, run.fuse_s, run.engine_s
 
 
 def frame_class(fr: _Frame) -> str:
@@ -704,7 +743,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         # engine first, as a dry run registers them; monocular frames without a prior go to
         # MapAnything after the others (a new camera-only map's origin is the prior-first
         # engine's), and so do the frames without a prior the geometric engine leaves unplaced
-        ma = none_engine() == "mapanything"
+        ma = multiview_none()
         late = [fr for fr in todo if not _trusted(fr) and fr is not origin
                 and not _has_depth(fr)] if ma else []
         geo = [fr for fr in todo if all(fr is not x for x in late)]
@@ -780,8 +819,13 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                 geo_s = reg_s - late_r
                 fused = {"geo": fuse_s, "late": 0.0}  # each engine's fusion seconds
                 if late:  # their scene distance is MapAnything's depth (``register_ma``)
-                    r, fu = _late(up, am, geo, ins, late, late_feats, placements, stored,
-                                  workdir, progress, pairs)
+                    r, fu, by = _late(up, am, geo, ins, late, late_feats, placements, stored,
+                                      workdir, progress, pairs, changed)
+                    if multiview_engines.selected() is not None:
+                        # which engine answered (``multiview_mapanything``: it took over)
+                        for engine, s in by.items():
+                            key = f"multiview_{engine}"
+                            tm[key] = round(tm.get(key, 0.0) + s, 3)
                     late_r += r
                     reg_s, fuse_s = reg_s + r, fuse_s + fu
                     fused["late"] = fu

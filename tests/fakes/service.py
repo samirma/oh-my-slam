@@ -122,6 +122,9 @@ class FakeBackend:
     mv_scale: float = 1.0
     mv_oom: int | None = None
     mv_calls: list[list[str]] = field(default_factory=list)
+    # an external engine (``joint_views``): as MapAnything's double, without poses
+    joint_calls: list[list[str]] = field(default_factory=list)
+    joint_error: Exception | None = None
     # sha256 of an image -> its detections (masks on any grid: resampled to the one asked)
     detections: dict[str, list[Any]] = field(default_factory=dict)
     detected: list[tuple[str, tuple[int, int]]] = field(default_factory=list)
@@ -209,6 +212,15 @@ class FakeBackend:
             d = self.mono_depth.get(h)
             depth = np.full((K.height, K.width), 2.0) if d is None else d
             out.append(MvView(rel, (depth * self.mv_scale).astype(np.float32), K.K()))
+        return out
+
+    def joint_views(self, engine: str, images: list[Path], intrinsics: list[Intrinsics],
+                    out_dir: Path, stop: Any = None) -> list[MvView]:
+        self.joint_calls.append([p.name for p in images])
+        if self.joint_error is not None:
+            raise self.joint_error
+        out = self.geometry_views(images, intrinsics, [None] * len(images), out_dir)
+        self.mv_calls.pop()
         return out
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Any = (),

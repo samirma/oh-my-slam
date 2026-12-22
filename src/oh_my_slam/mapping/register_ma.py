@@ -33,10 +33,20 @@ update already registered. A frame no reference confirms is rejected ``no_overla
 ``few_features`` is only the checks' verdict, api.md §4). Each placement carries the frame's
 median scene depth (``Placement.scene_m``): the caller applies the distance limit. MapAnything
 gives no image feature inliers, so ``inliers`` (agreeing depth points) never counts toward its
-300-inlier exemption (api.md §4: depth never overrides ``too_close``)."""
+300-inlier exemption (api.md §4: depth never overrides ``too_close``).
+
+**An external engine** (``Joint``; README "External multi-view engines") takes MapAnything's place
+when ``OH_MY_SLAM_NONE_ENGINE`` names one. It sees up to ``max_views`` views at once, unposed, in
+capture order: at most ``overlap`` anchors that together resemble the chunk best, then the new
+frames. More frames than fit go in further calls, which overlap through their anchors, the frames
+registered before among them: each call's similarity onto the map is the fit above, and the same
+checks decide. Out of memory halves the new frames of a call; an engine that is missing, fails or
+does not fit ``MIN_JOINT_NEW`` new frames hands the frames left to MapAnything
+(``notes["fallback"]``, a warning in the service's log and ``Placement.engine``)."""
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -56,9 +66,13 @@ from oh_my_slam.mapping.anchored import DepthRef as Ref
 
 Array = NDArray[np.float64]
 
-ENGINES = ("mapanything", "geometric")
+log = logging.getLogger(__name__)
+
+MAPANYTHING, GEOMETRIC = "mapanything", "geometric"
+ENGINES = (MAPANYTHING, GEOMETRIC)  # and the external ones (``core.multiview_engines``)
 MAX_VIEWS = 8  # views per MapAnything call (anchors + new): 18 GB beside the other models
 MAX_ANCHORS = 4
+MIN_JOINT_NEW = 4  # an external engine's smallest call after halving (as one of MapAnything's)
 MIN_ANCHORS = 2  # an out-of-memory retry keeps at least this many
 RECENT_POOL = 60  # anchors among the most recent registered keyframes
 POSED_BASELINE_M = 0.30  # anchors closer than this leave a call without depth images unposed
@@ -99,6 +113,21 @@ def out_of_memory(exc: BaseException) -> bool:
 
 
 Multiview = Callable[[list[Path], list[Intrinsics], list[Array | None]], list[MvView]]
+
+
+class JointFailedError(RuntimeError):
+    """An external engine gave no answer (``Joint.views``): MapAnything takes the frames."""
+
+
+@dataclass(frozen=True)
+class Joint:
+    """An external engine (``core.multiview_engines``): ``views(images, Ks)`` gives every view's
+    pose and depth in one world and one scale of its own, the depth on a grid with our ``Ks``."""
+
+    name: str
+    max_views: int
+    overlap: int
+    views: Callable[[list[Path], list[Intrinsics]], list[MvView]]
 
 
 @dataclass
@@ -159,6 +188,7 @@ class Placement:
     # the keys of the anchors its call's alignment rests on (a stored keyframe's name, or
     # ``new<index>`` for a frame of this update)
     anchors: tuple[str, ...] = ()
+    engine: str = MAPANYTHING  # the engine that gave its pose
 
     @property
     def sigma_rot_floor(self) -> float:
@@ -305,8 +335,9 @@ class Registration:
     ``confirms``); None: no pair does."""
 
     def __init__(self, multiview: Multiview, new: list[New], stored: list[Stored],
-                 ambiguous: Ambiguous | None = None) -> None:
+                 ambiguous: Ambiguous | None = None, joint: Joint | None = None) -> None:
         self.views_of = multiview
+        self.joint = joint  # None: MapAnything
         self.ambiguous = ambiguous
         self.new = new
         self.pool: list[_Posed] = [
@@ -316,7 +347,7 @@ class Registration:
         self.scenes: dict[int, float | None] = {}  # each new frame's median scene depth
         self.calls = 0
         self.views = 0
-        self.max_new = MAX_VIEWS - MAX_ANCHORS
+        self.max_new = MAX_VIEWS - MAX_ANCHORS if joint is None else joint.max_views - 1
         self.max_anchors = MAX_ANCHORS
         self.unposed = False  # the last call ran without pose inputs
         self.notes: dict[str, Any] = {"calls": []}
@@ -325,6 +356,7 @@ class Registration:
         # frame is inferred once per job
         self.waiting: dict[int, tuple[New, Array, tuple[float, float], NDArray[np.float32],
                                       Array, tuple[str, ...]]] = {}
+        self.engine_of: dict[int, str] = {}  # the engine of each new frame's last call
         self.order = {f.index: k for k, f in enumerate(new)}
         # the pool's size when each frame was inferred (``retry``: again only once it grew)
         self.pool_at: dict[int, int] = {}
@@ -346,11 +378,37 @@ class Registration:
             vals = [float((t * c).sum()) for c in thumbs if c is not None and t is not None]
             return max(vals) if vals else 0.0
 
+        if self.joint is not None:
+            return self._spread(recent, thumbs, self.joint.overlap)
         return sorted(recent, key=lambda v: (-sim(v), -v.order))[:self.max_anchors]
+
+    def _spread(self, recent: list[_Posed], thumbs: list[NDArray[np.float32] | None], n: int
+                ) -> list[_Posed]:
+        """The ``n`` views (at most) of ``recent`` that together resemble a joint call's new
+        frames best, taken one by one for the most similarity they add over all of them (a long
+        chunk needs anchors along it, not ``n`` views like one of its frames), in map order."""
+        new = [c for c in thumbs if c is not None]
+        S = np.array([[0.0 if t is None else float((t * c).sum()) for c in new]
+                      for v in recent for t in [self._thumb(v.key, v.image, v.ignore)]])
+        best = np.full(len(new), -1.0)
+        left = list(range(len(recent)))
+        out: list[_Posed] = []
+        while left and len(out) < n:
+            gain = [float(np.maximum(S[i] - best, 0.0).sum()) for i in left]
+            i = left.pop(int(np.argmax(gain)))  # the most recent on ties
+            best = np.maximum(best, S[i])
+            out.append(recent[i])
+        return sorted(out, key=lambda v: v.order)
 
     def _call(self, anchors: list[_Posed], chunk: list[New]) -> list[MvView]:
         images = [a.image for a in anchors] + [f.image for f in chunk]
         Ks = [a.K for a in anchors] + [f.K for f in chunk]
+        if self.joint is not None:
+            self.unposed = True
+            out = self.joint.views(images, Ks)
+            self.calls += 1
+            self.views += len(images)
+            return out
         poses: list[Array | None] = [a.T for a in anchors] + [None] * len(chunk)
         self.unposed = all(f.depth is None for f in chunk) \
             and baseline([a.T for a in anchors]) < POSED_BASELINE_M
@@ -448,7 +506,7 @@ class Registration:
         self.placements[f.index] = Placement(
             "registered", None, T, round(max(sig[0], SIGMA_POS_FLOOR_M), 4),
             round(max(sig[1], SIGMA_ROT_FLOOR_DEG), 3), inliers, depth, Kd,
-            self.scenes.get(f.index), anchors)
+            self.scenes.get(f.index), anchors, self.engine_of[f.index])
         got = (depth, Kd)
         self.pool.append(_Posed(f"new{f.index}", f.image, f.K, T, 10 ** 9 + f.index,
                                 lambda: got, f.depth is not None, lambda: f.ignore))
@@ -506,14 +564,39 @@ class Registration:
             out += [f.index for f in todo if self.placements[f.index].status == "registered"]
             out += self.recheck()
 
+    def _fall_back(self, why: str) -> None:
+        """MapAnything for the rest of the job: the external engine gave no answer."""
+        assert self.joint is not None
+        log.warning("%s failed (%s): MapAnything registers the frames left", self.joint.name, why)
+        self.notes["fallback"] = {"engine": self.joint.name, "error": why}
+        self.joint, self.max_new = None, MAX_VIEWS - MAX_ANCHORS
+
+    def _joint_failed(self, exc: Exception, new: int) -> bool:
+        """Whether a failed call of ``new`` frames is sent again: an external engine's, with half
+        the frames when it ran out of memory, else to MapAnything."""
+        if self.joint is None:
+            return False
+        if out_of_memory(exc) and new >= 2 * MIN_JOINT_NEW:
+            self.max_new = new // 2
+        elif out_of_memory(exc) or isinstance(exc, JointFailedError):
+            self._fall_back(str(exc))
+        else:
+            return False
+        return True
+
     def _infer(self, todo: list[New]) -> None:
-        """MapAnything over ``todo`` in calls of ``max_new`` frames with their anchors."""
+        """The engine over ``todo`` in calls of ``max_new`` frames (an external engine's as many
+        as fit beside the anchors the pool offers) with their anchors."""
         while todo:
-            chunk = todo[:self.max_new]
+            room = self.max_new if self.joint is None else min(
+                self.max_new, self.joint.max_views - min(self.joint.overlap, len(self.pool)))
+            chunk = todo[:room]
             anchors = self.anchors(chunk)
             try:
                 out = self._call(anchors, chunk)
             except Exception as exc:
+                if self._joint_failed(exc, len(chunk)):
+                    continue
                 if not out_of_memory(exc) or (len(chunk) == 1
                                                    and self.max_anchors <= MIN_ANCHORS):
                     raise
@@ -524,10 +607,12 @@ class Registration:
                 continue
             for f in chunk:
                 self.pool_at[f.index] = len(self.pool)
+                self.engine_of[f.index] = MAPANYTHING if self.joint is None else self.joint.name
             out = _without_ignored(out, [a.ignore() for a in anchors] + [f.ignore for f in chunk])
             S, src, ma_sigma = self._align(anchors, chunk, out)
             self._place_chunk(chunk, out, anchors, S, ma_sigma)
             self.notes["calls"].append({"anchors": len(anchors), "new": len(chunk),
                                         "scale": round(S.s, 5), "scale_source": src,
-                                        "unposed": self.unposed})
+                                        "unposed": self.unposed,
+                                        "engine": self.engine_of[chunk[0].index]})
             todo = todo[len(chunk):]

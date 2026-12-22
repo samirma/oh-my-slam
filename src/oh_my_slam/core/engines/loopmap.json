@@ -1,0 +1,18 @@
+{
+  "title": "LoopMap",
+  "licence": "FAIR Noncommercial Research License (its outputs included)",
+  "folder": "loopmap",
+  "repo": "repo",
+  "package": "loopmap",
+  "commit": "7f1723b2d8b5a0f3895d989c10513406e456e738",
+  "source_sha256": "46b3c3cae6b54bf24c38cbe5c8092937e7422cb18a8a72d10bb850ef0e10e4a2",
+  "weights": [
+    {
+      "path": "models--facebook--loopmap/snapshots/62fda9617533dc0da792a8ac0062b5fb86dfd051/model.safetensors",
+      "sha256": "7ac34169981e2846142595f1a4080a22134b68b6a9e8f41e391d103ed3621e57"
+    }
+  ],
+  "max_views": 32,
+  "overlap": 6,
+  "timeout_s": 300
+}

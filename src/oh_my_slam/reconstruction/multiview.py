@@ -1,4 +1,5 @@
-"""Multi-view metric reconstruction (MapAnything) behind the inference server.
+"""Multi-view metric reconstruction (MapAnything) behind the inference server, and joint poses
+and depth of unknown scale by an external engine (``core.multiview_engines``).
 
 Poses in and out are camera-to-world with OpenCV axes (MapAnything's convention), which is also
 ours, so conversion is only between :class:`Pose` and 4x4 lists.
@@ -14,6 +15,7 @@ from numpy.typing import NDArray
 
 from oh_my_slam.client import protocol as p
 from oh_my_slam.client.client import InferenceClient, connect
+from oh_my_slam.core.errors import MultiviewEngineError
 from oh_my_slam.core.types import Intrinsics, Pose
 
 DEFAULT_RESOLUTION = 518  # gate G6
@@ -53,7 +55,11 @@ def run_multiview(
         want_depth=want_depth,
     )
     res = client.multiview(req)
-    out = [
+    return _results(res), res.metric_scale
+
+
+def _results(res: p.MultiviewResponse) -> list[MultiviewResult]:
+    return [
         MultiviewResult(
             pose=Pose.from_matrix(np.asarray(v.pose, dtype=np.float64)),
             K=np.asarray(v.intrinsics, dtype=np.float64),
@@ -64,4 +70,18 @@ def run_multiview(
         )
         for v in res.views
     ]
-    return out, res.metric_scale
+
+
+def run_joint(engine: str, images: list[Path], work_dir: Path, intrinsics: list[Intrinsics],
+              client: InferenceClient) -> list[MultiviewResult]:
+    """Poses and depth of ``images`` (in call order) by the external ``engine``: one world and
+    one scale of its own, the depth on a grid with our ``intrinsics``.
+    ``MultiviewEngineError`` when it gives no answer, or the running inference server was started
+    without it."""
+    res = client.multiview(p.MultiviewRequest(
+        engine=engine, image_paths=[str(Path(i).resolve()) for i in images],
+        out_dir=str(work_dir), intrinsics=[k.K().tolist() for k in intrinsics]))
+    if res.engine != engine:
+        raise MultiviewEngineError(f"the inference server answered with {res.engine}: it was "
+                                   f"started without {engine}")
+    return _results(res)

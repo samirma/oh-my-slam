@@ -64,19 +64,31 @@ class Registry:
         precision = [getattr(a, "precision", None) for a in self.adapters.values()]
         self.precision = next((p for p in precision if p), "fp32")
 
+    def close(self) -> None:
+        """The server stops: end what an adapter runs outside this process."""
+        for adapter in self.adapters.values():
+            if hasattr(adapter, "close"):
+                adapter.close()
+
     def status(self) -> str:
         return "ready" if all(st.loaded for st in self.state.values()) else "error"
 
 
 def build_registry() -> Registry:
+    """The adapters, one per route; the multi-view one with the external engine that
+    ``OH_MY_SLAM_NONE_ENGINE`` selects, else MapAnything alone."""
+    from oh_my_slam.core import multiview_engines
+
     reg = Registry()
+    engine = multiview_engines.selected()
     from oh_my_slam.server.models.geometry_moge import MoGeGeometry
     from oh_my_slam.server.models.gravity_geocalib import GeoCalibGravity
+    from oh_my_slam.server.models.multiview_external import ExternalMultiview
     from oh_my_slam.server.models.multiview_mapanything import MapAnythingMultiview
     from oh_my_slam.server.models.seg_yoloe import YoloeSegmenter
 
     reg.add(MoGeGeometry())
     reg.add(GeoCalibGravity())
     reg.add(YoloeSegmenter())
-    reg.add(MapAnythingMultiview())
+    reg.add(MapAnythingMultiview() if engine is None else ExternalMultiview(engine))
     return reg

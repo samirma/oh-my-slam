@@ -111,6 +111,7 @@ def serve(make_registry: Callable[[], Registry], device: str | None = None) -> i
         # to ours afterwards, which only marks the state as stopping; cleanup runs below.
         server.run(sockets=[sock])
         state.stopping = True
+        registry.close()
         worker.stop(timeout=10.0)
         state.cpu_pool.shutdown(wait=False, cancel_futures=True)
         return 0

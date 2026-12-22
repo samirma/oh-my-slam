@@ -23,6 +23,11 @@ INTERACTIVE = "interactive"
 # ``ErrorBody.error`` (HTTP 500) of a request the device ran out of memory for: a smaller one may
 # fit
 OUT_OF_MEMORY = "out_of_memory"
+# ``ErrorBody.error`` (HTTP 500) of a multi-view request whose external engine is missing or gave
+# no answer (``core.multiview_engines``): MapAnything can answer it
+MULTIVIEW_ENGINE = "multiview_engine"
+MAPANYTHING = "mapanything"  # ``MultiviewRequest.engine`` of the built-in engine
+CANCEL_FILE = "cancel"  # in a multi-view request's ``out_dir``: ends its external engine's call
 
 # ``degraded``: the models are loaded, but the last job ran out of device memory or the memory
 # still in use after it is near the cap (``Health.memory``); requests are accepted and may fail
@@ -171,10 +176,13 @@ class SegmentResponse(BaseModel):
     timings: Timings = Field(default_factory=Timings)
 
 
-# --- multi-view (MapAnything) --------------------------------------------------------------------
+# --- multi-view (MapAnything, or an external engine: ``core.multiview_engines``) ------------------
 
 
 class MultiviewRequest(BaseModel):
+    # an external engine uses no ``poses`` and no ``resolution``, needs every view's intrinsics
+    # (its depth's grid takes them) and gives poses and depth in one unknown unit of the call
+    engine: str = MAPANYTHING
     image_paths: list[str]
     out_dir: str
     intrinsics: list[list[list[float]] | None] | None = None  # per view 3x3, full-res pixels
@@ -196,6 +204,7 @@ class MultiviewView(BaseModel):
 class MultiviewResponse(BaseModel):
     views: list[MultiviewView]
     metric_scale: float = 1.0
+    engine: str = MAPANYTHING  # the one that answered
     timings: Timings = Field(default_factory=Timings)
 
 

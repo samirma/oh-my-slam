@@ -23,15 +23,17 @@ from oh_my_slam.client.protocol import INTERACTIVE
 from oh_my_slam.core.errors import (
     DeviceMemoryError,
     ExitCode,
+    MultiviewEngineError,
     OhMySlamError,
     ServerUnavailableError,
 )
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.register_ma import MvView
+from oh_my_slam.mapping.register_ma import JointFailedError, MvView
 from oh_my_slam.mapping.sfm import ignore_mask_path
 from oh_my_slam.service.errors import ApiError
 
 if TYPE_CHECKING:
+    from oh_my_slam.reconstruction.multiview import MultiviewResult
     from oh_my_slam.segmentation.api import Detection, Region
 
 LOG_TAIL_LINES = 20
@@ -136,6 +138,13 @@ class Backend(Protocol):
                        poses: list[NDArray[np.float64] | None], out_dir: Path) -> list[MvView]:
         """MapAnything over ``images`` with their intrinsics and the given camera-to-world
         poses; ``ApiError`` ``out_of_memory`` when the call does not fit."""
+
+    def joint_views(self, engine: str, images: list[Path], intrinsics: list[Intrinsics],
+                    out_dir: Path, stop: Callable[[], bool] = lambda: False) -> list[MvView]:
+        """The external multi-view ``engine`` over ``images`` in call order with their
+        intrinsics: poses and depth in one world and scale of its own. ``JointFailedError`` when
+        it gives no answer, soon after ``stop()`` turns true included; ``ApiError``
+        ``out_of_memory`` when the call does not fit."""
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Sequence[str] = (),
                min_score: float = MAP_MIN_SCORE, defaults: bool = True) -> list[Detection]:
@@ -253,6 +262,12 @@ def _tail(path: Path) -> str:
         return ""
 
 
+def _views(res: list[MultiviewResult]) -> list[MvView]:
+    return [MvView(r.pose.matrix(), np.load(str(r.depth_path)).astype(np.float32), r.K)
+            for r in res]
+
+
+CANCEL_POLL_S = 0.5
 MAPPER_CMD = (sys.executable, "-m", "oh_my_slam.service.mapper_proc")
 
 
@@ -330,8 +345,38 @@ class MapperBackend:
                 client.close()
         except OhMySlamError as exc:
             raise api_error(exc) from exc
-        return [MvView(r.pose.matrix(), np.load(str(r.depth_path)).astype(np.float32), r.K)
-                for r in res]
+        return _views(res)
+
+    def joint_views(self, engine: str, images: list[Path], intrinsics: list[Intrinsics],
+                    out_dir: Path, stop: Callable[[], bool] = lambda: False) -> list[MvView]:
+        from oh_my_slam.client.protocol import CANCEL_FILE
+        from oh_my_slam.reconstruction.api import connect_server
+        from oh_my_slam.reconstruction.multiview import run_joint
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        done = threading.Event()
+
+        def watch() -> None:  # a call takes up to minutes: a cancel ends it (map.md §3)
+            while not done.wait(CANCEL_POLL_S):
+                if stop():
+                    (out_dir / CANCEL_FILE).touch()
+                    return
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            client = connect_server().clone(self.priority)
+            try:
+                return _views(run_joint(engine, images, out_dir, intrinsics, client))
+            finally:
+                client.close()
+        except MultiviewEngineError as exc:
+            raise JointFailedError(str(exc)) from exc
+        except OhMySlamError as exc:
+            raise api_error(exc) from exc
+        finally:
+            done.set()
+            watcher.join()
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Sequence[str] = (),
                min_score: float = MAP_MIN_SCORE, defaults: bool = True) -> list[Detection]:
