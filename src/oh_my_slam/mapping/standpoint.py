@@ -120,7 +120,7 @@ from oh_my_slam.mapping.anchored import (
     twins,
     unit,
 )
-from oh_my_slam.mapping.vertex_cover import minimum_cover
+from oh_my_slam.mapping.vertex_cover import minimum_covers
 
 Array = NDArray[np.float64]
 log = get_logger("oh_my_slam.mapping.standpoint")
@@ -1121,12 +1121,13 @@ def rotation_check(am: AnchoredMap, placed: list[Placement], pairs: Pairs
     """The hard limit ``rotation_inconsistent`` (map.md §4) over the update's registered
     frames ``placed`` (their keyframes) and the stored confirmed keyframes they neighbour, with
     the pairs it evaluated (``check``). An update repaired of contradicted frames
-    (``rotation_plan``) also fails while a frame of it is held by no verified pair (``loose``)."""
+    (``rotation_plan``) also fails while a frame of it is held by no verified pair (``loose``),
+    and one the repair gave up (``AnchoredMap.rotation_whole``) fails whatever its final poses."""
     views = _rotation_views(am, placed)
     bad, rows = check(views, pairs)
     if am.rotation_out and not bad:
         bad = bool(loose(measured(views, pairs), views))
-    return bad, rows
+    return bad or am.rotation_whole, rows
 
 
 def contradicted(got: Sequence[PairCheck], new: set[str]) -> set[str]:
@@ -1170,23 +1171,23 @@ def loose(got: Sequence[PairCheck], views: Sequence[View]) -> set[str]:
 
 def rotation_plan(am: AnchoredMap, pairs: Pairs, placed: list[Placement]
                   ) -> tuple[set[str], int] | None:
-    """The frames of an update without priors whose committed rotation its images contradict
-    (``contradicted``), and the count of its registered frames; None when no pair exceeds the
-    pair limit, or the median limit fails too: then the pose set as a whole is wrong, not a few
-    frames of it, and the hard limit rejects the update (map.md §4 "Rotation consistency").
+    """One round of the rotation repair of an update without priors (map.md §4 "Repair",
+    oms/2.22): the frames to leave out, those whose committed rotation the images contradict
+    (``contradicted``), and the count of its registered frames; None when the median limit fails:
+    then the pose set as a whole is wrong, not a few frames of it, and the update is rejected.
     Once a pair exceeded the limit the engine's poses are not trusted unverified: the frames
     that only the contradicted ones joined to the rest (``loose``) go with them.
     Whatever engine placed them: a pose the frame's own images contradict is no image pose."""
     views = _rotation_views(am, placed)
     got = measured(views, pairs)
-    if not got or float(np.median([c.deg for c in got])) > MEDIAN_MAX_DEG:
+    if got and float(np.median([c.deg for c in got])) > MEDIAN_MAX_DEG:
         return None
     new = {pl.name for pl in placed if pl.status == "registered"}
     out = contradicted(got, new)
     if out or am.rotation_out:
         out |= loose([c for c in got if not {c.a, c.b} & out],
                      [v for v in views if v.name not in out])
-    return (out, len(new)) if out else None
+    return out, len(new)
 
 
 def _rotation_views(am: AnchoredMap, placed: list[Placement]) -> list[View]:
@@ -1336,8 +1337,8 @@ def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[st
        starts from: a mark kept, made or withdrawn.
     2. Failing pairs that involve no marked keyframe: a new frame's with a stored keyframe
        rejects that frame; only without any, the pairs of two new frames, all together: both
-       frames of a pair unless both are ``metric``, then the fewest further frames that touch
-       every pair left (``vertex_cover.minimum_cover``).
+       frames of a pair unless both are ``metric``, then every frame of the smallest sets
+       that touch every pair left (``vertex_cover.minimum_covers``).
     3. A new frame whose references all belong to rejected frames is rejected with them,
        until none is left."""
     by: dict[tuple[str, str], DepthPair] = {}
@@ -1367,7 +1368,7 @@ def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[st
             hit.setdefault(n, set()).add(o)
     if not hit:
         bad = {n for p in live if not {p.a, p.b} <= metric for n in (p.a, p.b)}
-        bad |= minimum_cover((p.a, p.b) for p in live if not {p.a, p.b} & bad)
+        bad |= minimum_covers((p.a, p.b) for p in live if not {p.a, p.b} & bad)
         for p in live:
             for n, o in ((p.a, p.b), (p.b, p.a)):
                 if n in bad:

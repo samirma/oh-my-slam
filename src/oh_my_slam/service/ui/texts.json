@@ -23,7 +23,8 @@
     "prior_conflict": "because its pose prior conflicts with what the images show.",
     "duplicate": "because the same name or image is already in the request or the map.",
     "unusable_image": "because the image does not decode or is not its camera's size.",
-    "depth_inconsistent": "because its depth contradicts the map's other keyframes."
+    "depth_inconsistent": "because its depth contradicts the map's other keyframes.",
+    "rotation_inconsistent": "because the images contradict its turn against the others, or nothing verified it."
   },
   "detail": {
     "no_image_pose": "The images gave no pose for it.",
@@ -100,7 +101,8 @@
     "prior_conflict": "its pose disagrees with what the images show",
     "duplicate": "its name or picture is already in the map or in this list",
     "unusable_image": "it does not decode, or is not its camera's size",
-    "depth_inconsistent": "its depth contradicts the other images"
+    "depth_inconsistent": "its depth contradicts the other images",
+    "rotation_inconsistent": "how it is turned against the others could not be verified"
   },
   "advice": {
     "turning": "No poses came with the images. If the camera turned on the spot, there is no baseline (no distance between the views) and the images alone cannot place it: take steps between the photos, or send a priors file with the camera's poses.",
@@ -193,6 +195,8 @@
     "check_refused": "The update would be rejected and the map left as it is. Images that could be placed: {placed} of {of}.",
     "check_refused_new": "The update would be rejected and no map created. Images that could be placed: {placed} of {of}.",
     "check_first_part": "Only the images of the first update ({count}) were checked: the later ones depend on the map it makes.",
+    "check_uncertain_mark": "{line} (uncertain)",
+    "check_uncertain": "Images with an uncertain prediction: {count}. The full pose check may change whether the update is accepted.",
     "check_note": "Predicted time {seconds}; scale from {source} ± {sigma}. A prediction, not a promise. What becomes of each image is beside it in the list.",
     "check_stale": "The form changed since the last check: check again.",
     "send_new": "Create map",

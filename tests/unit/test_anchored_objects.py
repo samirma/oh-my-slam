@@ -931,3 +931,57 @@ def test_records_carry_detection_votes() -> None:
         votes = o["detection_votes"]
         assert votes and sum(v["share"] for v in votes) <= 1.0 + 1e-9
         assert votes == sorted(votes, key=lambda v: (-v["share"], v["label"]))
+
+
+def _side(oid: int, label: str, kids: str, x: float, rgb: float = 90.0) -> MapObject:
+    """An object seen by ``kids`` as a face of 0.4 x 0.4 m at ``x``."""
+    s = [ao.Sighting(k, 1, [x, 0.2, 0.2], 1.5, 100, [False] * 4, [1.0, 0.0, 0.0], [0.0] * 3, 0.01,
+                     [rgb] * 3, label, 0.8) for k in kids]
+    y, z = np.meshgrid(np.linspace(0, 0.4, 20), np.linspace(0, 0.4, 20))
+    pts = np.stack([np.full(y.size, x), y.ravel(), z.ravel()], 1).astype(np.float32)
+    o = MapObject(oid, {label: 0.8 * len(s)}, s, np.tile(pts, (len(s), 1)),
+                  np.repeat(np.arange(len(s), dtype=np.int32), len(pts)))
+    o.box = ao.fitted_box(o.points, label, None)
+    return o
+
+
+def test_one_thing_named_differently_from_two_sides_is_one_object(tmp_path: Path) -> None:
+    a, b = _side(3, "stool", "pq", 0.0), _side(5, "box", "rs", 0.03)
+    assert ao.one_thing(a, b) == pytest.approx(2.0)
+    assert ao.one_thing(a, _side(5, "box", "qr", 0.03)) == 0.0  # a keyframe saw both
+    assert ao.one_thing(_side(3, "stool", "p", 0.0), _side(5, "box", "r", 0.03)) == 0.0
+    assert ao.one_thing(a, _side(5, "box", "rs", 0.03, rgb=200.0)) == 0.0  # another colour
+    assert ao.one_thing(a, _side(5, "box", "rs", 2.0)) == 0.0  # elsewhere
+    assert ao.one_thing(a, _side(5, "box", "rs", 0.2)) == 0.0  # near, not on it
+    small = _side(5, "box", "rs", 0.03)
+    small.points[:, 1:] *= 0.3
+    small.box = ao.fitted_box(small.points, "box", None)
+    assert ao.one_thing(a, small) == 0.0  # an item on it
+    small.box = None
+    assert ao.one_thing(a, small) == 0.0
+    assert ao.one_thing(a, _side(5, "door", "rs", 0.03)) == 0.0  # its front seen as a door
+
+    v = {k: ao.View(k, np.eye(4), 0.01, K_TABLE, np.zeros((2, 2), np.float32),
+                    np.zeros((2, 2, 3), np.uint8), []) for k in "pqrstu"}
+    # two keyframes after the last sighting: each half was seen through, the whole is in place
+    # in one, out of the other's view
+    v["t"].T = look_at((-1.5, 0.2, 0.2), (0.0, 0.2, 0.2))
+    v["t"].depth = np.full((K_TABLE.height, K_TABLE.width), 1.5, np.float32)
+    v["u"].T = look_at((-1.5, 0.2, 0.2), (-3.0, 0.2, 0.2))
+    v["u"].depth = v["t"].depth
+    om = ObjectMap(tmp_path)
+    om.version, om.objects = 2, [a, b, _side(7, "lamp", "p", 3.0)]
+    b.others = {"stool": 0.2}
+    events = {3: [("seen", 1.0, v["p"]), ("seen", 1.0, v["q"]), ("gone", 0.9, v["r"]),
+                  ("gone", 0.9, v["t"])],
+              5: [("in_place", 0.9, v["q"]), ("seen", 1.0, v["r"]), ("seen", 1.0, v["s"]),
+                  ("gone", 0.9, v["t"]), ("gone", 0.9, v["u"])]}
+    om._merge(set(), events, list(v.values()), 0.0)
+    assert [o.id for o in om.objects] == [3, 5, 7]  # both published earlier: neither id goes
+    om._merge({5, 7}, events, list(v.values()), 0.0)
+    assert [o.id for o in om.objects] == [3, 7]
+    assert [s.kid for s in a.sightings] == list("pqrs") and set(a.source) == {0, 1, 2, 3}
+    assert a.votes == {"stool": 1.6, "box": 1.6} and a.others == {"stool": 0.2}
+    assert [(e[0], e[2].kid) for e in events[3]] == [
+        *(("seen", k) for k in "pqrs"), ("in_place", "t")]
+    assert 5 not in events and a.last_verdict == "in_place" and a.last_seen_version == 2

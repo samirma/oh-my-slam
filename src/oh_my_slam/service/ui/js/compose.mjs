@@ -289,7 +289,8 @@ export function predictedInputs(dry) {
 // tells a job's inputs in full (fields.mjs frameLine).
 export function predictedLine(texts, input) {
   const line = words(texts, 'predicted', input.status);
-  return input.reason ? `${line}: ${words(texts, 'predicted_reason', input.reason)}` : line;
+  const full = input.reason ? `${line}: ${words(texts, 'predicted_reason', input.reason)}` : line;
+  return input.prediction_uncertain ? say(texts, 'check_uncertain_mark', { line: full }) : full;
 }
 
 // How many of `inputs` have each status, as "3 registered, 1 rejected".
@@ -305,7 +306,7 @@ export function statusCounts(inputs) {
 export function adviceKeys(inputs, failed = [], priors = null) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
-  const unplaced = reasons.has('no_overlap') || failed.some((c) => ['hard_limit', 'rotation_inconsistent'].includes(c));
+  const unplaced = reasons.has('no_overlap') || reasons.has('rotation_inconsistent') || failed.some((c) => ['hard_limit', 'rotation_inconsistent'].includes(c));
   if (unplaced && priors !== true) out.push('turning');
   if (reasons.has('no_overlap')) out.push('overlap');
   for (const [reason, key] of [['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
@@ -313,7 +314,7 @@ export function adviceKeys(inputs, failed = [], priors = null) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
   if (failed.some((c) => ['prior_frames_rejected', 'max_prior_disagreement_deg'].includes(c)) && !out.includes('priors')) out.push('priors');
-  if (failed.includes('rotation_inconsistent')) out.push('camera');
+  if (reasons.has('rotation_inconsistent') || failed.includes('rotation_inconsistent')) out.push('camera');
   return out;
 }
 
@@ -327,14 +328,17 @@ export function jobOutcome(job, maps, priors = null) {
 }
 
 // The lines a dry run's answer tells before its table: the counts, whether the update would be
-// accepted, and what would refuse it; then the advice keys.
+// accepted, and what would refuse it; then the advice keys. `uncertain` warns that the full pose
+// check may change that (null: no image's prediction is uncertain).
 export function checkSummary(texts, dry, { isNew, priors }) {
   const inputs = predictedInputs(dry);
   const failed = listOf(dry.quality, 'failed_checks');
   const accepted = Boolean(dry.quality && dry.quality.accepted);
   const placed = inputs.filter((i) => ['registered', 'provisional'].includes(i.status)).length;
+  const count = inputs.filter((i) => i.prediction_uncertain).length;
   return {
     accepted,
+    uncertain: count ? say(texts, 'check_uncertain', { count }) : null,
     lines: [say(texts, accepted ? 'check_accepted' : isNew ? 'check_refused_new' : 'check_refused', { placed, of: inputs.length }),
       ...failed.map((c) => words(texts, 'failed_checks', c))],
     advice: adviceKeys(inputs, failed, priors),

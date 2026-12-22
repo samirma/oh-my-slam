@@ -201,7 +201,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | --- | --- |
   | `name` | The frame's name. |
   | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state), `kept_at_prior` or `rejected` (Kept at prior and Choosing a status, below). |
-  | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; since oms/2.16 also `depth_inconsistent`, for `rejected` only (Depth consistency, below). |
+  | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; for `rejected` only, also `depth_inconsistent` (oms/2.16, Depth consistency, below) and `rotation_inconsistent` (oms/2.22, map.md §4, Repair). |
   | `inliers` | Number of inliers. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. For the frames of a job the gate rejected (`accept_if`, map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
   | `depth_scale` | Optional (oms/2.4). The factor applied to raw monocular depth for content in place of the map's k: the floor-check scale (map.md §2, including `stereo_scale.judged`), else the confident `stereo_scale.scale` when applied under map.md §1, Keyframe depth scale (`judged` stays false). Absent otherwise, including `detail` `floor_not_judged`. |
@@ -266,7 +266,10 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     otherwise a frame beyond the conflict bound that does not meet the threshold is `kept_at_prior`,
     `detail` `conflict_unsupported` (on a non-check `no_overlap` frame; a failed check's `reason`
     again stays the check's, below).
-  * A frame whose images merely fail to confirm it is `kept_at_prior`, not rejected.
+  * A frame with a prior whose images merely fail to confirm it is `kept_at_prior`, not rejected.
+  * `rotation_inconsistent`: in an update without priors, repair dropped the frame for
+    contradictory rotation measurements or loss of a verified connection. Only failure of
+    the update's rotation limit puts this reason in `quality.failed_checks`.
   * In updates, `few_features` is only the checks' verdict: fewer keypoints than the
     registration minimum (§6); one `README.md` constant serves both (currently 15). A frame
     with a prior that passed the checks but was not placed is `kept_at_prior` with
@@ -507,6 +510,10 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered`,
     `kept_at_prior` or `rejected`), `predicted_reason`;
+  * `prediction_uncertain: true` (oms/2.22) whenever the job may use MapAnything for
+    this frame but the dry run uses geometry alone (map.md §2, Match graph steps 7–8).
+    Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
+    predicted acceptance may change;
   * the predicted links to its neighbours in the request: `neighbour_inliers[]`;
   * the flags `plain` and `too_close`;
   * with `predicted_reason` `duplicate`: `duplicate_of`, as in `inputs[]`;

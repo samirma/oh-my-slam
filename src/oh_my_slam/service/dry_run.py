@@ -173,7 +173,17 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
             else:
                 earlier.append((fr.work.name, fr.work.camera_id, T,
                                 functools.partial(feats.get, fr.work.index)))
+        # the frames the job may place with MapAnything (map.md §2 step 8, api.md §4
+        # ``prediction_uncertain``, oms/2.22): without a prior, monocular; with depth when the
+        # geometric engine leaves them unplaced, which without those monocular ones (the job
+        # registers them later) may be more frames than here
+        ma_on = none_engine() == "mapanything" and (prev is None or am is not None)
+        free = [fr for fr in frames if ma_on and fr.reason is None
+                and fr.work.trust not in ("metric", "drifting")]
+        mono = [fr for fr in free if not _has_depth(fr)]
+        unsure = free if mono else []
         for fr, (row, pl, _) in zip(frames, rows, strict=True):
+            maybe = any(fr is x for x in free)
             # the keyframe's own depth scale the update would measure (oms/2.14)
             ss = None if am is None or pl is None or pl.keyframe is None \
                 or row["predicted_status"] == "rejected" else stereo_scale(am.keyframe(pl.keyframe))
@@ -187,6 +197,9 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
                 if pl is not None and pl.T is not None and fr.work.trust == "metric":
                     assert fr.work.prior is not None
                     prior_res.append(pose_residual(pl.T, np.asarray(fr.work.prior["T_map_cam"])))
+            if any(fr is x for x in unsure) or (
+                    maybe and _has_depth(fr) and row["predicted_reason"] == "no_overlap"):
+                row["prediction_uncertain"] = True
             out.append(row)
         # a new anchored map's: the origin's gravity, as the job measures it (null without a
         # frame with a prior: a camera-only map is levelled by that gravity)
@@ -241,10 +254,7 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         "rebuilt": False, "prior_gravity_deg": gravity, "scale_check": scale,
     }
     reached = [fr for fr in frames if fr.reason is None]
-    # the frames a job hands MapAnything (map.md §2 step 8): monocular ones without a prior
-    ma = len([fr for fr in reached if fr.work.trust not in ("metric", "drifting")
-              and not _has_depth(fr)]) \
-        if none_engine() == "mapanything" and (prev is None or am is not None) else 0
+    ma = len(mono)  # the frames a job hands MapAnything first (map.md §2 step 8)
     reg, fus = up.timings.predict_phases(
         len(frames), len(reached) - ma, ma, len(kept),
         _classes([fr for fr, r in zip(frames, out, strict=True)

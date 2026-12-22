@@ -235,9 +235,13 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
   await flush();
   click('form-check');
   await flush();
-  sent.at(-1).resolve({ predicted_s: {}, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: true, failed_checks: [] }, frames: [{ name: 'a.png', predicted_status: 'registered', predicted_reason: null }] });
+  sent.at(-1).resolve({ predicted_s: {}, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: true, failed_checks: [] }, frames: [{ name: 'a.png', predicted_status: 'registered', predicted_reason: null, prediction_uncertain: true }] });
   await flush();
+  assert.match(status.textContent, /would be accepted.*full pose check may change/); // in the fixed footer
+  assert.match(result.textContent, /full pose check may change/);
+  assert.match(app.form.el.list.textContent, /Will be placed in the map \(uncertain\)/);
   await type('form-name', 'kitchen2');
+  assert.doesNotMatch(status.textContent, /full pose check/);
   assert.match(body.textContent, /changed since the last check/);
 });
 

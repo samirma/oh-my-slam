@@ -23,6 +23,9 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   (``relief``) fit the class (``segmentation.api.label_fit``), a specific one first
   (``MapObject.label``). An unmatched
   observation starts a new object, its id the next of ``next_id`` (never reused).
+* **Merge** (``ObjectMap._merge``). A detector that names a thing differently from its two sides
+  starts two objects; after the update's views, an object it created joins the lower id when they
+  are one thing (``one_thing``).
 * **Latest wins** (map.md §3). Every object that a keyframe has in view (``IN_VIEW_SHARE`` of its
   samples in the image, within the fused depth) but did not detect is judged on that keyframe's
   depth (``judge``): samples seen through by more than ``tau`` (max(``SEEN_TAU_M``,
@@ -102,6 +105,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.core.constants import (
@@ -147,6 +151,9 @@ SHAPING_SIGHTINGS = 8  # the largest sightings keep their points
 MATCH_GROW_M = 0.05
 MATCH_MIN = 0.3
 MATCH_ANY = 0.7
+MERGE_SHARE = 0.5  # two objects are one: this share of either one's points on the other
+MERGE_SIZE = 0.5  # ... and longest sides within this ratio (no part, no item resting on it)
+MERGE_NEAR_M = 0.05  # on it: within this, or 2 % of the viewing distance if more
 MATCH_CENTRE_M = 0.15  # compatible labels: centres this near (plus half the size) match
 BORDER_PX = 2  # a mask within this of an image border is cut by it
 RGB_ERODE_PX = 2
@@ -558,6 +565,30 @@ def match(obs: list[tuple[str, Array, Array]], objects: list[MapObject],
             out[i] = oid
             used.add(oid)
     return out
+
+
+def one_thing(a: MapObject, b: MapObject) -> float:
+    """The strength (0: they are not) with which two objects are one that the detector's
+    keyframes saw apart, whatever the labels: no keyframe detected both, at least one was
+    detected in two (two single sightings are noise), their longest sides within ``MERGE_SIZE``
+    and their colours within ``MOVE_RGB``, and at least ``MERGE_SHARE`` of either one's points
+    lie on the other's, with ``MATCH_MIN`` of the other's on it (each holds the other). A door
+    is one thing with a door only: another thing's front seen as one is no leaf (``listed``)."""
+    if (a.label == DOOR_LABEL) != (b.label == DOOR_LABEL):
+        return 0.0
+    if a.box is None or b.box is None or max(len(a.sightings), len(b.sightings)) < 2 \
+            or {s.kid for s in a.sightings} & {s.kid for s in b.sightings}:
+        return 0.0
+    la, lb = float(np.max(a.box.size)), float(np.max(b.box.size))
+    if min(la, lb) < MERGE_SIZE * max(la, lb) \
+            or float(np.linalg.norm(a.box.centre - b.box.centre)) > la + lb \
+            or float(np.linalg.norm(np.subtract(mean_rgb(a), mean_rgb(b)))) > MOVE_RGB:
+        return 0.0
+    near = max(MERGE_NEAR_M, DEPTH_NOISE_REL * min(
+        float(np.median([s.distance for s in o.sightings])) for o in (a, b)))
+    on = [float(np.mean(np.isfinite(cKDTree(q.points).query(
+        p.points, distance_upper_bound=near)[0]))) for p, q in ((a, b), (b, a))]
+    return sum(on) if max(on) >= MERGE_SHARE and min(on) >= MATCH_MIN else 0.0
 
 
 # -- observations of a keyframe ------------------------------------------------------------------
@@ -1064,6 +1095,7 @@ class ObjectMap:
                     if verdict is not None:
                         o.last_verdict = verdict[0]
                         events.setdefault(o.id, []).append((*verdict, view))
+        self._merge(created, events, views, floor_z)
         struck: list[tuple[MapObject, list[View]]] = []
         dropped: set[int] = set()
         new = [(v.kid, v.T, v.K, v.ignore) for v in views]
@@ -1124,12 +1156,49 @@ class ObjectMap:
         o.points = np.concatenate([o.points, pts])
         o.source = np.concatenate([o.source, np.full(len(pts), k, np.int32)])
         o.last_seen_version = version
+        self._shape(o, floor_z)  # the next keyframe of the update matches the box as it is now
+
+    def _shape(self, o: MapObject, floor_z: float | None) -> None:
         # only the largest sightings keep their points
         big = sorted(range(len(o.sightings)), key=lambda i: -o.sightings[i].pixels)
         keep = set(big[:SHAPING_SIGHTINGS])
         sel = np.isin(o.source, list(keep))
         o.points, o.source = o.points[sel], o.source[sel]
-        self._fit(o, floor_z)  # the next keyframe of the update matches the box as it is now
+        self._fit(o, floor_z)
+
+    def _merge(self, created: set[int], events: dict[int, list[tuple[str, float, View]]],
+               views: list[View], floor_z: float | None) -> None:
+        """Join each object this update ``created`` to the lower id it is one thing with
+        (``one_thing``), the strongest pair first: a published id never goes. A keyframe that
+        saw either has seen it (``events``); one that judged either judges the whole again."""
+        order = {id(v): i for i, v in enumerate(views)}
+        while True:
+            pairs = [(one_thing(a, b), -a.id, -b.id) for b in self.objects if b.id in created
+                     for a in self.objects if a.id < b.id]
+            best = max(pairs, default=(0.0, 0, 0))
+            if best[0] <= 0.0:
+                return
+            by_id = self.by_id()
+            a, b = by_id[-best[1]], by_id[-best[2]]
+            log.debug("object %d %s is %d %s", b.id, b.label, a.id, a.label)
+            a.source = np.concatenate([a.source, b.source + len(a.sightings)]).astype(np.int32)
+            a.points = np.concatenate([a.points, b.points])
+            a.sightings += b.sightings
+            for mine, its in ((a.votes, b.votes), (a.others, b.others)):
+                for k, v in its.items():
+                    mine[k] = round(mine.get(k, 0.0) + v, 4)
+            a.contradicted += b.contradicted
+            a.last_seen_version = self.version
+            self.objects.remove(b)
+            self._shape(a, floor_z)
+            ev = [*events.get(a.id, []), *events.pop(b.id, [])]
+            at = {order[id(e[2])]: e for e in ev if e[0] == "seen"}
+            for i in {order[id(e[2])] for e in ev} - set(at):
+                verdict = judge(a, views[i])  # it judged one side of it: now the whole, once
+                if verdict is not None:
+                    at[i] = (*verdict, views[i])
+            events[a.id] = [at[i] for i in sorted(at)]
+            a.last_verdict = events[a.id][-1][0]
 
     def _moves(self, struck: list[MapObject], created: set[int], version: int) -> None:
         """A new object like one struck in this update (label, size, colour) is that object,

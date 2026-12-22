@@ -197,6 +197,7 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.19 | No new shape: a depth pair fails only on a supported contradiction; a thin rotation-only fit is kept at its prior | map.md §4, §2 |
 | oms/2.20 | The operator console and its reads (O11): `GET /api/maps`, `GET /api/jobs`, `GET …/frames/image`, the error `frame_not_found`. No new shape: how long a job is kept; the order of the frames read. Additive optional fields (present from oms/2.20, optional in the schema so earlier minors validate): `nearest_view` `sigma_pos_m` and `sigma_rot_deg`; support-surface `sigma_height_m` and `sigma_polygon_m`; passage `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` | ui.md; api.md §10, §4, §6, §9; map.md §5–§6 |
 | oms/2.21 | Meaning change accepted within a minor because the single client is updated in step: an input's `depth_scale` is the factor applied to its content in place of k, so it is also present for a confident measured scale (`stereo_scale.judged` false), not only for the floor check's. No new shape: that content rule; silhouettes left out of the depth-consistency counts between two new `metric` frames, and the fewest of them rejected | map.md §1, §2, §4; api.md §4 |
+| oms/2.22 | Reject the union of tied minimum depth covers. Add `rotation_inconsistent` as a frame rejection reason for rotation repair without priors, and `prediction_uncertain` on dry-run frames | map.md §2, §4; api.md §4; ui.md §12 |
 
 ## 8. Concurrency and latency
 

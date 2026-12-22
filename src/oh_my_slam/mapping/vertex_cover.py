@@ -1,6 +1,7 @@
-"""A minimum vertex cover of the depth-consistency limit's failing pairs (map.md §4 "Resolution",
-step 2): the fewest new frames whose rejection leaves no failing pair, per connected component;
-among ties the lexicographically last list of names in canonical order.
+"""The minimum vertex covers of the depth-consistency limit's failing pairs (map.md §4
+"Resolution", step 2): in each connected component every new frame that belongs to at least one
+smallest set touching every pair (oms/2.22: nothing tells which of the tied sets is the wrong
+frames, so an isolated pair loses both, a star only its centre).
 
 The problem is exponential in the worst case, so each component has a budget of ``MAX_STEPS``
 search steps (a count, never a time: the outcome does not depend on the machine). A component
@@ -62,30 +63,17 @@ def _components(g: Graph) -> list[Graph]:
     return out
 
 
-def _minimum(g: Graph) -> set[str]:
-    """One component's cover: the least size, then each frame in canonical order left out when a
-    cover of that size without it (so with all it contradicts) exists."""
+def _tied(g: Graph) -> set[str]:
+    """Every frame of one component that some cover of the least size holds: it does when what it
+    does not touch has a cover one smaller."""
     steps = [MAX_STEPS]
     size = next(k for k in range(1, len(g)) if _covered(g, k, steps))
-    out: set[str] = set()
-    for v in sorted(g, key=natural_key):
-        if v not in g:
-            continue  # its pairs are touched already
-        near = g[v]
-        if len(near) <= size and _covered(_without(g, near), size - len(near), steps):
-            out |= near
-            size -= len(near)
-            g = _without(g, near)
-        else:
-            out.add(v)
-            size -= 1
-            g = _without(g, [v])
-    return out
+    return {v for v in g if _covered(_without(g, [v]), size - 1, steps)}
 
 
-def minimum_cover(pairs: Iterable[tuple[str, str]]) -> set[str]:
-    """The frames to reject for the failing ``pairs`` (names); both of every pair in a component
-    whose search exceeds its budget."""
+def minimum_covers(pairs: Iterable[tuple[str, str]]) -> set[str]:
+    """The frames to reject for the failing ``pairs`` (names), the union of each component's
+    minimum covers; both of every pair in a component whose search exceeds its budget."""
     g: Graph = {}
     for a, b in pairs:
         g.setdefault(a, set()).add(b)
@@ -93,7 +81,7 @@ def minimum_cover(pairs: Iterable[tuple[str, str]]) -> set[str]:
     out: set[str] = set()
     for part in _components(g):
         try:
-            out |= _minimum(part)
+            out |= _tied(part)
         except _TooHardError:
             out |= set(part)
     return out

@@ -1013,7 +1013,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        same statuses, except for monocular frames and frames the geometric engine leaves
        unplaced (item 8), which a job may place with the MapAnything engine: it predicts
        them with geometric registration, so their statuses and poses, and the
-       `rotation_pairs` they enter, can differ.
+       `rotation_pairs` they enter, can differ. Flag those predictions as uncertain
+       (api.md §4): even the update's acceptance can change.
     8. **Engine order in a job.** Frames that carry depth images register with the geometric
        engine first, as a dry run does. MapAnything takes the monocular frames and the frames
        the geometric engine leaves unplaced. A MapAnything call with a single anchor has no
@@ -1173,7 +1174,7 @@ becomes a job with a `job_id`. A job goes through these states:
     prior's sigma (the older mapper: `held` false, `agreeing_frames` empty); and (oms/2.18)
     `restarted`, `signalled` or `detected` when the job restarted the estimate (§1, Odometry
     epochs), else null;
-  * `rotation_pairs`: every measurable pair (§1) the rotation check evaluated, on dry runs as
+  * `rotation_pairs`: every measurable pair (§1) the final rotation check evaluated, on dry runs as
     on jobs, each `{a, b, inliers, overlap, measured_deg, committed_deg, difference_deg}`: the
     frame names in canonical order, the pair's epipolar inliers, its 8 × 8 overlap, the
     image-measured and the committed relative rotation angles, and the angle between those two
@@ -1252,6 +1253,27 @@ becomes a job with a `job_id`. A job goes through these states:
       solve: the measurement is never seeded from, nor refined toward, the committed or the
       joint solve. It uses the pair's images, its depth images when both frames carry them,
       and the cycle-consistency rule (§1, Measurable pair), nothing else.
+    * **Repair** (oms/2.22). After depth resolution, unless it rejects the whole update,
+      the prior-first and MapAnything engines together check all registered frames of the
+      update, whatever engine placed them. A dry run predicts this with its geometric poses.
+      The older mapper applies the hard limit directly. A median over 3° rejects immediately.
+      Start repair only if a measurable pair exceeds 10°.
+      1. Among new registered frames touching a pair over 10°, drop the one with the
+         largest fraction of its measurable pairs over 10°. Break ties by more such failing
+         pairs, then the last canonical name. Remove its incident pairs and repeat with
+         recomputed counts until no failing pair remains. Never drop stored keyframes.
+      2. On the remaining measurable pairs within 10°, keep new frames connected by a
+         path to a stored confirmed reference in the check. If there are no such references,
+         keep the largest connected component (ties: the one containing the earliest
+         canonical name). Drop the other new registered frames. Repeat this connectivity
+         check on every subsequent round and on the final poses, even with no failing pair.
+      3. Force the drops to `rejected`, reason `rotation_inconsistent`, and register again
+         from the job's start, including depth resolution. Allow at most three such re-runs.
+         Cumulative rotation drops including the proposed round may not exceed half the
+         sum of currently registered new frames and previous rotation drops. If either
+         limit would be exceeded, reject the update without applying that round.
+      The final committed poses must still pass both angular limits and, after repair,
+      connectivity. Any unresolved failure rejects the update with `rotation_inconsistent`.
   * **Depth consistency** (every update whose frames carry sensor depth images, with or without
     priors: wide drifting priors do not exclude a 90° lattice pose): two committed views must
     not contradict each other's depth images. Since oms/2.16 a contradiction rejects the new
@@ -1304,10 +1326,10 @@ becomes a job with a `job_id`. A job goes through these states:
          round with no such pair, resolve all failing new–new pairs together. Reject both
          endpoints if either frame of a failing pair lacks a `metric` prior: a
          lattice-registered sequence must not survive by discarding its only anchor.
-         For the pairs still uncovered, reject a minimum number of additional frames
-         touching every such pair (minimum vertex cover, independently per connected
-         component). Among ties reject the lexicographically last canonically sorted
-         name list, so an isolated metric pair loses only the later canonical name.
+         For the pairs still uncovered, independently in each connected component reject
+         every frame belonging to at least one minimum vertex cover (a smallest set
+         touching every pair). Thus an isolated metric pair loses both frames; a star
+         with two or more leaves loses only its centre.
          Apply step 3 afterwards. A stored keyframe the job re-registered (§2) counts as
          stored here: a failing pair with
          it rejects the new frame. It is never marked suspect nor a witness of the suspect test

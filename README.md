@@ -50,7 +50,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.21) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/2.22) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
 list, revert and retention: *Versions and revert*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -418,6 +418,7 @@ it did not register.
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer SIFT keypoints at ≤ 1024 px than the registration minimum, 15 (`core.constants.REGISTRATION_MIN`: one constant for the check, registration and locate): the checks' verdict only (api.md §4), never given after registration. |
 | `no_overlap` | Not placed by the mapper or engine (no verified link to the map), whatever its feature count. |
+| `rotation_inconsistent` | In an update without priors on the prior-first engine: the images contradict how the frame is turned, or no verified pair holds it once others are left out (*Repair*, below). |
 | `prior_conflict` | Registered farther than 3 × sqrt(σ_prior² + σ_image²) from its metric prior, or from its drifting prior after the mapper's drift estimate, position and rotation separately (`mapping.sigmas.conflicts`; σ_prior floored at 1 cm and 0.5°, σ_image the frame's calibrated sigma proxy before the anchoring); the mapper gives one hypothesis, so none lies nearer the prior. A conflicting frame is rejected only when its image-only pose meets the measurable-pair threshold, the prior-first engine's per-reference rule (api.md §4, `update._measurable`): one single other registered image shares at least 100 of its mapper inliers, and those cover at least 10 % of its 8 × 8 cells (the mapper's `ref_measurable`, `sfm.SfmModel.image_stats`; a frame without it, as one placed by its pose matches, never meets it). Otherwise, 100 inliers spread over several references or covering under 10 % of the cells included, it is kept at its prior instead, `detail` `conflict_unsupported`, and the mapper runs again without it (oms/2.2 P16); this holds for the drift estimate's unsupported or left-out frames too, which reach the same test on the re-run. The drift support rule below (`update._can_support`) is a different rule and counts the inliers across references. A frame that is too close is kept at its prior first (a failed check wins, api.md §4). The mapper's drift estimate (map.md §1 "Every engine", oms/2.2 P12; `Updater._drifting_residuals`) is robust across versions: the similarity that best brings the job's aligned poses onto their drifting priors (`anchor.fit`, its inliers; each anchor's noise the root sum of squares of its prior's sigma and its image pose's calibrated sigma proxy, `pose_sigmas`, so a frame within 3 × sqrt(σ_prior² + σ_image²) stays in the fit, and one the new estimate in force leaves out is a prior conflict, `_Frame.drift_outlier`; the residuals, in map metres, against the prior as placed through the estimate), against the previous version's (`drift_sim` and `drift_sigma` of its record; none yet: the identity). A first estimate, or a change larger than 3 × the fit's own sigma (the RMS of its inliers' prior sigmas over √n), needs min(3, n) supporting inliers, n the drifting frames that can support it (`update._can_support`, map.md §1 "Drift estimate": ≥ 100 mapper inliers across their references and an 8 × 8 overlap of ≥ 10 % with one of them, `MEASURABLE_OVERLAP`: the mapper's `ref_overlap`, the best cell coverage of the frame's image by the observations it shares with one other registered image, `sfm.SfmModel.image_stats`; a frame without it supports nothing; a frame the post-checks keep too close is in neither the fit nor n), ≥ 50 % of those and never one alone. On the re-run, each drifting frame the first attempt set aside as a prior conflict (`prior_conflict`, or kept `conflict_unsupported`) that can support keeps its image-only pose aligned in the map frame and its calibrated sigma proxy from that attempt (`_Frame.drift_obs`) in the fit and in n, in canonical name order (map.md §1 "Across reruns, older mapper included"), never a bare count; its status stays as it is. Without support a change keeps the previous estimate and a refused first estimate leaves the drift at the identity (priors as sent, with their sigmas; no estimate recorded), the frames it does not predict are `prior_conflict`, and the mapper runs once more without them. A drifting frame kept at its prior is placed through that estimate, its sigmas drift-grown (oms/2.2 P13, `update.drift_grown`): the root sum of squares of the prior's and the estimate's own at its pose, which is the fit's sigma and its extrapolation away from the supporting frames (`drift_support` of the record: their prior centres), `DRIFT_POS_REL` × the distance from the frame's prior position to the nearest in position and `DRIFT_ROT_DEG_PER_M` per metre of it in rotation (oms/2.2 P16, the prior-first engine's rule too); a drifting prior's σ_prior in the conflict test is that drift-grown sigma. A frame kept only because it is too close, with a metric prior and a depth image, is the too-close exception on this engine too (row `content: true`; its depth image committed with the version as `kept_depth.json`, 16-bit PNG millimetres, read by `service.derived` for occupancy and heights, not for the cloud, which is this engine's own fused cloud: oms/2.2 P16). On this engine the exception covers depth only (map.md §2): its detections reach neither this engine's object records nor its `detection_votes`, which the mapper process builds from its own keyframes (map.md §5); a documented limit, not a gap. The older mapper stays exempt from static-content exclusion, standpoint grouping and the match graph. |
 
 `plain`, `blur` and `few_features` reject a frame without a prior before mapping; a frame with a
@@ -910,21 +911,18 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   a pair both of whose frames have two or more pairs without a chain is outside the limits
   (P28b);
   no measurable pair passes (`standpoint.rotation_check`).
-  *Contradicted frames*: before that limit judges such an update, while a pair is above 10° but
-  the median is not above 3°, the frames that explain the pairs above 10° are left out
-  (`rejected`, `no_overlap`: `standpoint.rotation_plan`, `contradicted`) and the job registers
-  again from its start: repeatedly the new frame with the largest share of its own measurable
-  pairs above 10° (ties: the most such pairs, then the last canonical name). With them go the
-  frames that no chain of pairs within 10° then joins to the stored map, or on a new map to the
-  largest group (`standpoint.loose`): a contradiction shows the engine's poses need the pairs'
-  confirmation, and a repaired job with such a frame left fails the limit. (Measured on the
-  57-frame rendered house without priors: leaving out the contradicted frames alone committed a
-  group of 7 turned by 175°, which only they had joined to the rest.) At most
-  `ROTATION_RUNS` = 3 re-runs, and never more than `ROTATION_MAX_SHARE` = 0.5 of the registered
-  frames, and not when the depth consistency, which decides first, rejects the update whole;
-  beyond any of these, or with a failing median (the pose set as a whole is wrong), the limit
-  rejects the job as before. It reads committed poses and two-view rotations only, whatever
-  engine placed the frames. The
+  *Repair* (map.md §4 "Repair", oms/2.22; `standpoint.rotation_plan`): after the depth
+  resolution, a median above 3° rejects the update at once (the pose set as a whole is wrong);
+  while a pair is above 10°, the frames that explain those pairs are left out (`rejected`,
+  `rotation_inconsistent`; `contradicted`) and the job registers again from its start. With them
+  go the frames that no chain of pairs within 10° then joins to the stored keyframes of the
+  check, or without any to the largest group (`standpoint.loose`), in every later round and in
+  the final check too. (Measured on the 57-frame rendered house without priors: leaving out the
+  contradicted frames alone committed a group of 7 turned by 175°, which only they had joined to
+  the rest.) A round beyond `ROTATION_RUNS` = 3 re-runs or `ROTATION_MAX_SHARE` = 0.5 of the
+  registered frames is not applied and rejects the update (`AnchoredMap.rotation_whole`),
+  whatever its poses then measure. It reads committed poses and two-view rotations only,
+  whatever engine placed the frames. The
   mapper's engine is checked the same way on its committed poses (*Quality and gate*); it is
   exempt from standpoint grouping only (map.md §1 "Every engine").
 * **Depth consistency** (map.md §4, oms/2.6 P30, P30a; `standpoint.depth_consistency`). Every
@@ -1593,7 +1591,11 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   without a prior that the update gives MapAnything, and a frame with depth that the geometric
   engine leaves unplaced and MapAnything then places, are predicted by the geometric
   registration (running MapAnything would make a dry run as slow as a job): on such frames the
-  prediction can differ — the documented limit of api.md §4 and map.md §2 step 7. `map_inliers`
+  prediction can differ — the documented limit of api.md §4 and map.md §2 step 7 — and each
+  carries `prediction_uncertain` (oms/2.22): every monocular frame without a prior that the
+  checks keep; with such a frame in the request also those with depth, which the job registers
+  before it and so may leave to MapAnything; else a frame with depth the prediction leaves
+  unplaced. The console marks them and warns beside the overall prediction. `map_inliers`
   is null on a new map (the
   schema). Its predicted `quality` is the registration phase's, without fusion:
   `scale_ratio_vs_prev` 1 (fusion refines the scale, map.md §3), `gauge_shift`, the residuals,
@@ -1796,7 +1798,13 @@ k's place for its cloud points, grid evidence and objects (`Keyframe.content_fac
 `content_sigma` in `state.json`, apart from `stereo_scale`, which later jobs measure again;
 chosen in `AnchoredMap._measure_scales`). The floor check's own factor goes first
 (`own_factor`); registration, locate and the scale votes keep k. Its sigma joins the depth noise
-of the content (`content_rel`).
+of the content (`content_rel`). *Known limit*: one factor cannot correct a depth whose error
+changes with range. The measured scale holds where the pairs' points are, mostly the textured
+background. On a rendered table seen close up the depth model has the table right and the walls
+behind it 2 × too near, so 6 of 24 views took a factor that put the table 1.9-2.4 × too far (median
+pixel error 0.17 at k, 0.12 measured; mean 0.16 and 0.27). Over the rendered house the median
+falls from 0.16-0.37 to 0.035. Requiring that the points' depth range cover half of the image
+does not tell the two apart: it keeps 5 of the 8 harmful factors and drops half of the good ones.
 
 map.md §1 "Keyframe depth scale" and §2 Floor check; `AnchoredMap._measure_scales` (at
 `end_job`, after the pose-duplicate pass, before the fusion), `_scale_neighbours`,
@@ -2185,7 +2193,7 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
   conflict: their sent priors are older odometry states that the current estimate does not
   describe, which a client never sends to a locate (a locate sends its current odometry).
 
-### Depth consistency: the fewest frames (oms/2.21)
+### Depth consistency: the fewest frames (oms/2.21, ties oms/2.22)
 
 map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` (`silhouettes`),
 `standpoint.depth_pairs`, `standpoint.depth_resolve`, `mapping.vertex_cover`.
@@ -2194,18 +2202,19 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
   of both counts when one of the eight pixels around holds a nearer surface that agrees with it:
   a rotation within its sigma moves a depth edge by a few pixels, and there the point meets the
   background. Pairs with a stored keyframe, or with a frame without a metric prior, count them.
-* **The fewest frames.** The failing pairs of two new metric frames reject a minimum vertex
-  cover per connected component, ties to the lexicographically last canonical name list. The
+* **The fewest frames.** The failing pairs of two new metric frames reject, per connected
+  component, every frame that belongs to a minimum vertex cover: a star loses its centre, an
+  isolated pair both frames, since nothing tells which one is wrong. The
   search is exact and exponential in the worst case, so a component has a budget of
   `vertex_cover.MAX_STEPS` = **20000** search steps (a count, not a time: the outcome does not
   depend on the machine); a component beyond it loses both frames of each of its pairs.
 * **Measured** (one round on the poses of rendered captures and of the 2 m lattice room; no real
   capture on this machine has depth images). A correct close-up table capture of 24 frames, 16
   of 191 pairs failing: rejecting both frames of each loses 17 frames, so the job; with
-  silhouettes left out 8 pairs fail and both-frames loses 10, the minimum cover 3. The lattice
-  turn's failing pairs are the same with and without silhouettes (2, 3 and 8). On a tie the name
-  order can keep the wrong side: with 2 or 3 of 7 lattice frames wrong and every prior metric it
-  rejects the right ones.
+  silhouettes left out 8 pairs fail and both-frames loses 10, one minimum cover 3, all of them 4. The
+  lattice turn's failing pairs are the same with and without silhouettes (2, 3 and 8): with 2 or
+  3 of 7 frames wrong and every prior metric, one cover chosen by name kept the wrong side; all
+  of them leave no wrong frame, and the update is rejected.
 
 ### Contradiction support and thin rotation-only fits (oms/2.19)
 
@@ -2353,6 +2362,17 @@ called by `service.prior_first` after the engine placed and fused the update's k
   object's within its own; for compatible labels also the nearness of the centres; for other
   labels both ways at 0.7) and the box is refitted at once; else it starts an object whose id is
   never reused. `match` is what frame analysis (O7) reuses to give a detection a map id.
+* **Merge** (`anchored_objects.one_thing`, `ObjectMap._merge`). A detector that names a thing
+  differently from two sides starts two objects, each fitted to its own side. After the update's
+  views, an object the update created joins the lower id when no keyframe detected both, one was
+  detected at least twice, their longest sides are within a factor of 2 and their colours within
+  60 sRGB, half of either one's points lie within max(5 cm, 2 % of the distance) of the other's
+  and 0.3 of the other's on it: the older mapper's flicker rule, held both ways. A door joins
+  a door only (another thing's front seen as one is no leaf, so it would go unlisted). A keyframe
+  that judged one side of it judges the whole again. Only an id no version has given goes.
+  *Measured* on stored maps: 2 merges of 48 objects in `office_sequence` and 3 of 99 in
+  `ainex-captures`, all right against the photos, none on `camera` or `street2`; on the rendered
+  house a box seen as a stool from one side and a tissue box from the other.
 * **Latest wins.** A keyframe that has an object in view and does not detect it judges it on its
   depth: samples seen through by more than max(4 cm, 4 % of the depth) against samples in place
   (hidden ones and the bottom quarter, the support, tell nothing). After the object's last

@@ -359,11 +359,11 @@ export class UpdateForm {
     else if (this.last === 'check' && c && !this.current()) now = { tone: 'info', text: this.t('check_stale') };
     else if (this.last === 'check' && c) {
       const s = checkSummary(this.app.texts, c.dry, c);
-      now = { tone: !s.accepted ? 'bad' : s.rows.every((r) => r.status === 'registered') ? 'good' : 'warn', text: s.lines[0] };
+      now = { tone: !s.accepted ? 'bad' : !s.uncertain && s.rows.every((r) => r.status === 'registered') ? 'good' : 'warn', text: s.lines[0], warn: s.uncertain };
     }
     const running = this.busy || (this.app.run && this.app.run.phase === 'sending');
     const why = running ? [] : [...new Set([update, check && check !== update ? `${this.t('check_go')}: ${check}` : null])].filter(Boolean);
-    redraw(this.el.status, [now && [now.tone, now.text], why], () => [now ? h('p', { class: now.tone }, now.text) : null, why.map((x) => h('p', { class: 'muted' }, x))]);
+    redraw(this.el.status, [now && [now.tone, now.text, now.warn], why], () => [now ? h('p', { class: now.tone }, now.text) : null, now && now.warn ? h('p', { class: 'warn' }, now.warn) : null, why.map((x) => h('p', { class: 'muted' }, x))]);
   }
 
   // A new map's name is one there is: the same content, added to that map.
@@ -450,7 +450,7 @@ export class UpdateForm {
       if (!this.current()) return h('p', { class: 'muted' }, this.t('check_stale'));
       const s = checkSummary(texts, c.dry, c);
       const p = c.dry.predicted_s || {};
-      return [h('h3', {}, this.t('check_title')), s.lines.map((l) => h('p', { class: s.accepted ? '' : 'warn' }, l)), adviceList(texts, s.advice),
+      return [h('h3', {}, this.t('check_title')), s.lines.map((l) => h('p', { class: s.accepted ? '' : 'warn' }, l)), s.uncertain ? h('p', { class: 'warn' }, s.uncertain) : null, adviceList(texts, s.advice),
         c.of > 1 ? h('p', { class: 'warn' }, this.t('check_first_part', { count: c.count })) : null,
         h('p', { class: 'muted' }, this.t('check_note', { seconds: fmt.seconds((p.registration ?? 0) + (p.fusion ?? 0)), source: c.dry.scale_source ?? '—', sigma: fmt.percent(c.dry.scale_sigma_rel) }))];
     });

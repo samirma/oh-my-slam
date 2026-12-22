@@ -200,29 +200,29 @@ def _brute(pairs: list[tuple[str, str]]) -> set[str]:
         got = [c for c in itertools.combinations(names, k)
                if all(a in c or b in c for a, b in pairs)]
         if got:
-            return set(max(got, key=lambda c: [an.natural_key(n) for n in c]))
+            return {n for c in got for n in c}
     raise AssertionError
 
 
-def test_the_minimum_cover_is_exact_and_its_ties_canonical() -> None:
-    assert vc.minimum_cover([]) == set()
-    assert vc.minimum_cover([("f2", "f10")]) == {"f10"}  # the later name, in natural order
+def test_every_frame_of_a_minimum_cover_is_rejected() -> None:
+    assert vc.minimum_covers([]) == set()
+    assert vc.minimum_covers([("f2", "f10")]) == {"f2", "f10"}  # nothing tells which is wrong
     star = [("c", x) for x in "xyz"]
-    assert vc.minimum_cover([*star, ("p", "q")]) == {"c", "q"}
+    assert vc.minimum_covers([*star, ("p", "q")]) == {"c", "p", "q"}
     rng = np.random.default_rng(0)
     for n in (4, 6, 8):
         for _ in range(40):
             pairs = [(f"f{i}", f"f{j}") for i in range(n) for j in range(i + 1, n)
                      if rng.random() < 0.35]
-            parts = vc.minimum_cover(pairs)
+            parts = vc.minimum_covers(pairs)
             assert parts == (_brute(pairs) if pairs else set())
-            assert vc.minimum_cover(reversed(pairs)) == parts
+            assert vc.minimum_covers(reversed(pairs)) == parts
 
 
 def test_a_component_beyond_the_budget_loses_both_frames(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(vc, "MAX_STEPS", 3)
+    monkeypatch.setattr(vc, "MAX_STEPS", 6)
     ring = [(f"f{i}", f"f{(i + 1) % 7}") for i in range(7)]
-    assert vc.minimum_cover([*ring, ("a", "b")]) == {f"f{i}" for i in range(7)} | {"b"}
+    assert vc.minimum_covers([*ring, ("a", "b"), ("b", "c")]) == {f"f{i}" for i in range(7)} | {"b"}
 
 
 def test_new_new_failures_reject_the_fewest_metric_frames() -> None:
@@ -240,7 +240,7 @@ def test_new_new_failures_reject_the_fewest_metric_frames() -> None:
     assert set(go(set())) == {"n1", "n2", "n3", "n4"}
     assert set(go(every - {"n1"})) == {"n1", "n2"}  # n2 goes with n1: the others are covered
     pairs.append(dr.P("n4", "n5", 0.4))
-    assert set(go(every - {"n1"})) == {"n1", "n2", "n5"}
+    assert set(go(every - {"n1"})) == {"n1", "n2", "n4", "n5"}  # an isolated pair: both
 
 
 # -- D: the prior's rotation against the images ----------------------------------------------------
@@ -332,40 +332,51 @@ def test_the_rotation_plan_leaves_a_wrong_pose_set_alone(tmp_path: Path,
     monkeypatch.setattr(sp, "_rotation_views",
                         lambda a, p: _views("".join(q.name for q in p), stored[0]))
     plan = functools.partial(sp.rotation_plan, am, sp.Pairs())
-    assert plan(pls) is None  # nothing measurable
+    assert plan(pls) == (set(), 4)  # nothing measurable: nothing to repair
     rows[:] = _checks(("a", "b", 1.0), ("a", "c", 1.0), ("b", "c", 2.0), ("a", "d", 30.0))
     assert plan(pls) == ({"d"}, 4)
     assert not am.plan_rotation_rerun(pls)  # a job with priors: no such plan
     am.rotation_plan = plan
     assert am.plan_rotation_rerun(pls)
-    assert am.excluded()["d"].reason == "no_overlap" and am.rotation_out == {"d"}
+    assert am.excluded()["d"].reason == "rotation_inconsistent" and am.rotation_out == {"d"}
     rows[:] = _checks(("a", "b", 1.0), ("a", "c", 20.0))
     rows[1:1] = _checks(("b", "c", 1.0))
     assert am.plan_rotation_rerun(pls[:3]) and am.rotation_out == {"d", "c"}
     # repaired: a frame no verified pair holds goes too, and the hard limit waits for it
     rows[:] = _checks(("a", "b", 1.0))
-    assert plan(pls[:3]) == ({"c"}, 3) and plan(pls[:2]) is None
+    assert plan(pls[:3]) == ({"c"}, 3) and plan(pls[:2]) == (set(), 2)
     assert sp.rotation_check(am, pls[:3], sp.Pairs())[0]
     assert not sp.rotation_check(am, pls[:2], sp.Pairs())[0]
     stored[0] = "s"
     rows[:] = _checks(("a", "b", 11.0), *[("a", "s", 1.0)] * 2)
+    assert not am.rotation_whole
     assert not am.plan_rotation_rerun(pls[:2])  # three of four: no consistent part remains
+    assert am.rotation_whole and am.rotation_out == {"d", "c"} and "b" not in am.excluded()
+    rows[:] = _checks(("a", "b", 1.0), ("a", "s", 1.0))
+    assert sp.rotation_check(am, pls[:2], sp.Pairs())[0]  # given up: whatever the final poses
+    rows[:] = _checks(("a", "b", 11.0), *[("a", "s", 1.0)] * 2)
+    am.rotation_whole = False
     am.rotation_out, am.depth_whole = set(), True  # the depth consistency rejects it whole
     rows[1:1] = _checks(("b", "s", 1.0))
-    assert not am.plan_rotation_rerun(pls)
+    assert not am.plan_rotation_rerun(pls) and not am.rotation_whole
     am.depth_whole = False
     am.rotation_runs = sp.ROTATION_RUNS
-    assert not am.plan_rotation_rerun(pls)
+    assert not am.plan_rotation_rerun(pls) and am.rotation_whole
+    am.rotation_whole = False
     stored[0] = ""
     rows[:] = _checks(("a", "b", 8.0), ("a", "c", 8.0), ("b", "c", 30.0))
     assert plan(pls) is None  # the median fails too: the whole set is wrong
+    assert not am.plan_rotation_rerun(pls) and am.rotation_whole
     rows[:] = _checks(("a", "b", 8.0), ("a", "c", 1.0), ("b", "c", 1.0))
-    assert plan(pls) is None  # no pair beyond the limit
+    assert plan(pls) == (set(), 4)  # no pair beyond the limit
+    assert not am.plan_rotation_rerun(pls)
+    am.begin_job()
 
 
 def test_a_job_without_priors_commits_without_its_contradicted_frame(
         client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """One of five frames without priors placed 40 degrees off: it is left out (``no_overlap``)
+    """One of five frames without priors placed 40 degrees off: it is left out
+    (``rotation_inconsistent``)
     and the rest commits, in the job as in its dry run."""
     from oh_my_slam.service import prior_first
 
@@ -385,7 +396,7 @@ def test_a_job_without_priors_commits_without_its_contradicted_frame(
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed", job["quality"]
     st = {i["name"]: (i["status"], i["reason"]) for i in job["inputs"]}
-    assert st.pop("a3") == ("rejected", "no_overlap")
+    assert st.pop("a3") == ("rejected", "rotation_inconsistent")
     assert set(st.values()) == {("registered", None)}
     assert {f["name"]: f["predicted_status"] for f in pred["frames"]} == {
         i["name"]: i["status"] for i in job["inputs"]}
@@ -442,3 +453,35 @@ def test_a_cancel_stops_the_fusion_between_two_keyframes(tmp_path: Path) -> None
     assert n == 0 and om.objects == []
     om, n = fuse_objects(m, [], 1, lambda *a: [])
     assert n == 0
+
+
+# -- the dry run's uncertain predictions (api.md §4 ``prediction_uncertain``, oms/2.22) ------------
+
+
+def test_a_dry_run_marks_the_frames_mapanything_may_place(
+        client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    from oh_my_slam.service import prior_first
+
+    def marks(fr: list[dict[str, Any]], files: dict[str, bytes]) -> list[bool]:
+        got = dry(client, "m", fr, files, cameras={"cam": CAM})["frames"]  # against the schema
+        assert all(f.get("prediction_uncertain", True) is True for f in got)
+        return ["prediction_uncertain" in f for f in got]
+
+    monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
+    poses = [base_pose(0.0), base_pose(20.0), base_pose(40.0)]
+    mono, mono_files = frames_for(client, poses, tag="o", trust=None, depth=False)
+    assert marks(mono, mono_files) == [True] * 3  # predicted registered or not
+    deep, files = frames_for(client, poses, tag="d", trust=None)
+    assert marks(deep, files) == [False] * 3  # the job registers them as the dry run does
+    # with a monocular frame, registered after them in the job: any of them may be left to it
+    assert marks([*deep[:2], mono[2]], {k: v for k, v in {**files, **mono_files}.items()
+                                        if k in ("d0", "d0d", "d1", "d1d", "o2")}) == [True] * 3
+    known, known_files = frames_for(client, poses, tag="p", depth=False)
+    assert marks(known, known_files) == [False] * 3
+    real = an.AnchoredMap.depth_confirms
+    with monkeypatch.context() as mp:
+        mp.setattr(an.AnchoredMap, "depth_confirms",
+                   lambda self, f, *a: f.name != "d2" and real(self, f, *a))
+        assert marks(deep, files) == [False, False, True]  # left unplaced
+    monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "geometric")
+    assert marks(mono, mono_files) == [False] * 3

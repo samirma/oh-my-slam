@@ -3101,6 +3101,7 @@ class AnchoredMap:
             | None = None
         self.rotation_out: set[str] = set()
         self.rotation_runs = 0
+        self.rotation_whole = False  # the repair gave the update up (``plan_rotation_rerun``)
         # the last update's frames the height gate kept out of content (map.md §2)
         self.height_inconsistent: list[str] = []
         # ... and those the floor check kept out (map.md §2, oms/2.4: ``floor_check``)
@@ -3411,7 +3412,7 @@ class AnchoredMap:
             self.depth_pending = {}
             self.depth_vetoed, self.depth_runs, self.depth_first = set(), 0, None
             self.depth_whole = False
-            self.rotation_out, self.rotation_runs = set(), 0
+            self.rotation_out, self.rotation_runs, self.rotation_whole = set(), 0, False
         self.drift.fresh = []  # an earlier job's confirmations are committed: they support now
         self._held, self._held_names, self._rule = [], set(), (False, [], [])
         got = self.map_floor()
@@ -5821,24 +5822,31 @@ class AnchoredMap:
 
     def plan_rotation_rerun(self, pls: list[Placement]) -> bool:
         """Whether a job without priors registers once more without the few frames whose
-        rotation their images contradict (``rotation_plan``; map.md §4 "Rotation consistency"
-        judges what is left): such a pose is no image pose, so the frame is ``no_overlap``, as
-        one the engine could not place. At most ``ROTATION_RUNS`` times, and never more than
-        ``ROTATION_MAX_SHARE`` of the registered frames: the hard limit then rejects the job.
-        The depth consistency decides first: an update it rejects whole is not repaired."""
+        rotation their images contradict (``rotation_plan``; map.md §4 "Repair"): they are
+        ``rejected``, ``rotation_inconsistent``. At most ``ROTATION_RUNS`` times, and never more
+        than ``ROTATION_MAX_SHARE`` of the registered frames and those left out so far: a round
+        beyond either limit is not applied, and it or a failing median rejects the update
+        (``rotation_whole``). The depth consistency decides first: an update it rejects whole is
+        not repaired."""
         from oh_my_slam.mapping import standpoint
 
-        got = None if self.rotation_plan is None or self.depth_whole else self.rotation_plan(pls)
+        if self.rotation_plan is None or self.depth_whole:
+            return False
+        got = self.rotation_plan(pls)
         if got is None:
+            self.rotation_whole = True
             return False
         names, n = got
+        if not names:
+            return False
         out = self.rotation_out | names
         if self.rotation_runs >= standpoint.ROTATION_RUNS or \
                 len(out) > standpoint.ROTATION_MAX_SHARE * (n + len(self.rotation_out)):
+            self.rotation_whole = True
             return False
         by = {pl.name: pl for pl in pls}
         for name in names:
-            self._exclude[name] = Placement(name, "rejected", "no_overlap",
+            self._exclude[name] = Placement(name, "rejected", "rotation_inconsistent",
                                             inliers=by[name].inliers)
         self.rotation_out = out
         self.rotation_runs += 1

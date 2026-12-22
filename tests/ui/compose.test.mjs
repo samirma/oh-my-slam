@@ -186,6 +186,7 @@ test('what to try comes from the reasons, the turning camera first unless poses 
   assert.deepEqual(adviceKeys([input('prior_conflict')], ['prior_frames_rejected'], true), ['priors']);
   assert.deepEqual(adviceKeys([], ['rotation_inconsistent'], false), ['turning', 'camera']);
   assert.deepEqual(adviceKeys([input(null, 'registered')]), []);
+  assert.deepEqual(adviceKeys([input('rotation_inconsistent')], [], false), ['turning', 'camera']);
   for (const r of ['too_close', 'duplicate', 'unusable_image', 'depth_inconsistent']) {
     const [key] = adviceKeys([input(r)], [], true);
     assert.ok(texts.advice[key], r);
@@ -212,6 +213,13 @@ test('the check tells the counts, whether it would be accepted, and each image i
   assert.match(no.lines[0], /no map created/);
   assert.equal(no.lines[1], texts.failed_checks.hard_limit);
   assert.match(checkSummary(texts, dry(false, []), { isNew: false, priors: false }).lines[0], /left as it is/);
+  assert.equal(ok.uncertain, null);
+  const unsure = dry(true, []);
+  for (const f of unsure.frames) f.prediction_uncertain = true;
+  unsure.frames[1].predicted_reason = 'rotation_inconsistent';
+  const may = checkSummary(texts, unsure, { isNew: true, priors: false });
+  assert.match(may.uncertain, /uncertain prediction: 2\. .*full pose check may change whether the update is accepted/);
+  assert.deepEqual(may.rows.map((r) => r.text), ['Will be placed in the map (uncertain)', `Will be rejected: ${texts.predicted_reason.rotation_inconsistent} (uncertain)`]);
 });
 
 test('every {name} of a text is filled in by its use', () => {

@@ -425,7 +425,9 @@ a request of the public API, sent only when the operator uses the control that n
   usually rejected without poses.
 * **Labels.** Optional, as api.md §3.
 * **Check first.** The dry run shows each image's prediction in one short plain line,
-  whether the update would be accepted, and what to try. It is marked outdated once the form
+  whether the update would be accepted, and what to try. Mark each `prediction_uncertain`
+  image and warn beside the overall prediction that the full pose check may change acceptance.
+  The check is marked outdated once the form
   changes.
 * **Always in sight.** What the form is doing, the result of a check, an error and why a button
   is disabled are told beside the buttons, whatever is scrolled; the details are brought into
