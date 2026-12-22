@@ -582,10 +582,10 @@ class MapObject:
 
     def views(self) -> list[Sighting]:
         """Its sightings from views of it: the ``masked`` keyframes' aside (map.md §5 "Ignored
-        pixels": no extent evidence); all of them when every one is masked, so that it keeps a
-        box."""
+        pixels": no extent evidence); none when every one is masked (its box then stays as it
+        is: ``refit``)."""
         masked = set(self.masked)
-        return [s for s in self.sightings if s.frame not in masked] or self.sightings
+        return [s for s in self.sightings if s.frame not in masked]
 
     def _add_sightings(self, new: list[Sighting]) -> None:
         self.sightings = sorted([*self.sightings, *new], key=Sighting.key)
@@ -699,16 +699,24 @@ class MapObject:
     def view_votes(self) -> dict[str, Any]:
         """The label vote shares' numerator and denominator without the masked views (map.md §5
         "Ignored pixels": a view mostly on ignored pixels gives no vote and counts in no
-        denominator): ``view_votes`` (``label_votes`` but the votes of the masked keyframes
-        whose votes were recorded, ``frame_votes``) and ``view_observations`` (the keyframes
-        that detected it but those); empty when no masked keyframe's votes are recorded."""
-        gone = [f for f in self.masked if f in self.frame_votes and f in self.frames]
+        denominator): ``view_votes`` (``label_votes`` but the votes of the masked keyframes)
+        and ``view_observations`` (the keyframes that detected it but those); empty without a
+        masked keyframe among them. A keyframe whose votes were not recorded one by one
+        (``frame_votes``: a map written before) gave its part of what the recorded ones leave of
+        the total: a masked one's leaves with it, each label alike."""
+        gone = [f for f in self.masked if f in self.frames]
         if not gone:
             return {}
-        votes = dict(self.label_votes)
-        for f in gone:
-            for lab, v in self.frame_votes[f].items():
-                votes[lab] = votes.get(lab, 0.0) - v
+        rest = dict(self.label_votes)  # the votes of the keyframes without a record
+        for fv in self.frame_votes.values():
+            for lab, v in fv.items():
+                rest[lab] = rest.get(lab, 0.0) - v
+        old = [f for f in self.frames if f not in self.frame_votes]
+        kept = 1.0 - sum(f in old for f in gone) / max(len(old), 1)
+        votes = {lab: v * kept for lab, v in rest.items()}
+        for f, fv in self.frame_votes.items():
+            for lab, v in fv.items() if f not in gone else ():
+                votes[lab] = votes.get(lab, 0.0) + v
         return {"view_votes": {k: v for k, v in votes.items() if v > 1e-9},
                 "view_observations": len(self.frames) - len(gone)}
 
@@ -1309,8 +1317,8 @@ def fit_points(obj: MapObject) -> NDArray[np.float32]:
 
 
 def refit(obj: MapObject, floor_z: float | None) -> None:
-    if len(obj.points) < 10:
-        return
+    if len(obj.points) < 10 or (obj.sightings and not obj.views()):
+        return  # no view of it left (map.md §5 "Ignored pixels"): no evidence to fit it to
     obj.obb = fit_object_obb(fit_points(obj), obj.label, UP, floor_z, obj.support)
 
 

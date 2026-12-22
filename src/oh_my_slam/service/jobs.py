@@ -83,12 +83,18 @@ class Job:
     def checkpoint(self, commit: bool = False) -> None:
         """``JobCancelledError`` when a cancel was requested and the job has not committed; with
         ``commit``, the job's last checkpoint, just before its commit: a cancel requested after
-        it changes nothing. Once its registration is complete a job has no other checkpoint, so
-        a cancel then ends it with its quality report (map.md §4)."""
+        it changes nothing. Once its registration is complete a job has no other checkpoint: a
+        cancel then stops its fusion between two keyframes (``cancelling``) and ends it there,
+        with its quality report (map.md §4)."""
         with _CANCEL:
             if self.cancel_requested and not self.committing:
                 raise JobCancelledError(self.id)
             self.committing = self.committing or commit
+
+    def cancelling(self) -> bool:
+        """Whether a cancel was requested and the job's last checkpoint will end it: what is
+        left of its fusion is not worth a step (map.md §3 Cancel)."""
+        return self.cancel_requested and not self.committing
 
     def body(self) -> dict[str, Any]:
         """The ``Job`` body."""

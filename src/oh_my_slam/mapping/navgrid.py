@@ -8,7 +8,10 @@ frames whose rays passed through it (``free``), ended in it (``hit``), and ended
 horizontal surface (``flat``, normal within ``FLAT_DEG`` of vertical), plus per column the number of
 frames that observed it (``obs``). A frame adds its depth's rays — every ``ray_stride`` pixel, off
 depth edges, up to ``MAX_RANGE_M`` — once per voxel, so the counts are frame counts and a version's
-volume is the previous one plus its new frames (``Volume.integrate``).
+volume is the previous one plus its new frames (``Volume.integrate``). Before a frame's evidence is
+added, the earlier evidence it contradicts beyond the depth and pose tolerance is removed
+(``Volume._change``, map.md §3 "What a later observation does": the later observation wins): the
+surfaces it sees through, and the free space where it measures a surface no earlier frame had.
 
 **A band** (``layers``). Relative to the floor ``f`` and the band ``[z_min, z_max]``:
 
@@ -155,6 +158,8 @@ LEAF_WALL_M = 0.15  # cells farther than this from the jamb line, near a jamb, a
 SEPARATE_M = 3.0  # _separates: a chord's two sides must not connect within this of its midpoint
 POCKET_M2 = 1.0  # a region smaller than this is a pocket (_pockets): no place of its own
 BLOCK_STEP = 0.25  # _blocked: a chord sampled every this (cells)
+CHANGE_SIGMAS = 3.0  # Volume._change: a later view's contradiction, as the cloud's carving
+# (``anchored.CARVE_SIGMAS``)
 SPECK_M2 = 0.05  # _specks: an occupied piece smaller than this, free all around, is no obstacle
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
@@ -283,10 +288,13 @@ class Volume:
     # -- integration ----------------------------------------------------------------------------
 
     def integrate(self, key: str, depth: NDArray[Any], K: NDArray[Any], T_map_cam: NDArray[Any],
-                  valid: NDArray[Any] | None = None) -> bool:
+                  valid: NDArray[Any] | None = None, depth_rel: float = SENSOR_DEPTH_REL,
+                  sigma_pos_m: float = 0.0) -> bool:
         """Add a frame's rays: ``depth`` (metres, z along the optical axis, 0 = none) on the grid
-        of intrinsics ``K`` (3x3), camera pose ``T_map_cam`` (4x4). False when it added
-        nothing (no valid ray, or beyond the volume's limits)."""
+        of intrinsics ``K`` (3x3), camera pose ``T_map_cam`` (4x4), after the earlier evidence
+        it contradicts is removed (``_change``: ``depth_rel`` its depth's relative noise,
+        ``sigma_pos_m`` its pose's). False when it added nothing (no valid ray, or beyond the
+        volume's limits)."""
         from oh_my_slam.core.geometry import depth_edge_mask, unproject_pixels
 
         d_full = np.asarray(depth, np.float64)
@@ -368,6 +376,7 @@ class Volume:
         hi[2] = min(hi[2], C[2] + ABOVE_CAMERA_M)
         if not self.ensure(lo, hi):
             return False
+        self._change(np.where(ok_full, d_full, 0.0), Kf, T, ends, ends_r, depth_rel, sigma_pos_m)
         # free samples along each ray, short of its hit
         step = 0.7 * self.voxel
         free_len = np.where(hit_ok, rng - FREE_MARGIN_M - FREE_MARGIN_REL * rng, reach)
@@ -410,6 +419,73 @@ class Volume:
                                                 np.iinfo(np.uint16).max).astype(np.uint16)
         self.frames[key] = T.reshape(-1).tolist()
         return True
+
+    def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array, rel: float,
+                sigma_pos_m: float) -> None:
+        """Remove the earlier evidence a later frame contradicts (map.md §3 "What a later
+        observation does", C13), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``rel`` ×
+        depth + ``sigma_pos_m``), at least a voxel's diagonal (voxel rounding is no change). Two
+        ways: a surface in front of the one its ``depth`` (0: none, no edges) measures along the
+        ray, the smallest of the 3 x 3 pixels around, is gone (its hits), when that holds all
+        over its voxel (one cut by a surface's edge stands); a surface it measures
+        (``ends``, at ranges ``ends_r``) where earlier rays passed on beyond the tolerance and no
+        earlier surface lies within it stands there now (that voxel's free evidence). Evidence
+        that agrees within the tolerance stays and accumulates."""
+        Z, Y, X = self.shape
+        step = np.array([self.voxel, self.voxel, self.vz])
+        least = float(np.linalg.norm(step))
+        hit = self.hit.reshape(-1)
+        at = np.flatnonzero(hit)
+        if at.size:
+            k, j, i = np.unravel_index(at, (Z, Y, X))
+            P = self.origin + (np.stack([i, j, k], 1) + 0.5) * step
+            dz = self.hit_dz if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape \
+                else None
+            if dz is not None:
+                P[:, 2] += dz.reshape(-1)[at] / hit[at]
+            surf = ndimage.minimum_filter(depth, size=3, mode="constant", cval=0.0)
+            left = np.flatnonzero(np.linalg.norm(P - T[:3, 3], axis=1) <= MAX_RANGE_M)
+            for c in itertools.product((0.0, -0.5, 0.5), repeat=3):  # its centre first
+                left = left[self._through(surf, K, T, P[left] + c * step, rel, sigma_pos_m,
+                                          least)]
+            gone = at[left]
+            hit[gone] = 0
+            self.flat.reshape(-1)[gone] = 0
+            if dz is not None:
+                dz.reshape(-1)[gone] = 0.0
+        # one of its surface points per voxel
+        fi, inside = self._index(ends)
+        vox, first = np.unique(fi[inside], return_index=True)
+        E, r = ends[inside][first], ends_r[inside][first]
+        free = self.free.reshape(-1)
+        was = free[vox] > 0
+        vox, E, r = vox[was], E[was], r[was]
+        if not vox.size:
+            return
+        ray = (E - T[:3, 3]) / np.linalg.norm(E - T[:3, 3], axis=1, keepdims=True)
+        margin = np.maximum(CHANGE_SIGMAS * (rel * r + sigma_pos_m), least)
+        beyond, ok = self._index(E + ray * margin[:, None])
+        new = np.zeros(len(vox), bool)
+        new[ok] = free[beyond[ok]] > 0
+        for t in np.linspace(-1.0, 1.0, 2 * math.ceil(float(margin.max()) / (0.7 * self.voxel)) + 1):
+            near, ok = self._index(E + ray * (t * margin)[:, None])
+            new[ok] &= hit[near[ok]] == 0
+        free[vox[new]] = 0
+
+    @staticmethod
+    def _through(surf: Array, K: Array, T: Array, P: Array, rel: float, sigma_pos_m: float,
+                 least: float) -> NDArray[np.bool_]:
+        """Which points ``P`` (map) a frame's ``surf`` depth sees through by more than the
+        tolerance (``_change``: ``least`` at least); a point outside its view or on a pixel without depth: no."""
+        from oh_my_slam.core.geometry import project
+
+        uv, z = project((P - T[:3, 3]) @ T[:3, :3], K)
+        h, w = surf.shape
+        ok = (uv >= 0).all(axis=1) & (uv < [w, h]).all(axis=1)
+        d = np.zeros(len(P))
+        d[ok] = surf[uv[ok, 1].astype(np.intp), uv[ok, 0].astype(np.intp)]
+        margin = np.maximum(CHANGE_SIGMAS * (rel * d + sigma_pos_m), least)
+        return np.asarray((d > 0) & (d - z > margin))
 
     # -- storage --------------------------------------------------------------------------------
 

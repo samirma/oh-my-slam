@@ -327,8 +327,9 @@ def test_a_standpoint_join_takes_the_chain_through_stored_pairs(
 def test_the_older_mappers_masked_views_leave_the_vote_shares() -> None:
     """``mapping.objects.MapObject.view_votes``: each keyframe's votes are recorded
     (``frame_votes``), so a masked keyframe's leave the numerator and the denominator
-    (``label_votes / observations``); a merge and a round trip keep them; nothing masked, or a
-    map written before (no votes recorded): nothing to take out."""
+    (``label_votes / observations``); a merge and a round trip keep them; nothing masked:
+    nothing to take out. A map written before (no votes recorded): the masked keyframe leaves
+    the denominator, and its part of the total the numerator (R1368)."""
     from oh_my_slam.mapping import objects as ob
     from oh_my_slam.service.objects import _mapper_records
 
@@ -350,7 +351,11 @@ def test_the_older_mappers_masked_views_leave_the_vote_shares() -> None:
     back = ob.MapObject.from_dict(d, o.points)
     assert back.frame_votes == o.frame_votes and back.view_votes() == o.view_votes()
     old = ob.MapObject.from_dict({k: v for k, v in d.items() if k != "frame_votes"}, o.points)
-    assert old.frame_votes == {} and old.view_votes() == {}
+    got = old.view_votes()  # one of its three frames is masked: a third of every label's votes
+    assert old.frame_votes == {} and got["view_observations"] == 2
+    assert got["view_votes"] == pytest.approx({"box": 4 / 3, "bin": 2 / 3})
+    old.masked = [0, 1, 2]
+    assert old.view_votes() == {"view_votes": {}, "view_observations": 0}
     other = obj(2, [(1, "bin", 0.5), (3, "bin", 1.0)])
     o.absorb(other)
     assert o.frame_votes[1] == {"bin": 1.5} and o.frame_votes[3] == {"bin": 1.0}
@@ -438,7 +443,7 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/2.20"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads)
+    assert schema.SCHEMA_VERSION == "oms/2.21"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(

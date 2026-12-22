@@ -703,6 +703,10 @@ def test_a_pure_turn_in_45_degree_steps_passes_the_rotation_check(
         fr.append({"name": f"f{k}x", "image": f"w{k}", "camera_id": "cam"})
     job = _client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed" and job["quality"]["failed_checks"] == [], job["quality"]
+    # the rotation plan (which leaves nothing out here) and the check judge the same pairs
+    assert len(got) == 16 and [(c.a, c.b, round(c.deg, 6)) for c in got[:8]] == [
+        (c.a, c.b, round(c.deg, 6)) for c in got[8:]]
+    del got[8:]
     assert len(got) == 8 and {c.a for c in got} | {c.b for c in got} == {f"f{k}" for k in range(8)}
     # the refined rotations vary a little with the RANSAC samples drawn (OpenCV's global random
     # state, which earlier tests advance): within 3.5 deg of the truth here, far inside the 10 deg

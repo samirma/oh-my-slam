@@ -86,6 +86,7 @@ from oh_my_slam.service.prior_first import (
     frame_class,
     job_bodies,
     job_drift_correction,
+    job_priors,
     none_engine,
     stereo_scale,
     without_ignored,
@@ -341,7 +342,10 @@ def _engine(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None, work
     am.root.mkdir(parents=True, exist_ok=True)
     pairs = standpoint.Pairs(dict(am.pair_cache))  # the map's stored pairs, never written
     am.standpoint = functools.partial(standpoint.join_standpoint, am, pairs)
+    if not any(fr.work.trust in ("metric", "drifting") for fr in frames):  # as the job does
+        am.rotation_plan = functools.partial(standpoint.rotation_plan, am, pairs)
     am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
+    am.job_priors = job_priors(frames)  # the odometry epochs they name (map.md §1)
     todo = [fr for fr in frames if fr.reason is None and fr.path is not None]
     # a new map's origin as the job takes it (``prior_first.run_anchored``): the first frame
     # with a prior in canonical order, else the first frame (map.md §1, §2)

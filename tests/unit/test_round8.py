@@ -222,8 +222,7 @@ def test_a_re_registered_stored_keyframe_is_a_frame_of_the_job_for_the_pass(tmp_
     m._rereg_state[kept.id] = (kept.T.copy(), kept.sigma_pos_m, kept.sigma_rot_deg, kept.state,
                                kept.method, kept.inliers, kept.rgb, kept.reason, kept.height_ok,
                                kept.seed, kept.seed_sigma,
-                               (kept.floor_ok, kept.grid_scale, kept.floor_factor,
-                                kept.floor_unjudged), (kept.own_sp, dict(kept.placed or {})))
+                               kept.floor_state(), (kept.own_sp, dict(kept.placed or {})))
     kept.state, kept.reason = "fused", None
     # its re-registration placed it again: a new placement record (``set_pose``)
     kept.own_sp, kept.placed = 0.5, {"lever": [0.0, 0.0, 0.0], "scale": 1.0, "share": 0.25,

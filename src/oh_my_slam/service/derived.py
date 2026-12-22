@@ -546,7 +546,14 @@ class Derived:
                 continue
             K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
             ok = valid_depth(d) if f.get("content") else d > 0
-            vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok)
+            rel = internal.depth_rel(f["internal"]) if internal is not None and f.get("internal") \
+                else None
+            if rel is None:
+                rel = navgrid.SENSOR_DEPTH_REL if f.get("depth_kind") == "sensor" \
+                    else navgrid.MONO_DEPTH_REL
+            # in the order of addition: what a later frame contradicts is removed (map.md §3)
+            vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok, rel,
+                          float(f.get("sigma_pos_m") or 0.0))
         # every camera stands inside the grid, even one whose depth gave nothing (all unknown)
         # (a frame kept at a prior its images contradict stands nowhere: map.md §6, P30b)
         placed = [f for f in frames if not f.get(NO_STAND)]

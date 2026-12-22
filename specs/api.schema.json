@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.20. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.21. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
@@ -483,7 +483,7 @@
         "depth_scale": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "oms/2.4. Present when a per-frame depth scale was applied to the frame's monocular depth (map.md section 2, floor check): the factor applied to its raw depth, in map metres, k x H / h_f, in place of the map's scale; since oms/2.14 also for a frame judged about its measured scale (stereo_scale.judged). Absent otherwise, also for a frame the floor check did not judge (detail floor_not_judged)."
+          "description": "oms/2.4. Factor applied to raw monocular depth for content in place of the map's k: the floor-check scale k x H / h_f (map.md section 2, including stereo_scale.judged), else the confident stereo_scale.scale when applied under map.md section 1, Keyframe depth scale (judged stays false). Absent otherwise, including detail floor_not_judged."
         },
         "stereo_scale": {
           "$ref": "#/$defs/StereoScale",

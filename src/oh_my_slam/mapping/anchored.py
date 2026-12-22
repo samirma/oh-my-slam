@@ -1236,7 +1236,8 @@ def agreement(points_cam: Array, T: Array, refs: list[DepthRef], tol: float) -> 
 @dataclass(frozen=True)
 class DepthCounts:
     """One way of a depth agreement (``depth_counts``): view ``p``'s depth points and how many
-    of them view ``q`` sees agree, see through (a contradiction), occluded (behind its surface)
+    of them view ``q`` sees agree, see through (a contradiction), occluded (behind its surface, or
+    at a silhouette left out: they tell nothing)
     or outside (its image, its front or its depth range)."""
 
     points: int
@@ -1263,14 +1264,37 @@ class DepthCounts:
                 f"{self.outside} of {self.points} = {self.ratio:.3f}")
 
 
-def depth_counts(p: DepthRef, q: DepthRef, tol: float, margin_m: float = 0.0) -> DepthCounts:
+def _silhouette(depth: NDArray[np.float32], u: NDArray[np.int64], v: NDArray[np.int64], z: Array,
+                d: Array, tol: float, margin_m: float) -> NDArray[np.bool_]:
+    """Whether each point (its pixel ``u``, ``v`` in a view's ``depth``, depth ``d`` there; its
+    own depth ``z`` in that view) lies at a silhouette (map.md §4 "Depth consistency"): one of
+    the eight adjacent pixels has a valid depth nearer than ``d`` by more than ``d``'s tolerance
+    (``tol`` x depth + ``margin_m``) and agrees with ``z`` under its own."""
+    h, w = depth.shape
+    lo, hi = DEPTH_VALID_RANGE_M
+    out = np.zeros(len(z), bool)
+    for dv, du in itertools.product((-1, 0, 1), repeat=2):
+        nu, nv = u + du, v + dv
+        ok = ((dv, du) != (0, 0)) & (nu >= 0) & (nu < w) & (nv >= 0) & (nv < h)
+        n = np.zeros(len(z))
+        n[ok] = depth[nv[ok], nu[ok]]
+        ok &= np.isfinite(n) & (n >= lo) & (n <= hi)
+        out |= ok & (n < d - (tol * d + margin_m)) & (np.abs(z - n) <= tol * n + margin_m)
+    return out
+
+
+def depth_counts(p: DepthRef, q: DepthRef, tol: float, margin_m: float = 0.0,
+                 silhouettes: bool = False) -> DepthCounts:
     """View ``p``'s depth points (``backproject``) at its pose, seen by view ``q`` (map.md §1
     "Depth agreement"): how many agree with ``q``'s depth within ``tol`` (relative, plus
     ``margin_m`` metres: the depth-consistency limit's committed sigmas, map.md §4) and how many
     lie in front of ``q``'s surface by more than that — ``q`` would see through them, a
     contradiction. A point behind ``q``'s surface is occluded there and tells nothing (the wide
     baselines of frames around an object); so does a point outside ``q``'s image, behind ``q``,
-    or where ``q`` measures no depth inside ``DEPTH_VALID_RANGE_M`` (its depth range)."""
+    or where ``q`` measures no depth inside ``DEPTH_VALID_RANGE_M`` (its depth range). With
+    ``silhouettes``, a would-be contradiction at a silhouette of ``q``'s depth
+    (``_silhouette``) tells nothing either: a rotation error within the sigma moves the point
+    across the edge."""
     X = backproject(p.depth, p.K) @ p.T[:3, :3].T + p.T[:3, 3]
     Xq = (X - q.T[:3, 3]) @ q.T[:3, :3]
     z = Xq[:, 2]
@@ -1287,6 +1311,9 @@ def depth_counts(p: DepthRef, q: DepthRef, tol: float, margin_m: float = 0.0) ->
     band = tol * d + margin_m
     agree = seen & (np.abs(z - d) <= band)
     through = seen & (z < d - band)
+    if silhouettes:
+        at = np.flatnonzero(through)
+        through[at] = ~_silhouette(q.depth, u[at], v[at], z[at], d[at], tol, margin_m)
     occluded = seen & ~agree & ~through
     return DepthCounts(len(z), int(agree.sum()), int(through.sum()), int(occluded.sum()),
                        int((~seen).sum()))
@@ -1618,6 +1645,13 @@ class Keyframe:
     floor_ok: bool = True
     grid_scale: float | None = None
     floor_factor: float | None = None
+    # the fallback of a keyframe the floor check did not apply to (no sent height, floor plane or
+    # map floor; map.md §1 "Keyframe depth scale", What it decides): its confident measured scale
+    # over its stored grid's, which its content takes in place of the map's, and that scale's
+    # relative sigma. Selected only by the job that adds or re-registers it
+    # (``AnchoredMap._measure_scales``): a later measurement (``stereo_scale``) changes neither
+    content_factor: float | None = None
+    content_sigma: float | None = None
     # the floor check did not judge it: a monocular keyframe whose own scale lay beyond the
     # monocular scale bound keeps k and its pose, and is never rejected for it, but gives no
     # content, as a frame the check excluded (``floor_withheld``: ``floor_not_judged``, map.md
@@ -1695,21 +1729,49 @@ class Keyframe:
 
     @property
     def depth_scale(self) -> float | None:
-        """Its own depth scale from the floor check (raw depth to map metres: ``depth_scale``
-        of its input status, api.md §4), None when the check gave it none."""
-        if self.floor_factor is None or self.grid_scale is None:
+        """Its content's own depth scale (raw depth to map metres: ``depth_scale`` of its input
+        status, api.md §4): the floor check's, else the applied measured one; None at the map's."""
+        if self.own_factor is None or self.grid_scale is None:
             return None
-        return self.grid_scale * self.floor_factor
+        return self.grid_scale * self.own_factor
+
+    @property
+    def own_factor(self) -> float | None:
+        """What its stored depth grid is multiplied by for its content (cloud, grid evidence,
+        objects) in place of the map's scale change: the floor check's factor, else the applied
+        measured scale's (map.md §1 "Keyframe depth scale"); None without an own scale."""
+        return self.content_factor if self.floor_factor is None else self.floor_factor
+
+    @property
+    def content_rel(self) -> float:
+        """The relative noise of its content's depth: its depth kind's, and with the applied
+        measured scale (``content_factor``) that scale's sigma (map.md §1: its ``sigma_rel`` is
+        its content's scale uncertainty)."""
+        if self.depth_kind == "sensor":
+            return SENSOR_DEPTH_REL
+        if self.floor_factor is None and self.content_factor is not None:
+            return math.hypot(MONO_DEPTH_REL, self.content_sigma or 0.0)
+        return MONO_DEPTH_REL
 
     @property
     def own_scale_sigma(self) -> float | None:
         """The relative sigma of its own depth scale (``depth_scale``: the sent camera height
         over its floor's height, so the height's relative sigma, ``DEFAULT_HEIGHT_SIGMA_M`` when
-        it carried none, at least ``MIN_SCALE_SIGMA_REL``), None without one."""
-        if self.depth_scale is None or not self.height_m:
+        it carried none, at least ``MIN_SCALE_SIGMA_REL``), None without one: an applied measured
+        scale is its content's only, never locate's (map.md §1 "Keyframe depth scale")."""
+        if self.floor_factor is None or self.grid_scale is None or not self.height_m:
             return None
         return max((self.height_sigma_m or DEFAULT_HEIGHT_SIGMA_M) / self.height_m,
                    MIN_SCALE_SIGMA_REL)
+
+    def floor_state(self) -> tuple[Any, ...]:
+        """What the floor check and its content's own scale recorded (``set_floor_state``)."""
+        return (self.floor_ok, self.grid_scale, self.floor_factor, self.floor_unjudged,
+                self.content_factor, self.content_sigma)
+
+    def set_floor_state(self, state: tuple[Any, ...]) -> None:
+        (self.floor_ok, self.grid_scale, self.floor_factor, self.floor_unjudged,
+         self.content_factor, self.content_sigma) = state
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "camera_id": self.camera_id,
@@ -1724,6 +1786,7 @@ class Keyframe:
                 "K_grid": None if self.K_grid is None else self.K_grid.to_dict(),
                 "floor_ok": self.floor_ok, "grid_scale": self.grid_scale,
                 "floor_factor": self.floor_factor, "floor_unjudged": self.floor_unjudged,
+                "content_factor": self.content_factor, "content_sigma": self.content_sigma,
                 "conflict": self.conflict, "loose": self.loose,
                 "stereo_scale": self.stereo_scale,
                 "stereo_sigma": self.stereo_sigma, "stereo_pairs": self.stereo_pairs,
@@ -1746,6 +1809,8 @@ class Keyframe:
                         floor_ok=bool(d.get("floor_ok", True)),
                         grid_scale=d.get("grid_scale"), floor_factor=d.get("floor_factor"),
                         floor_unjudged=bool(d.get("floor_unjudged", False)),
+                        content_factor=d.get("content_factor"),
+                        content_sigma=d.get("content_sigma"),
                         conflict=bool(d.get("conflict", False)),
                         loose=bool(d.get("loose", False)),
                         stereo_scale=d.get("stereo_scale"), stereo_sigma=d.get("stereo_sigma"),
@@ -2574,6 +2639,19 @@ def _beyond_rotation(Ra: Array, Rb: Array, k: float, sigma_rot: float,
     return yaw > k * sigma_rot or tl > k * sigma_tilt
 
 
+@dataclass
+class _PairTurn:
+    """What one overlapping earlier frame says of a frame's rotation (``_against_priors``): the
+    turn (map-frame rotation vector, rad) from its committed orientation to the one the pair's
+    images give from the earlier frame's committed one, that orientation's sigma without the
+    frame's own image noise (deg), and whether the priors disagree with the pair by more than
+    their sigmas and the images' together explain."""
+
+    turn: Array
+    sigma_deg: float
+    outlier: bool
+
+
 def _with_refs(pl: Placement, sp_refs: float, sr_refs: float) -> Placement:
     """``pl`` with its references' sigmas (``sp_refs``, ``sr_refs``: an image pose's references'
     inlier-weighted root mean variance, a linked pose's partner's) composed in (map.md §2
@@ -3013,6 +3091,16 @@ class AnchoredMap:
         # a frame without a prior, registered: its placement as one standpoint with a confirmed
         # keyframe when it shares one (map.md §1; set by the update job: ``mapping.standpoint``)
         self.standpoint: Callable[[FrameIn, Features, Placement], Placement] | None = None
+        # asked between the keyframes of a job's fusion (``end_job``, ``anchored_objects
+        # .fuse_objects``): the job is cancelled, what is left is skipped (nothing is committed)
+        self.stop: Callable[[], bool] = lambda: False
+        # in a job without priors: the registered frames their images contradict and the count of
+        # registered ones (``standpoint.rotation_plan``), None: none, or no such job; the frames
+        # left out so far and the registrations it took (``plan_rotation_rerun``)
+        self.rotation_plan: Callable[[list[Placement]], tuple[set[str], int] | None] \
+            | None = None
+        self.rotation_out: set[str] = set()
+        self.rotation_runs = 0
         # the last update's frames the height gate kept out of content (map.md §2)
         self.height_inconsistent: list[str] = []
         # ... and those the floor check kept out (map.md §2, oms/2.4: ``floor_check``)
@@ -3323,6 +3411,7 @@ class AnchoredMap:
             self.depth_pending = {}
             self.depth_vetoed, self.depth_runs, self.depth_first = set(), 0, None
             self.depth_whole = False
+            self.rotation_out, self.rotation_runs = set(), 0
         self.drift.fresh = []  # an earlier job's confirmations are committed: they support now
         self._held, self._held_names, self._rule = [], set(), (False, [], [])
         got = self.map_floor()
@@ -3584,20 +3673,20 @@ class AnchoredMap:
     def _depth_factor(self, k: Keyframe, content: bool = False) -> float:
         """What a keyframe's stored depth is multiplied by now: the depth scale's change since
         it was fused (monocular keyframes only), for registration lifting, depth confirmation and
-        scale evidence; for its ``content`` (cloud, grid evidence, objects), once the floor check
-        gave it its own scale (``Keyframe.floor_factor``, map.md §2), that scale's factor for
-        good."""
-        if content and k.floor_factor is not None:
-            return k.floor_factor
+        scale evidence; for its ``content`` (cloud, grid evidence, objects), once it has its own
+        scale (``Keyframe.own_factor``: the floor check's, map.md §2, or its measured one, §1),
+        that scale's factor for good."""
+        if content and k.own_factor is not None:
+            return k.own_factor
         return self.scale.k / k.k_used if k.depth_kind == "mono" else 1.0
 
     @staticmethod
     def content_grid(k: Keyframe) -> NDArray[np.float32] | None:
-        """A job keyframe's depth grid as its content takes it (``add``): its own depth scale
-        from the floor check when it has one, else as fused."""
-        if k.grid is None or k.floor_factor is None:
+        """A job keyframe's depth grid as its content takes it: its own depth scale when it has
+        one (``Keyframe.own_factor``), else as fused."""
+        if k.grid is None or k.own_factor is None:
             return k.grid
-        return (k.grid * k.floor_factor).astype(np.float32)
+        return (k.grid * k.own_factor).astype(np.float32)
 
     def _scale_sigma(self, k: Keyframe) -> float:
         """The sigma of a reference keyframe's depth scale: a depth image's, else the monocular
@@ -5085,7 +5174,7 @@ class AnchoredMap:
         around, so an edge never carves) by more than fusion's agreement tolerance,
         ``CARVE_SIGMAS`` × its depth's relative noise at that depth (the differential scale
         uncertainty between this view and the cloud: the map's common scale sigma cancels in a
-        same-scale visibility comparison), plus its position sigma, and never less than
+        same-scale visibility comparison, a measured own scale's does not: ``content_rel``), plus its position sigma, and never less than
         ``CARVE_MIN_VOXELS`` voxels — are removed, so stale content never survives because it
         was once fused. Voxels it sees at its surface, behind it or not at all stay: agreeing
         samples are averaged by the voxels (``Cloud.add``), occluded ones are no evidence."""
@@ -5104,8 +5193,7 @@ class AnchoredMap:
         inside = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
         d = np.zeros(len(z), np.float32)
         d[inside] = surf[v[inside], u[inside]]
-        rel = SENSOR_DEPTH_REL if kf.depth_kind == "sensor" else MONO_DEPTH_REL
-        margin = np.maximum(CARVE_SIGMAS * (rel * d + kf.sigma_pos_m), CARVE_MIN_VOXELS * VOXEL_M)
+        margin = np.maximum(CARVE_SIGMAS * (kf.content_rel * d + kf.sigma_pos_m), CARVE_MIN_VOXELS * VOXEL_M)
         through = inside & (d > 0) & (d - z > margin)
         if through.any():
             self.cloud.drop(through)
@@ -5193,7 +5281,8 @@ class AnchoredMap:
             out, used = self._register_drift(frames, prep, snap, progress)
             self._close_drift(frames, out, used)
             pls = [out[i] for i in range(len(frames))]
-            if hold or not (self.plan_rerun(pls) or self.plan_depth_rerun(pls)):
+            if hold or not (self.plan_rerun(pls) or self.plan_depth_rerun(pls)
+                            or self.plan_rotation_rerun(pls)):
                 break
             self._restore(snap)
         if hold and self._close_base is None:
@@ -5281,7 +5370,7 @@ class AnchoredMap:
         if self.estimate_prior_scale():
             self.replaced = self._replace([pl for pl in pls if pl.name not in dups],
                                           {kf.id for kf, *_ in pending})
-        judged = self._measure_scales()
+        scaled = self._measure_scales()
         # the link-measured scales as a vote for k (map.md §1 "Scale", item 3, oms/2.15)
         self.scale.links = [[float(k.stereo_scale), float(k.stereo_sigma)]
                             for k in self.confirmed() if k.depth_kind == "mono"
@@ -5289,8 +5378,10 @@ class AnchoredMap:
         at = self._addition()
         for kf, image, ignore, depth, K_grid in sorted(
                 pending if fuse else [], key=lambda e: at.get(e[0].id, -1)):
+            if self.stop():
+                break
             if kf.id not in gone and kf.contributes():
-                got = self.content_grid(kf) if kf.id in judged else depth
+                got = self.content_grid(kf) if kf.id in scaled else depth
                 assert got is not None
                 self._fuse(image, ignore, kf, got, K_grid)
         self._estimate()
@@ -5403,13 +5494,15 @@ class AnchoredMap:
         self.cloud = Cloud()
         at = self._addition()  # as they were first fused: the later observation wins (C13)
         for k in sorted(self.keyframes, key=lambda k: at[k.id]):
+            if self.stop():
+                break
             path = self.image_path(k.id)
             grid = self.root / KF_DIR / f"{k.id}.depth.npy"
             if k.id in pending or not k.contributes() or path is None or not grid.exists() \
                     or k.K_grid is None:
                 continue
             rgb = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-            depth = np.load(grid).astype(np.float32) * (k.floor_factor or 1.0)
+            depth = np.load(grid).astype(np.float32) * (k.own_factor or 1.0)
             self._fuse(rgb, self.ignore_of(k.id), k, depth.astype(np.float32), k.K_grid)
 
     def _measure_scales(self) -> set[str]:
@@ -5422,8 +5515,10 @@ class AnchoredMap:
         pose its depth lifted), so the job's outcome does not depend on its frames' order. Then
         a job keyframe the floor check did not judge about the map's k is judged about its
         measured scale when that scale is confident (``Keyframe.confident_scale``) and its own
-        floor-check scale lies within the monocular scale bound of it (``stereo_judged``).
-        Returns the ids it judged."""
+        floor-check scale lies within the monocular scale bound of it (``stereo_judged``); one
+        the floor check does not apply to (and whose height gate has not failed) gives its
+        content at its confident measured scale (``content_factor``). Returns the ids whose
+        content takes a scale decided here."""
         # the neighbours: every image-confirmed keyframe with a prior or a body record, whatever
         # its depth (a neighbour gives its features and its prior only); the keyframes measured:
         # the monocular ones among them
@@ -5432,7 +5527,7 @@ class AnchoredMap:
                 or self._linkable(k)]
         conf = [k for k in pool if k.depth_kind == "mono"]
         fresh = {k.id for k in pool if k.id not in self._stored_ids} | self._rereg_ids()
-        judged: set[str] = set()
+        scaled: set[str] = set()
         for a in sorted(conf, key=lambda k: (natural_key(k.name), k.camera_id)):
             if a.id not in fresh and not any(b.id in fresh and (
                     self._near(a, b) or self._path(a, b) is not None) for b in pool):
@@ -5441,7 +5536,15 @@ class AnchoredMap:
             if a.id not in fresh:
                 continue
             a.stereo_judged = False  # its floor verdict is the job's, about k
+            a.content_factor = a.content_sigma = None
             ref = a.confident_scale()
+            if ref is not None and a.floor_ok and not a.floor_unjudged \
+                    and a.floor_factor is None and a.height_ok:
+                # no floor to check it by: its content at its measured scale (map.md §1)
+                a.grid_scale = a.grid_scale or a.k_used
+                a.content_factor, a.content_sigma = ref / a.grid_scale, a.stereo_sigma
+                scaled.add(a.id)
+                continue
             if not a.floor_unjudged or ref is None or a.K_grid is None:
                 continue
             self._load_grid(a)
@@ -5453,9 +5556,9 @@ class AnchoredMap:
             if chk.judged and chk.scale is not None:
                 a.floor_ok, a.floor_unjudged, a.stereo_judged = chk.ok, False, True
                 a.floor_factor = chk.factor
-                judged.add(a.id)
+                scaled.add(a.id)
                 log.info("%s: judged about its measured depth scale", a.name)
-        return judged
+        return scaled
 
     def _linkable(self, k: Keyframe) -> bool:
         """Whether a keyframe has a body record with a fresh mount (oms/2.15: it may have
@@ -5631,8 +5734,9 @@ class AnchoredMap:
             assert kf is not None
             (kf.T, kf.sigma_pos_m, kf.sigma_rot_deg, kf.state, kf.method, kf.inliers, kf.rgb,
              kf.reason, kf.height_ok, kf.seed, kf.seed_sigma,
-             (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged),
+             floor_state,
              (kf.own_sp, kf.placed)) = self._rereg_state[kid]
+            kf.set_floor_state(floor_state)
         self.reregistered = [e for e in self.reregistered if e["keyframe"] not in again]
         drop = gone - again
         self.keyframes = [k for k in self.keyframes if k.id not in drop]
@@ -5714,6 +5818,34 @@ class AnchoredMap:
         """The keyframes image-confirmed before the running job and not re-registered by it:
         the stored map the depth-consistency limit judges new frames against (oms/2.16)."""
         return {k.id for k in self.confirmed() if k.id in self._stored_ids} - self._rereg_ids()
+
+    def plan_rotation_rerun(self, pls: list[Placement]) -> bool:
+        """Whether a job without priors registers once more without the few frames whose
+        rotation their images contradict (``rotation_plan``; map.md §4 "Rotation consistency"
+        judges what is left): such a pose is no image pose, so the frame is ``no_overlap``, as
+        one the engine could not place. At most ``ROTATION_RUNS`` times, and never more than
+        ``ROTATION_MAX_SHARE`` of the registered frames: the hard limit then rejects the job.
+        The depth consistency decides first: an update it rejects whole is not repaired."""
+        from oh_my_slam.mapping import standpoint
+
+        got = None if self.rotation_plan is None or self.depth_whole else self.rotation_plan(pls)
+        if got is None:
+            return False
+        names, n = got
+        out = self.rotation_out | names
+        if self.rotation_runs >= standpoint.ROTATION_RUNS or \
+                len(out) > standpoint.ROTATION_MAX_SHARE * (n + len(self.rotation_out)):
+            return False
+        by = {pl.name: pl for pl in pls}
+        for name in names:
+            self._exclude[name] = Placement(name, "rejected", "no_overlap",
+                                            inliers=by[name].inliers)
+        self.rotation_out = out
+        self.rotation_runs += 1
+        self.reran.add("rotation")
+        log.info("the images contradict the rotation of %s (%d registered): the job registers "
+                 "once more without them", sorted(names, key=natural_key), n)
+        return True
 
     def plan_depth_rerun(self, pls: list[Placement]) -> bool:
         """Whether the job registers once more for its depth consistency (map.md §4
@@ -5847,7 +5979,7 @@ class AnchoredMap:
                         dict(self._rereg_state)),
                 "stored": [(k, k.T.copy(), k.sigma_pos_m, k.sigma_rot_deg, k.state, k.method,
                             k.inliers, k.rgb, k.reason, k.height_ok, k.seed, k.seed_sigma,
-                            (k.floor_ok, k.grid_scale, k.floor_factor, k.floor_unjudged),
+                            k.floor_state(),
                             copy.deepcopy(k.placed), k.own_sp)
                            for k in self.keyframes]}
 
@@ -5870,7 +6002,7 @@ class AnchoredMap:
             k.T, k.sigma_pos_m, k.sigma_rot_deg, k.state, k.method = T.copy(), sp, sr, state, method
             k.inliers, k.rgb, k.reason, k.height_ok = n, rgb, reason, h_ok
             k.seed, k.seed_sigma = seed, seed_s
-            k.floor_ok, k.grid_scale, k.floor_factor, k.floor_unjudged = fl
+            k.set_floor_state(fl)
 
     def _keep(self, f: FrameIn, pr: _Prep, pl: Placement,
               progress: Callable[[str], None]) -> Keyframe:
@@ -6444,7 +6576,7 @@ class AnchoredMap:
             self._rereg_state[kf.id] = (kf.T.copy(), kf.sigma_pos_m, kf.sigma_rot_deg,
                                         kf.state, kf.method, kf.inliers, kf.rgb, kf.reason,
                                         kf.height_ok, kf.seed, kf.seed_sigma,
-                                        (kf.floor_ok, kf.grid_scale, kf.floor_factor, kf.floor_unjudged),
+                                        kf.floor_state(),
                                         # its placement record as stored (``set_pose``)
                                         (kf.own_sp, copy.deepcopy(kf.placed)))
             assert pl.T is not None and pl.sigma_pos_m is not None \
@@ -6666,16 +6798,20 @@ class AnchoredMap:
         side (``_may_overlap``): a cost limit that cannot skip a pair the check must test, as
         the committed poses carry the very rotation error it corrects), the disagreement between the images'
         relative rotation and the priors' raises ``prior_disagreement_deg``; beyond ``K_SIGMA``
-        of the two priors' combined rotation sigmas, this frame's rotation is corrected from the
-        images (relative to the earlier frame's committed rotation). Then it joins ``mine``."""
+        of the two priors' combined rotation sigmas on any of them, this frame's rotation is
+        corrected from the images (``_corrected``), the priors weighed by their sigmas against
+        what every such pair measures. Then it joins ``mine``."""
         # registered with a prior in a round: placed by its image pose (``_register``)
         assert f.prior is not None and pl.T is not None and pl.align_T is not None \
-            and pl.lifted is not None
+            and pl.lifted is not None and pl.image_sigmas is not None
         P = np.asarray(f.prior["T_map_cam"], np.float64)
         sr, st = _prior_sigmas(f.prior)[1], _tilt_sigma(f.prior)
+        tested: list[_PairTurn] = []
+        beyond = False
         for g, q, gf in mine:
             assert g.prior is not None and q.T is not None and q.align_T is not None \
-                and q.lifted is not None
+                and q.lifted is not None and q.image_sigmas is not None \
+                and q.sigma_rot_deg is not None
             Q = np.asarray(g.prior["T_map_cam"], np.float64)
             if not _may_overlap(pl.lifted[0], pl.T, P, f.K, q.lifted[0], q.T, Q, g.K) \
                     or min(self._coverage(feats, f.K, gf, g.K)) < OVERLAP_MIN:
@@ -6684,22 +6820,52 @@ class AnchoredMap:
             dis = rot_deg(img_rel.T @ (Q[:3, :3].T @ P[:3, :3]))
             self.prior_disagreement_deg = max(self.prior_disagreement_deg, round(dis, 3))
             sr_g, st_g = _prior_sigmas(g.prior)[1], _tilt_sigma(g.prior)
-            if st is None and st_g is None:
-                off = dis > K_SIGMA * math.hypot(sr, sr_g)
-            else:
-                # per part (map.md §1 "Prior rotation sigma"): this frame's orientation the
-                # images imply from the earlier frame's prior, against its own prior
+            # per part when a tilt sigma is given (map.md §1 "Prior rotation sigma"): this
+            # frame's orientation the images imply from the earlier frame's prior, against its
+            # own prior
+            parts = [(dis, math.hypot(sr, sr_g))]
+            if st is not None or st_g is not None:
                 yaw, tilt = sigmas.yaw_tilt(Q[:3, :3] @ img_rel, P[:3, :3])
-                off = yaw > K_SIGMA * math.hypot(sr, sr_g) or tilt > K_SIGMA * math.hypot(
-                    sr if st is None else st, sr_g if st_g is None else st_g)
-            if off:
-                T = pl.T.copy()
-                T[:3, :3] = q.T[:3, :3] @ img_rel
-                assert pl.prior_ref is not None  # a frame its image pose and prior placed
-                pl.prior_residual = pose_residual(T, pl.prior_ref)
-                pl.map_residual = _displacement(T, pl.align_T, pl.method == "rotation")
-                pl.T = T
+                parts = [(yaw, math.hypot(sr, sr_g)),
+                         (tilt, math.hypot(sr if st is None else st,
+                                           sr_g if st_g is None else st_g))]
+            beyond = beyond or any(d > K_SIGMA * s for d, s in parts)
+            image = math.hypot(pl.image_sigmas[1], q.image_sigmas[1])
+            tested.append(_PairTurn(log_so3(q.T[:3, :3] @ img_rel @ pl.T[:3, :3].T),
+                                    math.hypot(q.sigma_rot_deg, q.image_sigmas[1]),
+                                    any(d > K_SIGMA * math.hypot(s, image) for d, s in parts)))
+        if beyond:
+            self._corrected(pl, tested, sigmas.rotation_axes(sr, st))
         mine.append((f, pl, feats))
+
+    @staticmethod
+    def _corrected(pl: Placement, pairs: list[_PairTurn], prior_axes: Array) -> None:
+        """A placement's rotation corrected from the images (map.md §1 "Priors against
+        images"): the orientation its pairs measure (their inverse-variance mean; the frame's
+        own image noise is common to them all, so no number of pairs averages it away) and the
+        committed one, combined by their sigmas per axis (the committed one's shaped as its
+        prior's, ``prior_axes``). So one noisy pair moves a precise prior little. When most of
+        the pairs disagree with the priors by more than the priors' and the images' sigmas
+        together explain, the frame's prior is an outlier and has no weight: the rotation is
+        what those pairs measure. The sigma is the combination's, never below the one before."""
+        assert pl.T is not None and pl.align_T is not None and pl.image_sigmas is not None \
+            and pl.sigma_rot_deg is not None and pl.prior_ref is not None
+        out = [p for p in pairs if p.outlier]
+        outlier = 2 * len(out) > len(pairs)
+        use = out if outlier else pairs
+        w = np.array([1.0 / p.sigma_deg ** 2 for p in use])
+        x = (w[:, None] * np.array([p.turn for p in use])).sum(axis=0) / w.sum()
+        var = 1.0 / float(w.sum()) + pl.image_sigmas[1] ** 2
+        axes = 1.0 / np.sqrt(1.0 / prior_axes ** 2 + 1.0 / pl.image_sigmas[1] ** 2)
+        own = (axes * pl.sigma_rot_deg / math.sqrt(float(np.mean(axes ** 2)))) ** 2
+        share = np.ones(3) if outlier else own / (own + var)
+        sigma = math.sqrt(float(np.mean(share ** 2 * var + (1.0 - share) ** 2 * own)))
+        T = pl.T.copy()
+        T[:3, :3] = exp_so3(share * x) @ T[:3, :3]
+        pl.sigma_rot_deg = round(max(pl.sigma_rot_deg, sigma), 3)
+        pl.prior_residual = pose_residual(T, pl.prior_ref)
+        pl.map_residual = _displacement(T, pl.align_T, pl.method == "rotation")
+        pl.T = T
 
     def sensor_depth(self, k: Keyframe) -> tuple[NDArray[np.float32], Intrinsics] | None:
         """A keyframe's depth image (``depth_kind`` sensor) at the map's depth scale now, on its

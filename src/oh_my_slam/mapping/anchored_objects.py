@@ -1572,7 +1572,7 @@ def fuse_objects(am: AnchoredMap,
         kf = by_id.get(pl.keyframe or "")
         if kf is None or not kf.detects() or kf.grid is None or kf.K_grid is None:
             continue
-        grid = am.content_grid(kf)  # its content's depth (its own floor-check scale)
+        grid = am.content_grid(kf)  # its content's depth (its own scale)
         assert grid is not None
         todo.append((kf, grid, own_ignore, path, fut))
     # a re-registered keyframe has its stored image (``AnchoredMap.reregister`` set ``rgb``)
@@ -1580,6 +1580,8 @@ def fuse_objects(am: AnchoredMap,
              for ref in [am._grid(kf, content=True)] if ref is not None]
     views = []
     for kf, grid, own_ignore, path, fut in todo:
+        if am.stop():  # cancelled: nothing of it is committed
+            return om, 0
         assert kf.rgb is not None and kf.K_grid is not None
         shape = grid.shape
         dets = regrid(fut.result(), shape)
@@ -1593,7 +1595,10 @@ def fuse_objects(am: AnchoredMap,
             assert path is not None  # a frame kept has its image
             dets = unignored(closer(path, regions, dets, (shape[1], shape[0])), ignore)
         views.append(View(kf.id, kf.T, kf.sigma_pos_m, kf.K_grid, grid,
-                          _on_grid(kf.rgb, shape, cv2.INTER_AREA), dets, ignore, rel))
+                          _on_grid(kf.rgb, shape, cv2.INTER_AREA), dets, ignore,
+                          kf.content_rel))
+    if am.stop():
+        return om, 0
     # the version's one floor estimate (map.md §5): the objects' and, through the version
     # record, the grid's (``run_anchored``: ``om.floor_z``, ``om.floor_sigma``)
     floor, floor_sigma = am.floor()
@@ -1606,6 +1611,6 @@ def fuse_objects(am: AnchoredMap,
     om.finish(am.cloud.points(), top, version,
               np.array([k.centre for k in confirmed]).reshape(-1, 3), floor, cameras,
               [Observer(k.T, k.K, k.sigma_pos_m,
-                        SENSOR_DEPTH_REL if k.depth_kind == "sensor" else MONO_DEPTH_REL)
+                        k.content_rel)
                for k in confirmed], am.scale_summary()[1])
     return om, len(om.records()["objects"])

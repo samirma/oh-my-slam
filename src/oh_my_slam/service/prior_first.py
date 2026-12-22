@@ -23,7 +23,7 @@ from __future__ import annotations
 import functools
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -641,6 +641,13 @@ def prior_frames_rejected(frames: list[_Frame], status: dict[int, str]) -> bool:
                                  for fr in trusted)
 
 
+def job_priors(frames: Sequence[_Frame]) -> list[dict[str, Any]]:
+    """Every frame's prior, one the input checks rejected included: the epochs a job's priors
+    name (map.md §1 "Odometry epochs", as the older mapper's ``job_epoch``), in a job as in its
+    dry run."""
+    return [fr.work.prior for fr in frames if _trusted(fr) and fr.work.prior is not None]
+
+
 def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                  prev: dict[str, Any] | None, workdir: Path,
                  changed: Callable[[], None] = lambda: None) -> None:
@@ -679,10 +686,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             am = AnchoredMap(mapper)
         am.begin_job()
         am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
-        # every frame's prior, one the input checks rejected included: the epochs the job's
-        # priors name (map.md §1 "Odometry epochs", as the older mapper's ``job_epoch``)
-        am.job_priors = [fr.work.prior for fr in frames
-                         if _trusted(fr) and fr.work.prior is not None]
+        am.job_priors = job_priors(frames)
+        am.stop = job.cancelling  # a cancel ends its fusion within one keyframe (map.md §3)
         # whichever engine registers a frame, the cloud takes the request's order (map.md §3)
         am.job_order = {fr.work.name: fr.work.index for fr in todo}
         # the stored-to-stored pairs' fits are kept with the map (map.md §1, P27)
@@ -730,9 +735,13 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
 
         # a frame without a prior registered by the prior-first engine joins a standpoint
         am.standpoint = functools.partial(standpoint.join_standpoint, am, pairs)
+        if not any(_trusted(fr) for fr in frames):  # the rotation limit applies (map.md §4)
+            am.rotation_plan = functools.partial(standpoint.rotation_plan, am, pairs)
         try:
             # the job as it starts: a second registration starts again from it (map.md §2
             # match graph: a pose duplicate that served the job, a cross-engine drift fit)
+            if not ins:  # MapAnything's frames only: no ``update`` reads the job's epochs
+                am._new_epoch([])
             start = am.job_start()
             geo0, ins0, late0, late_feats0 = list(geo), list(ins), list(late), dict(late_feats)
             reg_s = fuse_s = late_r = 0.0
@@ -779,7 +788,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                 job_pls = [placements[fr.work.index] for fr in todo
                            if fr.work.index in placements]
                 if not am.plan_drift_rerun(ins, [placements[fr.work.index] for fr in geo]) \
-                        and not am.plan_rerun(job_pls) and not am.plan_depth_rerun(job_pls):
+                        and not am.plan_rerun(job_pls) and not am.plan_depth_rerun(job_pls) \
+                        and not am.plan_rotation_rerun(job_pls):
                     break
                 # once more from the job's start, without what the plan leaves out
                 am.job_restart(start)
@@ -838,13 +848,14 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             pool.shutdown(wait=True, cancel_futures=True)
         t = time.perf_counter()
         scale_ratios = am.floor_ratios()  # before ``save`` forgets the job's keyframes
-        am.save(final=True)  # nothing of a frame the job dropped stays (map.md §2)
-        if om is not None:
-            om.save()
+        if not job.cancelling():
+            am.save(final=True)  # nothing of a frame the job dropped stays (map.md §2)
+            if om is not None:
+                om.save()
         tm["register"] = round(reg_s, 3)
         tm["fusion"] = round(fuse_s + tm["objects"] + time.perf_counter() - t, 3)
         n_kept = sum(pl.status != "rejected" for pl in placements.values())
-        if n_kept:
+        if n_kept and not job.cancelling():
             up.timings.add("fusion_per_frame", tm["fusion"] / n_kept, n_kept)
             _fusion_by_class(up, [fr for fr in geo if all(fr is not x for x in spilled)],
                              late, placements, fused, tm["fusion"] - fuse_s)

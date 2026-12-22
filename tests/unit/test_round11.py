@@ -463,9 +463,12 @@ def test_the_older_mapper_s_masked_views_enter_no_count_no_extent_and_no_verdict
     assert len(ob.fit_points(two)) == 200
     ob.refit(two, None)
     assert two.obb.size.max() < 0.3
-    # every view masked: it keeps the box of all of them, and counts none
+    # every view masked: none counts, none gives extent evidence, the box it had stays
     o.masked = frames
-    assert o.observations == 0 and len(o.views()) == n
+    assert o.observations == 0 and o.views() == []
+    two.masked, was = [0, 1], two.obb
+    ob.refit(two, None)
+    assert two.obb is was
     # merged: the masked views of both
     other = ob.MapObject(2, "box", {"box": 1.0}, [0.9], own.astype(np.float32), frames=[20],
                          masked=[20], sightings=[seen(20, own)])

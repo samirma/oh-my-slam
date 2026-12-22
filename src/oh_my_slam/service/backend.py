@@ -79,6 +79,9 @@ class InternalMap:
     # ``_moves`` moved (each surviving at its new place) and those ``_absence`` removed (map.md
     # §5 "Movement and removal on every engine"); empty: none, or another engine
     object_changes: dict[str, list[int]] = field(default_factory=dict)
+    # the relative noise of a keyframe's depth as its content takes it (with its own scale's sigma,
+    # map.md §1 "Keyframe depth scale"), None: its depth kind's
+    depth_rel: Callable[[str], float | None] = field(default=lambda name: None)
 
 
 @dataclass
@@ -227,7 +230,9 @@ def read_anchored(mapper_dir: Path) -> InternalMap:
 
     return InternalMap(frames, floor, bounds, False, am.content_depth,
                        np.asarray(xyz[:, 2], np.float64) if len(xyz) else None, am.image_path,
-                       cloud, objects, am.ignore_of)
+                       cloud, objects, am.ignore_of,
+                       depth_rel=lambda kid: None if (k := am.keyframe(kid)) is None
+                       else k.content_rel)
 
 
 def api_error(exc: OhMySlamError) -> ApiError:
@@ -399,6 +404,7 @@ class MapperBackend:
         if is_anchored(mapper_dir):
             return read_anchored(mapper_dir)
         from oh_my_slam.core.ply import read_ply
+        from oh_my_slam.mapping.objects import MapObject
         from oh_my_slam.mapping.store import CLOUD_OBJECTS, CLOUD_PLY, OBJECTS_JSON, MapReader
 
         reader = MapReader(mapper_dir)
@@ -460,9 +466,10 @@ class MapperBackend:
                                 # the views that are no view of it (map.md §5 "Ignored
                                 # pixels") and the support its box rests on
                                 "masked_frames": o.get("masked_frames") or [],
-                                # the vote shares without them (``MapObject.view_votes``)
-                                **{k: o[k] for k in ("view_votes", "view_observations")
-                                   if k in o},
+                                # the vote shares without them, a record written before
+                                # they were kept included (``MapObject.view_votes``)
+                                **MapObject.from_dict(o, np.zeros((0, 3), np.float32)
+                                                      ).view_votes(),
                                 "support_z": o.get("support_z")})
             return out
 

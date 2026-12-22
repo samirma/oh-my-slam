@@ -120,6 +120,7 @@ from oh_my_slam.mapping.anchored import (
     twins,
     unit,
 )
+from oh_my_slam.mapping.vertex_cover import minimum_cover
 
 Array = NDArray[np.float64]
 log = get_logger("oh_my_slam.mapping.standpoint")
@@ -128,6 +129,11 @@ PARALLAX_MAX_PX = 1.0  # map.md §1: a pair below this two-view parallax (px) is
 VIEW_SHARE = MEASURABLE_OVERLAP  # map.md §1 "Measurable pair": an overlap of at least this
 MEDIAN_MAX_DEG = 3.0  # rotation_inconsistent: the pairs' median disagreement above this...
 PAIR_MAX_DEG = 10.0  # ... or one pair's above this
+# the frames whose rotation the images contradict (``rotation_plan``): a job without priors
+# registers again without them at most this often, and not when they are more than this share of
+# its registered frames (the depth-consistency resolution's limits)
+ROTATION_RUNS = 3
+ROTATION_MAX_SHARE = 0.5
 MIN_MATCHES = EPIPOLAR_MIN_MATCHES  # a pair with fewer epipolar inliers is not measured
 # a measurable pair (map.md §1) has this many epipolar inliers: a weakly overlapping pair's
 # two-view rotation is off by 4-8 deg on 50 inliers (test room), which no committed map could
@@ -1114,16 +1120,87 @@ def rotation_check(am: AnchoredMap, placed: list[Placement], pairs: Pairs
                    ) -> tuple[bool, list[dict[str, Any]]]:
     """The hard limit ``rotation_inconsistent`` (map.md §4) over the update's registered
     frames ``placed`` (their keyframes) and the stored confirmed keyframes they neighbour, with
-    the pairs it evaluated (``check``)."""
+    the pairs it evaluated (``check``). An update repaired of contradicted frames
+    (``rotation_plan``) also fails while a frame of it is held by no verified pair (``loose``)."""
+    views = _rotation_views(am, placed)
+    bad, rows = check(views, pairs)
+    if am.rotation_out and not bad:
+        bad = bool(loose(measured(views, pairs), views))
+    return bad, rows
+
+
+def contradicted(got: Sequence[PairCheck], new: set[str]) -> set[str]:
+    """The fewest-first explanation of the pairs ``got`` over the pair limit
+    (``PAIR_MAX_DEG``): of the ``new`` frames in such a pair, the one with the largest share of
+    its own measurable pairs over it goes (ties: the most such pairs, then the last canonical
+    name), until none is left. A frame most of whose neighbours measure another rotation is
+    wrong; its neighbours, which agree with everything else, are not."""
+    out: set[str] = set()
+    while True:
+        live = [c for c in got if not {c.a, c.b} & out]
+        fails, total = dict.fromkeys(new, 0), dict.fromkeys(new, 0)
+        for c in live:
+            for n in {c.a, c.b} & new:
+                total[n] += 1
+                fails[n] += c.deg > PAIR_MAX_DEG
+        bad = [n for n in new if fails[n]]
+        if not bad:
+            return out
+        out.add(max(bad, key=lambda n: (fails[n] / total[n], fails[n], natural_key(n))))
+
+
+def loose(got: Sequence[PairCheck], views: Sequence[View]) -> set[str]:
+    """The new frames of ``views`` that no chain of pairs within the pair limit
+    (``PAIR_MAX_DEG``) joins to the body of the map: the stored keyframes, else the largest group
+    so joined (ties: the one of the first canonical name). Nothing verifies how such a frame, or
+    a group of them, is turned against the rest."""
+    group = {v.name: frozenset({v.name}) for v in views}
+    stored = frozenset(v.name for v in views if v.stored)
+    group.update(dict.fromkeys(stored, stored))
+    for c in got:
+        if c.deg <= PAIR_MAX_DEG and group[c.a] is not group[c.b]:
+            both = group[c.a] | group[c.b]
+            group.update(dict.fromkeys(both, both))
+    if not group:
+        return set()
+    names = sorted(group, key=natural_key)
+    body = group[min(stored)] if stored else group[max(names, key=lambda n: len(group[n]))]
+    return {n for n in names if n not in body}
+
+
+def rotation_plan(am: AnchoredMap, pairs: Pairs, placed: list[Placement]
+                  ) -> tuple[set[str], int] | None:
+    """The frames of an update without priors whose committed rotation its images contradict
+    (``contradicted``), and the count of its registered frames; None when no pair exceeds the
+    pair limit, or the median limit fails too: then the pose set as a whole is wrong, not a few
+    frames of it, and the hard limit rejects the update (map.md §4 "Rotation consistency").
+    Once a pair exceeded the limit the engine's poses are not trusted unverified: the frames
+    that only the contradicted ones joined to the rest (``loose``) go with them.
+    Whatever engine placed them: a pose the frame's own images contradict is no image pose."""
+    views = _rotation_views(am, placed)
+    got = measured(views, pairs)
+    if not got or float(np.median([c.deg for c in got])) > MEDIAN_MAX_DEG:
+        return None
+    new = {pl.name for pl in placed if pl.status == "registered"}
+    out = contradicted(got, new)
+    if out or am.rotation_out:
+        out |= loose([c for c in got if not {c.a, c.b} & out],
+                     [v for v in views if v.name not in out])
+    return (out, len(new)) if out else None
+
+
+def _rotation_views(am: AnchoredMap, placed: list[Placement]) -> list[View]:
+    """The views of the rotation check: the stored confirmed keyframes near the update's
+    registered frames ``placed``, then those frames' keyframes as new views (none: no view)."""
     kfs = [k for pl in placed if pl.status == "registered" and pl.keyframe is not None
            for k in [am.keyframe(pl.keyframe)] if k is not None and k.feats is not None]
     if not kfs:
-        return False, []
+        return []
     views = stored_views(am, [(k.T[:3, :3], k.centre) for k in kfs], kfs)
     views += [View(k.name, k.K, k.feats, k.T[:3, :3].copy(), k.centre.copy(), False, i,
                    depth=keyframe_depth(am, k))
               for i, k in enumerate(kfs) if k.feats is not None]
-    return check(views, pairs)
+    return views
 
 
 def views_inconsistent(new: list[View], stored: list[View], pairs: Pairs | None = None
@@ -1189,6 +1266,10 @@ class DepthPair:
                 "fails": self.fails, "outcome": outcome if self.fails else None}
 
 
+def _metric(k: Keyframe) -> bool:
+    return k.prior is not None and k.prior["trust"] == "metric"
+
+
 def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[DepthPair]:
     """The depth-consistency pairs (map.md §4 "Depth consistency"): each of the first ``new``
     keyframes (the update's registered ones) with every later one of ``views`` (the update's
@@ -1196,11 +1277,12 @@ def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[
     the two can share a view under their committed poses (``close``). Each view's depth points
     are mapped into the other under the committed relative pose (``depth_counts``), a point a
     contradiction only beyond ``SENSOR_DEPTH_TOL`` x depth + ``K_SIGMA`` x the two frames'
-    combined committed position sigma. Each pair is logged (L6)."""
+    combined committed position sigma; between two of the ``new`` ones with a ``metric``
+    prior, never at a silhouette of the other's depth. Each pair is logged (L6)."""
     out = []
     for i in range(new):
         ka, da = views[i]
-        for kb, db in views[i + 1:]:
+        for j, (kb, db) in enumerate(views[i + 1:], i + 1):
             if not close(ka.T[:3, :3], ka.centre, kb.T[:3, :3], kb.centre):
                 continue
             if natural_key(kb.name) < natural_key(ka.name):
@@ -1210,8 +1292,9 @@ def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[
             margin = K_SIGMA * math.hypot(k1.sigma_pos_m, k2.sigma_pos_m)
             p = DepthRef(k1.T, d1[0], d1[1].K())
             q = DepthRef(k2.T, d2[0], d2[1].K())
-            got = DepthPair(k1.name, k2.name, depth_counts(p, q, SENSOR_DEPTH_TOL, margin),
-                            depth_counts(q, p, SENSOR_DEPTH_TOL, margin), margin)
+            edges = j < new and _metric(k1) and _metric(k2)
+            got = DepthPair(k1.name, k2.name, depth_counts(p, q, SENSOR_DEPTH_TOL, margin, edges),
+                            depth_counts(q, p, SENSOR_DEPTH_TOL, margin, edges), margin)
             log.info("depth consistency %s-%s: a>b %s, b>a %s (margin %.2f m): %s", got.a, got.b,
                      got.ab.text(), got.ba.text(), margin, "fails" if got.fails else "ok")
             out.append(got)
@@ -1238,20 +1321,23 @@ def _canonical(names: Any) -> list[str]:
 
 def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[str]]],
                   stored: dict[str, str], fixed: set[str], marked: set[str], vetoed: set[str],
-                  others: dict[str, tuple[str, frozenset[str]]] | None = None
-                  ) -> DepthResolution:
+                  others: dict[str, tuple[str, frozenset[str]]] | None = None,
+                  metric: frozenset[str] = frozenset()) -> DepthResolution:
     """One round of the resolution (map.md §4 "Resolution", "Suspect stored keyframes"):
     ``pairs`` the round's evaluated pairs by frame name, ``new`` the update's registered frames
     (name -> its keyframe id and its registration references' keyframe ids), ``stored`` the
     other keyframes paired (name -> id), ``fixed`` the ids image-confirmed before the job and
     not re-registered by it (the stored map: the only ones that may be marked or witness),
-    ``marked`` the ids this job marked so far and ``vetoed`` those it unmarked. A function of
+    ``marked`` the ids this job marked so far, ``vetoed`` those it unmarked and ``metric`` the
+    new frames with a ``metric`` prior. A function of
     these sets only (canonical name order), so the outcome does not depend on frame order.
 
     1. The suspect test, on every fixed keyframe not vetoed, against the marks the round
        starts from: a mark kept, made or withdrawn.
     2. Failing pairs that involve no marked keyframe: a new frame's with a stored keyframe
-       rejects that frame; only without any, two new frames' rejects both.
+       rejects that frame; only without any, the pairs of two new frames, all together: both
+       frames of a pair unless both are ``metric``, then the fewest further frames that touch
+       every pair left (``vertex_cover.minimum_cover``).
     3. A new frame whose references all belong to rejected frames is rejected with them,
        until none is left."""
     by: dict[tuple[str, str], DepthPair] = {}
@@ -1280,9 +1366,12 @@ def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[st
             n, o = (p.a, p.b) if p.a in new else (p.b, p.a)
             hit.setdefault(n, set()).add(o)
     if not hit:
+        bad = {n for p in live if not {p.a, p.b} <= metric for n in (p.a, p.b)}
+        bad |= minimum_cover((p.a, p.b) for p in live if not {p.a, p.b} & bad)
         for p in live:
-            hit.setdefault(p.a, set()).add(p.b)
-            hit.setdefault(p.b, set()).add(p.a)
+            for n, o in ((p.a, p.b), (p.b, p.a)):
+                if n in bad:
+                    hit.setdefault(n, set()).add(o)
     out.contradict = set(hit)
     gone = {new[n][0]: n for n in hit}
     every = {**(others or {}), **new}  # a frame of any depth kind may depend on them
@@ -1370,7 +1459,7 @@ def depth_plan(am: AnchoredMap, placed: list[Placement]
               if pl.status == "registered" and pl.keyframe is not None
               and pl.name not in newd}
     res = depth_resolve(got, newd, stored, am.job_stored(), marked, set(am.depth_vetoed),
-                        others)
+                        others, frozenset(k.name for k in new if _metric(k)))
     now = (marked - res.veto) | set(res.mark)
     rows = {}
     for p in got:

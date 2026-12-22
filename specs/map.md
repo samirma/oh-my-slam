@@ -571,10 +571,18 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     the monocular scale bound of the floor check (§2).
   * **What it decides.** A confident measured scale decides the floor check of a job keyframe
     that the check did not judge about k (§2, Floor check): it is judged about the measured scale
-    instead. It changes nothing else: the keyframe's depth lifts later frames' points fits at
-    k (§2), never at its measured scale, and it is no scale evidence (it is measured on the
-    drift estimate's odometry scale, which the map's registrations at k measured). One
-    exception (oms/2.15): a measurement whose agreeing pairs are all body-link pairs (a
+    instead. A floor-check scale takes precedence, including one accepted this way. When
+    the floor check is inapplicable and the height gate has not failed, use the confident
+    measurement in place of k for that job keyframe's cloud points, grid evidence and
+    objects together. Use its `sigma_rel` for this content's scale uncertainty; retain
+    map-scale uncertainty wherever required. No exclusion is lifted by this fallback.
+    When the fallback does not qualify, retain the existing scale or exclusion. Persist
+    the applied fallback factor and sigma separately from later
+    remeasurements: only adding or re-registering the frame selects them, for the new version.
+    This substitution affects neither registration nor locate: the keyframe's depth lifts
+    later frames' points fits at k (§2), never at its measured scale. Applying it gives no
+    vote for k and changes neither `scale_source` nor `scale_sigma_rel`. Independently
+    (oms/2.15), a measurement whose agreeing pairs are all body-link pairs (a
     **link-measured scale**) is a vote for k (Scale, above, item 3: pooled with camera heights,
     never on a map whose scale comes from `metric` priors or depth images): its baselines
     depend neither on k nor on the drift estimate. A measurement with a prior pair among its
@@ -775,7 +783,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     A frame excluded by the floor check (sensor depth) is listed in `quality.floor_inconsistent`,
     by name. A monocular frame is never listed: one whose own scale was applied reports that
     scale as `depth_scale` in its input status. A frame without a measurable floor plane,
-    without a sent height, or without a map floor is not checked. Excluded frames are still
+    without a sent height, or without a map floor is not checked; a monocular keyframe
+    then uses the content rule in §1, Keyframe depth scale. Excluded frames are still
     registered: their status, pose and sigmas are unchanged, and only their content is
     withheld. The check comes before the floor estimate (§6), which is made from the kept
     frames only. On the older mapper the check withholds grid evidence only and gives no own
@@ -1271,9 +1280,13 @@ becomes a job with a `job_id`. A job goes through these states:
       contradict, and fewer than that threshold of them agree. The contradiction must also be
       supported (oms/2.19): fewer than a clear share of them agree (a constant in `README.md`,
       below the agreement threshold), or at least a minimum number of points contradict (a
-      constant in `README.md`). The test stays a count over the committed relative pose: it
-      widens neither the depth tolerance with range or rotation nor the lookup into a window,
-      and it searches no pose within the sigmas (`README.md`, Contradiction support).
+      constant in `README.md`). Keep the depth tolerance and committed pose fixed. Only
+      between two new frames with `metric` priors, omit a would-be contradiction at a
+      silhouette from both counts: one of the eight adjacent target depth pixels must
+      have valid depth nearer than the sampled depth by more than the sampled pixel's
+      tolerance including margin, and agree with the projected point under that neighbour's
+      tolerance including margin. Never count that neighbour as an agreement. There is
+      no pose search or other window lookup.
     * It uses the committed poses and the depth images only, never the pairs' image
       measurements, so it catches a sequence registered through a lattice pose, which agrees
       pair by pair but contradicts the frames it was never measured against.
@@ -1288,9 +1301,15 @@ becomes a job with a `job_id`. A job goes through these states:
       a keyframe marked suspect in this job (below) counts for no rejection. One round:
       1. The suspect test (below) runs on every stored keyframe.
       2. A failing pair of a new frame with a stored keyframe rejects that new frame. Only in a
-         round with no such pair, a failing pair of two new frames rejects both: the stored
-         map is the reference, and between two new frames nothing tells which is wrong. A
-         stored keyframe the job re-registered (§2) counts as stored here: a failing pair with
+         round with no such pair, resolve all failing new–new pairs together. Reject both
+         endpoints if either frame of a failing pair lacks a `metric` prior: a
+         lattice-registered sequence must not survive by discarding its only anchor.
+         For the pairs still uncovered, reject a minimum number of additional frames
+         touching every such pair (minimum vertex cover, independently per connected
+         component). Among ties reject the lexicographically last canonically sorted
+         name list, so an isolated metric pair loses only the later canonical name.
+         Apply step 3 afterwards. A stored keyframe the job re-registered (§2) counts as
+         stored here: a failing pair with
          it rejects the new frame. It is never marked suspect nor a witness of the suspect test
          (below), and a failing pair with it does not disqualify a frame of that test: its pose
          is this job's, not the stored map's.
