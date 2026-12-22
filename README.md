@@ -4882,7 +4882,10 @@ are not in this repository:
   freed before the engine runs. One call at a time. The process ends after `timeout_s` (loading
   included), and on a job's cancel, the server's stop or the service's: each looks at least twice a
   second, also while the call still waits for the device thread, a CPU thread, the process before
-  it or a busy server.
+  it or a busy server. Beside a call of 32 views (102 s) on the serving machine `locate` answered
+  within 0.16 s and a dry run within 6.6 s (2.3 s alone; the target of 5 s is missed: the two
+  processes share the GPU). Peak memory of the service, the server and the engine 14.2 GB together,
+  8.6 GB of it the engine's; swap grew by under 0.3 GB.
 * *Windows* (`register_ma.Joint`). MapAnything's scheme with larger calls: at most `overlap` (6)
   anchors that together resemble the new frames best, then the new frames in canonical order, no
   poses given. Each call is aligned on its anchors by one similarity and scaled by depth images,
@@ -4897,10 +4900,32 @@ are not in this repository:
   the grid (`sample_depth`, `motion.pair_scale`, the anchors' depth) took the depth of another one.
   A keyframe stored before keeps its grid as it was fused: build such a map again.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`). The engine's own estimate
-  per view, its resize and crop undone, against the calibration sent.
+  per view, its resize and crop undone, against the calibration sent. Measured with LoopMap
+  (2026-12-22):
+
+  | capture | fx sent | estimate | views | job |
+  |---|---|---|---|---|
+  | `ainex` | 270 | 433 (+61 %) | 32 | warns; rejected, `rotation_inconsistent` |
+  | `ainex` | 430 | - | - | no warning; 79 of 79 placed |
+  | street, 65° stated | 1005 | 1094-1103 (+9 to 10 %) | 20-32 | warns in 3 of 4 jobs; 1 of 151 placed |
+  | street, 60° stated | - | - | - | no warning; 98 of 151 placed |
+  | office | 2556 | 2766 (+8.3 %) | 8 | warns in 1 of 3 jobs; 13 of 13 placed |
+  | rendered house (true fx) | - | - | - | no warning, in four orders of the photos |
+
+  The office is at the bound: its calibration is the EXIF focal length, and its other jobs have
+  under 8 views.
 * *Sigma floors* (map.md §2 step 8; `register_ma.SigmaFloors`, `FLOORS` by engine). LoopMap keeps
   MapAnything's: posed calls 0.05 m or 3 % of the median depth and 1.5°, unposed ones 10 % and 5°,
-  a single anchor 6°.
+  a single anchor 6°. Its errors on rendered ground truth, unposed calls, every accepted frame in,
+  after one similarity (3-D RMS, median, largest): house 57 of 57, 0.014, 0.004, 0.053 m and 0.09°
+  RMS; the same photos under three shuffled orders 0.012-0.015 m and 0.12-0.13°; table 24 of 24,
+  0.002 m and 0.09°; turn 36 of 36, 0.10 m (no parallax, so no scale is fitted) and 0.06°.
+  `update.sigma_containment` is 1.0. No *real* capture here has true poses, posed and single-anchor
+  calls were not measured apart, so no floor is lowered.
+* *Order and scale.* The shape does not depend on the order of the photos (above), the metres do:
+  the true size is 0.81, 0.97, 0.97 and 1.30 times the map's in the four orders of the house
+  (stated `scale_sigma_rel` 0.65), because the scale comes from monocular depth and not from the
+  engine. Send a metric prior, a depth image or a camera height where metres matter.
 * *Failure.* Out of memory halves the new frames of a call, down to 4. After that, or when the
   engine is missing, not the pinned one, or fails, MapAnything takes the job's frames left; never
   after a cancel or a stop, and a rejected frame is an answer, not a failure. It is never silent: a
