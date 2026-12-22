@@ -924,7 +924,13 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   the rest.) A round beyond `ROTATION_RUNS` = 3 re-runs or `ROTATION_MAX_SHARE` = 0.5 of the
   registered frames is not applied and rejects the update (`AnchoredMap.rotation_whole`),
   whatever its poses then measure. It reads committed poses and two-view rotations only,
-  whatever engine placed the frames. The
+  whatever engine placed the frames.
+  *Documented limit* (map.md §4): nothing here verifies translation, so without priors a
+  multi-view placement can commit with a right rotation and a gross position error. Reprojecting
+  the epipolar inliers with freely triangulated points at the fixed poses does not reveal it and
+  was removed: the best pair's median error over the image width was 0.0137 for a frame 1.13 m
+  off, and 0.0040 and 0.0064 for frames 3.4 and 1.5 m off, against up to 0.0155 for frames within
+  0.3 m (a free point hides any error along the epipolar planes; no threshold separates them). The
   mapper's engine is checked the same way on its committed poses (*Quality and gate*); it is
   exempt from standpoint grouping only (map.md §1 "Every engine").
 * **Depth consistency** (map.md §4, oms/2.6 P30, P30a; `standpoint.depth_consistency`). Every
@@ -1801,12 +1807,29 @@ k's place for its cloud points, grid evidence and objects (`Keyframe.content_fac
 chosen in `AnchoredMap._measure_scales`). The floor check's own factor goes first
 (`own_factor`); registration, locate and the scale votes keep k. Its sigma joins the depth noise
 of the content (`content_rel`). *Known limit*: one factor cannot correct a depth whose error
-changes with range. The measured scale holds where the pairs' points are, mostly the textured
-background. On a rendered table seen close up the depth model has the table right and the walls
-behind it 2 × too near, so 6 of 24 views took a factor that put the table 1.9-2.4 × too far (median
-pixel error 0.17 at k, 0.12 measured; mean 0.16 and 0.27). Over the rendered house the median
-falls from 0.16-0.37 to 0.035. Requiring that the points' depth range cover half of the image
-does not tell the two apart: it keeps 5 of the 8 harmful factors and drops half of the good ones.
+changes with range. On a rendered table seen close up the depth model has the table right and the
+walls behind it 2 × too near, so 6 of 24 views took a factor that put the table 1.9-2.4 × too far.
+Over the rendered house the median pixel error falls from 0.16-0.37 to 0.035.
+
+*What it covers.* The measured scale holds where the pairs' points are, and only there when it is
+far from k: in the 10 views of that table that measured more than 1.35 × k, the pixels within 5 %
+of the image's width of a triangulated point are 0.02-0.25 off (median |ln|) at the measured scale,
+those farther away 0.43-0.89 (0.02-0.16 at k); in the house's 25 such views the latter are
+0.04-0.32 off (0.22-0.92 at k). Neither scale is known to hold there, so when |ln(scale / k)| exceeds the monocular scale bound
+(`MONO_FLOOR_BOUND_REL`) the cells of the image (`COVER_COLS` = 40 across) whose nearest point of
+the agreeing pairs lies farther than `COVER_REL` = 0.05 of its width, or whose own
+scale is not strictly nearer to the measured scale than to k (a point without a depth has none), give no content (`uncovered_cells`, `Keyframe.content_out`
+in `state.json`): other views, or none, tell what stands there, and a detection lying mostly on
+such cells is no sighting (`unignored`, as on ignored pixels), nor does the view judge an object
+whose place lies mostly on them (`anchored_objects.judge`), nor does it count as having looked
+there in vain (`detection_votes`). Of the table views' pixels that the
+measured scale puts more than 20 % off this keeps 7 % (45 % by the distance alone), of the others
+91 %; in the house 31 % and 81 %. On that table's map the surface error's 90th percentile falls
+from 0.39 to 0.19 m, false obstacles from 2009 to 1451 and false objects from 13 to 2. *Not
+solved*: views whose measured scale lies within the bound of k keep it everywhere, and still put
+items on the table 0.1 m off. Registration, locate and the scale evidence keep the whole depth at k. The points' depth
+range does not tell the two apart (it keeps 5 of the 8 harmful factors and drops half of the good
+ones): the near table and the far wall have the same raw depth.
 
 map.md §1 "Keyframe depth scale" and §2 Floor check; `AnchoredMap._measure_scales` (at
 `end_job`, after the pose-duplicate pass, before the fusion), `_scale_neighbours`,
@@ -2375,6 +2398,21 @@ called by `service.prior_first` after the engine placed and fused the update's k
   *Measured* on stored maps: 2 merges of 48 objects in `office_sequence` and 3 of 99 in
   `ainex-captures`, all right against the photos, none on `camera` or `street2`; on the rendered
   house a box seen as a stool from one side and a tissue box from the other.
+* **One thing at two distances** (`anchored_objects.one_sight`, after `one_thing` in the same
+  merge). A camera that only turns gives no parallax, so nothing tells which of its views'
+  monocular depth scales is right and each may put the same vase at another range on the same ray
+  (`ainex-captures`: 3.1 to 5.9 m). The images still measure the rotation between two such views
+  (`standpoint.turned`: a measurable pair whose rotation lies within `PAIR_MAX_DEG` of the
+  committed one), and that rotation alone carries one view's mask into the other's image, without
+  depth, scale or pose (its pixels are taken through the intrinsics of the depth grid its points
+  were lifted on, `Turn.G_a`: grids stored before oms/2.23 have MapAnything's own focal length). Two objects no keyframe detected both, of colours within 60 sRGB and seen
+  with monocular depth only, are one when their masks cover each other (each sample within
+  `TURN_NEAR_PX` = 4 px or two sample spacings) in the median over the pairs of views that can
+  tell: by `MERGE_SHARE` (0.5) for labels that go together, `MATCH_ANY` (0.7) for others. A pair
+  whose parallax exceeds half of the smaller mask's side (`TURN_SHIFT`) cannot tell a thing from
+  its neighbour and says nothing, so copies a few pixels wide stay apart. *Measured* on the stored
+  `ainex-captures` map (fx 430): 72 objects → 56, no merge of two different things against the photos;
+  the two vases standing side by side on the rack, twelve records before, are two objects.
 * **Latest wins.** A keyframe that has an object in view and does not detect it judges it on its
   depth: samples seen through by more than max(4 cm, 4 % of the depth) against samples in place
   (hidden ones and the bottom quarter, the support, tell nothing). After the object's last
@@ -2407,7 +2445,13 @@ called by `service.prior_first` after the engine placed and fused the update's k
   ray, the smallest of the 3 × 3 pixels around, at its voxel's centre and all over its border)
   are removed, and a surface it measures where
   earlier rays passed on, with no earlier hit within the tolerance along its ray, clears that
-  voxel's free evidence. Before, hits and free rays only accumulated and a voxel stayed occupied
+  voxel's free evidence — but not where a camera stood (`navgrid.stood_places`: each stand's
+  blind disc, its own cell at least, whatever `blind_disc` a request asks for; only the stands
+  of the frames whose depth gives grid evidence). There one frame's
+  surface only counts against the free rays (`OCC_RATIO`): a camera turning in place measures
+  every view at another monocular scale, and one wrong view put a surface where the robot
+  stands (rendered house, turning: 75 % of the camera cells free; 100 % with this rule).
+  Before, hits and free rays only accumulated and a voxel stayed occupied
   until rays through it counted four times its hits, so a moved object could stay an obstacle.
   Evidence that agrees within the tolerance accumulates as before. Frames are integrated in the
   order of addition; the histogram of flat heights that proposes a floor is not reduced.
@@ -2465,7 +2509,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
   luminance) of the 3 sightings that saw it best (uncut masks first, then largest). `color`: the
   id's display colour. `sigma_centre_m`: the sightings' pose sigma and depth noise (1 % sensor,
   5 % monocular, of the distance) over their number, plus the spread of their centres while an
-  axis is only partly seen; a masked view's sighting counts in neither (map.md §5 "Ignored
+  axis is only partly seen, or where the centres seen from one place (cameras within 15 cm of
+  their mean) spread more than that noise (depths that disagree); a masked view's sighting counts in neither (map.md §5 "Ignored
   pixels"), unless every sighting is masked. `extent_seen`: an axis is `full` when an uncut sighting sees it across
   (|cos| ≤ 0.8 to the ray, `ACROSS_COS`) or sightings from both ends see it; `z` when one sees
   top and bottom uncut from the side (|ray z| ≤ 0.8), or (oms/2.4 P21) when a sighting that no
@@ -3457,7 +3502,8 @@ It is an update's own code on one frame, kept nowhere.
   unbiased (median 0.5°) when its keyframes are; keyframes whose yaws are over-counted by 10 %
   give a 10° error that locate inherits: its sigma is then only as honest as the keyframes'.
 
-* **Locate, `examples/ainex-captures`** (640×480, fx 270, camera height 0.34 m): a map of the 64
+* **Locate, `examples/ainex-captures`** (640×480, camera height 0.34 m; measured with the fx 270
+  sent then, which the photos contradict: *Reference captures' cameras*, 430): a map of the 64
   frames other than every fifth registered 21 of them (this base's registration); of the 15
   held-out frames 8 were located, 6 `no_overlap` (their headings, left 90°–210° and right
   90°–120°, have no keyframe in that map) and 1 `few_features`. Latency per frame over HTTP
@@ -4844,6 +4890,12 @@ are not in this repository:
   engine's metres and focal lengths place nothing: its depth is lifted with the camera's own
   intrinsics, `scale_source` and `scale_sigma_rel` come from where they came before, and the same
   depth agreement, `too_close` and map-consistency checks decide on every frame.
+* *Grids.* Every multi-view depth grid covers the whole image and carries the camera's own
+  intrinsics resized to it, LoopMap's and MapAnything's alike (`multiview_mapanything
+  .on_full_image`). MapAnything predicts a focal length of its own even when given one (756 px for
+  a camera of 1392 on `examples/camera`); its grids kept it, so a reader that projects a pixel onto
+  the grid (`sample_depth`, `motion.pair_scale`, the anchors' depth) took the depth of another one.
+  A keyframe stored before keeps its grid as it was fused: build such a map again.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`). The engine's own estimate
   per view, its resize and crop undone, against the calibration sent.
 * *Sigma floors* (map.md §2 step 8; `register_ma.SigmaFloors`, `FLOORS` by engine). LoopMap keeps
@@ -4947,10 +4999,15 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
   MPS, else CUDA, else the CPU (`select_device`), and off macOS its runtime files and weights
   are under `$XDG_CACHE_HOME/oh-my-slam` (by default `~/.cache/oh-my-slam`) instead of
   `~/Library/Caches/oh-my-slam`.
+* **Reference captures' cameras.** `examples/ainex-captures` carries no EXIF; its photos fit
+  fx = fy = 430 px (420-440 in three independent measurements; 537 pairs: median epipolar residual 2.5 px at 430,
+  7.9 px at the 270 px declared before). With 430 all 79 photos register (58), their reprojection
+  error falls from 28 to 12 px and their headings' error from 4.3° to 2.0°. The robot client's own
+  episodes keep the camera they state.
 * `tools/evaluate/evaluate.py` runs the reference captures camera-only, each in one job and split
   (`halves`, `interleaved`: three jobs dealt round-robin, `per_frame`, and `truth`:
   office_sequence's ground-truth splits). Cameras: office_sequence from its EXIF 35 mm focal
-  length; ainex-captures 640×480, fx 270; camera 1920×1080 through its wide-angle lens, the one
+  length; ainex-captures 640×480, fx 430 (*Reference captures' cameras*, below); camera 1920×1080 through its wide-angle lens, the one
   capture that sends a `distortion` (high_level_spec.md §11: it covers the camera model's
   distortion for C1 and C8): fx 1392 px and OpenCV's rational model fitted to the lens the mapper
   found (division coefficient −0.524, *Lens distortion of a new multi-view map*; within 0.001 px

@@ -120,6 +120,7 @@ from oh_my_slam.mapping.anchored import (
     twins,
     unit,
 )
+from oh_my_slam.mapping.anchored_objects import Turn
 from oh_my_slam.mapping.vertex_cover import minimum_covers
 
 Array = NDArray[np.float64]
@@ -1011,6 +1012,22 @@ def keyframe_view(am: AnchoredMap, k: Keyframe) -> View | None:
     return None if k.feats is None else View(k.name, k.K, k.feats, k.T[:3, :3].copy(),
                                              k.centre.copy(), True, kid=k.id,
                                              depth=keyframe_depth(am, k))
+
+
+def turned(am: AnchoredMap, pairs: Pairs, a: str, b: str) -> Turn | None:
+    """Two keyframes (ids) as ``anchored_objects.one_sight`` compares their detections: their
+    image-measured rotation; None unless they can share a view and make a measurable pair whose
+    rotation agrees with their committed poses' (``PAIR_MAX_DEG``: repeated texture)."""
+    ka, kb = am.keyframe(a), am.keyframe(b)
+    assert ka is not None and kb is not None
+    va, vb = keyframe_view(am, ka), keyframe_view(am, kb)
+    if va is None or vb is None or not close(va.R, va.c, vb.R, vb.c):
+        return None
+    tv = pairs.get(va, vb)
+    if tv is None or not tv.measurable or rot_deg(tv.R_ab.T @ va.R.T @ vb.R) > PAIR_MAX_DEG:
+        return None
+    return Turn(tv.R_ab, ka.K, kb.K, ka.T, kb.T, tv.parallax, ka.K_grid or ka.K,
+                kb.K_grid or kb.K)
 
 
 def keyframe_depth(am: AnchoredMap, k: Keyframe) -> Callable[[], DepthImage | None] | None:

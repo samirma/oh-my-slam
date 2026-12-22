@@ -535,17 +535,31 @@ class Derived:
                 depth_of[f["name"]] = d
             return depth_of[f["name"]]
 
-        for f in frames:
-            if f["name"] in vol.frames or not _occupies(f):
-                # occupancy and heights come only from image-confirmed frames; a kept frame
-                # counts for the free-by-rule cells alone (``_stands``, map.md §6), but for the
-                # too-close exception (api.md §4: its depth in the valid range, at its prior)
-                continue
-            d = depth(f)
+        def usable(f: dict[str, Any]) -> NDArray[np.bool_] | None:
+            """The pixels of a frame's depth that give grid evidence, None without any: occupancy
+            and heights come only from image-confirmed frames; a kept frame counts for the
+            free-by-rule cells alone (``_stands``, map.md §6), but for the too-close exception
+            (api.md §4: its depth in the valid range, at its prior)."""
+            d = depth(f) if _occupies(f) else None
             if d is None:
+                return None
+            ok: NDArray[np.bool_] = valid_depth(d) if f.get("content") else d > 0
+            return ok if ok.any() else None
+
+        # where the cameras that give it evidence stood (map.md §3 "contributing"), whatever
+        # disc a request asks for; without a floor, their own cells (and the disc of a camera
+        # whose height was sent)
+        stands = self._stands(
+            {"frames": [f for f in frames if f["name"] in vol.frames or usable(f) is not None]},
+            self.store.cameras(name) if cameras is None else cameras)
+        floor_z = record.get("floor_z_m")
+        stood = navgrid.stood_places(stands, math.inf if floor_z is None else float(floor_z))
+        for f in frames:
+            ok = None if f["name"] in vol.frames else usable(f)
+            d = depth_of.get(f["name"])
+            if ok is None or d is None:
                 continue
             K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
-            ok = valid_depth(d) if f.get("content") else d > 0
             rel = internal.depth_rel(f["internal"]) if internal is not None and f.get("internal") \
                 else None
             if rel is None:
@@ -553,7 +567,7 @@ class Derived:
                     else navgrid.MONO_DEPTH_REL
             # in the order of addition: what a later frame contradicts is removed (map.md §3)
             vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok, rel,
-                          float(f.get("sigma_pos_m") or 0.0))
+                          float(f.get("sigma_pos_m") or 0.0), stood)
         # every camera stands inside the grid, even one whose depth gave nothing (all unknown)
         # (a frame kept at a prior its images contradict stands nowhere: map.md §6, P30b)
         placed = [f for f in frames if not f.get(NO_STAND)]

@@ -373,7 +373,7 @@ def test_every_reader_of_mapanything_s_depth_finds_the_pixel_it_asks_for(
     camera's pixel onto it (``sample_depth``, ``motion.pair_scale``'s reading) gives the depth
     the model saw at that pixel, and lifting it, a point on that pixel's ray."""
     from oh_my_slam.core.types import Intrinsics
-    from oh_my_slam.mapping.anchored import own_grid, project, rays, sample_depth
+    from oh_my_slam.mapping.anchored import project, rays, sample_depth
 
     W, H, w, h = 640, 360, 56, 28  # covered at 0.0875: 31.5 rows, 1.75 cut on each side
     img = _image(tmp_path / "wide.png", W, H)
@@ -404,9 +404,6 @@ def test_every_reader_of_mapanything_s_depth_finds_the_pixel_it_asks_for(
     # with the model's focal length the same readers take another pixel's depth
     wrong = sample_depth(seen, model_K, cam, uv)
     assert abs(wrong[0] - want[0]) > 0.3
-    # so a keyframe stored with it is read with its camera's; any other grid as it is
-    assert own_grid(cam, model_K) == cam.resized(w, h)
-    assert own_grid(cam, G) is G
 
 
 class _Weight:

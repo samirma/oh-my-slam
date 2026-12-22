@@ -11,7 +11,8 @@ depth edges, up to ``MAX_RANGE_M`` — once per voxel, so the counts are frame c
 volume is the previous one plus its new frames (``Volume.integrate``). Before a frame's evidence is
 added, the earlier evidence it contradicts beyond the depth and pose tolerance is removed
 (``Volume._change``, map.md §3 "What a later observation does": the later observation wins): the
-surfaces it sees through, and the free space where it measures a surface no earlier frame had.
+surfaces it sees through, and the free space where it measures a surface no earlier frame had
+(but where a camera stood: ``stood_places``).
 
 **A band** (``layers``). Relative to the floor ``f`` and the band ``[z_min, z_max]``:
 
@@ -289,11 +290,12 @@ class Volume:
 
     def integrate(self, key: str, depth: NDArray[Any], K: NDArray[Any], T_map_cam: NDArray[Any],
                   valid: NDArray[Any] | None = None, depth_rel: float = SENSOR_DEPTH_REL,
-                  sigma_pos_m: float = 0.0) -> bool:
+                  sigma_pos_m: float = 0.0, stood: Array | None = None) -> bool:
         """Add a frame's rays: ``depth`` (metres, z along the optical axis, 0 = none) on the grid
         of intrinsics ``K`` (3x3), camera pose ``T_map_cam`` (4x4), after the earlier evidence
         it contradicts is removed (``_change``: ``depth_rel`` its depth's relative noise,
-        ``sigma_pos_m`` its pose's). False when it added nothing (no valid ray, or beyond the
+        ``sigma_pos_m`` its pose's, ``stood`` the places cameras stood: ``stood_places``). False
+        when it added nothing (no valid ray, or beyond the
         volume's limits)."""
         from oh_my_slam.core.geometry import depth_edge_mask, unproject_pixels
 
@@ -376,7 +378,8 @@ class Volume:
         hi[2] = min(hi[2], C[2] + ABOVE_CAMERA_M)
         if not self.ensure(lo, hi):
             return False
-        self._change(np.where(ok_full, d_full, 0.0), Kf, T, ends, ends_r, depth_rel, sigma_pos_m)
+        self._change(np.where(ok_full, d_full, 0.0), Kf, T, ends, ends_r, depth_rel, sigma_pos_m,
+                     stood)
         # free samples along each ray, short of its hit
         step = 0.7 * self.voxel
         free_len = np.where(hit_ok, rng - FREE_MARGIN_M - FREE_MARGIN_REL * rng, reach)
@@ -421,7 +424,7 @@ class Volume:
         return True
 
     def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array, rel: float,
-                sigma_pos_m: float) -> None:
+                sigma_pos_m: float, stood: Array | None = None) -> None:
         """Remove the earlier evidence a later frame contradicts (map.md §3 "What a later
         observation does", C13), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``rel`` ×
         depth + ``sigma_pos_m``), at least a voxel's diagonal (voxel rounding is no change). Two
@@ -429,8 +432,11 @@ class Volume:
         ray, the smallest of the 3 x 3 pixels around, is gone (its hits), when that holds all
         over its voxel (one cut by a surface's edge stands); a surface it measures
         (``ends``, at ranges ``ends_r``) where earlier rays passed on beyond the tolerance and no
-        earlier surface lies within it stands there now (that voxel's free evidence). Evidence
-        that agrees within the tolerance stays and accumulates."""
+        earlier surface lies within it stands there now (that voxel's free evidence), but where a
+        camera stood (``stood``: x, y, radius per camera; map.md §6 "Where cameras stood is
+        free"): the robot was there, so one frame's surface never clears what was seen free
+        there, only outvotes it by count (``OCC_RATIO``). Evidence that agrees within the
+        tolerance stays and accumulates."""
         Z, Y, X = self.shape
         step = np.array([self.voxel, self.voxel, self.vz])
         least = float(np.linalg.norm(step))
@@ -460,6 +466,9 @@ class Volume:
         free = self.free.reshape(-1)
         was = free[vox] > 0
         vox, E, r = vox[was], E[was], r[was]
+        for x, y, radius in stood if stood is not None else ():
+            off = np.hypot(E[:, 0] - x, E[:, 1] - y) > radius
+            vox, E, r = vox[off], E[off], r[off]
         if not vox.size:
             return
         ray = (E - T[:3, 3]) / np.linalg.norm(E - T[:3, 3], axis=1, keepdims=True)
@@ -822,6 +831,13 @@ def blind_radius(stand: Stand, floor_z: float) -> float:
     if depression < MIN_DEPRESSION_DEG:
         return 0.0
     return min(h / math.tan(math.radians(depression)), BLIND_RING_MAX_M)
+
+
+def stood_places(stands: Sequence[Stand], floor_z: float, voxel: float = VOXEL_M) -> Array:
+    """Where cameras stood (map.md §6 "Where cameras stood is free"): per camera its x, y and the
+    radius of its blind disc (``blind_radius``), a voxel at least (its own cell)."""
+    return np.array([[*np.asarray(st.T_map_cam, np.float64)[:2, 3],
+                      max(blind_radius(st, floor_z), voxel)] for st in stands]).reshape(-1, 3)
 
 
 def _disc(lay: Layers, xy: Array, radius: float

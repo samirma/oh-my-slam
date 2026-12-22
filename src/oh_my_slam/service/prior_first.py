@@ -894,7 +894,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                 om, n_objects = fuse_objects(am, [(placements[fr.work.index], fr.ignore,
                                                    fr.path, dets[fr.work.index]) for fr in todo],
                                              version, functools.partial(
-                                                 up.backend.look_closer, labels=labels), again)
+                                                 up.backend.look_closer, labels=labels), again,
+                                             functools.partial(standpoint.turned, am, pairs))
             tm["objects"] = round(time.perf_counter() - t, 3)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)

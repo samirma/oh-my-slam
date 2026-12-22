@@ -282,7 +282,6 @@ PARALLAX_SIN_MIN = 0.3  # map.md §1 "Two-view parallax": the sine is floored at
 PARALLAX_PLAUSIBLE_MARGIN = 2.0
 EDGE_REL = 0.06  # a depth sample whose 3x3 neighbourhood spans more than this is a depth edge
 GN_ITERATIONS = 15
-GRID_FOCAL_REL = 0.02  # a stored grid's focal length this far from its camera's is a model's
 BEHIND_PX = 1e6  # the pixel of a point behind the camera (a residual Huber ignores)
 HUBER_PX = 2.0
 HUBER_SIGMAS = 2.0
@@ -385,6 +384,10 @@ MONOCULAR_REGISTRATION_SIGMA_REL = 0.30  # raw monocular units: a camera this lo
 # ``MONOCULAR_SIGMA_REL``
 FLOOR_DEPTH_SIGMA_REL = 0.01
 MONO_FLOOR_BOUND_REL = 0.30
+# uncovered_cells: how far a keyframe's measured scale is vouched for around its triangulated
+# points, of the image's width (README "Keyframe depth scale", What it covers), on this many cells
+COVER_REL = 0.05
+COVER_COLS = 40
 # a keyframe's own depth scale by motion stereo (map.md §1 "Keyframe depth scale", oms/2.14):
 # neighbours whose priors' optical axes lie at most this far apart, and the floor of a drifting
 # pair's relative translation sigma (a walking robot's odometry over a short move)
@@ -889,15 +892,6 @@ def valid_depth(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
     lo, hi = DEPTH_VALID_RANGE_M
     out: NDArray[np.bool_] = np.isfinite(depth) & (depth >= lo) & (depth <= hi)
     return out
-
-
-def own_grid(K: Intrinsics, G: Intrinsics) -> Intrinsics:
-    """The intrinsics of a stored depth grid ``G`` over the image of the camera ``K``: the
-    camera's own. A keyframe MapAnything placed before its grids took them was stored with the
-    model's focal length, which sends every reader (``sample_depth``, ``motion.pair_scale``) to
-    the depth of another pixel."""
-    own = K.resized(G.width, G.height)
-    return G if abs(G.fx / own.fx - 1.0) < GRID_FOCAL_REL else own
 
 
 def sample_depth(depth: NDArray[np.float32], K_grid: Intrinsics, K: Intrinsics,
@@ -1606,6 +1600,29 @@ def depth_image(f: FrameIn) -> NDArray[np.float32] | None:
 # -- the map ---------------------------------------------------------------------------------------
 
 
+def uncovered_cells(uv: Array, vouch: NDArray[np.bool_], K: Intrinsics) -> str | None:
+    """The cells of an image (``COVER_COLS`` across, square; packed bits in hex, ``cells_mask``)
+    whose centres' nearest point of ``uv`` (pixels of ``K``) lies farther than ``COVER_REL`` of
+    its width or does not ``vouch`` for the scale; None when there is none."""
+    from scipy.spatial import cKDTree
+
+    rows = max(1, round(COVER_COLS * K.height / K.width))
+    y, x = np.mgrid[0:rows, 0:COVER_COLS]
+    at = np.stack([(x + 0.5) * K.width / COVER_COLS, (y + 0.5) * K.height / rows], axis=-1)
+    d, j = cKDTree(uv).query(at.reshape(-1, 2))
+    out = (d > COVER_REL * K.width) | ~vouch[j]
+    return np.packbits(out).tobytes().hex() if out.any() else None
+
+
+def cells_mask(cells: str, shape: tuple[int, int]) -> NDArray[np.bool_]:
+    """``uncovered_cells`` as a mask of an image of ``shape`` (rows, columns)."""
+    h, w = shape
+    rows = max(1, round(COVER_COLS * h / w))
+    bits = np.unpackbits(np.frombuffer(bytes.fromhex(cells), np.uint8), count=rows * COVER_COLS)
+    grid = bits.reshape(rows, COVER_COLS).astype(bool)
+    return np.asarray(grid[np.arange(h) * rows // h][:, np.arange(w) * COVER_COLS // w])
+
+
 @dataclass
 class Keyframe:
     id: str
@@ -1662,6 +1679,9 @@ class Keyframe:
     # (``AnchoredMap._measure_scales``): a later measurement (``stereo_scale``) changes neither
     content_factor: float | None = None
     content_sigma: float | None = None
+    # where that scale is not vouched for (``uncovered_cells``: it differs strongly from k, and no
+    # triangulated point of its pairs lies near): cells of its image that give no content
+    content_out: str | None = None
     # the floor check did not judge it: a monocular keyframe whose own scale lay beyond the
     # monocular scale bound keeps k and its pose, and is never rejected for it, but gives no
     # content, as a frame the check excluded (``floor_withheld``: ``floor_not_judged``, map.md
@@ -1777,11 +1797,26 @@ class Keyframe:
     def floor_state(self) -> tuple[Any, ...]:
         """What the floor check and its content's own scale recorded (``set_floor_state``)."""
         return (self.floor_ok, self.grid_scale, self.floor_factor, self.floor_unjudged,
-                self.content_factor, self.content_sigma)
+                self.content_factor, self.content_sigma, self.content_out)
 
     def set_floor_state(self, state: tuple[Any, ...]) -> None:
         (self.floor_ok, self.grid_scale, self.floor_factor, self.floor_unjudged,
-         self.content_factor, self.content_sigma) = state
+         self.content_factor, self.content_sigma, self.content_out) = state
+
+    def content_of(self, grid: NDArray[np.float32]) -> NDArray[np.float32]:
+        """Its stored depth grid as its content takes it with its own scale (``own_factor``; as
+        stored without one): 0 where that scale is not vouched for (``content_out``)."""
+        out = (grid * np.float32(self.own_factor or 1.0)).astype(np.float32)
+        withheld = self.withheld((out.shape[0], out.shape[1]))
+        if withheld is not None:
+            out[withheld] = 0.0
+        return out
+
+    def withheld(self, shape: tuple[int, int]) -> NDArray[np.bool_] | None:
+        """Where its image (at ``shape``) gives no content (``content_out``); None: nowhere."""
+        if self.content_out is None or self.floor_factor is not None:
+            return None
+        return cells_mask(self.content_out, shape)
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "camera_id": self.camera_id,
@@ -1797,6 +1832,7 @@ class Keyframe:
                 "floor_ok": self.floor_ok, "grid_scale": self.grid_scale,
                 "floor_factor": self.floor_factor, "floor_unjudged": self.floor_unjudged,
                 "content_factor": self.content_factor, "content_sigma": self.content_sigma,
+                "content_out": self.content_out,
                 "conflict": self.conflict, "loose": self.loose,
                 "stereo_scale": self.stereo_scale,
                 "stereo_sigma": self.stereo_sigma, "stereo_pairs": self.stereo_pairs,
@@ -1806,13 +1842,12 @@ class Keyframe:
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Keyframe:
-        K = Intrinsics.from_dict(d["K"])
-        return Keyframe(d["id"], d["name"], d["camera_id"], K,
+        return Keyframe(d["id"], d["name"], d["camera_id"], Intrinsics.from_dict(d["K"]),
                         np.asarray(d["T"], np.float64), float(d["sigma_pos_m"]),
                         float(d["sigma_rot_deg"]), d["state"], d["prior"], d["depth_kind"],
                         float(d["k_used"]), d["median_depth"], d["method"], int(d["inliers"]),
                         K_grid=None if d.get("K_grid") is None
-                        else own_grid(K, Intrinsics.from_dict(d["K_grid"])), reason=d.get("reason"),
+                        else Intrinsics.from_dict(d["K_grid"]), reason=d.get("reason"),
                         height_ok=bool(d.get("height_ok", True)), height_m=d.get("height_m"),
                         height_sigma_m=d.get("height_sigma_m"), seed=d.get("seed"),
                         seed_sigma=None if d.get("seed_sigma") is None
@@ -1822,6 +1857,7 @@ class Keyframe:
                         floor_unjudged=bool(d.get("floor_unjudged", False)),
                         content_factor=d.get("content_factor"),
                         content_sigma=d.get("content_sigma"),
+                        content_out=d.get("content_out"),
                         conflict=bool(d.get("conflict", False)),
                         loose=bool(d.get("loose", False)),
                         stereo_scale=d.get("stereo_scale"), stereo_sigma=d.get("stereo_sigma"),
@@ -3333,8 +3369,15 @@ class AnchoredMap:
         kf = next((k for k in self.keyframes if k.id == kid), None)
         if kf is None or not p.exists():
             return None
-        return (np.load(p).astype(np.float32) * self._depth_factor(kf, content)).astype(
-            np.float32)
+        return self._scaled(kf, np.load(p).astype(np.float32), content)
+
+    def _scaled(self, k: Keyframe, grid: NDArray[np.float32], content: bool
+                ) -> NDArray[np.float32]:
+        """A keyframe's stored depth grid in metres now (``_depth_factor``); as its ``content``
+        takes it, without what its own scale does not vouch for (``Keyframe.content_of``)."""
+        if content and k.own_factor is not None:
+            return k.content_of(grid)
+        return (grid * self._depth_factor(k)).astype(np.float32)
 
     def content_depth(self, kid: str) -> NDArray[np.float32] | None:
         """``depth_of`` as a keyframe's content takes it (the grid evidence, map.md §2)."""
@@ -3698,7 +3741,7 @@ class AnchoredMap:
         one (``Keyframe.own_factor``), else as fused."""
         if k.grid is None or k.own_factor is None:
             return k.grid
-        return (k.grid * k.own_factor).astype(np.float32)
+        return k.content_of(k.grid)
 
     def _scale_sigma(self, k: Keyframe) -> float:
         """The sigma of a reference keyframe's depth scale: a depth image's, else the monocular
@@ -5514,8 +5557,7 @@ class AnchoredMap:
                     or k.K_grid is None:
                 continue
             rgb = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-            depth = np.load(grid).astype(np.float32) * (k.own_factor or 1.0)
-            self._fuse(rgb, self.ignore_of(k.id), k, depth.astype(np.float32), k.K_grid)
+            self._fuse(rgb, self.ignore_of(k.id), k, k.content_of(np.load(grid)), k.K_grid)
 
     def _measure_scales(self) -> set[str]:
         """Each image-confirmed monocular keyframe's own depth scale by motion stereo (map.md §1
@@ -5529,7 +5571,10 @@ class AnchoredMap:
         measured scale when that scale is confident (``Keyframe.confident_scale``) and its own
         floor-check scale lies within the monocular scale bound of it (``stereo_judged``); one
         the floor check does not apply to (and whose height gate has not failed) gives its
-        content at its confident measured scale (``content_factor``). Returns the ids whose
+        content at its confident measured scale (``content_factor``), but where that scale differs
+        from k by more than the monocular scale bound and no triangulated point lies near
+        (``content_out``: the frame's depth is then not one scale, and nothing tells which holds
+        there). Returns the ids whose
         content takes a scale decided here."""
         # the neighbours: every image-confirmed keyframe with a prior or a body record, whatever
         # its depth (a neighbour gives its features and its prior only); the keyframes measured:
@@ -5544,17 +5589,22 @@ class AnchoredMap:
             if a.id not in fresh and not any(b.id in fresh and (
                     self._near(a, b) or self._path(a, b) is not None) for b in pool):
                 continue
-            self._measure_scale(a, self._scale_neighbours(a, pool))
+            uv, ln = self._measure_scale(a, self._scale_neighbours(a, pool))
             if a.id not in fresh:
                 continue
             a.stereo_judged = False  # its floor verdict is the job's, about k
-            a.content_factor = a.content_sigma = None
+            a.content_factor = a.content_sigma = a.content_out = None
             ref = a.confident_scale()
             if ref is not None and a.floor_ok and not a.floor_unjudged \
                     and a.floor_factor is None and a.height_ok:
                 # no floor to check it by: its content at its measured scale (map.md §1)
                 a.grid_scale = a.grid_scale or a.k_used
                 a.content_factor, a.content_sigma = ref / a.grid_scale, a.stereo_sigma
+                if abs(math.log(ref / self.scale.k)) > MONO_FLOOR_BOUND_REL:
+                    assert a.K_grid is not None  # measured on its grid
+                    # a point vouches for the scale its own depth is nearer to
+                    a.content_out = uncovered_cells(uv, np.abs(ln - math.log(ref)) < np.abs(
+                        ln - math.log(self.scale.k)), a.K_grid)
                 scaled.add(a.id)
                 continue
             if not a.floor_unjudged or ref is None or a.K_grid is None:
@@ -5669,11 +5719,13 @@ class AnchoredMap:
         return 1.4826 * float(np.median(np.abs(r - np.median(r)))) / math.sqrt(len(ev))
 
     def _measure_scale(self, a: Keyframe,
-                       nbrs: list[tuple[Keyframe, Array, float, float, bool]]) -> None:
+                       nbrs: list[tuple[Keyframe, Array, float, float, bool]]
+                       ) -> tuple[Array, Array]:
         """A keyframe's own depth scale against its neighbours (``_scale_neighbours``):
         ``mapping.motion.pair_scale`` per neighbour on the keyframes' features and its raw depth
         (its grid over ``grid_scale``), combined (``mapping.motion.keyframe_scale``); none (the
-        fields cleared) without a measurement."""
+        fields cleared) without a measurement. Returns the pixels (its depth grid's) of the
+        points the agreeing pairs triangulated and each one's own scale (ln)."""
         from oh_my_slam.mapping import motion
 
         self._load_kf(a)
@@ -5691,12 +5743,14 @@ class AnchoredMap:
             got = motion.keyframe_scale(pairs, self.scale.k)
         if got is None:
             a.stereo_scale = a.stereo_sigma = a.stereo_pairs = a.stereo_links = None
-            return
+            return np.zeros((0, 2)), np.zeros(0)
         a.stereo_scale, a.stereo_sigma = got.scale, got.sigma_rel
         a.stereo_pairs = [nbrs[i][0].name for i in got.used]
         a.stereo_links = [nbrs[i][0].name for i in got.used if nbrs[i][4]]
         log.info("%s: depth scale %.3f (k %.3f, sigma %.3f) from %s", a.name, got.scale,
                  self.scale.k, got.sigma_rel, a.stereo_pairs)
+        used = [p for p in pairs if p.index in got.used]
+        return np.concatenate([p.uv for p in used]), np.concatenate([p.ln for p in used])
 
     def _rereg_ids(self) -> set[str]:
         """The stored kept keyframes this job re-registered."""
@@ -6907,8 +6961,7 @@ class AnchoredMap:
         self._load_grid(k)
         if k.grid is None or k.K_grid is None:
             return None
-        return DepthRef(k.T, (k.grid * self._depth_factor(k, content)).astype(np.float32),
-                        k.K_grid.K())
+        return DepthRef(k.T, self._scaled(k, k.grid, content), k.K_grid.K())
 
     def _up_check(self, f: FrameIn, pl: Placement) -> None:
         """The angle between the origin prior's up axis and the monocular gravity estimate."""

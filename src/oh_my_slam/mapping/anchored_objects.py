@@ -25,7 +25,9 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   observation starts a new object, its id the next of ``next_id`` (never reused).
 * **Merge** (``ObjectMap._merge``). A detector that names a thing differently from its two sides
   starts two objects; after the update's views, an object it created joins the lower id when they
-  are one thing (``one_thing``).
+  are one thing (``one_thing``), or one that keyframes of one place, whose monocular depths
+  disagree in scale, put at two distances (``one_sight``: their masks coincide once turned by
+  the images' own rotation).
 * **Latest wins** (map.md §3). Every object that a keyframe has in view (``IN_VIEW_SHARE`` of its
   samples in the image, within the fused depth) but did not detect is judged on that keyframe's
   depth (``judge``): samples seen through by more than ``tau`` (max(``SEEN_TAU_M``,
@@ -79,7 +81,8 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   larger than the object, which then is supported by it too. ``verified_version``: the latest
   version that observed the object or its support with the relation holding.
 * **Uncertainty.** ``sigma_centre_m`` combines the sightings' pose sigmas and depth noise (over
-  their number) and, while an axis is seen only in part, the spread of their centres.
+  their number) and, while an axis is seen only in part or centres seen from one place
+  spread more than that noise, that spread.
   ``extent_seen`` per box axis (``extent_from``): ``full`` when a sighting whose mask no image
   border cuts sees the axis across (``ACROSS_COS``), or sightings from both ends of it see it;
   ``z`` when a sighting whose mask neither the top nor the bottom border cuts sees it from the
@@ -95,7 +98,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -154,6 +157,9 @@ MATCH_ANY = 0.7
 MERGE_SHARE = 0.5  # two objects are one: this share of either one's points on the other
 MERGE_SIZE = 0.5  # ... and longest sides within this ratio (no part, no item resting on it)
 MERGE_NEAR_M = 0.05  # on it: within this, or 2 % of the viewing distance if more
+TURN_MAX_DEG = 10.0  # one_sight: directions farther apart are not compared
+TURN_NEAR_PX = 4.0  # ... a sample of one mask on the other's: within this, or two of its spacings
+TURN_SHIFT = 0.5  # ... the pair's parallax, at most this share of the smaller mask's side
 MATCH_CENTRE_M = 0.15  # compatible labels: centres this near (plus half the size) match
 BORDER_PX = 2  # a mask within this of an image border is cut by it
 RGB_ERODE_PX = 2
@@ -252,7 +258,7 @@ CONTAINERS = frozenset({
 class View:
     """A new keyframe: its pose (``T_map_cam``) and sigma, its depth grid (metres as fused, 0:
     none) with that grid's intrinsics, its image on the grid, its detections (masks on the grid)
-    and its ignore mask (on the grid)."""
+    its ignore mask and where its depth is withheld (``Keyframe.withheld``), both on the grid."""
 
     kid: str
     T: Array
@@ -263,6 +269,7 @@ class View:
     dets: list[Detection]
     ignore: NDArray[np.bool_] | None = None
     depth_rel: float = DEPTH_NOISE_REL  # relative noise of its depth (monocular: more)
+    withheld: NDArray[np.bool_] | None = None
 
     @property
     def centre(self) -> Array:
@@ -591,6 +598,100 @@ def one_thing(a: MapObject, b: MapObject) -> float:
     return sum(on) if max(on) >= MERGE_SHARE and min(on) >= MATCH_MIN else 0.0
 
 
+@dataclass
+class Turn:
+    """Two keyframes whose images measure their relative rotation (``standpoint.turned``):
+    camera b's in a's, their canonical intrinsics and committed poses, the pair's parallax (px)
+    and the intrinsics of their depth grids."""
+
+    R_ab: Array
+    K_a: Intrinsics
+    K_b: Intrinsics
+    T_a: Array
+    T_b: Array
+    parallax: float
+    G_a: Intrinsics
+    G_b: Intrinsics
+
+
+Turned = Callable[[str, str], Turn | None]
+
+
+def _mask_on(X: Array, R: Array, K: Intrinsics) -> tuple[Array, float]:
+    """The pixels (inside the image ``K``) of a sighting's points ``X`` (its camera's frame)
+    turned by ``R`` into another camera's, and the share of them inside."""
+    uv, z = project(X @ R, K.K())
+    ok = (z > 0) & (uv >= 0).all(axis=1) & (uv < [K.width, K.height]).all(axis=1)
+    return uv[ok], float(ok.mean())
+
+
+def _seen_as(P: Array, T: Array, K: Intrinsics, G: Intrinsics) -> Array:
+    """A sighting's map-frame points ``P`` on the rays of the pixels they were lifted from, in its
+    camera ``K`` at ``T``: ``G`` is its depth grid's intrinsics, whose focal length the
+    multi-view model estimates itself (756 px for a camera of 1392 on ``examples/camera``)."""
+    X = (np.asarray(P, np.float64) - T[:3, 3]) @ T[:3, :3]
+    uv, z = project(X, G.K())
+    d = K.rays(uv * [K.width / G.width, K.height / G.height])
+    out: Array = np.c_[d, np.ones(len(d))] * z[:, None]
+    return out
+
+
+def _covered(p: Array, q: Array) -> float:
+    """The share of the pixels ``p`` on the mask sampled at ``q``: within ``TURN_NEAR_PX`` or two
+    of the samples' spacings of one."""
+    tree = cKDTree(q)
+    gap = 2.0 * float(np.median(tree.query(q, 2)[0][:, 1]))
+    return float(np.mean(tree.query(p)[0] <= max(TURN_NEAR_PX, gap)))
+
+
+def same_mask(P: Array, Q: Array, t: Turn) -> float | None:
+    """How far two keyframes' masks (their map-frame points ``P`` in a, ``Q`` in b) are the same
+    part of the scene as seen from one place: each turned into the other's image by the rotation
+    the images measure — no depth, scale or committed pose decides — the smaller share of either
+    on the other. None when the pair cannot tell: too few points, less than ``IN_VIEW_SHARE`` of
+    either in the other's image (or its own: a pose moved since), or a parallax of more than ``TURN_SHIFT`` of the smaller mask's
+    side (it would move one thing's mask off itself, or onto its neighbour's)."""
+    if min(len(P), len(Q)) < JUDGE_MIN:
+        return None
+    A, B = _seen_as(P, t.T_a, t.K_a, t.G_a), _seen_as(Q, t.T_b, t.K_b, t.G_b)
+    (a_a, on_a), (b_b, on_b) = _mask_on(A, np.eye(3), t.K_a), _mask_on(B, np.eye(3), t.K_b)
+    (a_b, in_b), (b_a, in_a) = _mask_on(A, t.R_ab, t.K_b), _mask_on(B, t.R_ab.T, t.K_a)
+    if min(in_a, in_b, on_a, on_b) < IN_VIEW_SHARE:
+        return None
+    side = min(float(np.min(np.ptp(m, axis=0))) for m in (a_a, b_b))
+    if t.parallax > TURN_SHIFT * side:
+        return None
+    return min(_covered(a_b, b_b), _covered(b_a, a_a))
+
+
+def one_sight(a: MapObject, b: MapObject, turned: Turned) -> float:
+    """The strength (0: they are not) with which two objects are one thing that keyframes of one
+    place put at two distances: monocular depths of a camera that only turns disagree in scale
+    and no parallax tells which is right, so the copies stand behind each other on one ray. No
+    keyframe detected both, none with a depth image (which places what it sees), their colours
+    lie within ``MOVE_RGB``, and the masks coincide (``same_mask``) in the median over the
+    keyframe pairs that can tell: ``MERGE_SHARE`` for labels that go together (``alike``), else
+    ``MATCH_ANY``. A door is one thing with a door only."""
+    if (a.label == DOOR_LABEL) != (b.label == DOOR_LABEL) \
+            or {s.kid for s in a.sightings} & {s.kid for s in b.sightings} \
+            or min(s.depth_rel for o in (a, b) for s in o.sightings) <= SENSOR_DEPTH_REL \
+            or float(np.linalg.norm(np.subtract(mean_rgb(a), mean_rgb(b)))) > MOVE_RGB:
+        return 0.0
+    cos = math.cos(math.radians(TURN_MAX_DEG))
+    got = []
+    for i in np.unique(a.source):
+        for j in np.unique(b.source):
+            p, q = a.sightings[i], b.sightings[j]
+            t = turned(p.kid, q.kid) if float(np.dot(p.ray, q.ray)) >= cos else None
+            m = None if t is None else same_mask(a.points[a.source == i],
+                                                 b.points[b.source == j], t)
+            if m is not None:
+                got.append(m)
+    share = float(np.median(got)) if got else 0.0
+    kin = any(alike(p, q) for p in a.votes for q in b.votes)
+    return share if share >= (MERGE_SHARE if kin else MATCH_ANY) else 0.0
+
+
 # -- observations of a keyframe ------------------------------------------------------------------
 
 
@@ -716,7 +817,8 @@ def see_through(o: MapObject) -> bool:
 
 def judge(o: MapObject, view: View) -> tuple[str, float] | None:
     """A keyframe's verdict on an object it did not detect: ("gone" | "in_place", share seen
-    through), or None when it does not judge it (out of view, too far, hidden). An object the
+    through), or None when it does not judge it (out of view, too far, hidden, or mostly where the
+    keyframe's depth is withheld: no view of it, as on ignored pixels). An object the
     depth sees through (``see_through``) is judged by its detection alone: "gone" at
     ``ABSENT_SHARE`` (so that one keyframe never strikes it) when the keyframe has its place in
     view, unhidden, at a size the detector sees (``DETECT_MIN_PX``)."""
@@ -732,6 +834,10 @@ def judge(o: MapObject, view: View) -> tuple[str, float] | None:
     m = IN_VIEW_MARGIN_PX
     inside = (u >= m) & (u < w - m) & (v >= m) & (v < h - m)
     if inside.mean() < IN_VIEW_SHARE or float(np.median(z[inside])) > JUDGE_MAX_DEPTH_M:
+        return None
+    if view.withheld is not None and view.withheld[
+            v[inside].astype(np.intp), u[inside].astype(np.intp)
+            ].mean() > IGNORED_DETECTION_MAX_SHARE:
         return None
     foot = pts[:, 2] < o.box.bottom + FOOT_SHARE * o.box.size[2]
     sel = inside & ~foot
@@ -1004,6 +1110,8 @@ class ObjectMap:
         # the image-confirmed keyframes (id, T_map_cam, intrinsics) the votes count views over
         # (``detection_votes``), set by ``finish``
         self.cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] = []
+        # those whose depth is withheld in places, with where (``Keyframe.withheld``)
+        self.withheld: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] = []
 
     @staticmethod
     def load(root: Path) -> ObjectMap:
@@ -1056,13 +1164,13 @@ class ObjectMap:
     def update(self, views: list[View], version: int, floor_z: float | None,
                floor_sigma: float = FLOOR_SIGMA_DEFAULT_M,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
-               = None) -> list[Struck]:
+               = None, turned: Turned | None = None) -> list[Struck]:
         """Fold the new keyframes ``views`` (request order) into the objects of ``version``, on
         the version's floor estimate (``floor_z``, ``floor_sigma``: map.md §5); returns the
         objects struck, for carving. ``cameras``: the map's keyframes that detect (as
         ``finish`` takes them), against which each object's box as the update leaves it is
         masked (map.md §5 "Ignored pixels"); without them, the masking ``finish`` stored and
-        the new views'."""
+        the new views'. ``turned``: the keyframe pairs' measured rotations (``one_sight``)."""
         self.version = version
         self.floor_z, self.floor_sigma = floor_z, floor_sigma
         self.objects = [o for o in self.objects if o.state != "struck"]
@@ -1095,7 +1203,7 @@ class ObjectMap:
                     if verdict is not None:
                         o.last_verdict = verdict[0]
                         events.setdefault(o.id, []).append((*verdict, view))
-        self._merge(created, events, views, floor_z)
+        self._merge(created, events, views, floor_z, turned)
         struck: list[tuple[MapObject, list[View]]] = []
         dropped: set[int] = set()
         new = [(v.kid, v.T, v.K, v.ignore) for v in views]
@@ -1167,13 +1275,23 @@ class ObjectMap:
         self._fit(o, floor_z)
 
     def _merge(self, created: set[int], events: dict[int, list[tuple[str, float, View]]],
-               views: list[View], floor_z: float | None) -> None:
+               views: list[View], floor_z: float | None, turned: Turned | None = None
+               ) -> None:
         """Join each object this update ``created`` to the lower id it is one thing with
-        (``one_thing``), the strongest pair first: a published id never goes. A keyframe that
-        saw either has seen it (``events``); one that judged either judges the whole again."""
+        (``one_thing``; with ``turned``, else ``one_sight``), the strongest pair first: a
+        published id never goes. A keyframe that saw either has seen it (``events``); one that
+        judged either judges the whole again."""
         order = {id(v): i for i, v in enumerate(views)}
+        known: dict[tuple[int, int, int, int], float] = {}  # by ids and sightings
+
+        def strength(a: MapObject, b: MapObject) -> float:
+            key = (a.id, b.id, len(a.sightings), len(b.sightings))
+            if key not in known:
+                known[key] = one_thing(a, b) or (one_sight(a, b, turned) if turned else 0.0)
+            return known[key]
+
         while True:
-            pairs = [(one_thing(a, b), -a.id, -b.id) for b in self.objects if b.id in created
+            pairs = [(strength(a, b), -a.id, -b.id) for b in self.objects if b.id in created
                      for a in self.objects if a.id < b.id]
             best = max(pairs, default=(0.0, 0, 0))
             if best[0] <= 0.0:
@@ -1275,13 +1393,16 @@ class ObjectMap:
                viewpoints: Array | None = None, floor_z: float | None = None,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
                = None, observers: list[Observer] | None = None,
-               scale_sigma_rel: float = 0.0) -> None:
+               scale_sigma_rel: float = 0.0,
+               withheld: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
+               = None) -> None:
         """Surfaces from the fused cloud (the points facing up, seen from ``viewpoints``) with
         their sigmas (``surface_sigmas`` over ``observers``, the confirmed keyframes, and the
         map's ``scale_sigma_rel`` about the map origin), then every listed object's relations,
         on its box as fitted (it rests on its support anew). ``cameras``: the map's
-        image-confirmed keyframes, which ``detection_votes`` counts."""
-        self.cameras = list(cameras or [])
+        image-confirmed keyframes, which ``detection_votes`` counts; ``withheld``: those whose
+        depth is withheld in places, with these places as their masks."""
+        self.cameras, self.withheld = list(cameras or []), list(withheld or [])
         self.surfaces = find_surfaces(xyz, top_z, viewpoints)
         ref = self.floor_z if floor_z is None else floor_z
         for sf in self.surfaces:
@@ -1394,7 +1515,7 @@ class ObjectMap:
                 "size_m": o.box.size.round(4).tolist(), "yaw_deg": yaw_deg(o.box.yaw_deg),
                 "sigma_centre_m": round(sigma_centre(o), 4), "extent_seen": extent_seen(o),
                 "mean_rgb": [round(v) for v in mean_rgb(o)],
-                "detection_votes": detection_votes(o, self.cameras),
+                "detection_votes": detection_votes(o, self.cameras, self.withheld),
                 "state": o.state,
                 "moved_from_m": o.moved_from, "first_seen_version": o.first_seen_version,
                 "last_seen_version": o.last_seen_version,
@@ -1456,12 +1577,14 @@ def _box_mask(box: tuple[float, float, float, float], shape: tuple[int, ...]
 
 
 def detection_votes(o: MapObject,
-                    cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]]
-                    ) -> list[dict[str, Any]]:
+                    cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]],
+                    withheld: Sequence[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]]
+                    = ()) -> list[dict[str, Any]]:
     """``detection_votes`` (map.md §5): per label, the keyframes that detected the object as it
     over the image-confirmed keyframes whose view frustum holds its box centre, detected or not
     (``cameras``; its sightings come from confirmed keyframes only, and every keyframe that
-    detected it counts as seeing it), highest share first."""
+    detected it counts as seeing it), highest share first. One that did not detect it where its
+    depth is ``withheld`` is no evidence of absence (map.md §1 "Keyframe depth scale")."""
     masked = masked_by(o, cameras)  # no view of it: neither a vote nor its denominator
     frames: dict[str, set[str]] = {}
     for s in o.sightings:
@@ -1469,8 +1592,9 @@ def detection_votes(o: MapObject,
             frames.setdefault(s.label, set()).add(s.kid)
     seen = set().union(*frames.values()) if frames else set()
     if o.box is not None:
+        blind = masked | masked_by(o, list(withheld))
         seen |= {kid for kid, T, K, _ign in cameras
-                 if kid not in masked and in_view(o.box.centre, T, K)}
+                 if kid not in blind and in_view(o.box.centre, T, K)}
     n = max(len(seen), 1)
     out = [{"label": k, "share": vote_share(len(v), n)} for k, v in frames.items()]
     return sorted(out, key=lambda e: (-e["share"], e["label"]))
@@ -1511,8 +1635,9 @@ def mean_rgb(o: MapObject) -> list[float]:
 
 def sigma_centre(o: MapObject) -> float:
     """One sigma of the centre: each sighting's pose sigma and depth noise, over their number;
-    while a box axis is seen only in part, also the spread of the sightings' centres (each sees
-    another part of it) over their number. A masked view (``MapObject.masked``, map.md §5
+    while a box axis is seen only in part (each sighting sees another part of it), or where the
+    centres seen from one place (within ``MATCH_CENTRE_M``) spread more than that noise (depths
+    that disagree: ``one_sight``), also that spread over their number. A masked view (``MapObject.masked``, map.md §5
     "Ignored pixels") is no view of it and counts in neither; an object whose every sighting is
     masked keeps them all (no view would claim a sigma of 0)."""
     s = [x for x in o.sightings if x.kid not in o.masked] or o.sightings
@@ -1521,9 +1646,13 @@ def sigma_centre(o: MapObject) -> float:
     noise = float(np.sqrt(np.mean([x.sigma_pos_m ** 2 + (x.depth_rel * x.distance) ** 2
                                    for x in s]) / len(s)))
     spread = 0.0
-    if len(s) >= 2 and "partial" in extent_seen(o).values():
+    if len(s) >= 2:
         C = np.array([x.centre for x in s])
         spread = float(np.sqrt(np.sum((C - C.mean(0)) ** 2) / (len(s) - 1) / len(s)))
+        cams = np.array([x.cam for x in s])
+        one_place = np.linalg.norm(cams - cams.mean(0), axis=1).max() <= MATCH_CENTRE_M
+        if "partial" not in extent_seen(o).values() and not (one_place and spread > noise):
+            spread = 0.0
     return max(MIN_SIGMA_M, math.hypot(spread, noise))
 
 
@@ -1621,8 +1750,8 @@ def fuse_objects(am: AnchoredMap,
                  frames: list[tuple[Placement, NDArray[np.bool_] | None, Path | None,
                                     Future[list[Detection]]]],
                  version: int, closer: Closer,
-                 again: list[tuple[Keyframe, Future[list[Detection]]]] | None = None
-                 ) -> tuple[ObjectMap, int]:
+                 again: list[tuple[Keyframe, Future[list[Detection]]]] | None = None,
+                 turned: Turned | None = None) -> tuple[ObjectMap, int]:
     """The objects of the new image-confirmed keyframes (``frames``: each placement, its ignore
     mask, its image and its detections), fused in request order into the map's, then those of the stored keyframes this update re-registered
     (``again``, their stored image's detections): struck objects carved from the cloud, then
@@ -1632,7 +1761,8 @@ def fuse_objects(am: AnchoredMap,
     detections count at its prior pose (on its depth image, else its monocular depth) and which
     counts as confirmed in the votes.
     ``closer`` looks closer at a keyframe looking down at its support
-    (``segmentation.api.raised_regions``; the backend's ``look_closer``). Returns the objects and how many are listed."""
+    (``segmentation.api.raised_regions``; the backend's ``look_closer``); ``turned``: ``ObjectMap.update``'s. Returns the objects and how many are
+    listed."""
     om = ObjectMap.load(am.root)
     by_id = {k.id: k for k in am.keyframes}
     todo: list[tuple[Keyframe, NDArray[np.float32], NDArray[np.bool_] | None, Path | None,
@@ -1657,22 +1787,26 @@ def fuse_objects(am: AnchoredMap,
         # the union of its camera's and its own mask (map.md §2 "Ignored pixels"), kept with
         # the keyframe: a re-registered stored keyframe's too
         ignore = on_grid(own_ignore if own_ignore is not None else am.ignore_of(kf.id), shape)
-        dets = unignored(dets, ignore)
+        # what lies mostly where its depth is withheld is no sighting either: the rest of it is
+        # an edge, at the wrong distance (map.md §1 "Keyframe depth scale")
+        withheld = kf.withheld((shape[0], shape[1]))
+        dets = unignored(unignored(dets, ignore), withheld)
         rel = SENSOR_DEPTH_REL if kf.depth_kind == "sensor" else MONO_DEPTH_REL
         regions = raised_regions(grid, kf.K_grid, kf.T, rel, None if ignore is None else ~ignore)
         if regions:  # a view looking down at its support
             assert path is not None  # a frame kept has its image
-            dets = unignored(closer(path, regions, dets, (shape[1], shape[0])), ignore)
+            dets = unignored(unignored(closer(path, regions, dets, (shape[1], shape[0])),
+                                       ignore), withheld)
         views.append(View(kf.id, kf.T, kf.sigma_pos_m, kf.K_grid, grid,
                           _on_grid(kf.rgb, shape, cv2.INTER_AREA), dets, ignore,
-                          kf.content_rel))
+                          kf.content_rel, withheld))
     if am.stop():
         return om, 0
     # the version's one floor estimate (map.md §5): the objects' and, through the version
     # record, the grid's (``run_anchored``: ``om.floor_z``, ``om.floor_sigma``)
     floor, floor_sigma = am.floor()
     cameras = [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()]
-    struck = om.update(views, version, floor, floor_sigma, cameras=cameras)
+    struck = om.update(views, version, floor, floor_sigma, cameras=cameras, turned=turned)
     if struck:
         am.cloud.drop(om.carve(struck, am.cloud.points()))
     confirmed = am.confirmed()
@@ -1681,5 +1815,7 @@ def fuse_objects(am: AnchoredMap,
               np.array([k.centre for k in confirmed]).reshape(-1, 3), floor, cameras,
               [Observer(k.T, k.K, k.sigma_pos_m,
                         k.content_rel)
-               for k in confirmed], am.scale_summary()[1])
+               for k in confirmed], am.scale_summary()[1],
+              [(k.id, k.T, k.K_grid, k.withheld((k.K_grid.height, k.K_grid.width)))
+               for k in am.keyframes if k.content_out is not None and k.K_grid is not None])
     return om, len(om.records()["objects"])
