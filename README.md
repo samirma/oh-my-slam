@@ -1601,7 +1601,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   registration (running MapAnything would make a dry run as slow as a job): on such frames the
   prediction can differ — the documented limit of api.md §4 and map.md §2 step 7 — and each
   carries `prediction_uncertain` (oms/2.22): every monocular frame without a prior that the
-  checks keep; with such a frame in the request also those with depth, which the job registers
+  checks keep, but the ones a job offers as a new map's origin, which it places itself (the
+  first in canonical order; when it is too close to be it, the next: those with depth first);
+  with such a frame in the request also those with depth, which the job registers
   before it and so may leave to MapAnything; else a frame with depth the prediction leaves
   unplaced. The console marks them and warns beside the overall prediction. `map_inliers`
   is null on a new map (the
@@ -2229,10 +2231,17 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
   background. Pairs with a stored keyframe, or with a frame without a metric prior, count them.
 * **The fewest frames.** The failing pairs of two new metric frames reject, per connected
   component, every frame that belongs to a minimum vertex cover: a star loses its centre, an
-  isolated pair both frames, since nothing tells which one is wrong. The
-  search is exact and exponential in the worst case, so a component has a budget of
-  `vertex_cover.MAX_STEPS` = **20000** search steps (a count, not a time: the outcome does not
-  depend on the machine); a component beyond it loses both frames of each of its pairs.
+  isolated pair both frames, since nothing tells which one is wrong. The set is always exact.
+  A search finds it; a component that takes it more than `vertex_cover.MAX_STEPS` = **2000**
+  steps goes to integer programmes (SciPy's HiGHS: one for the size, then one for each cover
+  that holds frames not seen yet, and a last one that finds none).
+* **Its time** (synthetic graphs, M3 Pro, two a case, one above 30 s). 200 frames of which 10-20 %
+  fail 40 % of their pairs, with or without 1 % of the other pairs failing, two groups that
+  contradict each other, or each frame against its 2-3 next: at most 0.7 s. Failures spread at
+  random are the hard case: at most 0.8 s at 60 frames and 12 s at 100; at 200 frames 0.3 s
+  with 3 failing pairs a frame, 16 s with 4, 234 s with 6 and over 240 s with 10; among the
+  next 20 frames only, 22 s when 20 % fail and 74 s when 50 % do. A cancel waits for the solve;
+  other requests do not.
 * **Measured** (one round on the poses of rendered captures and of the 2 m lattice room; no real
   capture on this machine has depth images). A correct close-up table capture of 24 frames, 16
   of 191 pairs failing: rejecting both frames of each loses 17 frames, so the job; with

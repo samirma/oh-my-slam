@@ -417,6 +417,12 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
         assert all(isinstance(v, str) and v for v in texts[field].values())
 
 
+def test_a_rotation_failure_speaks_of_the_committed_rotations() -> None:
+    """map.md §4 "Rotation consistency": the check runs on updates without priors only."""
+    said = json.loads(_text(UI / "texts.json"))["failed_checks"]["rotation_inconsistent"]
+    assert "committed rotations" in said and "prior" not in said
+
+
 def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> None:
     assert "O11" in CAPABILITIES
     assert "O11" in ui.get("/api/health", "Health")["capabilities"]

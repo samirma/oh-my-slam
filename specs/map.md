@@ -233,9 +233,12 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   images give between overlapping frames. Where two frames overlap (§1, Overlap) by at least
   50 % and their image relative rotation disagrees with their priors' relative rotation by more
   than 3 × hypot(σ_rot,a, σ_rot,b) of the two frames' prior rotation sigmas (`metric` and
-  `drifting` priors alike), the rotation is corrected from the images. `quality` always
-  reports `prior_disagreement_deg`: the largest such disagreement over the update's frames, 0
-  when none.
+  `drifting` priors alike), the rotation is corrected from the images: the committed and the
+  image-derived rotation are combined per axis by inverse variance, and the reported sigma
+  never decreases. The prior weighs nothing only when a strict majority of the frame's tested
+  pairs disagree beyond 3 σ of the priors and images combined; those pairs then give the
+  rotation. `quality` always reports `prior_disagreement_deg`: the largest such disagreement
+  over the update's frames, 0 when none.
 * **Prior rotation sigma.** A prior's rotation is weighed by `sigma_rot_deg`, for all three
   axes. When the prior also gives `sigma_tilt_deg` (oms/2.4), pitch and roll are weighted by it
   and yaw by `sigma_rot_deg`: a robot knows pitch and roll from gravity whatever its yaw

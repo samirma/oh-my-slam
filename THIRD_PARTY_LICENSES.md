@@ -49,14 +49,14 @@ are not installed on this machine and say how theirs were read.
 | MapAnything, Apache variant | HF `facebook/map-anything-apache` | Metric multi-view poses (mapping fallback) | Apache-2.0 (model card). The default `facebook/map-anything` checkpoint (CC-BY-NC-4.0) is not used. |
 | DINOv2 hub code | GitHub `facebookresearch/dinov2` (`main`), fetched by `torch.hub.load` into the torch hub cache when MapAnything builds its encoder; no DINOv2 weights are downloaded (`torch_hub_pretrained=False`: they are in the MapAnything checkpoint) | MapAnything's ViT-G encoder architecture | Apache-2.0 (`LICENSE` of the fetched repository) |
 
-### External multi-view engines (opt-in, `OH_MY_SLAM_NONE_ENGINE`)
+### External multi-view engines (`OH_MY_SLAM_NONE_ENGINE`)
 
 Not distributed with this repository, not installed and not downloaded by it: the user's own
 checkout, environment and weights, pinned in `src/oh_my_slam/core/engines/`.
 
 | Component | Source | Used for | Licence |
 |---|---|---|---|
-| LoopMap | GitHub checkout at `7f1723b`; HF `facebook/loopmap` | Poses and depth of the frames without a prior, in MapAnything's place | FAIR Noncommercial Research License v1, code and weights. Its "Research Materials" include any outputs or results: a map built with it is under the same terms (noncommercial research only) |
+| LoopMap | GitHub checkout at `7f1723b`; HF `facebook/loopmap` | Poses and depth of the frames without a prior, in MapAnything's place: the default where it is installed, turned off by `OH_MY_SLAM_NONE_ENGINE=mapanything` | FAIR Noncommercial Research License v1, code and weights. Its "Research Materials" include any outputs or results: a map built with it is under the same terms (noncommercial research only) |
 
 ## Python runtime dependencies (`pyproject.toml`)
 
