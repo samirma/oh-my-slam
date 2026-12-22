@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ from oh_my_slam.mapping import register_ma
 from oh_my_slam.reconstruction.multiview import run_joint
 from oh_my_slam.server import models
 from oh_my_slam.server.app import ServerState, create_app
-from oh_my_slam.server.gpu_worker import CpuFinish, GpuWorker, WorkerStoppedError
+from oh_my_slam.server.gpu_worker import BULK, INTERACTIVE, CpuFinish, GpuWorker, WorkerStoppedError
 from oh_my_slam.server.models import multiview_external as mx
 from oh_my_slam.server.runners import launch
 from oh_my_slam.service import backend as be
@@ -57,11 +58,11 @@ def load(weights, device):
     return fakejoint.MODEL
 
 def run(model, images, device):
-    if model == "slow" or "slow" in images[0]:
+    if model == "slow" or "slow" in images[0].rsplit("/", 1)[-1]:
         time.sleep(60)
-    if "bad" in images[0]:
+    if "bad" in images[0].rsplit("/", 1)[-1]:
         raise ValueError("a bad view")
-    if "crash" in images[0]:
+    if "crash" in images[0].rsplit("/", 1)[-1]:
         print("some last words", flush=True)
         import os
         os._exit(7)
@@ -195,6 +196,34 @@ def test_the_launcher_answers_or_reports_the_error(engine: me.Engine, tmp_path: 
     assert json.loads(res.read_text()) == {"error": "ValueError: a bad view"}
 
 
+def test_the_engine_s_metal_queue_is_kept_short() -> None:
+    """The launcher waits for the device after each heavy operation on MPS, so little of the
+    engine's work goes on once its process is suspended; elsewhere it does nothing."""
+    torch = make_torch(mps_available=True)
+    torch.mps.synchronize = lambda: torch.calls.append(("synchronize",))
+    overrides = types.ModuleType("torch.overrides")
+
+    class Mode:
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            pass
+
+    overrides.TorchFunctionMode = Mode  # type: ignore[attr-defined]
+    with installed({"torch": torch, "torch.overrides": overrides}):
+        with launch.short_queue("cpu"):
+            pass
+        with launch.short_queue("mps") as mode:
+            def linear(x: int, by: int = 1) -> int:
+                return x * by
+
+            assert mode.__torch_function__(linear, (), (3,), {"by": 2}) == 6
+            assert torch.calls == [("synchronize",)]
+            assert mode.__torch_function__(abs, (), (-3,)) == 3
+            assert len(torch.calls) == 1
+
+
 def test_the_launcher_ends_with_its_parent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(launch, "PARENT_CHECK_S", 0.0)
     parents = iter([5, 5, 1])
@@ -231,7 +260,9 @@ def slot(engine: me.Engine, monkeypatch: pytest.MonkeyPatch) -> mx.ExternalMulti
 
 
 def _ask(tmp_path: Path, names: list[str], **kw: Any) -> p.MultiviewRequest:
-    return p.MultiviewRequest(**{"engine": NAME, "image_paths": names, "out_dir": str(tmp_path / "o"),
+    for n in names:
+        (tmp_path / n).touch()
+    return p.MultiviewRequest(**{"engine": NAME, "image_paths": [str(tmp_path / n) for n in names], "out_dir": str(tmp_path / "o"),
                                  "intrinsics": [K.K().tolist()] * len(names), **kw})
 
 
@@ -279,6 +310,48 @@ def test_every_failure_of_the_engine_is_typed(slot: mx.ExternalMultiview, tmp_pa
     slot.engine = me.Engine(**{**slot.engine.__dict__, "timeout_s": 0.3})
     with pytest.raises(mx.EngineFailedError, match="no answer after"):
         _joint(slot, _ask(tmp_path, ["slow"]))
+
+
+@pytest.mark.parametrize("broken", ["environment", "answer", "depth", "view", "image"])
+def test_an_engine_that_cannot_start_or_be_read_fails_and_a_missing_image_does_not(
+        slot: mx.ExternalMultiview, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        broken: str) -> None:
+    """The environment removed after the server started, an answer cut short, without its depth
+    or without a field: the engine's failure (``MULTIVIEW_ENGINE``, so MapAnything takes over),
+    never a bad request. An image that does not exist is one."""
+    req = _ask(tmp_path, ["a"])
+    worker = GpuWorker()
+    worker.start()
+    state, http = _serving(slot, worker)
+    # verified by the server's start; then it breaks
+    if broken == "environment":
+        slot.engine.python.unlink()
+    elif broken == "image":
+        (tmp_path / "a").unlink()
+    else:
+        real = mx.subprocess.Popen
+
+        def popen(cmd: list[str], **kw: Any) -> Any:
+            proc = real(cmd, **kw)
+            proc.wait()
+            got = Path(cmd[-1])
+            if broken == "answer":
+                got.write_text(got.read_text()[:20])
+            elif broken == "depth":
+                Path(json.loads(got.read_text())["views"][0]["depth"]).unlink()
+            else:
+                got.write_text(json.dumps({"views": [{}], "load_s": 0.0, "wall_s": 0.0}))
+            return proc
+
+        monkeypatch.setattr(mx.subprocess, "Popen", popen)
+    try:
+        r = http.post(p.ROUTE_MULTIVIEW, json=req.model_dump())
+    finally:
+        worker.stop()
+        state.cpu_pool.shutdown()
+    want = (400, "FileNotFoundError") if broken == "image" else (500, p.MULTIVIEW_ENGINE)
+    assert (r.status_code, r.json()["error"]) == want, r.json()
+    assert not slot._one.locked()
 
 
 def test_a_cancel_and_a_stopping_server_end_the_process(slot: mx.ExternalMultiview,
@@ -382,6 +455,52 @@ def test_a_cancelled_or_killed_process_is_reaped(slot: mx.ExternalMultiview, tmp
             call.join(5)
             assert proc.returncode is not None and got[0].status_code == 500
             assert ("ended with code -9" if kill else "cancelled") in got[0].json()["detail"]
+    finally:
+        worker.stop()
+        state.cpu_pool.shutdown()
+
+
+def _suspended(pid: int) -> bool:
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                          check=False).stdout.startswith("T")
+
+
+@pytest.mark.parametrize("end", ["cancel", "stop", "timeout", "none"])
+def test_a_suspended_process_ends_with_its_call(slot: mx.ExternalMultiview, tmp_path: Path,
+                                                end: str) -> None:
+    """An interactive request suspends the engine's process (server/turns.py); a cancel, the
+    server's stop and the timeout end it all the same, and its time suspended is not the
+    engine's: a call whose limit it outlasts still answers."""
+    limit = 1.0 if end == "timeout" else 5.0
+    slot.engine = me.Engine(**{**slot.engine.__dict__, "timeout_s": limit})
+    worker = GpuWorker()
+    worker.start()
+    state, http = _serving(slot, worker)
+    got: list[httpx.Response] = []
+    names = ["a"] if end == "none" else ["slow"]
+    call = threading.Thread(target=lambda: got.append(
+        http.post(p.ROUTE_MULTIVIEW, json=_ask(tmp_path, names).model_dump())))
+    try:
+        with state.turn(INTERACTIVE), state.turn(BULK):
+            call.start()
+            _wait_for(lambda: slot._proc is not None and _suspended(slot._proc.pid))
+            proc = slot._proc
+            assert proc is not None
+            t = time.monotonic()
+            if end == "cancel":
+                (tmp_path / "o" / p.CANCEL_FILE).touch()
+            elif end == "stop":
+                state.stopping = True
+                state.registry.close()
+            if end != "none":
+                call.join(20)
+                assert time.monotonic() - t < (10 if end == "timeout" else 2)
+        call.join(20)
+        assert proc.returncode is not None
+        assert got[0].status_code == {"none": 200, "stop": 503}.get(end, 500)
+        if end == "timeout":
+            assert "no answer after 1 s" in got[0].json()["detail"]
+            assert slot.turns.paused_s >= 1.0
     finally:
         worker.stop()
         state.cpu_pool.shutdown()

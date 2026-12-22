@@ -151,6 +151,12 @@ class DerivedVersion:
                 self._volume = navgrid.Volume.from_bytes((self.dir / "volume.npz").read_bytes())
             return self._volume
 
+    def drop_volume(self) -> None:
+        """The volume out of memory (1.4 GB for a street): a version that is no longer the
+        latest is seldom asked for a new grid, and then loads it again."""
+        with self._lock:
+            self._volume = None
+
     def cloud(self) -> dict[str, NDArray[Any]]:
         with self._lock:
             if self._cloud is None:
@@ -411,6 +417,7 @@ class Derived:
             if latest and (old is None or old[0][1] != key[1] or old[0][2] <= key[2]):
                 if old is not None and old[0] != key and old[0][1] == key[1]:
                     self._cache[old[0]] = old[1]  # no longer the latest: an ordinary entry
+                    old[1].drop_volume()
                 self._latest[name] = (key, dv)
                 self._cache.pop(key, None)
             elif old is None or old[0] != key:

@@ -3678,6 +3678,12 @@ moved), `cloud.npz`
 first use; `derived/features/<image sha>.npz` holds each keyframe image's SIFT once for all
 versions.
 
+The volume in memory: one `Volume` of a long street is 145 M voxels, 1.4 GB (2.4 % of them seen).
+Reading its layers takes slabs of rows (`navgrid.LAYER_VOXELS`), not arrays of the whole volume;
+growing it uses memory mapped apart, given back at once (`navgrid._grown`: the allocator kept the
+freed copies of every step); and only the latest version keeps its volume (`drop_volume`).
+The service's peak on 151 frames of a street went from 14.6 to 5.1 GB.
+
 A version's depth, cloud, images and objects come from the mapper map it was committed with,
 never a later one: the store records the first version the current mapper map serves
 (`map.json → mapper_version`), and before a commit replaces that mapper map every version it
@@ -4882,10 +4888,33 @@ are not in this repository:
   freed before the engine runs. One call at a time. The process ends after `timeout_s` (loading
   included), and on a job's cancel, the server's stop or the service's: each looks at least twice a
   second, also while the call still waits for the device thread, a CPU thread, the process before
-  it or a busy server. Beside a call of 32 views (102 s) on the serving machine `locate` answered
-  within 0.16 s and a dry run within 6.6 s (2.3 s alone; the target of 5 s is missed: the two
-  processes share the GPU). Peak memory of the service, the server and the engine 14.2 GB together,
-  8.6 GB of it the engine's; swap grew by under 0.3 GB.
+  it or a busy server. A process that cannot be started or read (its environment removed or
+  replaced since the server verified it) is a failed call, so MapAnything takes over; an image
+  that does not exist stays the request's error.
+* *Turns* (`server/turns.py`). The server's queue gives interactive requests the device first, but
+  not before another process: the GPU shares its time between the two, and a dry run beside a call
+  took 6.3 s at worst (2.2 s alone), all of the extra time in its one depth request. So the server
+  suspends the engine's process (SIGSTOP) from an interactive request's arrival to its answer and
+  0.1 s more. PyTorch sends Metal seconds of work ahead, which a suspended process no longer stops:
+  the launcher waits for the device after each attention and linear layer (`short_queue`; at most
+  0.65 s ahead, the same time in all, the same answer bit for bit). Bounds: one pause lasts 4 s at
+  most, the process then runs 0.5 s for every 4 s paused, and the pauses of a call last its
+  `timeout_s` at most together, which does not count them (so a call ends within twice that). A
+  suspended process still ends with a cancel, a stop, the timeout (SIGKILL) and a crash of the
+  server: it has a process group of its own, which the system continues when its parent dies, and
+  it then ends itself.
+  With a locate and a dry run back to back during a whole update of 33 frames on the serving
+  machine (`interactive.latency_under_load`: at most 3.0 s and 2.0 times idle):
+
+  | | locate, median / max | dry run, median / p90 / max | p90 of all | ratio | 32 views |
+  |---|---|---|---|---|---|
+  | idle | 0.07 / 0.07 s | 2.23 / 2.26 / 2.29 s | | | 89-91 s |
+  | MapAnything | 0.08 / 0.19 s | 3.56 / 7.69 / 8.51 s | 7.48 s | 1.58 | (calls of 7-8 s) |
+  | LoopMap, no turns | 0.08 / 0.28 s | 3.28 / 5.25 / 6.32 s | 4.61 s | 1.47 | 106 s |
+  | LoopMap | 0.08 / 0.21 s | 2.50 / 2.99 / 3.93 s | 2.68 s | 1.12 | 141 s |
+
+  The slowest dry runs left are beside fusion, on the CPU. Suspending changes no map: two
+  undisturbed runs differ as much as a disturbed one from them (12 mm, one tilt of 0.09 deg).
 * *Windows* (`register_ma.Joint`). MapAnything's scheme with larger calls: at most `overlap` (6)
   anchors that together resemble the new frames best, then the new frames in canonical order, no
   poses given. Each call is aligned on its anchors by one similarity and scaled by depth images,

@@ -6,8 +6,8 @@ The engine runs in a process of its own, started for one call in the engine's ow
 packages never meet this process's. MapAnything, which it replaces, is not loaded at the start but
 by the first request that needs it (a fallback, the older mapper), and leaves the device before
 the engine starts. That release is the device thread's part of a request; waiting for the process
-is not (``CpuFinish``), so interactive requests are served meanwhile. One engine process runs at
-a time."""
+is not (``CpuFinish``), so interactive requests are served meanwhile, with the engine's process
+suspended while they need the device (``server.turns``). One engine process runs at a time."""
 
 from __future__ import annotations
 
@@ -31,11 +31,12 @@ from oh_my_slam.core.multiview_engines import Engine, EngineUnavailableError
 from oh_my_slam.server import runners
 from oh_my_slam.server.gpu_worker import CpuFinish, WorkerStoppedError
 from oh_my_slam.server.models.multiview_mapanything import MapAnythingMultiview
+from oh_my_slam.server.turns import Turns
 
 log = logging.getLogger(__name__)
 
 RUNNERS = Path(runners.__file__).parent
-POLL_S = 0.2
+POLL_S = 0.05
 LOG_TAIL = 400  # characters of the process's output in an error
 
 
@@ -65,6 +66,7 @@ class ExternalMultiview:
         self.problem: str | None = None  # why the engine cannot run (checked at the start)
         self.fallback = MapAnythingMultiview()
         self.fallback_loaded = False
+        self.turns = Turns()
         self._one = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._closed = False
@@ -122,6 +124,21 @@ class ExternalMultiview:
             torch.mps.empty_cache()
 
     def _joint(self, req: MultiviewRequest) -> dict[str, Any]:
+        """The engine's answer. An image that does not exist is the caller's error, whatever the
+        engine; everything else that goes wrong around the process (its environment removed or
+        replaced since ``load``, an answer cut short) is the engine's failure, which MapAnything
+        takes over (map.md §2 step 8)."""
+        for i in req.image_paths:
+            if not Path(i).is_file():
+                raise FileNotFoundError(f"no image {i}")
+        try:
+            return self._call(req)
+        except (OSError, ValueError, KeyError) as exc:
+            why = f"{self.engine.name}: {type(exc).__name__}: {exc}"
+            log.warning("%s", why)
+            raise EngineFailedError(why) from exc
+
+    def _call(self, req: MultiviewRequest) -> dict[str, Any]:
         e = self.engine
         n = len(req.image_paths)
         if n > e.max_views:
@@ -143,16 +160,22 @@ class ExternalMultiview:
             with said.open("wb") as fh:
                 self._proc = subprocess.Popen(
                     [str(e.python), "-P", str(RUNNERS / "launch.py"), str(runner), str(ask),
-                     str(got)], stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=engine_env())
+                     str(got)], stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=engine_env(),
+                    # a group of its own: were it the server's, a server that dies while the
+                    # process is suspended would leave it so for ever; so, the system continues
+                    # it (POSIX, orphaned process groups) and it ends (``launch.watch_parent``)
+                    process_group=0)
                 try:
+                    self.turns.start(self._proc, e.timeout_s)
                     while self._proc.poll() is None and why is None:
                         self._check(req)
-                        if time.perf_counter() - t0 > e.timeout_s:
+                        if time.perf_counter() - t0 - self.turns.step() > e.timeout_s:
                             why = f"no answer after {e.timeout_s:.0f} s"
                         else:
                             time.sleep(POLL_S)
                 finally:  # however it ended, it is reaped here
-                    self._proc.kill()
+                    self.turns.end()
+                    self._proc.kill()  # SIGKILL: it ends a suspended process too
                     code = self._proc.wait()
             self._check(req)  # ``close`` ended it
             took = time.perf_counter() - t0
@@ -164,8 +187,9 @@ class ExternalMultiview:
                                               + said.read_text(errors="replace")[-LOG_TAIL:])
             log.warning("%s failed on %d views after %.1f s: %s", e.name, n, took, why)
             raise EngineFailedError(f"{e.name}: {why}")
-        log.info("%s: %d views in %.1f s (load %.1f s, inference %.1f s)", e.name, n, took,
-                 res["load_s"], res["wall_s"])
+        log.info("%s: %d views in %.1f s (load %.1f s, inference %.1f s; paused %.1f s in %d "
+                 "turns of interactive requests)", e.name, n, took, res["load_s"], res["wall_s"],
+                 self.turns.paused_s, self.turns.pauses)
         return {"views": [self._view(req, i, v) for i, v in enumerate(res["views"])],
                 "engine": e.name, "metric_scale": 1.0, "timings": {}}
 

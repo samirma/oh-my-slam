@@ -11,6 +11,7 @@ futures, so ``/health`` never waits on the device. A request whose ``p.PRIORITY_
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import os
 import time
@@ -111,6 +112,13 @@ class ServerState:
             mem = device_memory(torch, self.memory_limit)
         self.memory = mem
 
+    def turn(self, priority: int) -> contextlib.AbstractContextManager[None]:
+        """Around a request's device part: an interactive one suspends the external engine's
+        process meanwhile (``server.turns``)."""
+        turns = getattr(self.registry.adapters.get("multiview"), "turns", None)
+        return contextlib.nullcontext() if turns is None or priority != INTERACTIVE \
+            else turns.interactive()  # type: ignore[no-any-return]
+
     def health(self) -> p.Health:
         reg = self.registry
         models = {
@@ -157,15 +165,12 @@ def create_app(state: ServerState) -> FastAPI:
         try:
             priority = INTERACTIVE if request.headers.get(p.PRIORITY_HEADER) == p.INTERACTIVE \
                 else BULK
-            fut = state.worker.submit_at(priority, call, adapter)
-        except QueueFullError as exc:
-            return _error(503, "busy", str(exc))
-        except WorkerStoppedError:
-            return _error(503, "server stopping")
-        try:
-            result = await _wait(fut, cancelled)
+            with state.turn(priority):
+                result = await _wait(state.worker.submit_at(priority, call, adapter), cancelled)
             if isinstance(result, CpuFinish):
                 result = await _finish(result, cancelled)
+        except QueueFullError as exc:
+            return _error(503, "busy", str(exc))
         except WorkerStoppedError:
             return _error(503, "server stopping")
         except (InputError, FileNotFoundError, ValueError) as exc:

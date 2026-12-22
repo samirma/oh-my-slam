@@ -307,6 +307,32 @@ def test_pair_scale_statuses(walk: list[syn.Shot]) -> None:
     assert empty.status == "too_few_points" and empty.scale is None
 
 
+def test_pair_scale_on_a_grid_of_another_focal_length(walk: list[syn.Shot]) -> None:
+    """MapAnything's grid (the image's margins cropped, the model's own focal length 0.54 of the
+    camera's): as its adapter hands it over (``on_full_image``, the camera's intrinsics) the
+    neighbour gives the scale and reads the depths the camera's own grid gives; through the
+    model's focal length it reads other pixels' depths, and another scale."""
+    from oh_my_slam.server.models.multiview_mapanything import on_full_image
+
+    ref, other = _feats(walk[0]), _feats(walk[1])
+    o = motion.Other(walk[1].rgb, None, syn.relative(walk[0].T, walk[1].T), 0.03, 2.0)
+    raw = syn.model_depth(walk[0].depth)
+    cut = raw[14:-14]  # what the model saw
+    h, w = cut.shape
+    own = Intrinsics(0.54 * K.fx, 0.54 * K.fy, w / 2, h / 2, w, h)
+    want = motion.pair_scale(0, ref, other, K, o, raw, K)
+    got = motion.pair_scale(0, ref, other, K, o, on_full_image(cut, K.width, K.height),
+                            K.resized(w, h))
+    assert want.scale is not None and got.scale == pytest.approx(want.scale, rel=0.02)
+    wrong = motion.pair_scale(0, ref, other, K, o, cut, own)
+    assert wrong.scale is None or abs(wrong.scale / want.scale - 1.0) > 0.1
+
+    def off(p: motion.PairScale) -> float:  # its depths against the camera's own grid's
+        return float(np.nanmedian(np.abs(p.ln - want.ln)))
+
+    assert off(got) < 0.02 and off(wrong) > 5 * max(off(got), 0.01)
+
+
 def test_pair_scale_with_too_few_points(walk: list[syn.Shot],
                                         monkeypatch: pytest.MonkeyPatch) -> None:
     ref, other = _feats(walk[0]), _feats(walk[1])

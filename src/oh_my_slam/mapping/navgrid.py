@@ -79,8 +79,9 @@ from __future__ import annotations
 import io
 import itertools
 import math
+import mmap
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 import numpy as np
@@ -122,6 +123,8 @@ OCC_RATIO = 0.2  # a voxel is a surface unless rays saw through it four times as
 WALL_EXTENT_M = 1.5  # inflate_walls: an occupied structure this long is a wall,
 WALL_THICK_CELLS = 4  # ... grown beside it where it is thinner than this
 HEIGHT_CAP_M = 2.0  # the height_m layer's ceiling when the request gives no z_max
+MAPPED_BYTES = 1 << 20  # ``_zeros``: arrays from this size are mappings of their own
+LAYER_VOXELS = 4_000_000  # ``layers`` works on this many voxels at a time (about 150 MB)
 BLIND_RING_MAX_M = 2.0
 MIN_DEPRESSION_DEG = 2.0
 SIGHT_MARGIN_M = 0.10  # a blind disc's surface this far above the lowest line of sight stays
@@ -203,6 +206,23 @@ def range_weight(r: NDArray[Any]) -> NDArray[np.int64]:
     return np.clip(w, 1, MAX_WEIGHT).astype(np.int64)
 
 
+def _zeros(shape: tuple[int, ...], dtype: Any) -> NDArray[Any]:
+    """Zeros in memory of their own, which the system gets back the moment the array is dropped:
+    a street's volume grows with nearly every frame, and the allocator kept its former copies
+    for seconds (10 GB beside a volume of 1.4 GB)."""
+    n = math.prod(int(k) for k in shape) * np.dtype(dtype).itemsize
+    if n < MAPPED_BYTES:
+        return np.zeros(shape, dtype)
+    return np.frombuffer(mmap.mmap(-1, n), dtype).reshape(shape)
+
+
+def _grown(a: NDArray[Any], pad: tuple[tuple[int, int], ...]) -> NDArray[Any]:
+    """``np.pad(a, pad)`` in ``_zeros``."""
+    out = _zeros(tuple(int(n + b + e) for n, (b, e) in zip(a.shape, pad, strict=True)), a.dtype)
+    out[tuple(slice(int(b), int(b) + n) for n, (b, _) in zip(a.shape, pad, strict=True))] = a
+    return out
+
+
 @dataclass
 class Volume:
     origin: Array = field(default_factory=lambda: np.zeros(3))  # corner of voxel [0, 0, 0]
@@ -247,12 +267,11 @@ class Volume:
             if n[0] * n[1] > MAX_CELLS_XY:
                 return False
             self.origin = lo.astype(np.float64)
-            self.free = np.zeros((n[2], n[1], n[0]), np.uint16)
-            self.hit = np.zeros_like(self.free)
-            self.flat = np.zeros_like(self.free)
+            shape = (int(n[2]), int(n[1]), int(n[0]))
+            self.free, self.hit, self.flat = (_zeros(shape, np.uint16) for _ in range(3))
             self.obs = np.zeros((n[1], n[0]), np.uint16)
             self.flat_z = np.zeros(n[2] * self.bins_per_voxel, np.float64)
-            self.hit_dz = np.zeros(self.free.shape, np.float32)
+            self.hit_dz = _zeros(shape, np.float32)
             return True
         Z, Y, X = self.shape
         cur_hi = self.origin + step * np.array([X, Y, Z])
@@ -266,11 +285,11 @@ class Volume:
         if nx * ny > MAX_CELLS_XY:
             return False
         pad3 = ((before[2], after[2]), (before[1], after[1]), (before[0], after[0]))
-        self.free = np.pad(self.free, pad3)
-        self.hit = np.pad(self.hit, pad3)
-        self.flat = np.pad(self.flat, pad3)
+        self.free = _grown(self.free, pad3)
+        self.hit = _grown(self.hit, pad3)
+        self.flat = _grown(self.flat, pad3)
         if self.hit_dz is not None and self.hit_dz.shape == (Z, Y, X):
-            self.hit_dz = np.pad(self.hit_dz, pad3)
+            self.hit_dz = _grown(self.hit_dz, pad3)
         self.obs = np.pad(self.obs, pad3[1:])
         b = self.bins_per_voxel
         self.flat_z = np.pad(self.flat_z, (before[2] * b, after[2] * b))
@@ -523,16 +542,17 @@ class Volume:
         v.hit_dz = np.asarray(z["hit_dz"], np.float32) if "hit_dz" in z.files else None
         return v
 
-    def surface_z(self) -> Array:
-        """Per voxel, the height of its surface (map frame): the mean height of its hits
-        (``hit_dz``), the voxel's centre where it has none or the volume predates them."""
+    def surface_z(self, rows: slice = slice(None)) -> Array:
+        """Per voxel (of the ``rows`` in y), the height of its surface (map frame): the mean
+        height of its hits (``hit_dz``), the voxel's centre where it has none or the volume
+        predates them."""
         Z = self.shape[0]
         zc = self.origin[2] + (np.arange(Z) + 0.5) * self.vz
-        out = np.broadcast_to(zc[:, None, None], self.hit.shape).astype(np.float64)
+        out = np.broadcast_to(zc[:, None, None], self.hit[:, rows].shape).astype(np.float64)
         if self.hit_dz is None or self.hit_dz.shape != self.hit.shape:
             return out
-        h = self.hit.astype(np.float64)
-        got: Array = out + self.hit_dz / np.where(h > 0, h, 1.0)
+        h = self.hit[:, rows].astype(np.float64)
+        got: Array = out + self.hit_dz[:, rows] / np.where(h > 0, h, 1.0)
         return got
 
     def estimate_floor(self, below: float | None = None, near: float | None = None
@@ -606,55 +626,79 @@ def layers(vol: Volume, floor_z: float, z_min: float, z_max: float,
     is ``core.constants.floor_band_m(floor_sigma)``, ``height_m`` is capped at ``height_cap``
     (both relative to ``floor_z``)."""
     Z, Y, X = vol.shape
+    # a column needs no other's voxels, so a few rows of columns at a time: their voxels as
+    # floats take ten times the volume's own memory (a street of 55 x 41 m: 1.4 GB)
+    n = max(1, LAYER_VOXELS // max(1, Z * X))
+    parts = [_columns(vol, slice(a, a + n), floor_z, z_min, z_max, floor_sigma, height_cap)
+             for a in range(0, max(Y, 1), n)]
+    c = _Columns(*(np.concatenate([getattr(p, f.name) for p in parts]) for f in fields(_Columns)))
+    height, floor_obs = c.height, c.floor_obs
+    # a drop (map.md §6, oms/2.9): no floor seen in the cell, and a surface (the evidence an
+    # occupied cell needs) lower than the floor band, by its height as the band classifies;
+    # but a cell where an obstacle of the band stands above the floor (a wall that rises from
+    # below the floor, a wall's foot under a floor estimated too high) reads as that obstacle
+    drop = c.below & ~floor_obs & ~c.obstacle
+    if drop.any():
+        drop = _drops(drop, c.below_z, c.floor_z, drop_step_m(floor_sigma), vol.voxel)
+        height = np.where(drop, c.below_z - floor_z, height).astype(np.float32)
+    free2 = (c.passed | floor_obs) & ~c.occupied & ~drop
+    state = np.where(c.occupied | drop, OCCUPIED, np.where(free2, FREE, UNKNOWN)).astype(np.uint8)
+    floor_observed = np.where(drop, FLOOR_DROP, floor_obs).astype(np.uint8)
+    return Layers(vol.origin[:2].copy(), vol.voxel, state, vol.obs.copy(), height,
+                  floor_observed, c.band_top)
+
+
+@dataclass
+class _Columns:
+    """What ``layers`` needs of each column (rows y, columns x)."""
+
+    occupied: NDArray[np.bool_]  # a surface in the band
+    obstacle: NDArray[np.bool_]  # ... above the floor
+    band_top: NDArray[np.float32]  # the highest one, relative to the floor (NaN: none)
+    floor_obs: NDArray[np.bool_]  # a floor-like surface
+    floor_z: Array  # the lowest one's height (NaN: none)
+    height: NDArray[np.float32]  # the highest surface up to the cap, relative to the floor
+    below: NDArray[np.bool_]  # a surface below the floor band
+    below_z: Array  # the highest one's height (NaN: none)
+    passed: NDArray[np.bool_]  # a ray through the band
+
+
+def _columns(vol: Volume, rows: slice, floor_z: float, z_min: float, z_max: float,
+             floor_sigma: float, height_cap: float) -> _Columns:
+    Z = vol.shape[0]
     zc = vol.origin[2] + (np.arange(Z) + 0.5) * vol.vz - floor_z  # relative to the floor
-    hit = vol.hit.astype(np.float32)
-    free = vol.free.astype(np.float32)
-    surface = (vol.hit > 0) & (hit >= OCC_RATIO * (hit + free))
+    hits, frees = vol.hit[:, rows], vol.free[:, rows]
+    hit = hits.astype(np.float32)
+    free = frees.astype(np.float32)
+    surface = (hits > 0) & (hit >= OCC_RATIO * (hit + free))
     # floor-like: a surface within the floor band of the floor's height (map.md §6: it never
     # makes an occupied cell), by the height of the surface its hits make, not the voxel's
     # centre, wherever the floor falls in the voxels; whatever its normals (the stencil's
     # normals break at grazing angles and image borders)
-    sz = vol.surface_z()
-    floorlike = (vol.hit > 0) & (np.abs(sz - floor_z) <= floor_band_m(floor_sigma))
+    sz = vol.surface_z(rows)
+    floorlike = (hits > 0) & (np.abs(sz - floor_z) <= floor_band_m(floor_sigma))
     surface &= ~floorlike
     # the height band, the height cap and the heights reported go by the surface's height too
     # (map.md §6: only surfaces inside the band make a cell occupied); a voxel's surface lies
     # inside the voxel, so the highest voxel holding one holds the highest surface
     rel = sz - floor_z
     in_band = surface & (rel >= z_min) & (rel <= z_max)
-    occupied = in_band.any(axis=0)
 
-    def highest(m: NDArray[np.bool_], got: NDArray[np.bool_]) -> NDArray[np.float32]:
-        """Per column, ``rel`` of the highest voxel of ``m`` (NaN where ``got`` is False)."""
+    def pick(m: NDArray[np.bool_], of: Array, highest: bool = True) -> Array:
+        """Per column, ``of`` at the highest (else the lowest) voxel of ``m`` (NaN: none)."""
         if not Z:
-            return np.full((Y, X), np.nan, np.float32)
-        kk = Z - 1 - np.argmax(m[::-1], axis=0)
-        return np.where(got, np.take_along_axis(rel, kk[None], 0)[0], np.nan).astype(np.float32)
+            return np.full(m.shape[1:], np.nan)
+        k = Z - 1 - np.argmax(m[::-1], axis=0) if highest else np.argmax(m, axis=0)
+        return np.where(m.any(axis=0), np.take_along_axis(of, k[None], 0)[0], np.nan)
 
-    band_top = highest(in_band, occupied)
-    floor_obs = floorlike.any(axis=0)
-    top = (surface | floorlike) & (rel <= height_cap)
-    height = highest(top, top.any(axis=0))
-    # a drop (map.md §6, oms/2.9): no floor seen in the cell, and a surface (the evidence an
-    # occupied cell needs) lower than the floor band, by its height as the band classifies;
-    # but a cell where an obstacle of the band stands above the floor (a wall that rises from
-    # below the floor, a wall's foot under a floor estimated too high) reads as that obstacle
     below = surface & (sz < floor_z - floor_band_m(floor_sigma))
-    drop = below.any(axis=0) & ~floor_obs & ~(in_band & (sz > floor_z)).any(axis=0)
-    if drop.any():
-        kd = Z - 1 - np.argmax(below[::-1], axis=0)  # the highest surface below the band
-        kf = np.argmax(floorlike, axis=0)  # the lowest floor-like one
-        drop = _drops(drop, np.where(below.any(axis=0), np.take_along_axis(sz, kd[None], 0)[0],
-                                     np.nan),
-                      np.where(floor_obs, np.take_along_axis(sz, kf[None], 0)[0], np.nan),
-                      drop_step_m(floor_sigma), vol.voxel)
-        height = np.where(drop, highest(below, drop), height).astype(np.float32)
     band = ((zc >= z_min) & (zc <= z_max))[:, None, None]  # rays through the band: by voxel
-    free2 = (((vol.free > 0) & band).any(axis=0) | floor_obs) & ~occupied & ~drop
-    state = np.where(occupied | drop, OCCUPIED, np.where(free2, FREE, UNKNOWN)).astype(np.uint8)
-    floor_observed = np.where(drop, FLOOR_DROP, floor_obs).astype(np.uint8)
-    return Layers(vol.origin[:2].copy(), vol.voxel, state, vol.obs.copy(), height,
-                  floor_observed, band_top)
+    return _Columns(
+        in_band.any(axis=0), (in_band & (sz > floor_z)).any(axis=0),
+        pick(in_band, rel).astype(np.float32), floorlike.any(axis=0),
+        pick(floorlike, sz, highest=False),
+        pick((surface | floorlike) & (rel <= height_cap), rel).astype(np.float32),
+        below.any(axis=0), pick(below, sz), ((frees > 0) & band).any(axis=0))
 
 
 def drop_step_m(floor_sigma: float) -> float:
