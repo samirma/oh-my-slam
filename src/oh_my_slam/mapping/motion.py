@@ -298,6 +298,9 @@ class PairScale:
     scale: float | None = None
     sigma_rel: float | None = None
     points: int = 0
+    uv: Array = field(default_factory=lambda: np.zeros((0, 2)))  # their pixels on the depth grid
+    ln: Array = field(default_factory=lambda: np.zeros(0))  # and each one's own scale,
+    # ln (NaN: no depth there)
 
 
 @dataclass
@@ -328,11 +331,15 @@ def pair_scale(index: int, ref: Features, other: Features, K: Intrinsics, o: Oth
         return PairScale(index, "too_few_points", points=p.points)
     ok = p.tri.ok
     uv, _ = project(p.ra[ok], K_grid.K())
-    fit = fit_scale(sample(depth, uv), p.tri.z[ok], p.tri.sigma[ok])
+    raw = sample(depth, uv)
+    fit = fit_scale(raw, p.tri.z[ok], p.tri.sigma[ok])
     if fit is None:
         return PairScale(index, "too_few_points", points=p.points)
+    has = np.isfinite(raw) & (raw > 0)
+    ln = np.full(len(raw), np.nan)
+    ln[has] = np.log(p.tri.z[ok][has] / raw[has])
     return PairScale(index, "used", math.exp(fit.a), math.hypot(p.sigma_t_rel, fit.sigma_a,
-                                                                fit.spread), p.points)
+                                                                fit.spread), p.points, uv, ln)
 
 
 def keyframe_scale(pairs: list[PairScale], k: float) -> KeyframeScale | None:

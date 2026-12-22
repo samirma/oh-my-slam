@@ -143,8 +143,12 @@ def test_a_neighbour_need_not_be_monocular(tmp_path: Path, walk: list[syn.Shot],
     b.depth_kind = "sensor"
     m._stored_ids = set()
     seen: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(m, "_measure_scale",
-                        lambda k, nbrs: seen.append((k.name, [n[0].name for n in nbrs])))
+
+    def measure(k: Keyframe, nbrs: list[Any]) -> tuple[np.ndarray, np.ndarray]:
+        seen.append((k.name, [n[0].name for n in nbrs]))
+        return np.zeros((0, 2)), np.zeros(0)
+
+    monkeypatch.setattr(m, "_measure_scale", measure)
     m._measure_scales()
     assert seen == [(a.name, [b.name])]
 

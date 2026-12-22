@@ -268,8 +268,9 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     again stays the check's, below).
   * A frame with a prior whose images merely fail to confirm it is `kept_at_prior`, not rejected.
   * `rotation_inconsistent`: in an update without priors, repair dropped the frame for
-    contradictory rotation measurements or loss of a verified connection. Only failure of
-    the update's rotation limit puts this reason in `quality.failed_checks`.
+    contradictory rotation measurements or loss of connectivity during repair (map.md §4).
+    Only failure of the update's combined repair or final check puts this reason in
+    `quality.failed_checks`.
   * In updates, `few_features` is only the checks' verdict: fewer keypoints than the
     registration minimum (§6); one `README.md` constant serves both (currently 15). A frame
     with a prior that passed the checks but was not placed is `kept_at_prior` with

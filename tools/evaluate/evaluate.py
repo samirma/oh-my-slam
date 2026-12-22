@@ -231,12 +231,15 @@ def headings(frames: dict[str, Any], heading: Callable[[str], float],
 # --cameras when the lens is calibrated.
 CAMERA_LENS_FX = 1392.0
 CAMERA_LENS_OPENCV = [1.995316, 0.819515, 0.0, 0.0, 0.036361, 2.519306, 1.590713, 0.20375]
+# examples/ainex-captures/: 640x480 photos without EXIF, fx = fy, principal point at the centre.
+# The images' own matches fit 420-440 px (README "Reference captures' cameras"); the 270 px sent
+# before, a nominal value, turned every pair 1.5 times too far.
+AINEX_FX = 430.0
 
 
 def default_captures(examples: Path = EXAMPLES) -> list[Capture]:
     """The three reference captures (evaluation.md): office_sequence (EXIF focal length; its
-    absent objects and splits from examples/ground_truth), ainex-captures (640x480, fx 270, README
-    "Locate, examples/ainex-captures") and camera (1920x1080, no EXIF: its wide-angle lens with its
+    absent objects and splits from examples/ground_truth), ainex-captures (640x480, ``AINEX_FX``) and camera (1920x1080, no EXIF: its wide-angle lens with its
     OpenCV distortion, ``CAMERA_LENS_FX`` and ``CAMERA_LENS_OPENCV``; override with --cameras)."""
     office = Capture("office_sequence", examples / "office_sequence")
     gt = examples / "ground_truth" / "office_sequence.json"
@@ -244,7 +247,7 @@ def default_captures(examples: Path = EXAMPLES) -> list[Capture]:
         data = json.loads(gt.read_text())
         office.splits_from_truth = [list(map(int, s)) for s in data.get("splits", [])]
         office.absent = [str(a["label"]) for a in data.get("absent", [])]
-    return [office, Capture("ainex-captures", examples / "ainex-captures", fx=270.0,
+    return [office, Capture("ainex-captures", examples / "ainex-captures", fx=AINEX_FX,
                             heading=ainex_heading, same_heading=list(AINEX_SAME_HEADING),
                             parse=ainex_heading),
             Capture("camera", examples / "camera", fx=CAMERA_LENS_FX,

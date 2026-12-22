@@ -360,7 +360,7 @@ def test_images_cameras_and_splits(examples: Path) -> None:
     assert [p.name for p in office.frames()] == NAMES
     cam = ev.camera_of(office, exif_jpeg(28), {})
     assert cam["fx"] == pytest.approx(28 / 36 * 64)
-    assert ev.camera_of(caps["ainex-captures"], jpeg(640, 480), {})["fx"] == 270.0
+    assert ev.camera_of(caps["ainex-captures"], jpeg(640, 480), {})["fx"] == 430.0
     assert "distortion" not in cam
     # camera/ is the one capture through a distorting lens (high_level_spec.md §11): its camera
     # carries the lens's OpenCV distortion, a valid Camera that reproduces the recorded fit

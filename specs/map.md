@@ -576,8 +576,14 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     measurement in place of k for that job keyframe's cloud points, grid evidence and
     objects together. Use its `sigma_rel` for this content's scale uncertainty; retain
     map-scale uncertainty wherever required. No exclusion is lifted by this fallback.
+    Only when this fallback scale s differs from k beyond the monocular scale bound
+    (|ln(s/k)| > 0.30), restrict content to locally supported cells. Divide the depth grid
+    into 40 columns and max(1, round(40 × height / width)) rows. The nearest triangulated
+    point of the agreeing pairs to a cell's centre must be within 5 % of the grid width
+    and its own scale must be strictly closer to s than to k in ln scale. Other cells give
+    no cloud points, grid evidence, object sightings or evidence of absence.
     When the fallback does not qualify, retain the existing scale or exclusion. Persist
-    the applied fallback factor and sigma separately from later
+    the applied fallback factor, sigma and excluded cells separately from later
     remeasurements: only adding or re-registering the frame selects them, for the new version.
     This substitution affects neither registration nor locate: the keyframe's depth lifts
     later frames' points fits at k (§2), never at its measured scale. Applying it gives no
@@ -1116,6 +1122,11 @@ becomes a job with a `job_id`. A job goes through these states:
     is that fusion's fixed agreement margin and its strong-vote multiple, recorded in `README.md`
     — never a per-pair composition of the keyframes' sigmas. A common map scale cancels in a same-scale
     visibility comparison; only differential scale uncertainty widens the tolerance.
+    On the prior-first engine a new surface beyond that tolerance clears earlier free
+    evidence at its voxel, including for monocular depth. Within a contributing camera's
+    full blind disc (at least one horizontal voxel in radius), retain that evidence and
+    let surface votes compete by count. This fusion exception is independent of the
+    requested `blind_disc`; §6 still governs free-by-rule cells and drops.
     Sensor noise or voxel rounding alone is no change. Where later and earlier views
     agree within that tolerance on the same surface or object, cloud fusion **may and should
     combine or average the agreeing samples** and grid fusion **accumulate agreeing
@@ -1254,7 +1265,7 @@ becomes a job with a `job_id`. A job goes through these states:
       joint solve. It uses the pair's images, its depth images when both frames carry them,
       and the cycle-consistency rule (§1, Measurable pair), nothing else.
     * **Repair** (oms/2.22). After depth resolution, unless it rejects the whole update,
-      the prior-first and MapAnything engines together check all registered frames of the
+      the prior-first and multi-view engines together check all registered frames of the
       update, whatever engine placed them. A dry run predicts this with its geometric poses.
       The older mapper applies the hard limit directly. A median over 3° rejects immediately.
       Start repair only if a measurable pair exceeds 10°.
@@ -1267,13 +1278,16 @@ becomes a job with a `job_id`. A job goes through these states:
          keep the largest connected component (ties: the one containing the earliest
          canonical name). Drop the other new registered frames. Repeat this connectivity
          check on every subsequent round and on the final poses, even with no failing pair.
-      3. Force the drops to `rejected`, reason `rotation_inconsistent`, and register again
+      3. Force all drops to `rejected`, reason `rotation_inconsistent`, and register again
          from the job's start, including depth resolution. Allow at most three such re-runs.
-         Cumulative rotation drops including the proposed round may not exceed half the
-         sum of currently registered new frames and previous rotation drops. If either
+         Cumulative drops from steps 1–2 including the proposed round may not exceed half the
+         sum of currently registered new frames and previous drops from those steps. If either
          limit would be exceeded, reject the update without applying that round.
       The final committed poses must still pass both angular limits and, after repair,
       connectivity. Any unresolved failure rejects the update with `rotation_inconsistent`.
+      These checks do not verify translation. Without priors, a multi-view placement may
+      commit with correct rotation and a gross position error. Its reported position sigma
+      estimates uncertainty; it does not bound the error.
   * **Depth consistency** (every update whose frames carry sensor depth images, with or without
     priors: wide drifting priors do not exclude a 90° lattice pose): two committed views must
     not contradict each other's depth images. Since oms/2.16 a contradiction rejects the new
