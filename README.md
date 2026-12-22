@@ -4899,6 +4899,10 @@ are not in this repository:
   a camera of 1392 on `examples/camera`); its grids kept it, so a reader that projects a pixel onto
   the grid (`sample_depth`, `motion.pair_scale`, the anchors' depth) took the depth of another one.
   A keyframe stored before keeps its grid as it was fused: build such a map again.
+  MapAnything without priors places fewer frames since, and places them better: the rendered house
+  28 of 57 (41 before), median error 0.08 m (0.25), largest 0.23 m (0.55), but 353 dangerous free
+  cells (198); `examples/camera` 3 of 36 (16; the job is rejected either way); `ainex` 69 of 79
+  (69). The frame of `examples/camera` without a prior, which it had put 0.78 m off, is rejected.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`). The engine's own estimate
   per view, its resize and crop undone, against the calibration sent. Measured with LoopMap
   (2026-12-22):
