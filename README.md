@@ -4922,7 +4922,8 @@ are not in this repository:
   | LoopMap, no turns | 0.08 / 0.28 s | 3.28 / 5.25 / 6.32 s | 4.61 s | 1.47 | 106 s |
   | LoopMap | 0.08 / 0.21 s | 2.50 / 2.99 / 3.93 s | 2.68 s | 1.12 | 141 s |
 
-  The slowest dry runs left are beside fusion, on the CPU. Suspending changes no map: two
+  At `evaluate.py`'s own cadence: 2.80 s, ratio 1.13, 122 s for the 32 views. The slowest dry
+  runs left are beside fusion, on the CPU. Suspending changes no map: two
   undisturbed runs differ as much as a disturbed one from them (12 mm, one tilt of 0.09 deg).
 * *Windows* (`register_ma.Joint`). MapAnything's scheme with larger calls: at most `overlap` (6)
   anchors that together resemble the new frames best, then the new frames in canonical order, no
