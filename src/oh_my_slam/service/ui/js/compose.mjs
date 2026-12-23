@@ -3,7 +3,7 @@
 // run of an update sent in one or several requests, and the plain words of its outcome.
 
 import { cameraOf, typed } from './images.mjs';
-import { JOB_ACTIVE, has, listOf, words } from './fields.mjs';
+import { JOB_ACTIVE, has, levelWarning, listOf, words } from './fields.mjs';
 
 // The service's cap of one request's body (app.UPLOAD_CAP_BYTES), and what the form keeps free
 // of it for the multipart headers.
@@ -302,8 +302,9 @@ export function statusCounts(inputs) {
 
 // What to try when frames were not used: keys of the texts file's `advice`, the most general
 // first. `inputs` are input statuses, `failed` the failed checks, `priors` whether any frame was
-// sent with a prior (null: not known, a job's body does not say).
-export function adviceKeys(inputs, failed = [], priors = null) {
+// sent with a prior (null: not known, a job's body does not say); `gravity` the quality report's
+// prior_gravity.
+export function adviceKeys(inputs, failed = [], priors = null, gravity = null) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
   const unplaced = reasons.has('no_overlap') || reasons.has('rotation_inconsistent') || failed.some((c) => ['hard_limit', 'rotation_inconsistent'].includes(c));
@@ -314,6 +315,7 @@ export function adviceKeys(inputs, failed = [], priors = null) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
   if (failed.some((c) => ['prior_frames_rejected', 'max_prior_disagreement_deg'].includes(c)) && !out.includes('priors')) out.push('priors');
+  if (failed.includes('priors_not_level')) out.push(gravity && gravity.tilt_of === 'camera' ? 'level_camera' : 'level_map');
   if (reasons.has('rotation_inconsistent') || failed.includes('rotation_inconsistent')) out.push('camera');
   return out;
 }
@@ -323,7 +325,7 @@ export function adviceKeys(inputs, failed = [], priors = null) {
 export function jobOutcome(job, maps, priors = null) {
   if (!job || !['rejected', 'cancelled', 'failed'].includes(job.state)) return null;
   const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map) && (job.base_version ?? null) === null;
-  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), listOf(job.quality, 'failed_checks'), priors) : [];
+  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), listOf(job.quality, 'failed_checks'), priors, job.quality && job.quality.prior_gravity) : [];
   return { noMap, advice };
 }
 
@@ -333,6 +335,7 @@ export function jobOutcome(job, maps, priors = null) {
 export function checkSummary(texts, dry, { isNew, priors }) {
   const inputs = predictedInputs(dry);
   const failed = listOf(dry.quality, 'failed_checks');
+  const level = levelWarning(texts, dry.quality);
   const accepted = Boolean(dry.quality && dry.quality.accepted);
   const placed = inputs.filter((i) => ['registered', 'provisional'].includes(i.status)).length;
   const count = inputs.filter((i) => i.prediction_uncertain).length;
@@ -340,8 +343,8 @@ export function checkSummary(texts, dry, { isNew, priors }) {
     accepted,
     uncertain: count ? say(texts, 'check_uncertain', { count }) : null,
     lines: [say(texts, accepted ? 'check_accepted' : isNew ? 'check_refused_new' : 'check_refused', { placed, of: inputs.length }),
-      ...failed.map((c) => words(texts, 'failed_checks', c))],
-    advice: adviceKeys(inputs, failed, priors),
+      ...failed.map((c) => words(texts, 'failed_checks', c)), ...(level ? [level.text] : [])],
+    advice: adviceKeys(inputs, failed, priors, dry.quality && dry.quality.prior_gravity),
     rows: inputs.map((i) => ({ name: i.name, status: i.status, text: predictedLine(texts, i) })),
   };
 }

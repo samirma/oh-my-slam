@@ -16,7 +16,6 @@ from numpy.typing import NDArray
 from scipy.spatial import ConvexHull, QhullError
 
 from oh_my_slam.core.geometry import rot_z, rotation_between
-from oh_my_slam.core.types import Pose
 
 LOW_PCT = 2.0
 HIGH_PCT = 98.0
@@ -30,31 +29,6 @@ class OBB:
     center: NDArray[np.float64]  # (3,)
     R: NDArray[np.float64]  # columns: box x (width), y (depth), z (height) in the parent frame
     size: NDArray[np.float64]  # (width, depth, height) metres
-
-    @property
-    def volume(self) -> float:
-        return float(np.prod(self.size))
-
-    def corners(self) -> NDArray[np.float64]:
-        h = self.size / 2
-        c = np.array([[x, y, z] for x in (-h[0], h[0]) for y in (-h[1], h[1])
-                      for z in (-h[2], h[2])])
-        return c @ self.R.T + self.center
-
-    def transformed(self, T: Pose) -> OBB:
-        return OBB(T.R @ self.center + T.t, T.R @ self.R, self.size.copy())
-
-    def contains(self, points: NDArray[Any], margin: float = 0.0) -> NDArray[np.bool_]:
-        local = (np.asarray(points) - self.center) @ self.R
-        return np.all(np.abs(local) <= self.size / 2 + margin, axis=1)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"center": self.center.tolist(), "R": self.R.tolist(), "size": self.size.tolist()}
-
-    @staticmethod
-    def from_dict(d: dict[str, Any]) -> OBB:
-        return OBB(np.asarray(d["center"], float), np.asarray(d["R"], float),
-                   np.asarray(d["size"], float))
 
 
 def _robust_extent(x: NDArray[Any]) -> tuple[float, float]:
@@ -168,14 +142,3 @@ def fit_obb(points: NDArray[Any], up: NDArray[Any], floor_level: float | None = 
     if support_level is not None:
         box = rest_on(box, support_level, support_visible)
     return OBB(R_g.T @ box.center, R_g.T @ box.R, box.size)
-
-
-def obb_iou_upright(a: OBB, b: OBB, samples: int = 20000, seed: int = 0) -> float:
-    """Monte-Carlo 3D IoU of two boxes (used by tests and identity checks)."""
-    rng = np.random.default_rng(seed)
-    lo = np.minimum(a.corners().min(0), b.corners().min(0))
-    hi = np.maximum(a.corners().max(0), b.corners().max(0))
-    pts = rng.uniform(lo, hi, size=(samples, 3))
-    ia, ib = a.contains(pts), b.contains(pts)
-    union = np.logical_or(ia, ib).sum()
-    return float(np.logical_and(ia, ib).sum() / union) if union else 0.0

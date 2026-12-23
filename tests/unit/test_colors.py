@@ -8,8 +8,6 @@ import pytest
 
 from oh_my_slam.segmentation import colors as c
 
-# One just-noticeable difference in OKLab (ΔE_OK), as CSS Color 4's gamut mapping takes it.
-JND = 0.02
 VIEWER_CANVAS = (0x15, 0x17, 0x1C)
 
 
@@ -30,8 +28,8 @@ def pairwise(rgb: np.ndarray) -> np.ndarray:
 
 
 def test_first_cycle_is_the_fixed_palette() -> None:
-    assert c.color_hex_for_id(1) == "#e6194b"
-    assert [c.color_hex_for_id(i) for i in range(1, 20)] == list(c.PALETTE_HEX)
+    assert c.color_for_id(1) == (0xe6, 0x19, 0x4b)
+    assert ["#" + bytes(c.color_for_id(i)).hex() for i in range(1, 20)] == list(c.PALETTE_HEX)
     assert len(c.PALETTE_HEX) == 19
     assert pairwise(colours(19)).min() >= 0.09  # ~5 JND between any two palette colours
 
@@ -81,22 +79,17 @@ def test_later_ids_cycle_by_hue_and_vary_lightness() -> None:
 
 def test_deterministic_across_processes() -> None:
     ids = (1, 20, 57, 120, 500, 999)
-    code = ("from oh_my_slam.segmentation.colors import color_hex_for_id as f;"
-            f"print(','.join(f(i) for i in {ids!r}))")
+    code = ("from oh_my_slam.segmentation.colors import color_for_id as f;"
+            f"print([f(i) for i in {ids!r}])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == ",".join(c.color_hex_for_id(i) for i in ids)
+    assert out.stdout.strip() == str([c.color_for_id(i) for i in ids])
     # the table depends only on the ids, not on the order they are asked for
-    code = ("from oh_my_slam.segmentation.colors import color_hex_for_id as f;"
-            f"print(','.join(f(i) for i in {tuple(reversed(ids))!r}))")
+    code = ("from oh_my_slam.segmentation.colors import color_for_id as f;"
+            f"print([f(i) for i in {tuple(reversed(ids))!r}])")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    assert out.stdout.strip() == ",".join(c.color_hex_for_id(i) for i in reversed(ids))
+    assert out.stdout.strip() == str([c.color_for_id(i) for i in reversed(ids)])
 
 
-def test_hex_helpers_and_invalid_id() -> None:
-    assert c.hex_to_rgb("#0a0B0c") == (10, 11, 12)
-    assert c.rgb_to_hex((10, 11, 12)) == "#0a0b0c"
-    with pytest.raises(ValueError):
+def test_object_ids_start_at_1() -> None:
+    with pytest.raises(ValueError, match="start at 1"):
         c.color_for_id(0)
-    assert np.array(c.UNSEGMENTED).tolist() == [128, 128, 128] and c.rgb_to_hex(c.UNSEGMENTED) == "#808080"
-    assert c.oklab((255, 255, 255))[0] == pytest.approx(1.0, abs=1e-4)
-    assert c.contrast_ratio((0, 0, 0), (255, 255, 255)) == pytest.approx(21.0)

@@ -17,7 +17,9 @@ from __future__ import annotations
 import contextlib
 import io
 import itertools
+import json
 import re
+import shutil
 import socket
 import threading
 import time
@@ -37,7 +39,15 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import CAMERA, FakeBackend, FakeInference, multipart, pose, textured
+from tests.fakes.service import (
+    CAMERA,
+    FakeBackend,
+    FakeInference,
+    multipart,
+    placed_at_priors,
+    pose,
+    textured,
+)
 
 pytestmark = pytest.mark.browser
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -58,13 +68,28 @@ def objects(backend: FakeBackend) -> None:
     floor = np.column_stack([rng.uniform(-2, 4, 4000), rng.uniform(-2, 4, 4000), np.zeros(4000)])
     box = np.column_stack([rng.uniform(-0.1, 2.1, 300), rng.uniform(0.3, 1.7, 300),
                            rng.uniform(0.2, 0.8, 300)])
-    backend.cloud_world = Cloud(
+    backend.cloud = Cloud(
         np.vstack([floor, box]).astype(np.float32),
         np.vstack([np.full((4000, 3), 90), np.full((300, 3), [200, 40, 40])]).astype(np.uint8),
         np.concatenate([np.zeros(4000), np.full(300, 3)]).astype(np.uint32))
-    backend.objects_world = [{"id": 3, "label": LABEL, "center": [1.0, 1.0, 0.5],
-                              "size": [2.4, 1.6, 0.8], "score": 0.8, "label_votes": {LABEL: 1.6},
-                              "observations": 4, "created_update": 1, "last_seen_update": 1}]
+    backend.objects = [{"id": 3, "label": LABEL, "center": [1.0, 1.0, 0.5],
+                        "size": [2.4, 1.6, 0.8], "score": 0.8}]
+
+
+def listed_objects(mp: pytest.MonkeyPatch, backend: FakeBackend) -> None:
+    """Every version lists ``backend.objects``: the images show none to detect."""
+    from oh_my_slam.mapping.anchored_objects import ObjectMap
+
+    def records(self: ObjectMap) -> dict[str, Any]:
+        return {"surfaces": [], "objects": [
+            {"id": o["id"], "label": o["label"], "detected_as": [], "score": o["score"],
+             "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
+             "extent_seen": 1.0, "mean_rgb": [200, 40, 40], "detection_votes": [],
+             "state": "confirmed", "moved_from_m": None, "first_seen_version": 1,
+             "last_seen_version": 1, "supported_by": None, "inside_of": None, "seen_from": []}
+            for o in backend.objects]}
+
+    mp.setattr(ObjectMap, "records", records)
 
 
 class Site:
@@ -78,14 +103,16 @@ class Site:
     def commit(self, name: str, names: list[str], poses: list[Any] | None = None,
                timeout: float = 30) -> dict[str, Any]:
         """One update of map ``name`` with frames named ``names`` (at ``poses``, else the four
-        of ``POSES`` in turn), waited for."""
-        frames, files = [], {}
+        of ``POSES`` in turn) sent as metric priors, waited for."""
+        frames: list[dict[str, Any]] = []
+        files: dict[str, bytes] = {}
         for k, frame in enumerate(names):
             i = self.n
             self.n += 1
-            files[f"img{i}"] = self.backend.add(textured(i), POSES[i % 4] if poses is None
-                                                else poses[k])
-            frames.append({"name": frame, "image": f"img{i}", "camera_id": "cam"})
+            T = POSES[i % 4] if poses is None else poses[k]
+            files[f"img{i}"] = self.backend.add(textured(i), T)
+            frames.append({"name": frame, "image": f"img{i}", "camera_id": "cam",
+                           "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
         data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
@@ -110,7 +137,7 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     store = Store(data)
     store.create()
     timings = Timings()
-    updater = Updater(store, backend, timings, prior_first=False)
+    updater = Updater(store, backend, timings)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
     jobs.start()
     derived = Derived(store, backend.read)
@@ -123,7 +150,9 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     port = sock.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    with TestClient(app) as http:
+    with pytest.MonkeyPatch.context() as mp, TestClient(app) as http:
+        placed_at_priors(mp)  # these random textures share no feature
+        listed_objects(mp, backend)
         s = Site(http, backend, store, f"http://127.0.0.1:{port}")
         build(s)
         thread.start()
@@ -161,15 +190,12 @@ HOUSE_OBJECTS = 24
 
 @pytest.fixture(scope="module")
 def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
-    """A synthetic house-sized map: one update of frames on a 12 m square, 0.5 m apart and
-    turning, through the mapper double, at least ``HOUSE_KEYFRAMES`` of them kept (a few random
-    textures fall to the blur check), and ``HOUSE_OBJECTS`` objects spread over it.
-
-    The older mapper's rotation-consistency check (``Updater._rotations_bad``) is off while it is
-    built: it pairs every two close frames (about 5 minutes for 500), these random textures
-    share no feature, so it would reject nothing, and its own tests are in tests/unit."""
+    """A synthetic house-sized map: ``HOUSE_KEYFRAMES`` keyframes on a 12 m square, 0.5 m apart
+    and turning, and ``HOUSE_OBJECTS`` objects spread over it. The first four are an update's;
+    the version the page opens is committed with the others added as copies of their rows at
+    places of their own (the engine takes minutes for 500 frames)."""
     side = 24
-    poses = [pose((i * 37) % 360, (i % side) * 0.5, (i // side) * 0.5) for i in range(540)]
+    poses = [pose((i * 37) % 360, (i % side) * 0.5, (i // side) * 0.5) for i in range(HOUSE_KEYFRAMES)]
     rng = np.random.default_rng(1)
     floor = np.column_stack([rng.uniform(-1, 12.5, 20000), rng.uniform(-1, 12.5, 20000),
                              np.zeros(20000)])
@@ -179,18 +205,22 @@ def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
         parts.append(c + rng.uniform(-0.3, 0.3, (200, 3)))
         ids.append(np.full(200, k + 1))
         found.append({"id": k + 1, "label": f"thing{k}", "center": c.tolist(),
-                      "size": [0.6, 0.6, 0.6], "score": 0.8, "label_votes": {f"thing{k}": 1.6},
-                      "observations": 4, "created_update": 1, "last_seen_update": 1})
+                      "size": [0.6, 0.6, 0.6], "score": 0.8})
     xyz = np.vstack(parts).astype(np.float32)
     backend = FakeBackend()
-    backend.cloud_world = Cloud(xyz, np.full((len(xyz), 3), 120, np.uint8),
-                                np.concatenate(ids).astype(np.uint32))
-    backend.objects_world = found
+    backend.cloud = Cloud(xyz, np.full((len(xyz), 3), 120, np.uint8),
+                          np.concatenate(ids).astype(np.uint32))
+    backend.objects = found
 
     def build(s: Site) -> None:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(Updater, "_rotations_bad", staticmethod(lambda *a, **k: (False, [])))
-            s.commit("big", [f"k{i:03d}" for i in range(len(poses))], poses, timeout=300)
+        s.commit("big", [f"k{i:03d}" for i in range(4)], poses[:4])
+        rec = s.store.version("big")
+        rows = [{**rec["frames"][i % 4], "name": f"k{i:03d}", "T_map_cam": T.tolist()}
+                for i, T in enumerate(poses)]
+        mapper = s.store.work / "house"
+        shutil.copytree(s.store.mapper_dir("big"), mapper)
+        objs = json.loads(s.store.version_file("big", 1, "objects.json").read_text())
+        s.store.commit("big", {**rec, "frames": rows}, mapper, {"objects.json": objs})
 
     with serve(Path(tmp_path_factory.mktemp("big")) / "data", backend, build) as s:
         yield s
@@ -652,7 +682,11 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
     files = []
     for k in range(3):
         p = tmp_path / f"shot{k + 1}.jpg"
-        p.write_bytes(site.backend.add(textured(5000 + k), POSES[k]))
+        # side by side before the flat 2 m the depth model sees: MapAnything's poses are confirmed
+        T = pose(0, 0, 0.2 * k)
+        image = site.backend.add(textured(5000 + k), T)
+        site.backend.mv_add(image, T)
+        p.write_bytes(image)
         files.append(str(p))
     pg = page.open(f"{site.url}/ui/")
     until(pg, "!document.getElementById('new-map').disabled")
@@ -696,13 +730,13 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
 def test_a_running_job_is_cancelled_from_the_page(site: Site, page: Page,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
-    register = site.backend.register
+    infer = site.backend.infer  # the monocular depth its registration waits for
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         release.wait(30)
-        return register(*args, **kwargs)
+        return infer(*args, **kwargs)
 
-    monkeypatch.setattr(site.backend, "register", slow)
+    monkeypatch.setattr(site.backend, "infer", slow)
     data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": [
         {"name": "z0", "image": "z", "camera_id": "cam"}]},
         {"z": site.backend.add(textured(6000), POSES[0])})

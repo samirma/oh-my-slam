@@ -21,11 +21,14 @@ similarity: the mapper's frame is the map frame, and stored poses never move.
 from __future__ import annotations
 
 import functools
+import math
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -35,6 +38,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import register_ma, sigmas, standpoint
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import (
+    MIN_DEPTH_M,
     MONOCULAR_SIGMA_REL,
     TOO_CLOSE_M,
     AnchoredMap,
@@ -42,6 +46,7 @@ from oh_my_slam.mapping.anchored import (
     FrameIn,
     Keyframe,
     Placement,
+    epipolar,
     job_features,
     natural_key,
     pose_residual,
@@ -60,7 +65,7 @@ from oh_my_slam.mapping.quality import (
     scale_check,
     too_close,
 )
-from oh_my_slam.service import focal_check
+from oh_my_slam.service import focal_check, prior_level
 from oh_my_slam.service.backend import MONO_GRID_SIDE, Mono
 from oh_my_slam.service.store import (
     DEPTH_UNUSED,
@@ -84,6 +89,15 @@ INFERENCE_IN_FLIGHT = 2
 # recent, after the stored keyframes and this engine's own frames
 ANCHOR_ORDER = 2 * 10 ** 9
 LOW_CONFIDENCE_SIGMA_M = 0.10  # as update.LOW_CONFIDENCE_SIGMA_M
+IN_FRONT = 3.0  # ``no_surface``
+FRONT_PX = 15  # ``shared_front``: the width of what it takes (depth pixels),
+FRONT_COLOUR = 25.0  # and how far each colour channel (0-255) may differ between the photos
+FRONT_AGREE = 0.1  # how far off two photos may measure the surface behind it (``_votes``)
+FRONT_BESIDE = 0.2  # the share of a pixel's surroundings that is taken where it goes on beside it
+# a placed photo (``shared_front``): pose, depth camera matrix, depth, monocular depth, photo
+View = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float32], NDArray[np.float32],
+             NDArray[np.uint8]]
+LINK_THREADS = 6  # ``_MaRun._links``: about 25 ms a pair of 4000 keypoints on them all
 NONE_ENGINE_ENV = multiview_engines.NONE_ENGINE_ENV
 
 
@@ -117,22 +131,6 @@ def _trusted(fr: _Frame) -> bool:
     return fr.work.trust in ("metric", "drifting")
 
 
-def _register_none(up: Updater, am: AnchoredMap, frames: list[_Frame], workdir: Path,
-                   progress: Callable[[str], None], job: Job,
-                   pairs: standpoint.Pairs | None = None,
-                   feats: dict[int, Features] | None = None) -> tuple[list[Placement], float, float]:
-    """The camera-only frames by MapAnything (``_MaRun``) against the map's confirmed
-    keyframes. Returns the placements (frames' order) and the registration and fusion
-    seconds."""
-    run = _MaRun(up, am, frames, workdir, pairs or standpoint.Pairs(), feats or {}, job,
-                 lambda: None)
-    run.first()
-    for fr in frames:
-        pl = run.got[fr.work.index]
-        progress(f"{fr.work.name}: {pl.status} ({pl.reason or pl.method})")
-    return [run.got[fr.work.index] for fr in frames], run.reg_s, run.fuse_s
-
-
 class _MaRun:
     """MapAnything over a job's camera-only frames (``register_ma``), each registered one added
     as a keyframe; its depth scale is the map's, and its camera height feeds the map's depth
@@ -157,6 +155,7 @@ class _MaRun:
         self.got: dict[int, Placement] = {}
         self.kf_of: dict[str, str] = {}  # ``new<index>`` anchor key -> its keyframe's id
         self.reg: register_ma.Registration | None = None
+        self.linked: dict[tuple[str, str], int] = {}  # ``_links``
         self.reg_s = self.fuse_s = 0.0
 
     def first(self) -> list[Keyframe]:
@@ -182,7 +181,7 @@ class _MaRun:
                                        fr.depth_m if _has_depth(fr) else None,
                                        fr.measures.features, fr.ignore))
         self.reg = register_ma.Registration(self._mapanything, new, stored, self._ambiguous,
-                                            self._joint())
+                                            self._joint(), self._links)
         self.reg.run()
         self.reg.recheck()  # across the calls: what later calls registered
         # a frame still unconfirmed is inferred again, once each time the pool grew since its
@@ -190,6 +189,32 @@ class _MaRun:
         self.reg.retry()
         self.reg_s += time.perf_counter() - t
         return self._place(self.frames)
+
+    def _links(self, pairs: list[tuple[str, str]]) -> list[int]:
+        """The epipolar inliers of pairs of views (``register_ma.Links``), each measured once per
+        job, on ``LINK_THREADS`` threads."""
+        by_index = {fr.work.index: fr for fr in self.frames}
+
+        def view(key: str) -> tuple[Features, Intrinsics] | None:
+            if key.startswith("new"):
+                fr = by_index[int(key[3:])]
+                got = self.feats.get(fr.work.index)
+                return None if got is None else (got, fr.cam.canonical())
+            k = self.am.keyframe(key)
+            v = None if k is None else standpoint.keyframe_view(self.am, k)
+            return None if v is None else (v.feats, v.K)
+
+        todo = [p for p in dict.fromkeys(pairs) if p not in self.linked]
+        views = {key: view(key) for key in dict.fromkeys(key for p in todo for key in p)}
+
+        def count(p: tuple[str, str]) -> int:
+            a, b = views[p[0]], views[p[1]]
+            e = None if a is None or b is None else epipolar(*a, *b)
+            return 0 if e is None else len(e.ua)
+
+        with ThreadPoolExecutor(LINK_THREADS) as pool:
+            self.linked.update(zip(todo, pool.map(count, todo), strict=True))
+        return [self.linked[p] for p in pairs]
 
     def _mapanything(self, images: list[Path], Ks: list[Intrinsics], poses: list[Any]) -> Any:
         self.check()  # a cancelled job starts no call
@@ -296,6 +321,9 @@ class _MaRun:
             self.pairs)
         self.reg_s += time.perf_counter() - t
         t = time.perf_counter()
+        self._look_again([fr for fr in frames if res[fr.work.index].status == "registered"
+                     and not _has_depth(fr)])
+        no_surfaces = self._no_surfaces(frames, res, turned)
         added = []
         for fr in frames:
             p = res[fr.work.index]
@@ -330,7 +358,10 @@ class _MaRun:
                                          round(rot_deg(T[:3, :3].T @ p.T[:3, :3]), 3)),
                            image_sigmas=image if ht else None, height_term=ht,
                            # its call's anchors (a seeded component's floor, ``_seed_floor``)
-                           refs=tuple(self.kf_of.get(a, a) for a in p.anchors))
+                           refs=tuple(self.kf_of.get(a, a) for a in p.anchors),
+                           # a standpoint or a height moved it off its solve's position
+                           solve_m=round(math.hypot(p.solve_m, float(np.linalg.norm(
+                               T[:3, 3] - p.T[:3, 3]))), 4))
             # a pose its anchors leave unconstrained in translation counts only its rotation in
             # displacement (map.md §1 "New-frame displacement"); a turned one is rotation-only
             pl.unconstrained = fr.work.index not in turned and am.unconstrained_against(
@@ -345,14 +376,201 @@ class _MaRun:
             kind = "sensor" if _has_depth(fr) else "mono"
             if kind == "sensor":  # its depth image's residual against the map (scale_sigma_rel)
                 am.depth_residual(f, T, depth, Kg)
+            if fr.work.index in no_surfaces:  # an engine gives every pixel a depth, the sky's too
+                depth = without_ignored((depth, None, None, None),
+                                        no_surfaces[fr.work.index])[0]
             if kind == "mono":  # its camera height refines the scale (not an unjudged frame's)
                 depth, _ = am.refine_scale(f, T, sp, depth, Kg, am.scale.k)
             assert fr.rgb is not None
-            added.append(am.add(f, feats[fr.work.index], pl, depth, Kg, kind, None))
+            added.append(am.add(f, feats[fr.work.index], pl, depth, Kg, kind, None,
+                                multi_view=kind == "mono"))
             self.kf_of[f"new{fr.work.index}"] = added[-1].id
+            if fr.second is not None and fr.second[1] is not None:
+                am.ups[added[-1].id] = fr.second[1]
             self.got[fr.work.index] = pl
         self.fuse_s += time.perf_counter() - t
         return added
+
+    @staticmethod
+    def _no_surfaces(frames: list[_Frame], res: dict[int, Any], turned: dict[int, Any]
+                     ) -> dict[int, NDArray[np.bool_]]:
+        """Per frame looked at again (``_look_again``), where its depth holds no surface
+        (``no_surface``, ``shared_front``)."""
+        views = {}
+        for fr in frames:
+            p = res[fr.work.index]
+            if p.status == "registered" and fr.second is not None and fr.rgb is not None:
+                T = turned[fr.work.index][0] if fr.work.index in turned else p.T
+                views[fr.work.index] = (T, p.K_depth, p.depth, fr.second[0], fr.rgb)
+        return dict(zip(views, shared_front(list(views.values())), strict=True))
+
+    def _look_again(self, frames: list[_Frame]) -> None:
+        """What the monocular depth model says of each of ``frames`` an engine placed
+        (``_Frame.second``, once per job): its depth, and on a new camera-only map the camera's
+        up direction (``AnchoredMap.ups``)."""
+        todo = [fr for fr in frames if fr.second is None]
+        new = self.am.levels()
+
+        def see(fr: _Frame) -> None:
+            self.check()  # a cancelled job starts no inference
+            assert fr.path is not None
+            depth, _, _, up = self.up.backend.infer(fr.path, fr.cam.canonical(), new,
+                                                       fr.ignore).as_tuple()
+            fr.second = depth, up if new else None
+
+        with ThreadPoolExecutor(INFERENCE_IN_FLIGHT) as pool:
+            list(pool.map(see, todo))
+
+
+def no_surface(depth: NDArray[np.float32], mono: NDArray[np.float32]) -> NDArray[np.bool_]:
+    """Where a multi-view engine's ``depth`` of a photo holds no surface, by the photo's
+    monocular depth ``mono`` (any grid of it): the sky (no depth there), and what the monocular
+    depth, at the scale of the median pixel, puts more than ``IN_FRONT`` times nearer: something
+    right before the lens, which no other view shares and the engine paints on the wall
+    behind."""
+    h, w = depth.shape
+    m = _grid(mono, w, h)
+    out: NDArray[np.bool_] = (m <= 0) | _front(depth, m)[0]
+    return out
+
+
+def _grid(depth: NDArray[np.float32], w: int, h: int) -> NDArray[np.float32]:
+    return np.asarray(cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST), np.float32)
+
+
+def _front(depth: NDArray[np.float32], m: NDArray[np.float32]
+           ) -> tuple[NDArray[np.bool_], NDArray[np.float32]]:
+    """The pixels right before the lens (``no_surface``), and the monocular depth ``m`` at the
+    scale of the median pixel."""
+    ok = (m > 0) & (depth > 0)
+    m = m * (float(np.median(depth[ok] / m[ok])) if ok.any() else 1.0)
+    out: NDArray[np.bool_] = ok & (m * IN_FRONT < depth)
+    return out, m
+
+
+@dataclass(frozen=True)
+class _Look:
+    """A placed photo as ``shared_front`` compares it: its pose, its depth and camera matrix, its
+    smoothed colours, the monocular depth at the depth's scale, and what that puts right before
+    the lens (``_front``)."""
+
+    T: NDArray[np.float64]
+    K: NDArray[np.float64]
+    depth: NDArray[np.float32]
+    colour: NDArray[np.float32]
+    near: NDArray[np.float32]
+    front: NDArray[np.bool_]
+
+    def lift(self, v: NDArray[np.int64], u: NDArray[np.int64], z: NDArray[np.float32]
+             ) -> NDArray[np.float64]:
+        """The map points of the pixels ``v, u`` at the depths ``z``."""
+        rays = np.stack([(u + 0.5 - self.K[0, 2]) / self.K[0, 0],
+                         (v + 0.5 - self.K[1, 2]) / self.K[1, 1], np.ones(len(u))], -1)
+        out: NDArray[np.float64] = (rays * z[:, None]) @ self.T[:3, :3].T + self.T[:3, 3]
+        return out
+
+    def project(self, points: NDArray[np.float64]
+                ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64],
+                           NDArray[np.bool_]]:
+        """The pixels and depths of map points, and which lie in the photo (pixel 0, 0 for the
+        others)."""
+        X = (points - self.T[:3, 3]) @ self.T[:3, :3]
+        z = X[:, 2]
+        safe = np.maximum(z, MIN_DEPTH_M)
+        u = np.floor(self.K[0, 0] * X[:, 0] / safe + self.K[0, 2])
+        v = np.floor(self.K[1, 1] * X[:, 1] / safe + self.K[1, 2])
+        h, w = self.depth.shape
+        on = (z > MIN_DEPTH_M) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+        return (np.where(on, v, 0).astype(np.int64), np.where(on, u, 0).astype(np.int64), z, on)
+
+
+def _alike(a: NDArray[np.float32], b: NDArray[np.float32]) -> NDArray[np.bool_]:
+    out: NDArray[np.bool_] = np.abs(a - b).max(axis=1) < FRONT_COLOUR
+    return out
+
+
+def _votes(looks: list[_Look], i: int, v: NDArray[np.int64], u: NDArray[np.int64],
+           near: NDArray[np.float64]) -> NDArray[np.int8]:
+    """What each photo (rows) says the pixels ``v, u`` of photo ``i`` show: 1 the surface its
+    depth gives, -1 the thing right before the lens at the map points ``near``, 0 neither. Only
+    a photo where the two lie more than ``FRONT_PX`` apart tells: it is for the surface where it
+    measures that surface there (``FRONT_AGREE``) in the same colour, and for the thing where it
+    recognises it itself, in that colour. The surface stands where more photos are for it: a
+    white wardrobe looks like a white thing anywhere on it."""
+    me = looks[i]
+    surface = me.lift(v, u, me.depth[v, u])
+    colour = me.colour[v, u]
+    votes = np.zeros((len(looks), len(v)), np.int8)
+    for k, other in enumerate(looks):
+        if k == i:
+            continue
+        sv, su, sz, son = other.project(surface)
+        nv, nu, _, non = other.project(near)
+        apart = ~non | (np.maximum(np.abs(sv - nv), np.abs(su - nu)) > FRONT_PX)
+        d = other.depth[sv, su]
+        votes[k] += son & apart & ~other.front[sv, su] & (np.abs(d - sz) < FRONT_AGREE * sz) \
+            & _alike(other.colour[sv, su], colour)
+        votes[k] -= non & apart & other.front[nv, nu] & _alike(other.colour[nv, nu], colour)
+    return votes
+
+
+def _patches(shape: tuple[int, ...], v: NDArray[np.int64], u: NDArray[np.int64]
+             ) -> NDArray[np.bool_]:
+    """The pixels ``v, u``, sampled two apart and moved by a projection, as closed areas."""
+    one = np.zeros(shape, np.uint8)
+    one[v, u] = 1
+    return np.asarray(cv2.morphologyEx(one, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0)
+
+
+def shared_front(views: list[View]) -> list[NDArray[np.bool_]]:
+    """``no_surface`` of each of a job's views (pose, depth camera matrix, depth, monocular
+    depth, photo), and what another view shows there right before the lens. The monocular model
+    recognises such a thing in one photo and paints it on the wall in the next one from the same
+    place: the thing as the one measured it is projected into the other, and counts where it is
+    more than ``IN_FRONT`` times nearer than the depth there and the photos look alike
+    (``FRONT_COLOUR``). Only the inside of a recognised region is evidence, and only a region
+    ``FRONT_PX`` wide is taken: its edges are out of focus and mixed with the wall. A surface that
+    the other photos show stays (``_votes``), in the photo that takes it for the thing's as in the
+    one it would be taken from; that one is no witness against the first, for it may have the
+    thing painted on that surface. So may others, which then speak for each other: what looks
+    like the thing right beside a taken piece, in that piece's colour, is taken with it."""
+    patch = np.ones((FRONT_PX, FRONT_PX), np.uint8)
+    looks, out = [], []
+    for T, K, depth, mono, rgb in views:
+        h, w = depth.shape
+        colour = cv2.GaussianBlur(cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
+                                  .astype(np.float32), (0, 0), 2.0)
+        front, near = _front(depth, _grid(mono, w, h))
+        looks.append(_Look(T, K, depth, np.asarray(colour, np.float32), near, front))
+        out.append(no_surface(depth, mono))
+    things: list[tuple[NDArray[np.float64], NDArray[np.float32], NDArray[np.int8],
+                       NDArray[np.int64]]] = []
+    for me in looks:
+        inside = cv2.erode(me.front.astype(np.uint8), patch, borderValue=1)
+        v, u = 2 * np.stack(np.nonzero(inside[::2, ::2]))  # the closing below fills the gaps
+        points = me.lift(v, u, me.near[v, u])
+        votes = _votes(looks, len(things), v, u, points)
+        things.append((points, me.colour[v, u], votes, votes.sum(axis=0)))
+    for i, me in enumerate(looks):
+        shared, maybe = np.zeros((2, *me.depth.shape), bool)
+        for j, (points, colour, votes, total) in enumerate(things):
+            if j == i or not len(points):
+                continue
+            v, u, z, on = me.project(points)
+            hit = np.nonzero(on & (z * IN_FRONT < me.depth[v, u])
+                             & _alike(me.colour[v, u], colour))[0]
+            maybe |= _patches(me.depth.shape, v[hit], u[hit])
+            hit = hit[(total - votes[i])[hit] <= 0]
+            hit = hit[_votes(looks, i, v[hit], u[hit], points[hit]).sum(axis=0) <= 0]
+            shared |= _patches(me.depth.shape, v[hit], u[hit])
+        taken = cv2.morphologyEx(shared.astype(np.uint8), cv2.MORPH_OPEN, patch)
+        side = (2 * FRONT_PX + 1, 2 * FRONT_PX + 1)
+        share = cv2.boxFilter(taken.astype(np.float32), -1, side)
+        mean = cv2.boxFilter(me.colour * taken[..., None], -1, side) \
+            / np.maximum(share, 1e-6)[..., None]
+        out[i] = out[i] | (taken > 0) | maybe & (share > FRONT_BESIDE) \
+            & (np.abs(me.colour - mean).max(axis=2) < FRONT_COLOUR)
+    return out
 
 
 def _canonical(fr: _Frame) -> tuple[Any, ...]:
@@ -589,14 +807,10 @@ def body_link(fr: _Frame, pl: Placement | None, am: AnchoredMap | None) -> dict[
         return None
     if pl is not None and pl.link is not None:
         return dict(pl.link)
-    if am is not None:
-        got = am.link_report(b)[0]
-        assert got is not None
-        return got
-    # no prior-first map (the older mapper's dry run): no links (map.md §1 "Every engine")
-    return {"from": b.motion.source_name, "state": "unused", "reason": "engine",
-            "baseline_m": None, "sigma_m": None, "rotation_deg": None,
-            "rotation_residual_deg": None}
+    assert am is not None  # ``link_map`` when no frame reached the engine
+    got = am.link_report(b)[0]
+    assert got is not None
+    return got
 
 
 def stereo_scale(k: Keyframe | None) -> dict[str, Any] | None:
@@ -696,7 +910,7 @@ def prior_frames_rejected(frames: list[_Frame], status: dict[int, str]) -> bool:
 
 def job_priors(frames: Sequence[_Frame]) -> list[dict[str, Any]]:
     """Every frame's prior, one the input checks rejected included: the epochs a job's priors
-    name (map.md §1 "Odometry epochs", as the older mapper's ``job_epoch``), in a job as in its
+    name (map.md §1 "Odometry epochs"), in a job as in its
     dry run."""
     return [fr.work.prior for fr in frames if _trusted(fr) and fr.work.prior is not None]
 
@@ -718,6 +932,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
     rotation_pairs: list[dict[str, Any]] = []  # the rotation check's pairs (map.md §4)
     depths_bad = False
     depth_rows: list[dict[str, Any]] = []  # the depth-consistency limit's pairs (oms/2.6)
+    level: dict[str, Any] | None = None  # ``quality.prior_gravity`` (oms/2.24)
     scale_ratios: list[float] = []  # the frames' H / h_f (``quality.scale_check``, oms/2.8)
     # the map's label vocabulary with this update's labels (map.md §5): every detection of the
     # job prompts with it and the defaults
@@ -735,7 +950,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             mapper.mkdir(parents=True, exist_ok=True)
             # a new mapper map numbers its objects and surfaces past every id the map gave
             # (a revert to a version without a stored mapper map: map.md §2 Revert)
-            up.store.seed_ids(w.map, mapper, anchored=True)
+            up.store.seed_ids(w.map, mapper)
             am = AnchoredMap(mapper)
         am.begin_job()
         am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
@@ -747,8 +962,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         pairs.cache = am.pair_cache
         tm["clone"] = round(time.perf_counter() - t, 3)
         pool = ThreadPoolExecutor(INFERENCE_IN_FLIGHT)
-        # a new map's origin frame (its first with a prior, else its first registered) also
-        # gives gravity: the angle to its prior's up axis, or the camera-only map's up
+        # a camera-only map's origin frame (its first registered) also gives gravity, its up; so
+        # do the frames that tell whether a new map's priors are level (map.md §1)
         origin = None
         if prev is None:  # in canonical name order (map.md §1, §2)
             origin = min([fr for fr in todo if _trusted(fr)] or todo, key=_canonical)
@@ -764,12 +979,17 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         # MapAnything may take some of them: the job's static content is measured over all
         spill = ma and any(not _trusted(fr) for fr in geo)
         ins = []
+        told = prior_level.sample(todo, prev)
+        monos: dict[int, Future[Mono]] = {}
         for fr in geo:
-            fut = None
-            if not _has_depth(fr) or fr is origin:
+            up_too = fr is origin or any(fr is x for x in told)
+            if not _has_depth(fr) or up_too:
                 assert fr.path is not None
-                fut = pool.submit(up.backend.infer, fr.path, fr.cam.canonical(), fr is origin)
-            ins.append(_frame_in(fr, fut))
+                monos[fr.work.index] = pool.submit(up.backend.infer, fr.path, fr.cam.canonical(),
+                                                   up_too, fr.ignore)
+            # (a depth image's frame but the origin registers without its monocular depth)
+            ins.append(_frame_in(fr, monos.get(fr.work.index)
+                                 if not _has_depth(fr) or fr is origin else None))
         # the job's static image content, over every frame whichever engine registers it
         late_ins = [_frame_in(fr, None) for fr in late]
         shared = bool(late) or spill  # else the engine measures it (``AnchoredMap.update``)
@@ -813,7 +1033,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                     geo.append(origin)
                     assert origin.path is not None
                     fin = _frame_in(origin, pool.submit(up.backend.infer, origin.path,
-                                                        origin.cam.canonical(), True))
+                                                        origin.cam.canonical(), True, origin.ignore))
                     fin.feats = late_feats.pop(origin.work.index)
                     ins.append(fin)
                     pls += am.update([fin], progress, static=False, hold=True)
@@ -896,8 +1116,9 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                                                    fr.path, dets[fr.work.index]) for fr in todo],
                                              version, functools.partial(
                                                  up.backend.look_closer, labels=labels), again,
-                                             functools.partial(standpoint.turned, am, pairs))
+                                             functools.partial(standpoint.turned, am, pairs), labels)
             tm["objects"] = round(time.perf_counter() - t, 3)
+            level = prior_level.measure(told, lambda fr: monos[fr.work.index].result())
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         t = time.perf_counter()
@@ -1029,13 +1250,14 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         "rejected_share": round(1.0 - len(kept) / len(frames), 4),
         "low_confidence_share": round(low / len(registered), 4) if registered else 0.0,
         "rebuilt": False,
-        "prior_gravity_deg": None if prev is not None or am is None else am.up_check_deg,
+        "prior_gravity_deg": None if level is None else level["angle_deg"],
+        "prior_gravity": level,
         "scale_check": scale_check(scale_ratios),
     }
     status = {i: pl.status for i, pl in placements.items()}
     job.quality = gate(q, bool(kept), w.accept_if,
                        prev is None and prior_frames_rejected(frames, status), rotations_bad,
-                       depths_bad)
+                       depths_bad, prior_level.refuses(level))
     if am is not None:
         job.scale_source, job.scale_sigma_rel = source, round(sigma, 5)
     job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
@@ -1055,7 +1277,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
               "floor_sigma_m": round(floor_sigma, 4), "pose_states": POSE_STATES,
               "bounds_m": {"min": pts.min(0).round(4).tolist(),
                            "max": pts.max(0).round(4).tolist()},
-              "points": len(am.cloud.keys), "labels": labels}
+              "points": len(am.cloud.keys), "labels": labels, "prior_gravity": level}
     job.result_version = up.store.commit(w.map, record, mapper,
                                          {"objects.json": om.records()}, w.cameras, w.masks)
     job.state, job.progress = "committed", 1.0

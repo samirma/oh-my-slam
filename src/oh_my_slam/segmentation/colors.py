@@ -1,13 +1,13 @@
 """The colour contract: one sRGB triple per object id, a pure function of the id.
 
-Every object colour must read on the viewer's dark surfaces and on the dimmed ``segmented.png``,
+Every object colour must read on the operator console's dark surfaces and over a dimmed photo,
 and must never pass for the unsegmented mid-grey (``UNSEGMENTED``, #808080). A colour is
 *admissible* when
 
-* its WCAG 2.x contrast against ``DARK_SURFACE`` (#1d2027, the viewer's panel; its canvas
+* its WCAG 2.x contrast against ``DARK_SURFACE`` (#1d2027, the console's page; the bird's-eye canvas
   #15171c is darker) is at least ``MIN_CONTRAST`` = 3:1, the WCAG 1.4.11 minimum for graphical
-  objects. That makes it brighter (relative luminance >= 0.143) than every pixel of the dimmed
-  photo behind the masks (35 % of white, luminance <= 0.100);
+  objects. That makes it brighter (relative luminance >= 0.143) than every pixel of a photo
+  dimmed behind the masks (35 % of white, luminance <= 0.100);
 * its OKLab lightness is at most ``MAX_LIGHTNESS`` (no near-white: lines stay visible over white
   walls), its OKLab chroma at least ``MIN_CHROMA`` and its OKLab distance from #808080 at least
   ``MIN_GREY_DISTANCE``.
@@ -26,8 +26,6 @@ Lightness and chroma therefore change along with the hue instead of repeating th
 Ties go to the smallest hue offset, then to the tier ``n mod len(tiers)``. The table depends
 only on the ids (built once, in id order), so every run and every process agrees; a colour that
 would repeat an earlier id after 8-bit rounding is nudged to the nearest unused triple.
-
-Also the ``color=height`` ramp of the point-cloud attributes (viridis, low → high).
 """
 
 from __future__ import annotations
@@ -64,10 +62,6 @@ RGB = tuple[int, int, int]
 def hex_to_rgb(h: str) -> RGB:
     h = h.lstrip("#")
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-
-
-def rgb_to_hex(rgb: RGB) -> str:
-    return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -220,43 +214,3 @@ def color_for_id(object_id: int) -> RGB:
         raise ValueError(f"object ids start at 1 (got {object_id})")
     _TABLE.extend(object_id)
     return _TABLE.rgb[object_id - 1]
-
-
-def color_hex_for_id(object_id: int) -> str:
-    return rgb_to_hex(color_for_id(object_id))
-
-
-SEGMENT_CHUNK = 1 << 18  # labels coloured per step: a map's temporaries stay a few MB
-
-
-def segment_colors(labels: NDArray[Any]) -> NDArray[np.uint8]:
-    """Per-point object colour for object ids (``UNSEGMENTED`` grey for 0)."""
-    lab = np.asarray(labels).reshape(-1)
-    out = np.empty((len(lab), 3), np.uint8)
-    for s in range(0, len(lab), SEGMENT_CHUNK):
-        ids, inverse = np.unique(np.asarray(lab[s:s + SEGMENT_CHUNK], dtype=np.int64),
-                                 return_inverse=True)
-        table = np.array([UNSEGMENTED if i <= 0 else color_for_id(int(i)) for i in ids], np.uint8)
-        out[s:s + SEGMENT_CHUNK] = table.reshape(-1, 3)[inverse.reshape(-1)]
-    return out
-
-
-# viridis sampled at 0, 0.1, ..., 1 (matplotlib), linearly interpolated
-_VIRIDIS = np.array([hex_to_rgb(h) for h in (
-    "#440154", "#482475", "#414487", "#355f8d", "#2a788e", "#21918c", "#22a884", "#44bf70",
-    "#7ad151", "#bddf26", "#fde725")], np.float64)
-HEIGHT_RANGE_PERCENTILES = (1.0, 99.0)
-
-
-def height_colors(heights: NDArray[Any]) -> NDArray[np.uint8]:
-    """Viridis ramp over the robust range (1st-99th percentile) of ``heights`` (along up)."""
-    h = np.asarray(heights, dtype=np.float64).reshape(-1)
-    if len(h) == 0:
-        return np.zeros((0, 3), np.uint8)
-    lo, hi = np.percentile(h, HEIGHT_RANGE_PERCENTILES)
-    t = np.clip((h - lo) / (hi - lo), 0.0, 1.0) if hi > lo else np.full(len(h), 0.5)
-    x = t * (len(_VIRIDIS) - 1)
-    i = np.minimum(x.astype(np.int64), len(_VIRIDIS) - 2)
-    f = (x - i)[:, None]
-    rgb = _VIRIDIS[i] * (1 - f) + _VIRIDIS[i + 1] * f
-    return np.rint(rgb).astype(np.uint8)

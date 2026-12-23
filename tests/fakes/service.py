@@ -1,10 +1,8 @@
 """Test doubles of the service's backend (``oh_my_slam.service.backend.Backend``) and helpers to
 build update requests.
 
-``FakeBackend`` plays the mapper: each frame's image bytes name its true camera pose in a world
-frame (``truth``), and the mapper's internal frame is ``gauge`` applied to that world (an
-arbitrary similarity, which a "rebuild" may change). Its map is a JSON file in the mapper
-folder, so a clone of the folder is a copy of the map, as with the real mapper."""
+``FakeBackend`` plays the inference server: each image's bytes name its true camera pose in a
+world frame (``truth``), its depth and its detections."""
 
 from __future__ import annotations
 
@@ -21,15 +19,11 @@ import numpy as np
 from PIL import Image
 
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.service.backend import (
     Cloud,
-    InternalFrame,
     InternalMap,
     Mono,
     MvView,
-    NothingRegisteredError,
-    Registered,
 )
 
 
@@ -46,6 +40,41 @@ def textured(seed: int, w: int = 320, h: int = 240) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(img).save(buf, format="JPEG", quality=95)
     return buf.getvalue()
+
+
+def sparse(seed: int, w: int = 320, h: int = 240) -> bytes:
+    """A sharp JPEG with few features (a few dozen), which no other seed's image matches."""
+    rng = np.random.default_rng(seed)
+    img = np.full((h, w, 3), 128, np.uint8)
+    for _ in range(18):
+        x, y = (int(v) for v in rng.integers(10, [w - 40, h - 40]))
+        a, b = (int(v) for v in rng.integers(12, 34, 2))
+        cv2.rectangle(img, (x, y), (x + a, y + b), tuple(int(c) for c in rng.integers(0, 255, 3)), -1)
+    return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+def placed_at_priors(monkeypatch: Any) -> None:
+    """The engine registers every frame at its metric prior: its images are not looked at
+    (tests of what the service derives from a map, on images that show nothing of the scene)."""
+    from oh_my_slam.mapping.anchored import AnchoredMap, Placement
+
+    real = AnchoredMap._place_images
+
+    def place(self: Any, f: Any, feats: Any, cands: Any, pred: Any, ln: Any) -> Placement:
+        if pred is None:  # no prior: the engine's own
+            return real(self, f, feats, cands, pred, ln)
+        T, sp, sr = pred
+        depth, K, *_ = f.mono()
+        v, u = (a.ravel() for a in np.mgrid[8:K.height:24, 8:K.width:24])
+        z = depth[v, u].astype(np.float64)
+        ok = z > 0
+        cam = np.column_stack([(u - K.cx) / K.fx * z, (v - K.cy) / K.fy * z, z])[ok]
+        uv = np.column_stack([u, v])[ok] * [f.K.width / K.width, f.K.height / K.height]
+        return Placement(f.name, "registered", None, T, sp, sr, 100, "pnp", (0.0, 0.0),
+                         align_T=T, image_sigmas=(sp, sr), prior_ref=T, has_prior=True,
+                         lifted=(cam @ T[:3, :3].T + T[:3, 3], uv.astype(np.float64)))
+
+    monkeypatch.setattr(AnchoredMap, "_place_images", place)
 
 
 def plain(w: int = 320, h: int = 240) -> bytes:
@@ -86,32 +115,16 @@ CAMERA = {"fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0, "width": 320, "hei
 @dataclass
 class FakeBackend:
     truth: dict[str, np.ndarray] = field(default_factory=dict)  # sha256 of the image -> T_world_cam
-    gauge: Sim3 = field(default_factory=lambda: Sim3(0.5, np.eye(3), np.array([1.0, 2.0, 0.0])))
-    refuse: set[str] = field(default_factory=set)  # shas the mapper does not place
-    depth_m: dict[str, float] = field(default_factory=dict)  # sha -> median depth (world m)
-    floor_z: float | None = 0.0  # world floor
-    noise: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> world offset of the pose
     ready: bool = True
-    mono: float | None = 2.0
-    rebuild_with: Sim3 | None = None  # a new gauge applied to every stored frame on register
-    calls: list[list[str]] = field(default_factory=list)
-    masks: list[dict[str, str]] = field(default_factory=list)  # the ignore masks of each call
-    points_z: np.ndarray | None = None  # the cloud's heights (world), for a mapper without floor
-    nothing: bool = False
-    stats: dict[str, Any] = field(default_factory=lambda: {"observations": 400.0,
-                                                           "reproj_error": 0.6,
-                                                           "ref_overlap": 0.5,
-                                                           "ref_measurable": 1.0})
     mono_depth: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> true z-depth
     mono_scale: float = 1.0
     descriptors: dict[str, np.ndarray] = field(default_factory=dict)
     infers: list[tuple[str, bool]] = field(default_factory=list)
+    infer_ignores: list[np.ndarray | None] = field(default_factory=list)
     infer_error: bool = False
-    depth_maps: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> depth (world m)
-    cloud_world: Cloud | None = None  # the fused cloud (world frame)
-    objects_world: list[dict[str, Any]] = field(default_factory=list)  # center/R/size (world)
-    # the latest update's object changes (``InternalMap.object_changes``: moved, removed ids)
-    object_changes: dict[str, list[int]] = field(default_factory=dict)
+    # set: what every map's cloud and objects are (map frame), in place of the engine's own
+    cloud: Cloud | None = None
+    objects: list[dict[str, Any]] = field(default_factory=list)  # center/R/size
     # MapAnything (``geometry_views``): each image's pose (sha -> T_world_cam, else ``truth``,
     # else the identity) relative to the call's first view, its depth ``mono_depth`` (else a
     # flat 2 m), both times ``mv_scale``; out of memory above ``mv_oom`` views. An image whose
@@ -137,17 +150,23 @@ class FakeBackend:
     # up direction ``infer`` answers with gravity; the detections and the monocular depth of an
     # image whose bytes are unknown (a frame the service encoded again)
     asked: list[tuple[float, bool]] = field(default_factory=list)
-    up: Any = (0.0, -1.0, 0.0)
+    # the up direction of every image; None: that of single images by their sha256 (``ups``),
+    # else a known image's true one, else a level camera's
+    up: Any = None
+    ups: dict[str, Any] = field(default_factory=dict)
     other_detections: list[Any] = field(default_factory=list)
     other_depth: np.ndarray | None = None
-    # the bytes of every image a model got (``infer``, ``detect``, ``register``'s inputs), in
+    # the bytes of every image a model got (``infer``, ``detect``), in
     # call order: map.md §2 "Ignored pixels", a model sees the image unaltered
     received: list[bytes] = field(default_factory=list)
 
-    def add(self, image: bytes, T: np.ndarray, depth_m: float = 2.0) -> bytes:
+    def add(self, image: bytes, T: np.ndarray, depth_m: float | None = None) -> bytes:
+        """``image`` seen from ``T``; ``depth_m``: its flat monocular depth (else 2 m)."""
         sha = hashlib.sha256(image).hexdigest()
         self.truth[sha] = T
-        self.depth_m[sha] = depth_m
+        if depth_m is not None:
+            with Image.open(io.BytesIO(image)) as img:
+                self.mono_depth[sha] = np.full((img.height, img.width), depth_m)
         return image
 
     def interactive(self) -> FakeBackend:
@@ -161,16 +180,14 @@ class FakeBackend:
         if not self.ready:
             raise ApiError("inference_unavailable", "down (test)")
 
-    def median_depth(self, image: Path, K: Intrinsics, ignore: Any = None) -> float | None:
-        self.median_ignores = [*getattr(self, "median_ignores", []), ignore]
-        return self.mono
-
-    def infer(self, image: Path, K: Intrinsics, gravity: bool = False) -> Mono:
+    def infer(self, image: Path, K: Intrinsics, gravity: bool = False,
+              ignore: np.ndarray | None = None) -> Mono:
         """Monocular depth: ``mono_depth`` of the image's bytes (times ``mono_scale``), else a
         flat 2 m; the retrieval descriptor ``descriptors`` gives; up when asked."""
         from oh_my_slam.service.errors import ApiError
 
         self.infers.append((image.name, gravity))
+        self.infer_ignores.append(ignore)
         self.received.append(image.read_bytes())
         if self.infer_error:
             raise ApiError("inference_unavailable", "down (test)")
@@ -180,7 +197,13 @@ class FakeBackend:
         if depth.shape != (K.height, K.width):  # a depth grid smaller than the image
             K = K.resized(depth.shape[1], depth.shape[0])
         return Mono(depth.astype(np.float32), K, self.descriptors.get(sha),
-                    np.asarray(self.up, np.float64) if gravity else None)
+                    self._up(sha) if gravity else None)
+
+    def _up(self, sha: str) -> np.ndarray:
+        up = self.ups.get(sha) if self.up is None else self.up
+        if up is None and sha in self.truth:
+            up = self.truth[sha][2, :3]  # T_world_cam's rotation, transposed, times z
+        return np.asarray((0.0, -1.0, 0.0) if up is None else up, np.float64)
 
     def mv_add(self, image: bytes, T: np.ndarray) -> None:
         sha = hashlib.sha256(image).hexdigest()
@@ -256,91 +279,15 @@ class FakeBackend:
         self.looked.append((image.name, [r.box for r in regions]))
         return list(self.closer(image, regions, dets))
 
-    def _internal(self, sha: str) -> np.ndarray:
-        T = self.truth[sha].copy()
-        T[:3, 3] = T[:3, 3] + self.noise.get(sha, np.zeros(3))
-        return self.gauge.pose(T)
-
-    def register(self, mapper_dir: Path, inputs: list[Path], intrinsics: dict[Path, Intrinsics],
-                 log: Path, masks: dict[Path, Path] | None = None, labels: Any = ()
-                 ) -> Registered:
-        self.calls.append([p.name for p in inputs])
-        self.received += [p.read_bytes() for p in inputs]
-        self.prompted.append(list(labels))
-        self.masks.append({p.name: m.name for p, m in (masks or {}).items()})
-        if self.nothing:
-            raise NothingRegisteredError("nothing (test)")
-        mapper_dir.mkdir(parents=True, exist_ok=True)
-        f = mapper_dir / "fake.json"
-        state = json.loads(f.read_text()) if f.exists() else {"frames": [], "next": 0}
-        if self.rebuild_with is not None:
-            for fr in state["frames"]:
-                old = Sim3.from_dict(state["gauge"])
-                T = old.inverse().pose(np.array(fr["T"]))
-                T[:3, 3] += self.noise.get(fr["sha"], np.zeros(3))
-                fr["T"] = self.rebuild_with.pose(T).tolist()
-            self.gauge = self.rebuild_with
-        rejected = []
-        for p in inputs:
-            sha = hashlib.sha256(p.read_bytes()).hexdigest()
-            if sha in self.refuse or sha not in self.truth:
-                rejected.append(str(p))
-                continue
-            images = mapper_dir / "images"
-            images.mkdir(exist_ok=True)
-            (images / f"f{state['next']:06d}.jpg").write_bytes(p.read_bytes())
-            state["frames"].append({"name": f"f{state['next']:06d}", "source": str(p),
-                                    "T": self._internal(sha).tolist(), "sha": sha,
-                                    "fx": intrinsics[p].fx})
-            state["next"] += 1
-        state["gauge"] = self.gauge.to_dict()
-        state["rebuilt"] = self.rebuild_with is not None
-        f.write_text(json.dumps(state))
-        return Registered(rejected, objects=3)
-
     def read(self, mapper_dir: Path) -> InternalMap:
-        from oh_my_slam.service.backend import is_anchored, read_anchored
+        from oh_my_slam.service.backend import read_anchored
 
-        if is_anchored(mapper_dir):  # a prior-first map: read as the real backend does
-            return read_anchored(mapper_dir)
-        state = json.loads((mapper_dir / "fake.json").read_text())
-        gauge = Sim3.from_dict(state["gauge"])
-        frames = [InternalFrame(f["name"], f["source"], np.array(f["T"]), f["fx"],
-                                dict(self.stats)) for f in state["frames"]]
-        shas = {f["name"]: f["sha"] for f in state["frames"]}
-
-        def depth(name: str) -> np.ndarray | None:
-            sha = shas.get(name)
-            if sha is not None and sha in self.depth_maps:
-                return (self.depth_maps[sha] * gauge.s).astype(np.float32)
-            if sha is None or sha not in self.depth_m:
-                return None
-            return np.full((24, 32), self.depth_m[sha] * gauge.s, np.float32)
-
-        def image(name: str) -> Path | None:
-            p = mapper_dir / "images" / f"{name}.jpg"
-            return p if name in shas else None
-
-        def cloud() -> Cloud | None:
-            c = self.cloud_world
-            if c is None:
-                return None
-            return Cloud(gauge.point(np.asarray(c.xyz, np.float64)).astype(np.float32), c.rgb,
-                         c.object_id)
-
-        def objects() -> list[dict[str, Any]]:
-            return [{**o, "center": gauge.point(np.asarray(o["center"], np.float64)).tolist(),
-                     "R": (gauge.R @ np.asarray(o.get("R", np.eye(3)))).tolist(),
-                     "size": (np.asarray(o["size"]) * gauge.s).tolist()}
-                    for o in self.objects_world]
-
-        floor = None if self.floor_z is None else float(gauge.point(np.array([0, 0, self.floor_z]))[2])
-        lo = gauge.point(np.array([-1.0, -1.0, 0.0]))
-        hi = gauge.point(np.array([3.0, 3.0, 2.0]))
-        pz = None if self.points_z is None else self.points_z * gauge.s + gauge.t[2]
-        return InternalMap(frames, floor, (np.minimum(lo, hi).tolist(), np.maximum(lo, hi).tolist()),
-                           bool(state.get("rebuilt")), depth, pz, image, cloud, objects,
-                           object_changes=dict(self.object_changes))
+        m = read_anchored(mapper_dir)
+        if self.cloud is not None:
+            m.cloud = lambda: self.cloud
+        if self.objects:
+            m.objects = lambda: self.objects
+        return m
 
     def terminate(self) -> None:
         pass

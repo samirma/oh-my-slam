@@ -1,8 +1,8 @@
 """A NumPy stand-in for the few parts of ``torch`` the server's model adapters use.
 
 The adapters (``oh_my_slam.server.models``) import ``torch`` and their model libraries inside their
-methods. The unit tests run offline in a process that also imports Open3D, where real torch must
-never be imported (duplicate libomp aborts the process), so they put this module — and fake model
+methods. The unit tests run offline in a process that never loads real torch (it lives in the
+inference server's process only), so they put this module — and fake model
 libraries built on it — into ``sys.modules`` (:func:`installed`) and run the adapters' real pre- and
 post-processing without weights or a device.
 

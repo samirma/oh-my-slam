@@ -20,12 +20,11 @@ import pytest
 
 from oh_my_slam.core.log import ContextFilter, log_context
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping import anchor, sigmas
 from oh_my_slam.mapping import anchored as an
+from oh_my_slam.mapping import sigmas
 from oh_my_slam.mapping.anchored import AnchoredMap, FrameIn
-from oh_my_slam.mapping.quality import drift_correction
 from tests.synth.room import base_pose, look
-from tests.unit.test_round14 import H, K, _floor_points, frame, old, prior, shot  # noqa: F401
+from tests.unit.test_round14 import H, K, _floor_points, frame, prior, shot
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_nav import decode
 from tests.unit.test_service_prior_first import (
@@ -536,7 +535,21 @@ def test_the_floor_factor_applies_to_content_only(tmp_path: Path) -> None:
 # -- P29 S6: drift_correction, T_map_cam, prior residuals (oms/2.5) ---------------------------------
 
 
+def _drifting(c: Client, poses: list[np.ndarray], tag: str, off: np.ndarray | None = None,
+              depth: bool = True) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    fr, files = frames_for(c, poses, tag=tag, depth=depth, trust="drifting")
+    for f, T in zip(fr, poses, strict=True):
+        P = T.copy()
+        if off is not None:
+            P[:3, 3] += off
+        f["prior"] = {"trust": "drifting", "T_map_cam": P.tolist(), "sigma_pos_m": 0.05,
+                      "sigma_rot_deg": 2.0}
+    return fr, files
+
+
 def test_drift_correction_values() -> None:
+    from oh_my_slam.mapping.quality import drift_correction
+
     assert drift_correction([], 1.0) is None
     assert drift_correction([(0.1, 2.0), (0.3, 1.0)], 1.02) == {
         "translation_m": 0.3, "rotation_deg": 2.0, "odo_scale": 1.02, "held": False,
@@ -550,34 +563,6 @@ def test_drift_correction_values() -> None:
     m.drift.ref_T[:3, 3] += [0.2, 0.0, 0.0]
     moved, odo = m.drift_moves([prior(P, "drifting", st=0.5)])
     assert moved[0][0] == pytest.approx(0.2) and odo == 1.1
-    from oh_my_slam.service.update import mapper_drift_correction
-
-    class Work:
-        def __init__(self, p: dict[str, Any] | None) -> None:
-            self.prior = p
-            self.trust = "none" if p is None else p["trust"]
-
-    fr = [type("F", (), {"work": Work(prior(P, "drifting"))})(),
-          type("F", (), {"work": Work(None)})()]
-    assert mapper_drift_correction(fr, None) == {  # type: ignore[arg-type]
-        "translation_m": 0.0, "rotation_deg": 0.0, "odo_scale": 1.0, "held": False,
-        "agreeing_frames": [], "restarted": None}
-    sim = anchor.Sim3(1.25, np.eye(3), np.array([0.1, 0.0, 0.0]))
-    got = mapper_drift_correction(fr, sim)  # type: ignore[arg-type]
-    assert got is not None and got["odo_scale"] == 0.8 and got["translation_m"] > 0
-    assert mapper_drift_correction(fr[1:], sim) is None  # type: ignore[arg-type]
-
-
-def _drifting(c: Client, poses: list[np.ndarray], tag: str, off: np.ndarray | None = None,
-              depth: bool = True) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
-    fr, files = frames_for(c, poses, tag=tag, depth=depth, trust="drifting")
-    for f, T in zip(fr, poses, strict=True):
-        P = T.copy()
-        if off is not None:
-            P[:3, 3] += off
-        f["prior"] = {"trust": "drifting", "T_map_cam": P.tolist(), "sigma_pos_m": 0.05,
-                      "sigma_rot_deg": 2.0}
-    return fr, files
 
 
 def test_jobs_and_dry_runs_report_the_drift_correction(client: Client,  # noqa: F811
@@ -759,76 +744,6 @@ def test_input_rows_carry_detail_by_status() -> None:
                      "floor_not_judged")["detail"] is None
     assert input_row("a", "rejected", "prior_conflict", 0, T, 0.1, 1.0, (0.3, 0.0), None, None,
                      "floor_not_judged")["detail"] is None
-
-
-def test_the_older_mapper_does_not_judge_a_monocular_frame_beyond_the_bound() -> None:
-    from oh_my_slam.service.update import Updater
-
-    z, Kg, T = _floor_points(0.5)
-
-    class Cam:
-        height_above_floor_m, height_sigma_m = 0.5, 0.01
-
-        @staticmethod
-        def canonical() -> Intrinsics:
-            return Kg
-
-    class Work:
-        height_m, height_sigma_m = None, None
-
-    class Fr:
-        internal = type("I", (), {"name": "k"})()
-        pose, sigma_pos_m, cam, work = T, 0.01, Cam(), Work()
-        depth_m: Any = None
-        detail: str | None = None
-
-    internal = type("M", (), {})()
-    internal.depth = lambda name: z * 2.0
-    fr = Fr()
-    assert not Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-    assert fr.detail == "floor_not_judged"
-    assert fr.floor_unjudged  # P29b: left out of the grid's evidence, though not listed
-
-
-def test_the_older_mapper_withholds_an_unjudged_frames_grid_evidence(
-        old: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """P29b, the older mapper: a frame the floor check did not judge keeps its registration,
-    pose and ``detail`` ``floor_not_judged``, is not in ``floor_inconsistent`` and not rejected,
-    but its version row feeds no occupancy, heights or free space (``derived._occupies``), as an
-    excluded frame's; its camera still stands (free by rule). A dry run predicts the same
-    quality. (The mapper's own cloud and objects, which its process builds, still hold it:
-    ``Updater._floor_off``.)"""
-    from oh_my_slam.service.derived import _occupies
-    from oh_my_slam.service.update import Updater
-    from tests.fakes.service import CAMERA, pose, textured
-
-    def judge(fr: Any, internal: Any, sim: Any) -> bool:
-        if fr.work.name == "t2":
-            fr.detail, fr.floor_unjudged = "floor_not_judged", True
-        return False
-
-    monkeypatch.setattr(Updater, "_floor_off", staticmethod(judge))
-    frames, files = [], {}
-    for i, a in enumerate((0, 30, 60, 90)):
-        T = pose(a, 0.0, 0.0, 1.2)
-        files[f"t{i}"] = old.backend.add(textured(700 + i), T)
-        frames.append({"name": f"t{i}", "image": f"t{i}", "camera_id": "cam",
-                       "prior": prior(T), "height_above_floor_m": 1.2,
-                       "height_sigma_m": 0.01})
-    d = dry(old, "m", frames, files, cameras={"cam": CAMERA})
-    job = old.update("m", frames, files, {"cam": CAMERA})
-    assert d["quality"]["floor_inconsistent"] == job["quality"]["floor_inconsistent"] == []
-    rows = {i["name"]: i for i in job["inputs"]}
-    assert rows["t2"]["status"] == "registered" and rows["t2"]["detail"] == "floor_not_judged"
-    assert rows["t2"]["T_map_cam"] is not None and rows["t1"]["detail"] is None
-    rec = {r["name"]: r for r in old.service.store.version("m")["frames"]}
-    assert rec["t2"]["floor_inconsistent"] and not _occupies(rec["t2"])  # no grid evidence
-    assert _occupies(rec["t1"]) and rec["t2"]["pose_state"] == "fused"
-    from oh_my_slam.service.derived import Derived
-
-    stands = Derived(old.service.store, old.backend.read)._stands(
-        old.service.store.version("m"), old.service.store.cameras("m"))
-    assert len(stands) == 4  # its stand counts for the free-by-rule cells
 
 
 # -- containment logging ----------------------------------------------------------------------------

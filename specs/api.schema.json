@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.23. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.24. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
@@ -479,7 +479,7 @@
           ],
           "minimum": 0,
           "maximum": 1,
-          "description": "oms/2.13. Share of the image pose's inliers that are floor points (within max(0.06 m, 3 x hypot(the floor's sigma, the point's height sigma)) of the map floor as the point's reference depth places it, map.md section 2, Texture-aliasing guards). Null without a points fit (no image pose, a rotation-only fit, the older mapper) or without a map floor."
+          "description": "oms/2.13. Share of the image pose's inliers that are floor points (within max(0.06 m, 3 x hypot(the floor's sigma, the point's height sigma)) of the map floor as the point's reference depth places it, map.md section 2, Texture-aliasing guards). Null without a points fit (no image pose, a rotation-only fit) or without a map floor."
         },
         "depth_scale": {
           "type": "number",
@@ -833,7 +833,7 @@
             "detected",
             null
           ],
-          "description": "oms/2.18 (map.md section 1, Odometry epochs): signalled when the job's drifting priors named a newer odometry_epoch and the drift estimate restarted for it; detected when the job's frames showed an unsignalled re-anchor (most of them near their priors as sent and beyond the conflict bound of their priors as placed) and the estimate restarted instead of fitting a change; null otherwise. Absent on the older mapper."
+          "description": "oms/2.18 (map.md section 1, Odometry epochs): signalled when the job's drifting priors named a newer odometry_epoch and the drift estimate restarted for it; detected when the job's frames showed an unsignalled re-anchor (most of them near their priors as sent and beyond the conflict bound of their priors as placed) and the estimate restarted instead of fitting a change; null otherwise."
         }
       }
     },
@@ -960,7 +960,19 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "On a map's first update with priors: prior_gravity.angle_deg. Null otherwise, or without an estimate."
+        },
+        "prior_gravity": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PriorGravity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "oms/2.24. Whether the priors of a map's first update are level (map.md section 1). Null where prior_gravity_deg is."
         },
         "prior_disagreement_deg": {
           "type": "number",
@@ -982,11 +994,12 @@
               "max_rejected_share",
               "hard_limit",
               "prior_frames_rejected",
+              "priors_not_level",
               "rotation_inconsistent",
               "depth_inconsistent"
             ]
           },
-          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing and keeps nothing. prior_frames_rejected: every prior-carrying frame of a map's first update was rejected (map.md section 1). rotation_inconsistent: updates without priors only (map.md section 4, Rotation consistency). depth_inconsistent (oms/2.6): committed views contradict each other's sensor depth and no consistent part of the update remains (map.md section 4, Depth consistency)."
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing and keeps nothing. prior_frames_rejected: every prior-carrying frame of a map's first update was rejected (map.md section 1). priors_not_level (oms/2.24): the priors of a map's first update are not gravity-aligned; quality.prior_gravity gives the measured angle, the limit and the correction (map.md section 1). rotation_inconsistent: updates without priors only (map.md section 4, Rotation consistency). depth_inconsistent (oms/2.6): committed views contradict each other's sensor depth and no consistent part of the update remains (map.md section 4, Depth consistency)."
         },
         "reregistered": {
           "type": "array",
@@ -1147,7 +1160,7 @@
               }
             }
           },
-          "description": "oms/2.6. Every pair the depth-consistency limit evaluated (map.md section 4), jobs and dry runs; empty when it evaluated no pair (no sensor depth, or the older mapper). On a depth_inconsistent rejection it shows which frames contradict each other, so a client can drop or retake them. Since oms/2.16 it lists every round of the resolution (a pair as last evaluated), the pairs of frames rejected depth_inconsistent included."
+          "description": "oms/2.6. Every pair the depth-consistency limit evaluated (map.md section 4), jobs and dry runs; empty when it evaluated no pair (no sensor depth). On a depth_inconsistent rejection it shows which frames contradict each other, so a client can drop or retake them. Since oms/2.16 it lists every round of the resolution (a pair as last evaluated), the pairs of frames rejected depth_inconsistent included."
         },
         "suspect_keyframes": {
           "type": "array",
@@ -1243,7 +1256,7 @@
             "evidence_count"
           ],
           "additionalProperties": false,
-          "description": "oms/2.18. The map's one prior scale after the job (map.md section 1, Prior scale): map metres per metre of the priors' travel, shared by metric and drifting priors. On a dry run, what the job would leave; the older mapper reports value 1, sigma null, applied false, evidence_count 0.",
+          "description": "oms/2.18. The map's one prior scale after the job (map.md section 1, Prior scale): map metres per metre of the priors' travel, shared by metric and drifting priors. On a dry run, what the job would leave; value 1, sigma null, applied false, evidence_count 0 when no frame reached the engine.",
           "properties": {
             "value": {
               "type": "number",
@@ -1682,6 +1695,58 @@
         }
       }
     },
+    "PriorGravity": {
+      "type": "object",
+      "description": "oms/2.24. The up direction the photos of a map's first update show, against the priors' +z (map.md section 1, Level priors).",
+      "required": [
+        "angle_deg",
+        "limit_deg",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "angle_deg": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The angle between the measured up and +z."
+        },
+        "limit_deg": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "The largest angle_deg accepted."
+        },
+        "state": {
+          "enum": [
+            "level",
+            "tilted",
+            "weak",
+            "unchecked"
+          ],
+          "description": "level: within the limit. tilted: beyond it, the update is refused (priors_not_level). weak: too few photos agree, so the angle refuses nothing. unchecked: a map made before oms/2.24, the angle one photo gave; map summary only."
+        },
+        "tilt_of": {
+          "enum": [
+            "map",
+            "camera"
+          ],
+          "description": "What the measured up is the same for. map: the priors' frame. camera: each camera's own heading, so the cameras point higher or lower than their priors say."
+        },
+        "up": {
+          "$ref": "#/$defs/Vec3",
+          "description": "The measured up, a unit vector: with tilt_of map in the priors' frame, with camera in each prior's heading frame (x its viewing direction on the horizontal plane, z the priors' +z). Let A be the smallest rotation that takes it to +z. Priors are corrected with map by A times T_map_cam, with camera by turning each camera about its own centre by A in its heading frame."
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Photos that gave an estimate."
+        },
+        "agreeing": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Those whose estimates agree on up."
+        }
+      }
+    },
     "MapSummary": {
       "type": "object",
       "required": [
@@ -1752,6 +1817,9 @@
               "$ref": "#/$defs/Vec3"
             }
           }
+        },
+        "prior_gravity": {
+          "$ref": "#/$defs/PriorGravity"
         },
         "floor_z_m": {
           "type": [
@@ -4052,7 +4120,7 @@
               "type": "null"
             }
           ],
-          "description": "Null when used. from_unknown: the from frame is neither in the request nor stored in the base version (rejected, reverted, or its job did not commit). from_unconfirmed: the from frame is not image-confirmed (a stored kept_at_prior frame, or a job frame that ends unregistered; since oms/2.16 also a keyframe marked suspect). from_no_mount: the stored from frame has no mount. stale_mount / from_stale_mount: this frame's / the from frame's mount stamp lies beyond the tolerance. from_moving: a none motion from a stored frame that was not standing. no_match: fewer epipolar inliers between the two than the registration minimum. inconsistent: the images' relative rotation disagrees with the link's beyond its bound (rotation_residual_deg). engine: the older mapper uses no links."
+          "description": "Null when used. from_unknown: the from frame is neither in the request nor stored in the base version (rejected, reverted, or its job did not commit). from_unconfirmed: the from frame is not image-confirmed (a stored kept_at_prior frame, or a job frame that ends unregistered; since oms/2.16 also a keyframe marked suspect). from_no_mount: the stored from frame has no mount. stale_mount / from_stale_mount: this frame's / the from frame's mount stamp lies beyond the tolerance. from_moving: a none motion from a stored frame that was not standing. no_match: fewer epipolar inliers between the two than the registration minimum. inconsistent: the images' relative rotation disagrees with the link's beyond its bound (rotation_residual_deg). engine: reserved (every engine now uses links)."
         },
         "baseline_m": {
           "type": [

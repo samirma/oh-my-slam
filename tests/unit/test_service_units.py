@@ -10,7 +10,6 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -196,14 +195,6 @@ def test_a_tilt_looser_than_root_two_yaws_keeps_its_own_weight() -> None:
     assert np.allclose(anchor.nearest_rotation(sigmas.axis_weights(4.0, 0.1) @ Ri), Ri)
 
 
-def test_yaw_frame_puts_the_first_camera_at_the_origin_looking_along_x() -> None:
-    T = pose(73, 4.0, -1.0, 1.5)
-    S = anchor.yaw_frame(T, 2.0)
-    M = S.pose(T)
-    assert np.allclose(M[:3, 3], 0) and M[1, 2] == pytest.approx(0, abs=1e-9) and M[0, 2] > 0
-    assert np.allclose(anchor.yaw_frame(np.eye(4), 1.0).R, np.eye(3))  # looking straight up
-
-
 # -- cameras -------------------------------------------------------------------------------------
 
 
@@ -367,7 +358,7 @@ def test_store_clones_and_clears(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert list(s.work.iterdir()) == []
     assert s.latest("m") is None and s.cameras("m") == {} and s.mask_digest("m", "c") is None
     s.add_cameras("m", {"c": CAMERA}, {})
-    assert s.commit("m", {"frames": []}, None) == 1
+    assert s.commit("m", {"engine": "anchored", "frames": []}, None) == 1
     assert s.version("m")["version"] == 1 and s.require("m")["created_at"]
     assert st.utc(0.5) == "1970-01-01T00:00:00.500Z"
 
@@ -385,10 +376,10 @@ def test_a_version_is_derived_from_its_own_mapper_map(tmp_path: Path,
 
     def read_map(p: Path) -> InternalMap:
         read.append((p / "tag").read_text())
-        return InternalMap([], None, None, False, lambda name: None)
+        return InternalMap([], None, None, lambda name: None)
 
     d = Derived(s, read_map)  # no worker: only reads and replacements derive
-    rec = {"frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
+    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
 
     def mapper(tag: str) -> Path:
         m = s.work / tag
@@ -531,42 +522,3 @@ def test_timings_persist_and_predict(tmp_path: Path) -> None:
     path.write_text(json.dumps({"other": [1], "locate_per_frame": "x"}))
     assert Timings(path).body()["locate_per_frame"]["count"] == 0
     assert Timings(path).median("grid_read") == DEFAULTS["grid_read"]
-
-
-def test_the_floor_of_a_cloud() -> None:
-    from oh_my_slam.mapping.anchored import lowest_layer
-    from oh_my_slam.service.update import map_floor
-
-    rng = np.random.default_rng(5)
-    z = np.concatenate([rng.normal(-1.5, 0.01, 4000), rng.uniform(-1.4, -0.2, 1500),
-                        rng.uniform(-3.0, -2.0, 20)])  # a few points below it: noise
-    assert lowest_layer(z, 0.0) == pytest.approx(-1.5, abs=0.03)
-    assert lowest_layer(np.zeros(10) - 1.0, 0.0) is None
-
-    class Empty:
-        floor_z = None
-        frames: tuple[Any, ...] = ()
-
-    assert map_floor(Empty()) is None  # type: ignore[arg-type]
-
-    class NoCloud:  # frames but no point heights: no floor
-        floor_z = None
-        frames = (SimpleNamespace(T=np.eye(4)),)
-        points_z = None
-
-    assert map_floor(NoCloud()) is None  # type: ignore[arg-type]
-
-
-def test_a_mapper_pose_duplicate_needs_the_stored_image() -> None:
-    """api.md §4 on the older mapper's engine: a stored frame whose image is gone cannot agree,
-    so a frame at its pose is no duplicate."""
-    from types import SimpleNamespace
-
-    from oh_my_slam.service.update import Updater
-
-    rgb = (np.random.default_rng(0).random((120, 160, 3)) * 255).astype(np.uint8)
-    fr = SimpleNamespace(pose=np.eye(4), rgb=rgb, ignore=None,
-                         work=SimpleNamespace(name="n", camera_id="cam"))
-    prev = {"frames": [{"name": "s", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(),
-                        "internal": "s.jpg"}]}
-    assert Updater._duplicate_of(fr, prev, [], None) is None  # type: ignore[arg-type]

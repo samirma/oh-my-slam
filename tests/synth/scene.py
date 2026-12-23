@@ -1,4 +1,4 @@
-"""Synthetic rooms with boxes, rendered by ray casting (Open3D) into RGB + metric depth.
+"""Synthetic rooms with boxes, ray-cast analytically into RGB + metric depth.
 
 Map frame: z up, metres. Cameras: OpenCV axes, ``Pose`` = camera-to-map.
 Surfaces get a procedural high-frequency texture so feature matching works on the renders.
@@ -28,15 +28,6 @@ class Box:
         c = np.array([[x, y, z] for x in (-sx, sx) for y in (-sy, sy) for z in (-sz, sz)])
         return c @ rot_z(self.yaw).T + self.center
 
-    def mesh(self):  # type: ignore[no-untyped-def]
-        import open3d as o3d
-
-        m = o3d.geometry.TriangleMesh.create_box(*self.size)
-        m.translate(-np.asarray(self.size) / 2)
-        m.rotate(rot_z(self.yaw), center=(0, 0, 0))
-        m.translate(self.center)
-        return m
-
 
 @dataclass
 class Room:
@@ -45,30 +36,18 @@ class Room:
     floor_color: tuple[int, int, int] = (150, 120, 90)
     wall_color: tuple[int, int, int] = (190, 190, 180)
 
-    def meshes(self) -> list[tuple[object, tuple[int, int, int], int]]:
-        """(mesh, base colour, id) — id 0 floor, 1 walls/ceiling, k+2 box k."""
-        import open3d as o3d
-
+    def solids(self) -> list[tuple[Box, int]]:
+        """(box, id) of every surface — id 0 floor, 1 walls/ceiling, k+2 box k."""
         W, D, H = self.size
-        out: list[tuple[object, tuple[int, int, int], int]] = []
-        floor = o3d.geometry.TriangleMesh.create_box(W, D, 0.01)
-        floor.translate((-W / 2, -D / 2, -0.01))
-        out.append((floor, self.floor_color, 0))
-        shell = o3d.geometry.TriangleMesh()
-        for (sx, sy, sz), (tx, ty, tz) in [
-            ((W, 0.01, H), (-W / 2, D / 2, 0)),
-            ((W, 0.01, H), (-W / 2, -D / 2 - 0.01, 0)),
-            ((0.01, D, H), (W / 2, -D / 2, 0)),
-            ((0.01, D, H), (-W / 2 - 0.01, -D / 2, 0)),
-            ((W, D, 0.01), (-W / 2, -D / 2, H)),
-        ]:
-            b = o3d.geometry.TriangleMesh.create_box(sx, sy, sz)
-            b.translate((tx, ty, tz))
-            shell += b
-        out.append((shell, self.wall_color, 1))
-        for k, box in enumerate(self.boxes):
-            out.append((box.mesh(), box.color, k + 2))
-        return out
+        shell = [((0, D / 2 + 0.005, H / 2), (W, 0.01, H)),
+                 ((0, -D / 2 - 0.005, H / 2), (W, 0.01, H)),
+                 ((W / 2 + 0.005, 0, H / 2), (0.01, D, H)),
+                 ((-W / 2 - 0.005, 0, H / 2), (0.01, D, H)),
+                 ((0, 0, H + 0.005), (W, D, 0.01))]
+        floor = Box(np.array([0, 0, -0.005]), np.array([W, D, 0.01]), color=self.floor_color)
+        return [(floor, 0),
+                *((Box(np.array(c), np.array(s), color=self.wall_color), 1) for c, s in shell),
+                *((box, k + 2) for k, box in enumerate(self.boxes))]
 
 
 def look_at(eye: NDArray, target: NDArray, up: NDArray = np.array([0.0, 0.0, 1.0])) -> Pose:
@@ -89,10 +68,10 @@ def _texture(points: NDArray, base: NDArray) -> NDArray:
     p = points * 9.0
     n = (np.sin(p[:, 0] * 3.1 + np.cos(p[:, 1] * 2.3)) + np.sin(p[:, 1] * 4.7 + p[:, 2] * 1.9)
          + np.cos(p[:, 2] * 5.3 + p[:, 0] * 1.3))
-    h = np.floor(p * 2.0).astype(np.int64)
+    h = np.floor(p * 2.0 + 1e-6).astype(np.int64)
     hashv = ((h[:, 0] * 73856093) ^ (h[:, 1] * 19349663) ^ (h[:, 2] * 83492791)) % 97 / 97.0
     f = 0.55 + 0.15 * n / 3.0 + 0.35 * hashv
-    return np.clip(base[None, :] * f[:, None] * 1.1, 0, 255)
+    return np.clip(base * f[:, None] * 1.1, 0, 255)
 
 
 @dataclass
@@ -102,35 +81,34 @@ class Render:
     ids: NDArray[np.int32]  # surface id per pixel (-1 none, 0 floor, 1 walls, k+2 box k)
 
 
-def render(room: Room, pose: Pose, K: Intrinsics) -> Render:
-    import open3d as o3d
+def _hits(box: Box, origin: NDArray, dirs: NDArray) -> NDArray:
+    """The ray parameter at which each ray meets the box's surface (slab method); inf: never."""
+    R = rot_z(box.yaw)
+    o, d, half = (origin - box.center) @ R, dirs @ R, np.asarray(box.size, float) / 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a, b = (-half - o) / d, (half - o) / d
+    near, far = np.fmin(a, b).max(axis=1), np.fmax(a, b).min(axis=1)
+    t = np.where(near > 0, near, far)
+    return np.where((near <= far) & (t > 0), t, np.inf)
 
-    scene = o3d.t.geometry.RaycastingScene()
-    geo_ids: dict[int, tuple[NDArray, int]] = {}
-    for mesh, color, sid in room.meshes():
-        gid = scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
-        geo_ids[int(gid)] = (np.asarray(color, float), sid)
+
+def render(room: Room, pose: Pose, K: Intrinsics) -> Render:
     u, v = np.meshgrid(np.arange(K.width), np.arange(K.height))
     dirs_cam = np.stack([(u - K.cx) / K.fx, (v - K.cy) / K.fy, np.ones_like(u, float)], -1)
-    dirs = dirs_cam.reshape(-1, 3) @ pose.R.T
-    origins = np.broadcast_to(pose.t, dirs.shape)
-    rays = np.concatenate([origins, dirs], 1).astype(np.float32)
-    ans = scene.cast_rays(o3d.core.Tensor(rays))
-    t = ans["t_hit"].numpy()
-    gid = ans["geometry_ids"].numpy()
-    hit = np.isfinite(t)
-    depth = np.where(hit, t, 0).astype(np.float32)  # dirs have unit z in camera frame
-    pts = origins + dirs * np.where(hit, t, 0)[:, None]
-    rgb = np.zeros((len(t), 3))
-    ids = np.full(len(t), -1, np.int32)
-    for g, (base, sid) in geo_ids.items():
-        m = hit & (gid == g)
-        if m.any():
-            rgb[m] = _texture(pts[m], base)
-            ids[m] = sid
+    dirs = dirs_cam.reshape(-1, 3) @ pose.R.T  # unit z in the camera frame: t is the z-depth
+    best = np.full(len(dirs), np.inf)
+    ids = np.full(len(dirs), -1, np.int32)
+    base = np.zeros((len(dirs), 3))
+    for box, sid in room.solids():
+        t = _hits(box, pose.t, dirs)
+        nearer = t < best
+        best[nearer], ids[nearer], base[nearer] = t[nearer], sid, box.color
+    hit = np.isfinite(best)
+    rgb = np.zeros((len(dirs), 3))
+    rgb[hit] = _texture(pose.t + dirs[hit] * best[hit, None], base[hit])
     return Render(
         rgb=rgb.reshape(K.height, K.width, 3).astype(np.uint8),
-        depth=depth.reshape(K.height, K.width),
+        depth=np.where(hit, best, 0).astype(np.float32).reshape(K.height, K.width),
         ids=ids.reshape(K.height, K.width),
     )
 

@@ -5,20 +5,16 @@ mapper's ``engine`` report."""
 from __future__ import annotations
 
 import math
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
 
 from oh_my_slam.mapping import body as bl
-from oh_my_slam.service import prior_first
 from oh_my_slam.service.app import check_bodies
 from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.update import FrameWork, Updater
+from oh_my_slam.service.update import FrameWork
 from tests.synth.room import base_pose
-from tests.unit import test_service_api as api_tests
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, client, dry, frames_for  # noqa: F401
 
@@ -277,47 +273,3 @@ def test_check_bodies_against_stored_and_queued_frames() -> None:
     assert check_bodies(req({"body": fbody("q")}), cams, {}, {"q": queued})[0].motion is not None
     # a stored frame of unknown camera (an older record): accepted, judged when the job runs
     assert check_bodies(req({"body": fbody("s")}), cams, {"s": ""}, {})
-
-
-def test_the_older_mapper_reports_engine() -> None:
-    body = bl.body_of("b", "cam", fbody("a"), mount())
-    work = FrameWork(0, "b", "cam", b"", body=body)
-    fr = SimpleNamespace(work=work, reason="no_overlap", internal=None, unconfirmed=None,
-                         pose=None, sigma_pos_m=None, sigma_rot_deg=None, prior_residual=None,
-                         scene_m=None, duplicate_of=None, detail=None)
-    row = Updater._input(fr)  # type: ignore[arg-type]
-    assert row["body_link"]["reason"] == "engine" and row["body_link"]["from"] == "a"
-    assert prior_first.body_link(fr, None, None)["reason"] == "engine"  # type: ignore[arg-type,index]
-    fr.work = FrameWork(0, "b", "cam", b"")
-    assert prior_first.body_link(fr, None, None) is None  # type: ignore[arg-type]
-    assert "body_link" not in Updater._input(fr)  # type: ignore[arg-type]
-
-
-def test_the_older_mapper_through_the_app(tmp_path: Path) -> None:
-    from starlette.testclient import TestClient
-
-    from oh_my_slam.service.app import Service, create_app
-    from oh_my_slam.service.jobs import Jobs
-    from oh_my_slam.service.store import Store
-    from oh_my_slam.service.timings import Timings
-    from tests.fakes.service import FakeBackend, FakeInference
-
-    store = Store(tmp_path / "data")
-    store.create()
-    backend = FakeBackend()
-    timings = Timings()
-    jobs = Jobs(store.jobs, Updater(store, backend, timings, prior_first=False),
-                timings.predict_update)
-    jobs.start()
-    service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test")
-    try:
-        with TestClient(create_app(service)) as http:
-            c = Client(http, backend, service)
-            fr, files, _ = api_tests.frames_of(c, 2)
-            fr[0]["body"] = fbody(mount=mount(), mount_stamp_s=1.0)
-            fr[1]["body"] = fbody(fr[0]["name"], mount=mount(), mount_stamp_s=1.0)
-            job = c.update("m", fr, files, cameras={"cam": api_tests.CAMERA})
-            assert job["inputs"][1]["body_link"]["reason"] == "engine"
-    finally:
-        jobs.stop(timeout=10)

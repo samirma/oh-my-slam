@@ -1,6 +1,6 @@
 """oms/2.2 P13 (round 7): locate's height_sigma from the answer's reference keyframes, the
 seeded component's sigma floor across engines and passes, the drift support rule and the
-refused first estimate, drift-grown sigmas, and the older mapper's too-close exception."""
+refused first estimate, and drift-grown sigmas."""
 
 from __future__ import annotations
 
@@ -98,61 +98,6 @@ def test_locate_reports_with_the_references_height_sigma(
 # -- drift (map.md §1, SI-1, SI-2, SI-7) ---------------------------------------------------------
 
 
-def _drifting(name: str, T: np.ndarray, P: np.ndarray, index: int, inliers: int) -> Any:
-    from types import SimpleNamespace
-
-    from oh_my_slam.service.backend import InternalFrame
-
-    return SimpleNamespace(
-        work=SimpleNamespace(name=name, index=index, trust="drifting", camera_id="cam",
-                             prior={"trust": "drifting", "T_map_cam": P.tolist(),
-                                    "sigma_pos_m": 0.02, "sigma_rot_deg": 0.5}),
-        internal=InternalFrame(name, name, T, 160.0, {"observations": inliers,
-                                                      "ref_overlap": 0.5}),
-        prior_residual=None, scene_m=None, depth_m=None, drift_outlier=False)
-
-
-def test_the_older_mapper_s_drift_grows_away_from_its_support() -> None:
-    """Every engine (P13): a kept drifting frame's sigmas are the root sum of squares of its
-    prior's and the drift estimate's own at its pose, which grows with the distance to the
-    frames that supported it; a refused first estimate leaves the drift at the identity."""
-    from oh_my_slam.mapping import anchored as an
-    from oh_my_slam.mapping.anchor import Sim3
-    from oh_my_slam.service.update import Updater, drift_grown
-
-    P = base_pose(0)
-    assert drift_grown(0.02, 0.5, P, None, None) == (0.02, 0.5)  # no estimate yet
-    near = drift_grown(0.02, 0.5, P, (0.01, 0.2), [P[:3, 3].tolist()])
-    assert near == pytest.approx((np.hypot(0.02, 0.01), np.hypot(0.5, 0.2)))
-    far_c = (P[:3, 3] + [3.0, 4.0, 0.0]).tolist()
-    far = drift_grown(0.02, 0.5, P, (0.01, 0.2), [far_c])
-    assert far[0] == pytest.approx(math.hypot(0.02, 0.01, an.DRIFT_POS_REL * 5.0))
-    assert far[1] == pytest.approx(math.hypot(0.5, 0.2, an.DRIFT_ROT_DEG_PER_M * 5.0))
-    # the kept frame takes it, mapped through the estimate
-    fr = _drifting("k", P, P, 0, 0)
-    fr.pose = fr.sigma_pos_m = fr.sigma_rot_deg = None
-    Updater._keep_at_prior(fr, Sim3(), (0.01, 0.2), [far_c])  # type: ignore[arg-type]
-    assert (fr.sigma_pos_m, fr.sigma_rot_deg) == (round(far[0], 4), round(far[1], 3))
-    # a first estimate: three supporting frames 0.5 m off their priors
-    shift = np.eye(4)
-    shift[0, 3] = 0.5
-    poses = [base_pose(20 * k) for k in range(3)]
-    frames = [_drifting(f"d{k}", T, shift @ T, k, 500) for k, T in enumerate(poses)]
-    sim, sig, support = Updater._drifting_residuals(frames, Sim3(), None)  # type: ignore[arg-type]
-    assert sim is not None and sig is not None and support is not None and len(support) == 3
-    assert all(f.prior_residual[0] < 0.01 for f in frames)
-    # refused (no frame can support it): the identity, priors as sent with their sigmas;
-    # the frames are tested under it (0.5 m off: beyond the bound)
-    weak = [_drifting(f"w{k}", T, shift @ T, k, 10) for k, T in enumerate(poses)]
-    assert Updater._drifting_residuals(weak, Sim3(), None) == (  # type: ignore[arg-type]
-        None, None, None)
-    assert all(f.prior_residual[0] == pytest.approx(0.5, abs=1e-6) for f in weak)
-    # the previous version's estimate, support and sigma stay without drifting frames
-    prev = {"drift_sim": Sim3().to_dict(), "drift_sigma": [0.01, 0.2], "drift_support": support}
-    got = Updater._drifting_residuals([], Sim3(), prev)  # type: ignore[arg-type]
-    assert got[1] == (0.01, 0.2) and got[2] == support
-
-
 # -- a component's seed (map.md §2 step 2; live check 3) -----------------------------------------
 
 
@@ -211,103 +156,3 @@ def test_a_seed_takes_its_image_pose_once_frames_registered_through_it(tmp_path:
     assert m3._unseed(h, pr3, seed3, kf3, []) is seed3  # a candidate its images do not place on
 
 
-# -- the too-close exception on the older mapper (api.md §4, SI-8) -------------------------------
-
-
-def test_the_older_mapper_s_too_close_kept_frame_gives_its_depth(tmp_path: Path) -> None:
-    """Every engine (P13): on the older mapper, a frame kept only because it is too close, with
-    a metric prior and a depth image, is marked content and its depth image is committed with
-    the version (``kept_depth.json``), read back for occupancy and heights."""
-    from types import SimpleNamespace
-
-    from oh_my_slam.service.derived import Derived
-    from oh_my_slam.service.store import Store
-    from oh_my_slam.service.update import KEPT_DEPTH, kept_depth
-
-    z = np.full((24, 32), 0.15, np.float32)
-    near = SimpleNamespace(unconfirmed="too_close", depth_m=z, detail=None,
-                           work=SimpleNamespace(trust="metric", name="near"))
-    far = SimpleNamespace(unconfirmed="too_close", depth_m=None, detail=None,
-                          work=SimpleNamespace(trust="metric", name="far"))
-    drift = SimpleNamespace(unconfirmed="too_close", depth_m=z, detail=None,
-                            work=SimpleNamespace(trust="drifting", name="d"))
-    got = kept_depth([near, far, drift])  # type: ignore[list-item]
-    assert list(got) == ["near"]
-    store = Store(tmp_path / "data")
-    store.create()
-    (store.dir("m") / "versions").mkdir(parents=True)
-    store.version_file("m", 2, KEPT_DEPTH).write_text(__import__("json").dumps(got))
-    d = Derived.__new__(Derived)
-    d.store = store
-    back = d._kept_depth("m", 2, "near")
-    assert back is not None and np.allclose(back, 0.15)
-    assert d._kept_depth("m", 2, "other") is None and d._kept_depth("m", 3, "near") is None
-    assert d._kept_depth("m", 3, "x", {"x": "bm90IGEgcG5n"}) is None  # not a PNG
-
-
-def test_an_older_mapper_kept_too_close_frame_feeds_the_grid(nav: Any) -> None:  # noqa: F811
-    """End to end on the older mapper: the kept too-close frame's row is content, its depth is
-    committed with the version, and the version's grid derives from it."""
-    from tests.synth.room import png_depth
-    from tests.unit.test_round6 import _metric
-    from tests.unit.test_service_api import CAMERA, WORLD, frames_of, textured
-
-    frames, files, _ = frames_of(nav, 3, prior=_metric)
-    assert nav.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
-    h, w = int(CAMERA["height"]), int(CAMERA["width"])
-    files = {"near": textured(91), "neard": png_depth(np.full((h, w), 0.2, np.float32))}
-    frames = [{"name": "near", "image": "near", "depth": "neard", "camera_id": "cam",
-               "prior": _metric(0, WORLD[4])}]
-    job = nav.update("m", frames, files)
-    assert job["state"] == "committed", job["quality"]
-    assert (job["inputs"][0]["status"], job["inputs"][0]["reason"]) == ("kept_at_prior",
-                                                                        "too_close")
-    rec = nav.service.store.version("m")
-    row = next(r for r in rec["frames"] if r["name"] == "near")
-    assert row["content"] is True
-    assert nav.service.store.version_file("m", 2, "kept_depth.json").exists()
-    from oh_my_slam.mapping import navgrid
-    r = nav.http.get("/api/maps/m/grid")
-    assert r.status_code == 200, r.text
-
-    vol = navgrid.Volume.from_bytes(
-        (nav.service.derived.dir("m") / "2" / "volume.npz").read_bytes())
-    assert "near" in vol.frames  # its depth integrated at its prior
-
-
-def test_the_older_mapper_s_drift_fit_uses_the_combined_bound() -> None:
-    """map.md §1 "Drift estimate" on the older mapper: each image-only pose weighs by its
-    calibrated sigma against its prior's own, so the fit keeps a frame within
-    3 x sqrt(sigma_prior^2 + sigma_hyp^2) of its prior (beyond 3 x sigma_prior alone) and leaves
-    out one beyond it, a prior conflict (``Updater._conflicts``) only when it also lies beyond
-    the drift-grown combined bound of the post-check (api.md §4)."""
-    from oh_my_slam.mapping.anchor import Sim3
-    from oh_my_slam.service.update import Updater, _Anchored
-
-    shift = np.eye(4)
-    shift[0, 3] = 0.5
-    poses = [base_pose(20 * k) for k in range(7)]
-    off = [0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 1.0]  # 0.3 m: beyond 3 x 0.02, within the combined
-    frames = []
-    for k, (T, d) in enumerate(zip(poses, off, strict=True)):
-        P = shift @ T
-        P[1, 3] += d
-        frames.append(_drifting(f"d{k}", T, P, k, 500))
-    sim, sig, support, kept = Updater._drift_estimate(frames, Sim3(), None)  # type: ignore[arg-type]
-    assert sim is not None and sig is not None and support is not None and not kept
-    assert len(support) == 6  # the near frame is in the fit, the far one is not
-    assert [f.drift_outlier for f in frames] == [False] * 6 + [True]
-    # the fit's own sigma is its inliers' prior sigmas over sqrt(n), not the combined ones
-    assert sig[0] == pytest.approx(0.02 / math.sqrt(6))
-    anchored = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_sim=sim, drift_sigma=sig,
-                         drift_support=support)
-    assert Updater._conflicts(frames[6], anchored, None)  # type: ignore[arg-type]
-    assert not Updater._conflicts(frames[5], anchored, None)  # type: ignore[arg-type]
-    # leaving the fit is no conflict by itself: within the drift-grown combined bound it is
-    # none (api.md §4, map.md §1 "Drift estimate", R0863)
-    frames[5].drift_outlier = True
-    assert not Updater._conflicts(frames[5], anchored, None)  # type: ignore[arg-type]
-    # a refused estimate (none can support it): no frame is a fit outlier
-    weak = [_drifting(f"w{k}", T, shift @ T, k, 10) for k, T in enumerate(poses)]
-    Updater._drift_estimate(weak, Sim3(), None)  # type: ignore[arg-type]
-    assert not any(f.drift_outlier for f in weak)

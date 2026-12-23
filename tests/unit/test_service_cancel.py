@@ -209,78 +209,6 @@ def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
     assert not store.latest("m")
 
 
-def test_a_cancel_between_two_registrations_ends_the_older_mapper_s_job(
-        ui: Console, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §4: a cancel while the first attempt anchors ends the job before the mapper
-    registers again without the frames set aside (a work step of its own)."""
-    from oh_my_slam.service.update import Updater
-
-    ui.update("m", 2)
-    jobs = ui.service.jobs
-    calls = len(ui.backend.calls)
-
-    def set_one_aside(self: Updater, placed: list[Any], *a: Any) -> list[Any]:
-        assert jobs.running is not None
-        jobs.cancel(jobs.running)
-        placed[0].reason = "prior_conflict"
-        return placed[:1]
-
-    monkeypatch.setattr(Updater, "_post_check", set_one_aside)
-    job = ui.update("m", 2, start=2)
-    assert job["state"] == "cancelled" and job["quality"] is None
-    assert len(ui.backend.calls) == calls + 1
-
-
-def test_a_cancel_after_registration_keeps_the_quality_report(
-        ui: Console, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """map.md §4 (R1198-R1200): a job cancelled after its registration completed (the cancel
-    arrives while it anchors) reports its quality, ``scale_ratio_vs_prev`` a number (1: no
-    scale changed) on a later job."""
-    from oh_my_slam.service.update import Updater
-
-    first = ui.update("m", 2)
-    jobs = ui.service.jobs
-    real = Updater._anchor
-
-    def cancel_while_anchoring(self: Updater, *a: Any) -> Any:
-        out = real(self, *a)
-        if jobs.running is not None:
-            jobs.cancel(jobs.running)  # the request arrives once the mapper has registered
-        return out
-
-    monkeypatch.setattr(Updater, "_anchor", cancel_while_anchoring)
-    second = ui.update("m", 2, start=2)
-    assert second["state"] == "cancelled" and second["result_version"] is None
-    assert second["quality"] is not None
-    assert second["quality"]["scale_ratio_vs_prev"] == 1.0
-    assert ui.service.store.latest("m") == first["result_version"]
-
-
-def test_a_cancel_while_the_mapper_runs_ends_the_job_at_its_next_checkpoint(
-        ui: Console, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §4: a running job ends ``cancelled`` at its next checkpoint, within one step of
-    its work: a cancel requested while the older mapper registers ends the job right after that
-    step, before anchoring (no registration result: ``quality`` null, map.md §4)."""
-    from oh_my_slam.service.update import Updater
-
-    first = ui.update("m", 2)
-    jobs = ui.service.jobs
-    real = ui.backend.register
-    anchored: list[int] = []
-
-    def cancel_while_registering(*a: Any, **k: Any) -> Any:
-        assert jobs.running is not None
-        jobs.cancel(jobs.running)
-        return real(*a, **k)
-
-    monkeypatch.setattr(ui.backend, "register", cancel_while_registering)
-    monkeypatch.setattr(Updater, "_anchor", lambda *a: anchored.append(1))
-    second = ui.update("m", 2, start=2)
-    assert second["state"] == "cancelled" and second["quality"] is None
-    assert second["result_version"] is None and anchored == []
-    assert ui.service.store.latest("m") == first["result_version"]
-
-
 # -- retention (api.md §4) -----------------------------------------------------------------------
 
 
@@ -328,12 +256,12 @@ def test_kept_job_ids_come_from_the_kept_versions(ui: Console) -> None:  # noqa:
     meta["index"].pop(str(a["result_version"]))  # committed before the index was kept
     store._write_meta("m", meta)
     assert a["job_id"] in store.kept_job_ids("m")
-    real = store.version
+    real = store._record
 
-    def gone(name: str, n: int | None = None) -> dict[str, Any]:
+    def gone(name: str, n: int, latest: int) -> dict[str, Any]:
         if n == a["result_version"]:
             raise ApiError("version_gone", "deleted meanwhile")
-        return real(name, n)
+        return real(name, n, latest)
 
-    store.version = gone  # type: ignore[method-assign]
+    store._record = gone  # type: ignore[method-assign]
     assert store.kept_job_ids("m") == {b["job_id"]}

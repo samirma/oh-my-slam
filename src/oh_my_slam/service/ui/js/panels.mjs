@@ -4,7 +4,7 @@
 
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
-import { INPUT_LINE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
+import { INPUT_LINE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
 import { button, fieldList, fill, h, keptDetails, rawBody, recordTable, table } from './dom.mjs';
@@ -339,7 +339,8 @@ function jobDetail(app) {
   const vlinks = [['base', 'base_version'], ['provisional', 'provisional_version'], ['result', 'result_version'], ['latest', 'latest_version']]
     .filter(([, k]) => has(j, k)).map(([t, k], i) => [i ? ' · ' : '', `${t} `, versionLink(app, j.map, j[k])]);
   const timings = Object.entries(j.timings_s || {});
-  const parts = [jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
+  const level = levelWarning(app.texts, j.quality);
+  const parts = [level ? h('p', { class: level.tone }, level.text) : null, jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
     fieldList(head), vlinks.length ? h('p', {}, vlinks) : null,
     timings.length ? table(['stage', 'seconds'], timings.map(([k, v]) => ({ cells: [k, fmt.seconds(v)] }))) : h('p', { class: 'empty' }, 'No timings yet.')];
   if (j.error) {

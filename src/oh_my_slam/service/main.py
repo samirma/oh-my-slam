@@ -154,6 +154,8 @@ def _log_to(path: Path) -> None:
         logger.handlers = [handler]
         logger.propagate = False
     logging.getLogger().setLevel(logging.INFO)
+    # its INFO line per request to the inference server says nothing the job's lines do not
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def serve(store: Store, host: str, port: int) -> int:
@@ -161,7 +163,7 @@ def serve(store: Store, host: str, port: int) -> int:
 
     from oh_my_slam.service.analyse import Analyser
     from oh_my_slam.service.app import Service, create_app
-    from oh_my_slam.service.backend import MapperBackend
+    from oh_my_slam.service.backend import InferenceBackend
     from oh_my_slam.service.derived import Derived
     from oh_my_slam.service.inference import Inference
     from oh_my_slam.service.jobs import Jobs
@@ -181,7 +183,7 @@ def serve(store: Store, host: str, port: int) -> int:
         _log_to(store.root / LOG)
         store.clear_scratch()
         store.index_versions()  # once: the map list then reads no version (api.md §10)
-        backend = MapperBackend()
+        backend = InferenceBackend()
         timings = Timings(store.root / "timings.json")
         updater = Updater(store, backend, timings)
         jobs = Jobs(store.jobs, updater, timings.predict_update, store.kept_job_ids)

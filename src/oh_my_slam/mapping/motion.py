@@ -2,7 +2,7 @@
 reference's camera, each at a client-given relative pose with sigmas, matched to the reference;
 each relative pose refined on the images; the matches triangulated and the reference's
 monocular depth brought onto them (``reconstruction.stereo``). The method and its constants are
-the evaluation's (``reports/motion_stereo_eval.md`` §9; README "Frame analysis").
+the evaluation's (README "Frame analysis", *Motion stereo*).
 
 * **Matches** (``pair``): the frames' SIFT features and ratio-test matches as registration takes
   them (``anchored.features``, ``anchored.match``: none on ignored pixels), one per reference
@@ -56,7 +56,6 @@ from oh_my_slam.reconstruction.stereo import (
 
 Array = NDArray[np.float64]
 
-MAX_MOTION_FRAMES = 4  # api.md §7: frames[] holds at most this many (the schema's maxItems)
 BASELINE_SIGMA_REL_MAX = 0.10  # sigma_pos_m / |t| of a pair that gives the scale
 BASELINE_MIN_POINTS = 30  # ... and its triangulated points below BASELINE_POINT_SIGMA_MAX
 POSE_K_SIGMA = 3.0  # ... and its refined rotation within this many sigma_rot_deg of the sent
@@ -71,7 +70,6 @@ MIN_PRIOR_SIGMA_POS_M = 0.0005
 RANSAC_CONFIDENCE = 0.999  # the essential matrix's RANSAC (the image start)
 MIN_BASELINE_M = 1e-4  # a shorter sent translation gives no epipolar geometry
 
-STATUSES = ("used", "baseline_short", "too_few_points", "pose_inconsistent", "no_overlap")
 
 
 @dataclass

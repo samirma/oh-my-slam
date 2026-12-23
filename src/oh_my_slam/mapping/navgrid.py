@@ -1,7 +1,7 @@
 """The navigation grid (map.md §6): free space from camera rays, a 2-D grid per height band, and
 its regions, passages and frontiers.
 
-**Free space.** The TSDF of ``reconstruction.fusion`` keeps voxels near surfaces only, so it
+**Free space.** The fused cloud (``anchored.Cloud``) keeps voxels at surfaces only, so it
 cannot say where a camera saw through. The grid keeps its own occupancy volume instead
 (``Volume``): voxels of ``VOXEL_M`` (horizontal) by ``VOXEL_Z_M``, and per voxel the number of
 frames whose rays passed through it (``free``), ended in it (``hit``), and ended in it on a

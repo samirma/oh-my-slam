@@ -1,4 +1,4 @@
-"""Spec §4: every third-party component and its licence is listed in ``THIRD_PARTY_LICENSES.md``.
+"""Every third-party component and its licence is listed in ``THIRD_PARTY_LICENSES.md``.
 Every package ``uv.lock`` resolves (runtime and development groups) has a row there."""
 
 from __future__ import annotations

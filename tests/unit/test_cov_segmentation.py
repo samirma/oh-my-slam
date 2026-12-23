@@ -1,4 +1,4 @@
-"""Segmentation (the single owner of segmentation, OBB fitting and colour assignment, spec §4) at
+"""Segmentation (the single owner of segmentation, OBB fitting and colour assignment) at
 its edges: a detection whose mask is empty claims no pixel, a mask lifted with only the model's
 validity mask, a support strip that cannot be judged on too few points, a box fitted to points on
 a line, a colour that would repeat an earlier id or break the colour rules, no heights to ramp,
@@ -11,15 +11,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from oh_my_slam.core.cloud_attrs import CloudAttrs
 from oh_my_slam.core.types import Intrinsics, Pose
-from oh_my_slam.reconstruction.api import reconstruct_image
-from oh_my_slam.reconstruction.cloud import derive_cloud, derive_thinned
 from oh_my_slam.segmentation import colors
-from oh_my_slam.segmentation.api import Detection, image_cloud_source, pixel_owners, segment_frame
+from oh_my_slam.segmentation.api import Detection, pixel_owners
 from oh_my_slam.segmentation.lift import MIN_POINTS, lift_mask, support_fringe
 from oh_my_slam.segmentation.obb import fit_upright_obb
-from tests.fakes.client import FakeClient, FakeFrame, FakeInstance
 
 K = Intrinsics(100.0, 100.0, 40.0, 30.0, 80, 60)
 
@@ -82,36 +78,6 @@ def test_a_colour_that_would_repeat_an_id_or_break_the_rules_is_nudged() -> None
     assert bool(colors.admissible(fresh)) and table._unused(fresh) == fresh
 
 
-def test_no_heights_have_no_ramp() -> None:
-    assert colors.height_colors(np.zeros(0)).shape == (0, 3)
-
-
-def frame_with_objects(tmp_path: Path, gravity: bool):  # type: ignore[no-untyped-def]
-    client = FakeClient()
-    depth = np.full((60, 80), 2.0, np.float32)
-    depth[20:40, 30:50] = 1.5  # a box in front of the wall
-    rgb = np.random.default_rng(5).integers(0, 255, (60, 80, 3), dtype=np.uint8)
-    img = client.add(tmp_path / "img.png", rgb, FakeFrame(
-        depth, K, np.array([0.0, -1.0, 0.0]), [FakeInstance("box", 0.9, rect(20, 40, 30, 50))]))
-    frame = reconstruct_image(img, client=client, want_gravity=gravity)
-    return frame, segment_frame(frame, client=client)
-
-
-def test_an_image_cloud_thinned_for_display_keeps_exact_points(tmp_path: Path) -> None:
-    frame, seg = frame_with_objects(tmp_path, gravity=False)
-    source = image_cloud_source(frame, seg)
-    attrs = CloudAttrs(color="segment", label=True)
-    full = derive_cloud(source, attrs)
-    thin = derive_thinned(source, attrs, 500)
-    assert thin.total == len(full.xyz) > 500 >= len(thin.cloud.xyz) and thin.voxel > 0
-    rows = {tuple(p): i for i, p in enumerate(full.xyz.tolist())}
-    picked = [rows[tuple(p)] for p in thin.cloud.xyz.tolist()]  # each one an original point
-    assert np.array_equal(thin.cloud.rgb, full.rgb[picked])
-    assert np.array_equal(thin.cloud.label, full.label[picked])
-    again = derive_thinned(source, CloudAttrs(color="rgb"), 500)  # colour only: same selection
-    assert np.array_equal(again.cloud.xyz, thin.cloud.xyz) and again.voxel == thin.voxel
-
-
 def test_detections_on_a_keyframe_grid(monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.segmentation import api
 
@@ -137,7 +103,7 @@ def test_lifting_on_a_grid_of_its_own() -> None:
     empty = Detection("cup", 0.9, "yoloe", np.zeros((60, 80), bool), (0.0, 0.0, 0.0, 0.0))
     tiny = Detection("pen", 0.9, "yoloe", rect(0, 2, 0, 2), (0.0, 0.0, 2.0, 2.0))
     box = Detection("box", 0.8, "yoloe", rect(10, 50, 10, 70), (10.0, 10.0, 70.0, 50.0))
-    out = lift_on_grid([empty, tiny, box], depth, K, Pose.identity())
+    out = lift_on_grid([empty, tiny, box], depth, K, Pose(np.eye(3), np.zeros(3)))
     assert [i.detection.label for i in out] == ["box"]
     valid = np.zeros((60, 80), bool)
-    assert lift_on_grid([box], depth, K, Pose.identity(), valid) == []
+    assert lift_on_grid([box], depth, K, Pose(np.eye(3), np.zeros(3)), valid) == []

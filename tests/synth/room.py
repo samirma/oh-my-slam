@@ -1,4 +1,4 @@
-"""A textured box room with a few boxes in it, ray-cast analytically in numpy (no Open3D): RGB
+"""A textured box room with a few boxes in it, ray-cast analytically in numpy: RGB
 images that SIFT matches like a real scene's, and exact z-depth, for any camera pose. For the
 prior-first registration (``mapping.anchored``) and its service path.
 

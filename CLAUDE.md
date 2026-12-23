@@ -10,7 +10,7 @@ Implementation of `high_level_spec.md` (repository root) and `specs/` (`api.md`,
 
 Commands:
 
-- Environment: `uv sync`; external tool: `brew install colmap` (4.2.x, as pycolmap).
+- Environment: `uv sync`.
 - Service: `./server.sh [--host 0.0.0.0] [--port 9091] [--data DIR]`, `./server.sh --status|--stop`.
   It starts the inference server when it is not running (log
   `~/Library/Caches/oh-my-slam/server.log`, or under `OH_MY_SLAM_RUNTIME_DIR`); its own log is
@@ -21,16 +21,14 @@ Commands:
 - Lint/types/ownership: `uv run ruff check . && uv run mypy src && uv run lint-imports`.
 - `SKILL.md`: `uv run python -m oh_my_slam.service.skill` regenerates it after any API change;
   `tests/unit/test_service_skill.py` fails while it is stale.
-- Mapping features are SIFT (Homebrew `colmap` CLI); poses through pycolmap.
-  `OH_MY_SLAM_SFM_BACKEND=visloc` maps a new map's incremental step with the visloc-rs binary
-  instead (README "SfM back end"); everything else stays COLMAP.
+- Mapping features are SIFT (OpenCV); poses come from the prior-first engine
+  (`mapping/anchored.py`), with a multi-view model for frames nothing else places.
 - Evaluators (client-side, outside the package and its coverage rule; tests in
   `tests/replay_eval/`): `python tools/replay_eval/replay_eval.py ...` and
   `python tools/evaluate/evaluate.py [--url URL]` (specs/evaluation.md); thresholds in
   `examples/targets.json`, keyed by evaluation.md's metric ids.
 
-Never import torch/open3d in the same process (duplicate libomp aborts): torch lives only in the
-inference server process. Never edit files in `.staging/` of a map.
+torch lives only in the inference server process: never import it in the service. Never edit files in `.staging/` of a map.
 
 ## Spec invariants that span several sections
 
@@ -72,13 +70,6 @@ inference server process. Never edit files in `.staging/` of a map.
 - Apple M3 Pro, 18 GiB unified memory, macOS 27.0.1, no CUDA (`sysctl`, `sw_vers`, 2026-10-26).
   This is the serving machine where targets are measured (high_level_spec.md §10); the M4 Max
   with 36 GB and CUDA hosts must also run the service, their numbers reported separately.
-- **COLMAP:**
-  - Homebrew `colmap` 4.2.0 includes GLOMAP as `global_mapper`, and ALIKED/LightGlue feature
-    extraction and matching through ONNX Runtime with the CoreML provider.
-  - The **PyPI pycolmap 4.2 wheel is built without ONNX**. It lists the ALIKED/LightGlue enums but
-    fails when they are used. The mapper extracts and matches SIFT through the Homebrew CLI and
-    maps through pycolmap; keep both on the same 4.2.x version.
-  - `patch_match_stereo` (dense MVS) requires CUDA, so it is unavailable on this machine.
 - **PyTorch MPS:**
   - Two threads touching MPS in one process abort the whole process (pytorch#197805; its fix was
     reverted). Route *all* device work — load, `.to()`, forward, readback — through a single thread.
@@ -88,7 +79,7 @@ inference server process. Never edit files in `.staging/` of a map.
 
 - **Never bind a fixed port.** Orphaned processes from earlier work hold ports such as 8080, 8081
   and 8088.
-- Run benchmarks one at a time; concurrent GPU work invalidates timings. Every colmap, mapper, inference or
+- Run benchmarks one at a time; concurrent GPU work invalidates timings. Every mapping, inference or
   `-m models` command goes through one machine lock: `~/oh-my-slam-data/bin/heavy <cmd>` (Python `fcntl.flock` wrapper; macOS has no `flock`).
 - Research subagents verify claims online only: no installs, weight downloads or local benchmarks.
   This machine is the user's daily driver.

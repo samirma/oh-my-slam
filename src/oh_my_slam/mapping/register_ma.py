@@ -1,6 +1,5 @@
 """MapAnything registration of an anchored map's camera-only frames (prior ``none``; README
-"Camera-only frames"), ported from the MapAnything candidate (branch ``cand/mapanything-priors``,
-``service/register.py``) to the frames the prior-first engine hands it.
+"Camera-only frames"), applied to the frames the prior-first engine hands it.
 
 ``OH_MY_SLAM_NONE_ENGINE`` picks the engine of an anchored map's frames without a prior:
 ``mapanything`` (this module) or ``geometric`` (``mapping.anchored``, as frames with priors).
@@ -37,7 +36,8 @@ gives no image feature inliers, so ``inliers`` (agreeing depth points) never cou
 
 **An external engine** (``Joint``; README "External multi-view engines") takes MapAnything's place
 where one is selected. It sees up to ``max_views`` views at once, unposed, in
-capture order: at most ``overlap`` anchors that together resemble the chunk best, then the new
+capture order: at most ``overlap`` anchors that share the most verified image matches with the
+chunk (``Registration._linked``; none does: those that together resemble it best), then the new
 frames. More frames than fit go in further calls, which overlap through their anchors, the frames
 registered before among them: each call's similarity onto the map is the fit above, and the same
 checks decide. Out of memory halves the new frames of a call; an engine that is missing, fails or
@@ -206,6 +206,7 @@ class Placement:
     # ``new<index>`` for a frame of this update)
     anchors: tuple[str, ...] = ()
     engine: str = MAPANYTHING  # the engine that gave its pose
+    solve_m: float = 0.0  # its call's position residual on its anchors (RMS, no floor)
 
     @property
     def sigma_rot_floor(self) -> float:
@@ -341,6 +342,9 @@ def _stored_depth(s: Stored) -> Callable[[], tuple[NDArray[np.float32], Array] |
 
 
 Ambiguous = Callable[[New, str, Array], bool]
+# the verified image matches (epipolar inliers, 0: too few) of pairs of views, each view by its key
+# (``_Posed.key``, ``new<index>`` for a frame of this update)
+Links = Callable[[list[tuple[str, str]]], list[int]]
 
 
 class Registration:
@@ -349,13 +353,16 @@ class Registration:
     of a reference (``_Posed.key``: a stored keyframe's ``Stored.name``, ``new<index>`` for a
     frame of this update) keeps that reference from placing the frame at the candidate pose
     (map.md §1 "Symmetric scenes", "Translational twins", the registration gate's rule:
-    ``confirms``); None: no pair does."""
+    ``confirms``); None: no pair does. ``links``: the views' verified image matches, which choose
+    a joint call's anchors; None: their thumbnails do."""
 
     def __init__(self, multiview: Multiview, new: list[New], stored: list[Stored],
-                 ambiguous: Ambiguous | None = None, joint: Joint | None = None) -> None:
+                 ambiguous: Ambiguous | None = None, joint: Joint | None = None,
+                 links: Links | None = None) -> None:
         self.views_of = multiview
         self.joint = joint  # None: MapAnything
         self.ambiguous = ambiguous
+        self.links = links
         self.new = new
         self.pool: list[_Posed] = [
             _Posed(s.name, s.image, s.K, s.T, s.order, _stored_depth(s), s.sensor, s.ignore)
@@ -371,7 +378,7 @@ class Registration:
         self._thumbs: dict[str, NDArray[np.float32] | None] = {}
         # the frames no reference confirmed yet, with their call's output (``recheck``): each
         # frame is inferred once per job
-        self.waiting: dict[int, tuple[New, Array, tuple[float, float], NDArray[np.float32],
+        self.waiting: dict[int, tuple[New, Array, tuple[float, float, float], NDArray[np.float32],
                                       Array, tuple[str, ...]]] = {}
         self.engine_of: dict[int, str] = {}  # the engine of each new frame's last call
         self.order = {f.index: k for k, f in enumerate(new)}
@@ -391,8 +398,12 @@ class Registration:
 
     def anchors(self, chunk: list[New]) -> list[_Posed]:
         """The pool views most similar to the chunk by thumbnail among the most recent, the
-        most recent first on ties."""
+        most recent first on ties; a joint call's by their image matches (``_linked``)."""
         recent = sorted(self.pool, key=lambda v: -v.order)[:RECENT_POOL]
+        if self.joint is not None:
+            linked = self._linked(recent, chunk, self.joint.overlap)
+            if linked:
+                return linked
         thumbs = [self._thumb(f"new{f.index}", f.image, lambda f=f: f.ignore) for f in chunk]
 
         def sim(v: _Posed) -> float:
@@ -403,6 +414,36 @@ class Registration:
         if self.joint is not None:
             return self._spread(recent, thumbs, self.joint.overlap)
         return sorted(recent, key=lambda v: (-sim(v), -v.order))[:self.max_anchors]
+
+    def _linked(self, recent: list[_Posed], chunk: list[New], n: int) -> list[_Posed]:
+        """The ``n`` views (at most) of ``recent`` with the most verified image matches with a
+        joint call's new frames, in map order; empty without any. Taken one by one for the most
+        they add to the sum over the new frames of the square root of their matches with the views
+        taken: several views where the chunk continues the map, and views along it where it
+        meets the map again. Once no view adds any, the rest match the views taken, so a call
+        that one view joins to the map still has a baseline to be scaled on. A view that shares
+        no content with the others is placed by the engine off by metres, and the similarity onto
+        the map with it (README "Windows")."""
+        if self.links is None:
+            return []
+        out: list[_Posed] = []
+        left = list(recent)
+        for keys in ([f"new{f.index}" for f in chunk], None):
+            to = keys if keys is not None else [v.key for v in out]
+            S = np.array(self.links([(v.key, k) for v in left for k in to]), np.float64
+                         ).reshape(len(left), len(to))
+            have = np.zeros(len(to))
+            while left and len(out) < n:
+                gain = (np.sqrt(have + S) - np.sqrt(have)).sum(axis=1)
+                i = int(np.argmax(gain))  # the most recent on ties
+                if gain[i] <= 0:
+                    break
+                have = have + S[i]
+                S = np.delete(S, i, axis=0)
+                out.append(left.pop(i))
+            if not out or not left or len(out) >= n:
+                break
+        return sorted(out, key=lambda v: v.order)
 
     def _spread(self, recent: list[_Posed], thumbs: list[NDArray[np.float32] | None], n: int
                 ) -> list[_Posed]:
@@ -456,9 +497,10 @@ class Registration:
         return 1.0, "mapanything"
 
     def _align(self, anchors: list[_Posed], chunk: list[New], out: list[MvView]
-               ) -> tuple[Sim3, str, tuple[float, float]]:
+               ) -> tuple[Sim3, str, tuple[float, float, float]]:
         """The call's similarity onto the map, its scale source, and MapAnything's pose sigmas
-        (position m, rotation deg) from the anchors' residuals."""
+        (position m, rotation deg) from the anchors' residuals, with their position residual
+        itself (0 with a single anchor, which the call then agrees with)."""
         refs = [Anchor(a.key, "previous", out[i].pose, a.T) for i, a in enumerate(anchors)]
         s, src = self._scale(anchors, chunk, out)
         S = anchor.fit(refs, scale=s).sim
@@ -469,10 +511,10 @@ class Registration:
         floor_r = least.unposed_rot_deg if self.unposed else least.rot_deg
         if len(anchors) == 1:  # no residual to estimate from (map.md §2 step 8)
             floor_r = max(floor_r, least.single_anchor_rot_deg)
-        return S, src, (max(rp, least.pos_m), max(rr, floor_r))
+        return S, src, (max(rp, least.pos_m), max(rr, floor_r), rp)
 
     def _place_chunk(self, chunk: list[New], out: list[MvView], anchors: list[_Posed], S: Sim3,
-                     ma_sigma: tuple[float, float]) -> None:
+                     ma_sigma: tuple[float, float, float]) -> None:
         """Place the call's new frames. A frame with a depth image is checked against the
         anchors' stored depth; one without, against the anchors' depth from the same call (one
         network pass predicts consistent depths), each at its map-frame pose."""
@@ -482,7 +524,7 @@ class Registration:
         images = [r for a in anchors if a.sensor for r in [a.ref()] if r is not None]
         call = [Ref(a.T, (out[i].depth * S.s).astype(np.float32), out[i].K)
                 for i, a in enumerate(anchors)]
-        cand: dict[int, tuple[New, Array, tuple[float, float], NDArray[np.float32], Array,
+        cand: dict[int, tuple[New, Array, tuple[float, float, float], NDArray[np.float32], Array,
                               NDArray[np.float32], Array]] = {}
         for i, f in enumerate(chunk):
             v = out[na + i]
@@ -494,7 +536,7 @@ class Registration:
             self.scenes[f.index] = med
             least = floors(self.engine)
             rel = least.unposed_pos_rel if self.unposed else least.pos_rel
-            sig = (max(ma_sigma[0], rel * (med or 0.0)), ma_sigma[1])
+            sig = (max(ma_sigma[0], rel * (med or 0.0)), *ma_sigma[1:])
             cand[f.index] = (f, T, sig, depth, Kd, ma_depth, v.K)
         changed = True
         while changed and cand:
@@ -525,12 +567,12 @@ class Registration:
         amb = self.ambiguous
         return None if amb is None else (lambda r, T: amb(f, r.key, T))
 
-    def _register(self, f: New, T: Array, sig: tuple[float, float], depth: NDArray[np.float32],
-                  Kd: Array, inliers: int, anchors: tuple[str, ...] = ()) -> None:
+    def _register(self, f: New, T: Array, sig: tuple[float, float, float],
+                  depth: NDArray[np.float32], Kd: Array, inliers: int, anchors: tuple[str, ...] = ()) -> None:
         self.placements[f.index] = Placement(
             "registered", None, T, round(max(sig[0], SIGMA_POS_FLOOR_M), 4),
             round(max(sig[1], SIGMA_ROT_FLOOR_DEG), 3), inliers, depth, Kd,
-            self.scenes.get(f.index), anchors, self.engine_of[f.index])
+            self.scenes.get(f.index), anchors, self.engine_of[f.index], sig[2])
         got = (depth, Kd)
         self.pool.append(_Posed(f"new{f.index}", f.image, f.K, T, 10 ** 9 + f.index,
                                 lambda: got, f.depth is not None, lambda: f.ignore))

@@ -4,7 +4,7 @@ check", "Depth sigma"; oms/2.11), through the Starlette app with ``tests.fakes.s
 humanoid's head camera 0.33 m above the floor, pitched 25 degrees down, near obstacles 0.35-2 m
 ahead, exact depth truth. The fake model's depth is the truth in its own metres (0.8 x), its
 shape stretched and bent (``model_depth``). Every body is checked against api.schema.json; the
-numbers are set against the evaluation's (``reports/motion_stereo_eval.md`` §4, §9)."""
+numbers are set against the evaluation's (README "Frame analysis", *Motion stereo*)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ __all__ = ["_knobs", "an"]  # the fixtures
 K = Intrinsics(syn.F, syn.F, syn.CX, syn.CY, syn.W, syn.H, "model")
 BINS = ((0.2, 0.5), (0.5, 1.0), (1.0, 1.5))
 SCHEMA = Path(__file__).resolve().parents[2] / "specs" / "api.schema.json"
+MAX_MOTION_FRAMES = 4  # api.md §7: frames[] holds at most this many (the schema's maxItems)
 
 
 @pytest.fixture(scope="module")
@@ -308,9 +309,9 @@ def test_frames_are_validated(an: An, views: dict[str, syn.Shot]) -> None:
         assert out["code"] == "invalid_request"
         return out
 
-    assert err([one] * (motion.MAX_MOTION_FRAMES + 1))["details"]["field"] == "frames"
+    assert err([one] * (MAX_MOTION_FRAMES + 1))["details"]["field"] == "frames"
     schema = json.loads(SCHEMA.read_text())["$defs"]["AnalyseRequest"]["properties"]["frames"]
-    assert schema["maxItems"] == motion.MAX_MOTION_FRAMES
+    assert schema["maxItems"] == MAX_MOTION_FRAMES
     assert err([{**one, "image": "nope"}])["details"]["field"] == "frames[0].image"
     small = png(np.zeros((240, 320, 3), np.uint8))
     assert err([one, {**one, "image": "small"}], small=small)["details"]["field"] == \
@@ -531,7 +532,7 @@ def test_four_frames_are_accepted_and_empty_frames_are_none(
     v = views
     frames = [frame(rel(v, "step10"), "step10"), frame(rel(v, "pan30"), "pan30", 0.002),
               frame(rel(v, "step1"), "step1", 0.005), frame(rel(v, "step10"), "step10", 0.004)]
-    assert len(frames) == motion.MAX_MOTION_FRAMES
+    assert len(frames) == MAX_MOTION_FRAMES
     doc = analyse(an, v, frames)
     assert [f["index"] for f in doc["motion"]["frames"]] == [0, 1, 2, 3]
     assert [f["status"] for f in doc["motion"]["frames"]] == ["used", "used", "baseline_short",

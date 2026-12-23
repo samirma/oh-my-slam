@@ -57,8 +57,7 @@ def test_a_turn_in_place_is_registered_as_a_pure_rotation_about_the_stored_keyfr
         v.c = v.c + rng.normal(0, 0.03, 3)
         views.append(v)
     pairs = sp.Pairs()
-    med, mx = sp.consistency(views, pairs)
-    assert sp.inconsistent(med, mx)  # the engine's rotations disagree with the images'
+    assert sp.check(views, pairs)[0]  # the engine's rotations disagree with the images'
     got = sp.groups(views, pairs, 0.5)
     assert set(got) == {"n1", "n2", "n3"} and len({g.group for g in got.values()}) == 1
     for v in views[1:]:
@@ -68,8 +67,8 @@ def test_a_turn_in_place_is_registered_as_a_pure_rotation_about_the_stored_keyfr
         assert g.sigma_rot_deg > 0.0
     for v, T in zip(views[1:], truth[1:], strict=True):
         v.R = T[:3, :3].copy()
-    med, mx = sp.consistency(views, pairs)
-    assert med is not None and mx is not None and not sp.inconsistent(med, mx)
+    bad, rows = sp.check(views, pairs)
+    assert rows and not bad
 
 
 def test_a_new_only_group_centres_on_its_mean_and_nothing_measurable_passes() -> None:
@@ -83,7 +82,7 @@ def test_a_new_only_group_centres_on_its_mean_and_nothing_measurable_passes() ->
     assert np.allclose(got["b"].R, views[1].R)  # the engine's own rotation
     lone = [view("a", truth[0], 0), view("w", look(180, C0, -10), 1)]
     assert sp.groups(lone, sp.Pairs()) == {}
-    assert sp.consistency(lone, sp.Pairs()) == (None, None)
+    assert sp.check(lone, sp.Pairs()) == (False, [])
     assert not sp.inconsistent(None, None)
     assert sp.inconsistent(4.0, 4.0) and sp.inconsistent(1.0, 11.0)
     assert not sp.inconsistent(2.0, 9.0)

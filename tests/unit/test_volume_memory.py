@@ -69,8 +69,8 @@ def test_a_grown_volume_is_a_padded_one_in_memory_of_its_own(
 def test_a_version_that_is_no_longer_the_latest_keeps_no_volume(tmp_path: Path) -> None:
     s = Store(tmp_path / "data")
     s.create()
-    d = Derived(s, lambda p: InternalMap([], None, None, False, lambda name: None))
-    rec = {"frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
+    d = Derived(s, lambda p: InternalMap([], None, None, lambda name: None))
+    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
     s.add_cameras("m", {}, {})
     s.commit("m", rec, None)
     first = d.get("m", 1)

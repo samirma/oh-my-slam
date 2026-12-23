@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
+from oh_my_slam.mapping.anchored import KF_DIR
 from oh_my_slam.service import console, schema
 from oh_my_slam.service.app import CAPABILITIES, Service, create_app
 from oh_my_slam.service.backend import stored_image
@@ -26,7 +27,15 @@ from oh_my_slam.service.jobs import JOB_KEEP_S, Job, Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import CAMERA, FakeBackend, FakeInference, multipart, pose, textured
+from tests.fakes.service import (
+    CAMERA,
+    FakeBackend,
+    FakeInference,
+    multipart,
+    placed_at_priors,
+    pose,
+    sparse,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "src" / "oh_my_slam" / "service" / "ui"
@@ -62,10 +71,10 @@ class Console:
     def update(self, name: str, n: int, start: int = 0) -> dict[str, Any]:
         frames, files = [], {}
         for i in range(start, start + n):
-            img = self.backend.add(textured(i), [pose(0, 0, 0), pose(20, 0.3, 0.1),
-                                                 pose(40, 0.6, 0.3), pose(60, 0.8, 0.6)][i % 4])
-            files[f"img{i}"] = img
-            frames.append({"name": f"f{i}", "image": f"img{i}", "camera_id": "cam"})
+            T = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.6)][i % 4]
+            files[f"img{i}"] = self.backend.add(sparse(i), T)
+            frames.append({"name": f"f{i}", "image": f"img{i}", "camera_id": "cam",
+                           "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
         data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
@@ -83,12 +92,13 @@ class Console:
 
 
 @pytest.fixture
-def ui(tmp_path: Path) -> Iterator[Console]:
+def ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Console]:
+    placed_at_priors(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
     timings = Timings()
-    jobs = Jobs(store.jobs, Updater(store, backend, timings, prior_first=False),
+    jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
     jobs.start()
     derived = Derived(store, backend.read)
@@ -402,6 +412,7 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
         "reason": _enum(d["RejectReason"]),
         "detail": _enum(d["InputStatus"]["properties"]["detail"]),
         "failed_checks": _enum(d["Quality"]["properties"]["failed_checks"]["items"]),
+        "prior_gravity_state": _enum(d["PriorGravity"]["properties"]["state"]),
         "body_link_state": _enum(d["BodyLink"]["properties"]["state"]),
         "body_link_reason": _enum(d["BodyLink"]["properties"]["reason"]),
         "pose_state": _enum(d["FrameRecord"]["properties"]["pose_state"]),
@@ -502,6 +513,7 @@ def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
     src = (UI / "js").as_uri()
     prior = {"trust": "drifting", "T_map_cam": pose(0, 0, 0).tolist(), "sigma_pos_m": 0.1,
              "sigma_rot_deg": 2.0}
+    later = {"trust": "metric", "T_map_cam": pose(20, 0.8, 0).tolist()}
     script = f"""
       import {{ cameraGroups, proposeCamera }} from '{src}/images.mjs';
       import {{ chooseCameras, updateRequest }} from '{src}/compose.mjs';
@@ -515,7 +527,7 @@ def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
         updateRequest([{{ name: 'a', cameraId: id, prior: {json.dumps(prior)} }},
           {{ name: 'b', cameraId: id, prior: null }}],
           {{ cameras: first.cameras, labels: ['mug'], height: 1, sigma: 0.05 }}),
-        updateRequest([{{ name: 'c', cameraId: again.ids.get(groups[0].key), prior: null }}],
+        updateRequest([{{ name: 'c', cameraId: again.ids.get(groups[0].key), prior: {json.dumps(later)} }}],
           {{ cameras: again.cameras }})]));"""
     r = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True,
                        text=True, timeout=60, check=True)
@@ -525,7 +537,7 @@ def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
         assert schema.problems("UpdateRequest", doc) == [], doc
         files = {}
         for f in doc["frames"]:
-            files[f["image"]] = ui.backend.add(textured(900 + n), pose(10 * n, 0.4 * n, 0))
+            files[f["image"]] = ui.backend.add(sparse(900 + n), pose(10 * n, 0.4 * n, 0))
             n += 1
         data, ctype = multipart(doc, files)
         r2 = ui.http.post("/api/maps/made/updates", content=data, headers={"content-type": ctype})
@@ -709,7 +721,7 @@ def test_a_keyframe_s_stored_image_is_answered_with_an_etag(ui: Console) -> None
     internal = next(f["internal"] for f in v["frames"] if f["name"] == "f1")
     mapper = ui.service.store.mapper_for("m", 1)
     assert mapper is not None
-    assert r.content == (mapper / "images" / f"{internal}.jpg").read_bytes()
+    assert r.content == (mapper / KF_DIR / f"{internal}.jpg").read_bytes()
     etag = r.headers["etag"]
     assert ui.http.get("/api/maps/m/frames/image?frame=f1",
                        headers={"If-None-Match": etag}).status_code == 304
@@ -730,7 +742,7 @@ def test_a_stored_png_is_answered_as_png(ui: Console) -> None:
     mapper = ui.service.store.mapper_for("m", 1)
     assert mapper is not None
     internal = v["frames"][0]["internal"]
-    (mapper / "images" / f"{internal}.jpg").write_bytes(b"\x89PNG\r\n\x1a\nrest")
+    (mapper / KF_DIR / f"{internal}.jpg").write_bytes(b"\x89PNG\r\n\x1a\nrest")
     r = ui.http.get(f"/api/maps/m/frames/image?frame={v['frames'][0]['name']}")
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
 
@@ -749,7 +761,7 @@ def test_frame_image_errors(ui: Console, monkeypatch: pytest.MonkeyPatch) -> Non
     internal = store.version("m", 1)["frames"][0]["internal"]
     mapper = store.mapper_for("m", 1)
     assert mapper is not None
-    (mapper / "images" / f"{internal}.jpg").unlink()
+    (mapper / KF_DIR / f"{internal}.jpg").unlink()
     assert ui.get("/api/maps/m/frames/image?frame=f0", status=410)["error"]["code"] == \
         "version_gone"
     # a version without a mapper map
@@ -758,32 +770,11 @@ def test_frame_image_errors(ui: Console, monkeypatch: pytest.MonkeyPatch) -> Non
         "version_gone"
 
 
-def test_a_record_without_an_internal_name_has_no_image(ui: Console,
-                                                        monkeypatch: pytest.MonkeyPatch) -> None:
-    ui.update("m", 2)
-    store = ui.service.store
-    real = store.version
-
-    def version(name: str, n: int | None = None) -> dict[str, Any]:
-        v = real(name, n)
-        for f in v["frames"]:
-            f.pop("internal", None)
-        return v
-
-    monkeypatch.setattr(store, "version", version)
-    assert ui.get("/api/maps/m/frames/image?frame=f0", status=410)["error"]["code"] == \
-        "version_gone"
-
-
 def test_a_prior_first_map_s_image_is_found_without_reading_the_map(tmp_path: Path) -> None:
-    from oh_my_slam.mapping.anchored import KF_DIR, STATE_JSON
+    from oh_my_slam.mapping.anchored import STATE_JSON
 
     (tmp_path / KF_DIR).mkdir()
     (tmp_path / STATE_JSON).write_text("{}")
     (tmp_path / KF_DIR / "k7.jpg").write_bytes(b"\xff\xd8\xff")
-
-    def never(path: Path) -> Any:
-        raise AssertionError("the map is not read")
-
-    assert stored_image(tmp_path, "k7", never) == tmp_path / KF_DIR / "k7.jpg"
-    assert stored_image(tmp_path, "k8", never) is None
+    assert stored_image(tmp_path, "k7") == tmp_path / KF_DIR / "k7.jpg"
+    assert stored_image(tmp_path, "k8") is None

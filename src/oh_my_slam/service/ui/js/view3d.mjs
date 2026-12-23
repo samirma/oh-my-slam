@@ -39,6 +39,7 @@ const FRUSTUM_SMALL_M = 0.15; // a provisional keyframe's
 const HEIGHT_SPAN_M = 2.0;
 const SELECT_MARGIN_M = 0.05; // the selected box's second outline, this far outside it // the height colouring runs over 0-2 m above floor_z_m
 const POINT_PX = { min: 1, max: 8, start: 3 }; // the points' size on the screen, in CSS pixels
+const NO_CLIP = 1e9; // metres: above every point
 const COLOUR_WORDS = {
   rgb: 'colour: each point\'s rgb',
   object: 'colour: its object\'s display color, mid-grey for points of no object',
@@ -53,7 +54,7 @@ export class View3d {
     this.show = { cameras: true, boxes: true, labels: true }; // the layers over the points
     this.pointPx = POINT_PX.start;
     this.uploaded = { points: null, closer: null }; // what each point mesh was filled from
-    this.clip = null; // metres; null: the default (highest camera + 0.3 m)
+    this.clip = null; // metres; null: the map's full height, the default
     this.orbit = null;
     this.closer = null; // {centre}
     // the overview and the closer look each read points of a new version at most every 30 s
@@ -83,7 +84,7 @@ export class View3d {
     this.labels = h('canvas', { class: 'labels', 'aria-hidden': 'true' });
     this.colourSelect = h('select', { 'data-key': '3d-colour', 'aria-label': 'Colour points by', onchange: (e) => { this.colourMode = e.target.value; this.uploadPoints(true); this.refresh(); } },
       [['rgb', 'rgb'], ['object', 'object'], ['height', 'height above floor']].map(([v, t]) => h('option', { value: v }, t)));
-    this.clipInput = h('input', { type: 'range', min: '0', max: '1', step: '0.01', 'data-key': '3d-clip', 'aria-label': 'Clip height', oninput: (e) => { this.clip = Number(e.target.value); this.draw(); this.renderInfo(); } });
+    this.clipInput = h('input', { type: 'range', min: '0', max: '1', step: '0.01', 'data-key': '3d-clip', 'aria-label': 'Clip height', oninput: (e) => { this.clip = g.clipAt(Number(e.target.value), Number(e.target.max)); this.draw(); this.renderInfo(); } });
     this.sizeText = h('span', { class: 'muted' }, ` ${this.pointPx} px`);
     this.sizeInput = h('input', { type: 'range', min: String(POINT_PX.min), max: String(POINT_PX.max), step: '1', value: String(this.pointPx), 'data-key': '3d-point-size', 'aria-label': 'Point size in pixels', oninput: (e) => this.setPointSize(Number(e.target.value)) });
     const layer = (k, text) => h('label', {}, h('input', { type: 'checkbox', checked: this.show[k], 'data-key': `3d-show-${k}`, onchange: (e) => this.setShown(k, e.target.checked) }), ` ${text}`);
@@ -333,12 +334,6 @@ export class View3d {
     return fitOrbit(lo, hi, aspect);
   }
 
-  clipHeight() {
-    if (this.clip !== null) return this.clip;
-    const def = g.defaultClip(this.frames());
-    return def === null ? 1e9 : def;
-  }
-
   viewProj(w, hgt) {
     const o = this.orbit;
     const eye = orbitEye(o.target, o.yaw, o.pitch, o.distance);
@@ -371,12 +366,13 @@ export class View3d {
     this.vp = vp;
     gl.uniformMatrix4fv(this.loc.vp, false, vp);
     // the clip hides points only (ui.md §5): cameras, boxes and references stay
-    for (const [name, mode, size, clip] of [['points', gl.POINTS, this.pointPx * dpr, this.clipHeight()],
-      ['closer', gl.POINTS, (this.pointPx + 0.5) * dpr, this.clipHeight()], ['lines', gl.LINES, 1, 1e9]]) {
+    const clip = this.clip === null ? NO_CLIP : this.clip;
+    for (const [name, mode, size, top] of [['points', gl.POINTS, this.pointPx * dpr, clip],
+      ['closer', gl.POINTS, (this.pointPx + 0.5) * dpr, clip], ['lines', gl.LINES, 1, NO_CLIP]]) {
       const m = this.buffers[name];
       if (!m.count) continue;
       gl.uniform1f(this.loc.size, size);
-      gl.uniform1f(this.loc.clip, clip);
+      gl.uniform1f(this.loc.clip, top);
       gl.bindVertexArray(m.vao);
       gl.drawArrays(mode, 0, m.count);
     }
@@ -415,17 +411,15 @@ export class View3d {
     if (behind) notes.push(h('span', { class: 'stale-mark' }, `${behind} `));
     fill(this.note, notes);
     const p = d.points && d.points.body;
-    const def = g.defaultClip(this.frames());
-    const s = this.summary();
-    const b = boundsOf(s);
+    const b = boundsOf(this.summary());
     if (b) {
       const range = g.clipRange(b);
       this.clipInput.min = String(range.min);
       this.clipInput.max = String(range.max);
-      this.clipInput.value = String(this.clipHeight() > 1e8 ? this.clipInput.max : this.clipHeight());
+      this.clipInput.value = String(this.clip === null ? range.max : this.clip);
     }
     fill(this.info, p ? `map_version ${p.map_version} · ${p.xyz.shape[0]} points · voxel_m ${fmt.metres(p.voxel_m)} · truncated ${p.truncated} · ` +
-      `clip above ${fmt.metres(this.clipHeight() > 1e8 ? null : this.clipHeight())}${this.clip === null && def !== null ? ' (highest camera + 0.3 m)' : ''}` +
+      clipText(this.clip) +
       (d.closer && d.closer.body ? ` · closer look: ${d.closer.body.xyz.shape[0]} points at ${fmt.metres(d.closer.body.voxel_m)}` : '') +
       ` · ${COLOUR_WORDS[this.colourMode]}` : '');
     this.renderLegend();
@@ -435,7 +429,7 @@ export class View3d {
   renderLegend() {
     const items = legend3d({
       colourMode: this.colourMode, colourBy: this.app.plan ? this.app.plan.colourBy : 'pose_state',
-      floor: this.summary() ? this.summary().floor_z_m : null, clip: this.clipHeight() > 1e8 ? null : this.clipHeight(),
+      floor: this.summary() ? this.summary().floor_z_m : null, clip: this.clip,
       struck: this.showStruck, closer: Boolean(this.closer), ...this.show,
     });
     fill(this.legend, items.map(([colour, text]) => {
@@ -608,10 +602,15 @@ export function objectRgb(o) {
   return (colourOf(o) || g.rgbOf(PALETTE.fused)).map((v) => v / 255);
 }
 
+// The clip in words (ui.md §5): null hides nothing.
+function clipText(clip) {
+  return clip === null ? 'clip off: full height' : `clip above ${fmt.metres(clip)}`;
+}
+
 // The 3-D view's legend entries [colour or null, text] (ui.md §10: every layer that is on, with
 // its units).
 export function legend3d({ colourMode = 'rgb', colourBy = 'pose_state', floor = null, clip = null, struck = false, closer = false, cameras = true, boxes = true, labels = true } = {}) {
-  const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; clip above ${fmt.metres(clip)}`]];
+  const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; ${clipText(clip)}`]];
   if (cameras && colourBy === 'pose_state') {
     out.push([PALETTE.fused, `keyframe fused: frustum ${fmt.metres(FRUSTUM_M)} deep`],
       [PALETTE.provisional, `provisional: smaller frustum, ${fmt.metres(FRUSTUM_SMALL_M)} deep`],

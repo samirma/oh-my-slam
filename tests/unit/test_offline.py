@@ -1,6 +1,6 @@
-"""Spec §4: the unit tests run offline. ``conftest._offline`` refuses every connection of the test
+"""The unit tests run offline. ``conftest._offline`` refuses every connection of the test
 process to another machine, and lets the ones to this machine through (the stub server's Unix
-socket, the web service on loopback); the processes a test starts (the commands, COLMAP) send
+socket, the web service on loopback); the processes a test starts (servers, scripts) send
 anything but this machine to a dead proxy (``conftest.OFFLINE_ENV``)."""
 
 from __future__ import annotations
@@ -48,8 +48,7 @@ def test_connections_to_this_machine_go_through() -> None:
 
 
 def test_the_processes_a_test_starts_reach_no_other_machine(tmp_path: Path) -> None:
-    """The processes a test starts get ``OFFLINE_ENV``: curl (the libcurl the Homebrew COLMAP
-    downloads its models with) and Python's urllib send a request for another machine to a proxy
+    """The processes a test starts get ``OFFLINE_ENV``: curl and Python's urllib send a request for another machine to a proxy
     on a closed loopback port and fail at once; a request for this machine goes straight to it."""
     assert all(os.environ[k] == v for k, v in OFFLINE_ENV.items())
     curl = subprocess.run(["curl", "-sS", "--max-time", "5", "https://192.0.2.1/"],

@@ -8,7 +8,6 @@ import functools
 import hashlib
 import json
 import math
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +104,7 @@ def test_the_conflict_bound_per_part_with_a_tilt_sigma() -> None:
     d0 = sigmas.distance(0.0, 3.0, (0.05, 10.0), (0.01, 0.5))
     d1 = sigmas.distance(0.0, 3.0, (0.05, 10.0), (0.01, 0.5), (0.0, 3.0, 0.5))
     assert d1 > 5 * d0
-    # the anchors' chi of the older mapper
+    # the drift fit's anchors
     T = base_pose(0.0)
     tilted = T.copy()
     tilted[:3, :3] = an.exp_so3(np.array([math.radians(3.0), 0.0, 0.0])) @ T[:3, :3]
@@ -249,14 +248,6 @@ def test_floor_verdicts() -> None:
     wall = np.full_like(z, 2.0)  # a frontal wall: no floor plane below
     assert an.floor_verdict("sensor", 0.5, 0.01, T, 0.05, wall, Kg) == an.FloorCheck()
     assert an.own_floor(z, Kg, T[:3, :3], 0.5, 0.06) == pytest.approx(0.5, abs=0.01)
-
-
-def _cloud_floor(m: AnchoredMap) -> np.ndarray:
-    """The cloud's heights within 1 m of the turning camera (nothing stands there) and 0.3 m of
-    the floor."""
-    pts = m.cloud.points()
-    near = (np.hypot(pts[:, 0], pts[:, 1]) < 1.0) & (np.abs(pts[:, 2]) < 0.3)
-    return pts[near][:, 2]
 
 
 def test_a_monocular_frame_with_a_wrong_scale_gives_no_content(tmp_path: Path) -> None:
@@ -620,45 +611,6 @@ def test_the_service_reports_the_floor_check(client: Client) -> None:  # noqa: F
     assert all(rec[f"s{k}"]["content"] for k in (0, 1, 3, 4))
 
 
-# -- the older mapper ------------------------------------------------------------------------------
-
-
-def test_the_older_mapper_checks_the_floor_on_its_grid() -> None:
-    """``Updater._floor_off``: the mapper's depth at the committed pose, by the same rule."""
-    from oh_my_slam.service.update import Updater
-
-    z, Kg, T = _floor_points(0.5)
-
-    class Cam:
-        height_above_floor_m, height_sigma_m = 0.5, 0.01
-
-        @staticmethod
-        def canonical() -> Intrinsics:
-            return Kg
-
-    class Work:
-        height_m, height_sigma_m = None, None
-
-    class Fr:
-        internal = type("I", (), {"name": "k"})()
-        pose, sigma_pos_m, cam, work = T, 0.01, Cam(), Work()
-        depth_m: Any = None
-
-    internal = type("M", (), {})()
-    internal.depth = lambda name: z * 2.0
-    fr = Fr()
-    # beyond the monocular bound: not judged (oms/2.5)
-    assert not Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-    internal.depth = lambda name: z * 1.2
-    assert not Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-    fr.depth_m = z  # a depth image: the sensor bound
-    assert Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-    internal.depth = lambda name: z
-    assert not Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-    internal.depth = lambda name: None
-    assert not Updater._floor_off(fr, internal, anchor.Sim3())  # type: ignore[arg-type]
-
-
 # -- a phantom floor on monocular keyframes (the client's task_map, synthetic) ----------------------
 
 
@@ -738,54 +690,6 @@ def test_monocular_keyframes_with_a_raised_floor_lose_their_phantom_floor() -> N
     far_after, _, _ = _grid_of(far, True)
     assert far_before >= 100  # the phantom floor of the raised frames, unchecked
     assert far_after == 0  # not judged, no content: gone
-
-
-@pytest.fixture
-def old(tmp_path: Path) -> Iterator[Client]:
-    """The older mapper's path for every map (``Updater(prior_first=False)``)."""
-    from starlette.testclient import TestClient
-
-    from oh_my_slam.service.app import Service, create_app
-    from oh_my_slam.service.jobs import Jobs
-    from oh_my_slam.service.store import Store
-    from oh_my_slam.service.timings import Timings
-    from oh_my_slam.service.update import Updater
-    from tests.fakes.service import FakeBackend, FakeInference
-
-    store = Store(tmp_path / "data")
-    store.create()
-    backend = FakeBackend()
-    timings = Timings()
-    updater = Updater(store, backend, timings, prior_first=False)
-    jobs = Jobs(store.jobs, updater, timings.predict_update)
-    jobs.start()
-    service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run)
-    with TestClient(create_app(service)) as http:
-        yield Client(http, backend, service)
-    jobs.stop(timeout=10)
-
-
-def test_the_older_mapper_lists_its_floor_inconsistent_frames(
-        old: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mapper's engine: a frame the floor check fails is listed and its version row feeds
-    no grid evidence."""
-    from oh_my_slam.service.update import Updater
-    from tests.fakes.service import CAMERA, pose, textured
-
-    monkeypatch.setattr(Updater, "_floor_off",
-                        staticmethod(lambda fr, internal, sim: fr.work.name == "t2"))
-    frames, files = [], {}
-    for i, a in enumerate((0, 30, 60, 90)):
-        T = pose(a, 0.0, 0.0, 1.2)
-        files[f"t{i}"] = old.backend.add(textured(700 + i), T)
-        frames.append({"name": f"t{i}", "image": f"t{i}", "camera_id": "cam",
-                       "prior": prior(T), "height_above_floor_m": 1.2,
-                       "height_sigma_m": 0.01})
-    job = old.update("m", frames, files, {"cam": CAMERA})
-    assert job["quality"]["floor_inconsistent"] == ["t2"]
-    rows = {r["name"]: r for r in old.service.store.version("m")["frames"]}
-    assert rows["t2"]["floor_inconsistent"] and not _occupies(rows["t2"])
 
 
 def test_a_kept_keyframe_placed_again_keeps_its_tilt_sigma(tmp_path: Path) -> None:

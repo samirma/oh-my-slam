@@ -1,8 +1,8 @@
-"""AiNex-like motion-stereo pairs (``reports/motion_stereo_eval.md`` §2, its ``scripts/synth.py``):
+"""AiNex-like motion-stereo pairs (README "Frame analysis", *Motion stereo*, the evaluation's scenes):
 a 640 x 480 head camera with fx = fy = 270, its optical centre 0.33 m above the floor, pitched
 down, in a room of axis-aligned boxes with near obstacles (a box 0.35-0.55 m ahead, a stool
 0.8-1.0 m, a table on thin legs 1.3-2.1 m, a crate, walls). Rendered analytically (ray-box
-slabs, no Open3D) with exact z-depth and surface ids, and the evaluation's texture: a smooth
+slabs) with exact z-depth and surface ids, and the evaluation's texture: a smooth
 multi-octave sum of oriented sinusoids (wavelengths 30 cm to 1 cm) around each surface's
 colour, which SIFT matches everywhere (the blocky hash texture of ``tests.synth.scene`` is flat
 inside its blocks). Pixel centres at integers (OpenCV's, the analysis's ``rays``)."""

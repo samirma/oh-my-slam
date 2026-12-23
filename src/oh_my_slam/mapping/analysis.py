@@ -66,7 +66,6 @@ Array = NDArray[np.float64]
 LOCAL_ID_START = 1_000_000  # api.md §7: a detection that is no map object
 KNOWN_POINTS = 2000  # cloud points kept per map object for the association
 RANGE_MIN_POINTS = 3  # a beam's range: its third point (one or two flying pixels are no surface)
-MIN_BEARING_STEP_DEG = 0.1  # at most 3600 beams
 MIN_CAMERA_HEIGHT_M = 0.05  # a camera this near the floor measures no scale from its height
 RENDER_SIDE = 64  # map_factor: the map's cloud is rendered on a grid of this side
 VISIBLE_TOL = 0.05  # ... a point this far (relative) behind its cell's nearest one is hidden

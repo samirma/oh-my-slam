@@ -47,14 +47,6 @@ def shrink_mask(mask: NDArray[Any], px: int = SHRINK_PX) -> NDArray[np.bool_]:
                                   iterations=px)
 
 
-def largest_cluster(points: NDArray[Any], eps: float) -> NDArray[np.bool_]:
-    """Largest set of points connected through occupied ``eps`` voxels (26-neighbourhood)."""
-    labels = cluster_labels(points, eps)
-    if len(labels) == 0:
-        return np.zeros(0, bool)
-    return np.asarray(labels == int(np.argmax(np.bincount(labels))))
-
-
 def cluster_labels(points: NDArray[Any], eps: float) -> NDArray[np.int64]:
     """The cluster of each point: sets of points connected through occupied ``eps`` voxels
     (26-neighbourhood), numbered from 0.

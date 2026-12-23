@@ -313,18 +313,6 @@ def test_a_top_view_with_a_support_plane_makes_z_full() -> None:
     assert ao.extent_seen(o)["z"] == "full"
 
 
-def test_the_older_mappers_extent_takes_its_support() -> None:
-    """``service.objects._mapper_extent``: the support plane that mapper measured (its
-    ``support_z``, recorded as ``supported`` by ``derived``) completes a top view."""
-    from oh_my_slam.service.objects import _mapper_extent
-
-    cams = {"kf_a": np.array([0.0, 0.0, 2.0])}
-    o = {"yaw_deg": 0.0, "views": [{"frame": "kf_a", "centroid": [0.0, 0.0, 0.5],
-                                    "uncut": True}]}
-    assert _mapper_extent(o, cams)["z"] == "partial"
-    assert _mapper_extent({**o, "supported": True}, cams)["z"] == "full"
-
-
 def _cam_down(z: float = 2.0) -> np.ndarray:
     """A camera above the origin looking straight down (map frame z up)."""
     T = np.eye(4)
@@ -382,104 +370,6 @@ def test_a_masked_view_is_no_view_of_the_object() -> None:
     o.masked = {"a", "b"}
     assert ao.extent_seen(o)["z"] == "partial"
     assert ao.masked_by(ao.MapObject(2, {}), cams) == set()
-
-
-def test_the_older_mapper_counts_no_masked_view(tmp_path: Any) -> None:
-    """``mapping.objects.count_views`` / ``masked_frames`` (P21): a keyframe whose ignore mask
-    covers the object's projected box is no view of it; ``record_ignore`` reads the masks
-    beside the map's frames (staged copy first)."""
-    from types import SimpleNamespace
-
-    from PIL import Image
-
-    from oh_my_slam.core.types import Intrinsics, Pose
-    from oh_my_slam.mapping import objects as ob
-    from oh_my_slam.segmentation.obb import OBB
-
-    K = Intrinsics(100.0, 100.0, 50.0, 40.0, 100, 80)
-    T = _cam_down()
-    pose = Pose(T[:3, :3], T[:3, 3])
-    pts = np.random.default_rng(0).uniform(-0.1, 0.1, (50, 3)).astype(np.float32)
-    o = ob.MapObject(1, "box", {"box": 1.0}, [0.9], pts,
-                     OBB(np.zeros(3), np.eye(3), np.array([0.4, 0.4, 0.4])))
-    recs = [SimpleNamespace(index=i, K_grid=K, T_map_cam=pose, image=f"frames/k{i}.jpg")
-            for i in range(3)]
-    (tmp_path / "frame_masks").mkdir()
-    Image.fromarray(np.full((80, 100), 255, np.uint8)).save(tmp_path / "frame_masks" / "k1.jpg.png")
-    tx = SimpleNamespace(current=lambda rel: tmp_path / rel)
-    ignore_of = ob.record_ignore(tx)
-    assert ignore_of(recs[0]) is None and ignore_of(recs[1]) is not None
-    assert ob.count_views(o, recs) == 3
-    o.masked = ob.masked_frames(o, recs, ignore_of)
-    assert o.masked == [1] and ob.count_views(o, recs) == 2
-    assert ob.MapObject.from_dict(o.to_dict(), pts).masked == [1]
-    o.obb = None
-    assert ob.masked_frames(o, recs, ignore_of) == []
-    # a masked keyframe's detection is no view of it: it does not confirm it (map.md §5)
-    o.sightings = [ob.Sighting(f, 50, 0.0, (0.0, 0.0, 0.0), (-0.1, -0.1, -0.1), (0.1, 0.1, 0.1))
-                   for f in (0, 1)]
-    o.frames, o.views_in_frustum, o.obs_depth, o.masked = [0, 1], 3, 1.0, []
-    ob.confirm(o)
-    assert o.confirmed
-    o.masked = [1]
-    ob.confirm(o)
-    assert not o.confirmed
-
-
-def test_the_older_mapper_s_masked_views_enter_no_count_no_extent_and_no_verdict() -> None:
-    """map.md §5 "Ignored pixels" on the older mapper (R1368): a masked view is no observation
-    (the removal test's establishment, the merge gates and the record), shapes no box, and its
-    depth judges nothing."""
-    from types import SimpleNamespace
-
-    from oh_my_slam.mapping import objects as ob
-
-    rng = np.random.default_rng(0)
-    own = rng.uniform(-0.1, 0.1, (200, 3))
-    far = own + [0.6, 0.0, 0.0]  # where the masked view put it
-
-    def seen(f: int, p: Any) -> Any:
-        lo, hi = p.min(0), p.max(0)
-        return ob.Sighting(f, len(p), 0.0, tuple(p.mean(0)), tuple(lo), tuple(hi))
-
-    n = ob.FEW_MIN_OBSERVATIONS
-    frames = list(range(n))
-    o = ob.MapObject(1, "box", {"box": 1.0}, [0.9], np.concatenate([own, far]).astype(np.float32),
-                     frames=frames, sightings=[seen(f, own) for f in frames[:-1]]
-                     + [seen(n - 1, far)], obs_depth=1.0)
-    gone = [ob.Verdict(f, 1.0, supported=True) for f in (10, 11)]
-    assert o.observations == n and o.to_dict()["observations"] == n
-    assert ob._judgement(o, gone) == "gone"
-    o.masked = [n - 1]
-    assert o.observations == n - 1 and o.to_dict()["observations"] == n - 1
-    assert o.reliable_frames() == set(frames[:-1])
-    assert ob._judgement(o, gone) == "strike"  # no longer established
-    # two views, too few for a consensus: only the mask tells which is the object's
-    two = ob.MapObject(3, "box", {"box": 1.0}, [0.9], o.points, frames=[0, 1],
-                       sightings=[seen(0, own), seen(1, far)], obs_depth=1.0)
-    ob.refit(two, None)
-    assert two.obb is not None and two.obb.size.max() > 0.7  # both places in one box
-    two.masked = [1]
-    assert len(ob.fit_points(two)) == 200
-    ob.refit(two, None)
-    assert two.obb.size.max() < 0.3
-    # every view masked: none counts, none gives extent evidence, the box it had stays
-    o.masked = frames
-    assert o.observations == 0 and o.views() == []
-    two.masked, was = [0, 1], two.obb
-    ob.refit(two, None)
-    assert two.obb is was
-    # merged: the masked views of both
-    other = ob.MapObject(2, "box", {"box": 1.0}, [0.9], own.astype(np.float32), frames=[20],
-                         masked=[20], sightings=[seen(20, own)])
-    o.masked = [n - 1]
-    o.absorb(other)
-    assert o.masked == [n - 1, 20] and o.observations == n - 1
-    # a masked keyframe judges nothing (gone, in place or partial)
-    asked: list[int] = []
-    places = SimpleNamespace(verdict=lambda o, f, d, occluded: asked.append(f))
-    assert ob._Places.verdicts(places, o, [19, 20, 21]) == []  # type: ignore[arg-type]
-    assert asked == [19, 21]
 
 
 def test_a_later_hypothesis_can_be_the_confirmed_one(monkeypatch: pytest.MonkeyPatch) -> None:

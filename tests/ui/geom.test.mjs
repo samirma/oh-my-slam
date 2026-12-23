@@ -166,15 +166,19 @@ test('the comparison of two versions and a measured distance with its sigma', ()
   assert.equal(g.measure([0, 0], [1, 0], null).sigma, null);
 });
 
-test('voxel_m of the overview, the closer look and the default clip', () => {
+test('voxel_m of the overview, the closer look and the clip of the slider', () => {
   assert.equal(g.overviewVoxel([[0, 0, 0], [10, 5, 2]]), 0.04);
   assert.equal(g.overviewVoxel([[0, 0, 0], [1, 1, 1]]), 0.01);
   assert.equal(g.overviewVoxel([[0, 0, 0], [100, 5, 2]]), 0.1);
   assert.equal(g.overviewVoxel([[0, 0, 0], [13.6, 1, 1]]), 0.05);
   const b = g.closerBox([1, 2, 3]);
   assert.deepEqual(b, { min: [0.5, 1.5, 2.5], max: [1.5, 2.5, 3.5], voxel: 0.01 });
-  assert.equal(g.defaultClip([]), null);
-  close(g.defaultClip([{ T_map_cam: T(LEVEL, [0, 0, 1.2]) }, { T_map_cam: T(LEVEL, [0, 0, 1.5]) }]), 1.8, 1e-12);
+  // the slider fully raised hides nothing; its end is a whole decimetre, which the control reaches
+  assert.deepEqual([g.clipAt(3, 3), g.clipAt(2.99, 3), g.clipAt(-0.5, 3)], [null, 2.99, -0.5]);
+  for (let z = -2; z < 12; z += 0.07) {
+    const { max } = g.clipRange([[0, 0, -3], [1, 1, z]]);
+    assert.ok(max >= z + 0.5 && String(max).length <= 4, String(max));
+  }
 });
 
 test('the colour scale runs through its stops', () => {

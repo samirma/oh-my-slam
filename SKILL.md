@@ -1,6 +1,6 @@
 ---
 name: oh-my-slam
-description: "Short reference of the oh-my-slam HTTP API (schema oms/2.23) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, keyframes, objects and support surfaces, navigation grid, points near a place and bird's-eye image of any kept version; locating frames with uncertainty and ambiguity, the recorded pose; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); health and timings."
+description: "Short reference of the oh-my-slam HTTP API (schema oms/2.24) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, keyframes, objects and support surfaces, navigation grid, points near a place and bird's-eye image of any kept version; locating frames with uncertainty and ambiguity, the recorded pose; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); health and timings."
 ---
 
 # oh-my-slam API
@@ -8,7 +8,7 @@ description: "Short reference of the oh-my-slam HTTP API (schema oms/2.23) for t
 Generated from the API definitions (`python -m oh_my_slam.service.skill`); never edit it by hand. The full contract is `GET /api/openapi.json` (OpenAPI 3.1, its schemas those of `specs/api.schema.json`) and `specs/api.md`.
 
 * Service: `server.sh` on port 9091, every route under `/api/`, reachable from the LAN.
-* Every JSON body carries `schema` (`oms/2.23`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
+* Every JSON body carries `schema` (`oms/2.24`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
 * Implemented groups (`GET /api/health` → `capabilities`): O1, O2, O3-jobs, O4, O5, O6, O7, O8, O9, O10, O11. Refuse what is missing instead of calling it.
 * Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that cannot be used is an input status, never an error.
 * Operator console (O11): a person can look at a map at `http://HOST:9091/ui/#map=<name>&version=<n>` (`version=latest` follows the newest); give your user that link to show what the robot acts on. The operator can also create, update and delete maps and cancel jobs there, so a map or a job of yours may be gone (`map_not_found`, `cancelled`).
@@ -39,6 +39,8 @@ Generated from the API definitions (`python -m oh_my_slam.service.skill`); never
 Groups are those of `capabilities` (base: always served). A non-dry update is O1 and answers O4 statuses in `inputs[]`; its job, polled and cancelled through `/api/jobs/{id}`, is O3, which O3-jobs serves in full; `accept_if` is O9 and `?dry_run=1` O10.
 
 An update answers `202` with a job (`Location: /api/jobs/{id}`); poll it with `?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. `inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, and `scale_check`, the sent camera heights against the frames' own floor heights (ratio near 1: they agree).
+
+The priors of a map's first update must be level (z up, against gravity). When the photos show otherwise the job is `rejected` with `priors_not_level` and no map is made: `quality.prior_gravity` gives the angle, the limit and the measured up to correct the poses with; a dry run tells it beforehand.
 
 ```sh
 curl -s http://HOST:9091/api/maps/home/updates \

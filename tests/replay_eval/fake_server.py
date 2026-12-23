@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import email.parser
 import email.policy
+import io
 import json
 import math
 import threading
@@ -18,6 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+from PIL import Image, ImageDraw
 from rpl_labels import LabelRule
 
 from .synth import DOOR_Y, house
@@ -25,8 +27,28 @@ from .synth import DOOR_Y, house
 ALL_CAPS = [f"O{i}" for i in range(1, 12)]
 NOW = "2026-11-09T10:00:00Z"
 PAGE = b"<!DOCTYPE html>\n<html><head><title>console</title></head><body></body></html>\n"
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16  # the magic is all a client checks
 TERMINAL = ("committed", "rejected", "cancelled", "failed")
+BIRDSEYE = {"width": 200, "height": 200, "pixel_to_map": [[0.1, 0.0, -10.0], [0.0, -0.1, 10.0]]}
+
+
+def birdseye_png(meta: dict[str, Any], objs: dict[str, Any]) -> bytes:
+    """The bird's-eye image of ``meta``: the present objects' footprints, outlined as the service
+    draws them (2 px, in each object's colour)."""
+    img = Image.new("RGB", (meta["width"], meta["height"]), (0x15, 0x17, 0x1C))
+    draw = ImageDraw.Draw(img)
+    A = np.array(meta["pixel_to_map"])
+    for o in objs["objects"]:
+        if o["state"] == "struck":
+            continue
+        a, (w, d) = math.radians(o["yaw_deg"]), o["size_m"][:2]
+        R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+        xy = [R @ [x * w / 2, y * d / 2] + o["centre_m"][:2]
+              for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1))]
+        draw.line([tuple(np.linalg.solve(A[:, :2], p - A[:, 2])) for p in xy],
+                  fill=tuple(o["color"]), width=2)
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
 
 
 @dataclass
@@ -625,8 +647,7 @@ class Fake:
             if tail == "frames":
                 return 200, self.frames(name, q)
             if tail == "birdseye.png":
-                self.version_of(name, q)
-                return 200, PNG
+                return 200, birdseye_png(BIRDSEYE, self.objects(name, q))
             if tail == "points":
                 return 200, self.points(name, q)
             if tail == "pose":
@@ -638,9 +659,7 @@ class Fake:
             if tail == "birdseye":
                 v = self.version_of(name, q)
                 return 200, {"schema": "oms/2.15", "map": name, "map_version": v["version"],
-                             "width": 200, "height": 200,
-                             "pixel_to_map": [[0.1, 0.0, -10.0], [0.0, -0.1, 10.0]],
-                             **self.scale(name)}
+                             **BIRDSEYE, **self.scale(name)}
             if tail == "versions":
                 return 200, {"schema": "oms/2.15", "map": name,
                              "latest_version": len(m.versions),

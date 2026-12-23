@@ -207,10 +207,10 @@ def test_a_masked_view_does_not_count_toward_listing(tmp_path: Path) -> None:
     om.save()  # and stays none after a reload (a later job's map)
     om = ObjectMap.load(tmp_path)
     assert om.objects[0].masked == {"a"}
-    om.update([low("c", EYES[2])], 2, 0.0)
+    om.update([low("c", EYES[2])], 2, 0.0, asked=["box"])
     assert len(om.objects[0].sightings) == 2 and not om.objects[0].published
     om.objects[0].masked = []
-    om.update([low("d", EYES[1])], 3, 0.0)
+    om.update([low("d", EYES[1])], 3, 0.0, asked=["box"])
     assert om.objects[0].published
 
 
@@ -227,7 +227,7 @@ def test_the_update_masks_the_box_as_it_is_against_every_camera(tmp_path: Path) 
     om.objects[0].masked = {"a"}  # stale: "a" is a view of the box as it is
     c = view("c", EYES[2], sc)
     c.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in c.dets]
-    om.update([c], 2, 0.0, cameras=[("a", a.T, a.K, None)])
+    om.update([c], 2, 0.0, cameras=[("a", a.T, a.K, None)], asked=["box"])
     assert om.objects[0].published
 
 
@@ -895,7 +895,7 @@ def test_a_low_score_detection_needs_a_second_view(tmp_path: Path) -> None:
     assert om.records()["objects"] == []
     w = view("b", EYES[1], sc)
     w.dets = [Detection(d.label, 0.25, d.source, d.mask, d.box) for d in w.dets]
-    om.update([w], 2, 0.0)
+    om.update([w], 2, 0.0, asked=["plate"])
     assert [o["label"] for o in om.records()["objects"]] == ["plate"]
 
 

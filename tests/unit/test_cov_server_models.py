@@ -1,4 +1,4 @@
-"""The inference server's model adapters (spec §2.1) around their models, offline (spec §4): torch
+"""The inference server's model adapters around their models, offline: torch
 and the model libraries are the NumPy doubles of ``tests.fakes.fake_torch``, so what is checked is
 the adapters' own work — how each model is loaded and warmed up, what it is given (pixels, units,
 priors, devices) and how its output becomes the protocol response (units, masks, files)."""
@@ -23,6 +23,7 @@ from oh_my_slam.server import models
 from oh_my_slam.server.gpu_worker import CpuFinish
 from oh_my_slam.server.models import geometry_moge as gm
 from oh_my_slam.server.models import gravity_geocalib as gg
+from oh_my_slam.server.models import multiview_external as mx
 from oh_my_slam.server.models import multiview_mapanything as mv
 from oh_my_slam.server.models import seg_yoloe as sy
 from tests.fakes.fake_torch import Device, Tensor, installed, libraries, make_torch
@@ -58,7 +59,7 @@ def test_the_registry_holds_one_adapter_per_server_route(monkeypatch: pytest.Mon
     reg = models.build_registry()
     assert list(reg.adapters) == ["geometry", "gravity", "segment_yoloe", "multiview"]
     assert [type(a) for a in reg.adapters.values()] == [
-        gm.MoGeGeometry, gg.GeoCalibGravity, sy.YoloeSegmenter, mv.MapAnythingMultiview]
+        gm.MoGeGeometry, gg.GeoCalibGravity, sy.YoloeSegmenter, mx.ExternalMultiview]
     # nothing is loaded until the GPU thread loads it: the server is not ready yet
     assert reg.status() == "error" and all(reg.get(k) is None for k in reg.adapters)
 
@@ -784,22 +785,6 @@ def test_moge_descriptor_is_the_normalised_class_token(moge_lib: None,
     assert "descriptor" not in _moge(_MoGe(cls=False)).infer_array(rgb, None, 100)
 
 
-def test_moge_resolving_a_kept_output_without_a_descriptor(moge_lib: None,
-                                                           rng: np.random.Generator) -> None:
-    """A kept forward pass is re-solved for another focal without running the network again,
-    and gives what running it gives — no descriptor when the network gave none."""
-    rgb = rng.integers(0, 256, (12, 16, 3), dtype=np.uint8)
-    reference = _moge(_MoGe(cls=False)).infer_array(rgb, 70.0, 100)
-    g = _moge(_MoGe(cls=False))
-    first = g.infer_array(rgb, None, 100, keep=True)
-    assert len(g.kept) == 1 and g.model.forwards == 1 and "descriptor" not in first
-    resolved = g.infer_array(rgb, 70.0, 100)
-    assert g.model.forwards == 1 and len(g.kept) == 0  # served by the kept output
-    assert resolved.keys() == reference.keys() == {"depth", "mask", "intrinsics"}
-    for k in reference:
-        np.testing.assert_array_equal(resolved[k], reference[k])
-
-
 def test_moge_response_in_pixels_with_its_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                                                 ) -> None:
     path = _image(tmp_path / "m.png", 400, 300)
@@ -808,13 +793,13 @@ def test_moge_response_in_pixels_with_its_files(tmp_path: Path, monkeypatch: pyt
     K = np.array([[0.8, 0, 0.5], [0, 0.8 * 4 / 3, 0.5], [0, 0, 1]])
 
     def infer(self: Any, rgb: np.ndarray, fov: float | None, tokens: int,
-              fp16: bool | None = None, keep: bool = False) -> dict[str, Any]:
-        assert rgb.shape == (300, 400, 3) and tokens == 1800 and keep
+              fp16: bool | None = None) -> dict[str, Any]:
+        assert rgb.shape == (300, 400, 3) and tokens == 1800
         return {"depth": depth, "intrinsics": K, "descriptor": np.array([0.6, 0.8], np.float32)}
 
     monkeypatch.setattr(gm.MoGeGeometry, "infer_array", infer)
     res = p.GeometryResponse.model_validate(gm.MoGeGeometry().run(p.GeometryRequest(
-        image_path=str(path), out_dir=str(tmp_path / "o"), num_tokens=1800, keep_forward=True)))
+        image_path=str(path), out_dir=str(tmp_path / "o"), num_tokens=1800)))
     assert (res.width, res.height, res.orig_width, res.orig_height) == (400, 300, 400, 300)
     assert res.intrinsics == p.PixelIntrinsics(fx=320.0, fy=320.0, cx=200.0, cy=150.0)
     assert res.fov_x_deg == pytest.approx(math.degrees(2 * math.atan(400 / 640)))

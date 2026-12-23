@@ -9,13 +9,8 @@ dependencies = [
     "numpy>=2.1",
     "scipy>=1.14",
     "pillow>=11",
-    "av>=15",
     "opencv-python-headless>=4.12,<5",
     "jsonschema>=4.23",
-    "psutil>=6",
-    # geometry back-ends
-    "open3d==0.20.*",
-    "pycolmap==4.2.*",
     # inference server
     "fastapi>=0.115",
     "starlette>=1.7",  # also imported directly by the web service (server.sh)
@@ -74,6 +69,17 @@ override-dependencies = [
     "opencv-python; sys_platform == 'never'",
     # MoGe lists gradio for its demo app only; never imported by inference.
     "gradio; sys_platform == 'never'",
+    # MapAnything and UniCeption list these for training, evaluation and visualisation only: no
+    # model the inference server loads imports them.
+    "rerun-sdk; sys_platform == 'never'",
+    "tensorboard; sys_platform == 'never'",
+    "natsort; sys_platform == 'never'",
+    "plyfile; sys_platform == 'never'",
+    "python-box; sys_platform == 'never'",
+    "scikit-learn; sys_platform == 'never'",
+    "minio; sys_platform == 'never'",
+    "torchmetrics; sys_platform == 'never'",
+    "torchaudio; sys_platform == 'never'",
 ]
 
 [tool.ruff]
@@ -102,7 +108,7 @@ module = ["oh_my_slam.server.models.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
-# NumPy dtype generics and untyped third-party APIs (open3d, pycolmap) produce noise here.
+# NumPy dtype generics and untyped third-party APIs (OpenCV, SciPy) produce noise here.
 module = ["oh_my_slam.mapping.*", "oh_my_slam.reconstruction.*",
           "oh_my_slam.server.app"]
 disable_error_code = ["misc", "union-attr", "arg-type", "attr-defined", "str-bytes-safe",
@@ -115,7 +121,7 @@ timeout = 600
 markers = [
     "models: needs the real inference server and model weights",
     "browser: needs Microsoft Edge (msedge channel; Chrome as a fallback) through Playwright",
-    "eval: runs the spec §5 evaluator end to end (real server and weights, ~10 min on the GPU)",
+    "eval: runs the evaluator (specs/evaluation.md) end to end (real server and weights, ~10 min on the GPU)",
 ]
 filterwarnings = ["ignore::DeprecationWarning"]
 
@@ -130,7 +136,7 @@ parallel = true
 sigterm = true
 
 [tool.coverage.report]
-# spec §4: the build fails below 100 % line and branch coverage
+# high_level_spec.md §10: the build fails below 100 % line and branch coverage
 fail_under = 100
 show_missing = true
 skip_covered = true
@@ -213,17 +219,10 @@ source_modules = [
 forbidden_modules = ["torch", "ultralytics", "moge", "geocalib", "mapanything", "transformers"]
 
 [[tool.importlinter.contracts]]
-name = "Reconstruction never touches segmentation or mapping: the cloud derivation gets point labels and colours as data"
+name = "Reconstruction never touches segmentation or mapping"
 type = "forbidden"
 source_modules = ["oh_my_slam.reconstruction"]
 forbidden_modules = ["oh_my_slam.segmentation", "oh_my_slam.mapping"]
-
-[[tool.importlinter.contracts]]
-name = "Reconstruction alone derives and writes point clouds: segmentation writes no PLY"
-type = "forbidden"
-source_modules = ["oh_my_slam.segmentation"]
-forbidden_modules = ["oh_my_slam.core.ply"]
-allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Mapping never talks to the inference server: depth through reconstruction, detections through segmentation"
@@ -242,17 +241,4 @@ forbidden_modules = [
     "oh_my_slam.segmentation.obb",
     "oh_my_slam.segmentation.colors",
 ]
-allow_indirect_imports = true
-
-[[tool.importlinter.contracts]]
-name = "Depth fusion (Open3D) lives in reconstruction and mapping's geometry; the service and the inference server never load it"
-type = "forbidden"
-source_modules = [
-    "oh_my_slam.service",
-    "oh_my_slam.segmentation",
-    "oh_my_slam.client",
-    "oh_my_slam.core",
-    "oh_my_slam.server",
-]
-forbidden_modules = ["open3d"]
 allow_indirect_imports = true

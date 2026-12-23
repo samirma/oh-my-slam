@@ -138,13 +138,11 @@ test('what a frame contributes is never asserted beyond what its fields establis
   assert.equal(frameLine(texts, { name: 'a', status: 'registered' }, q).endsWith(texts.contribution.content_withheld), true);
   // with no quality report yet, the registered text says what would withhold its content
   assert.match(texts.contribution.registered, /unless .*height_inconsistent.*floor_inconsistent/);
-  // the too-close exception: both priors told, the older mapper's depth-only exception too
+  // the too-close exception: both priors told
   const tc = texts.contribution.too_close;
   assert.match(tc, /metric prior/);
   assert.match(tc, /drifting prior/);
-  assert.match(tc, /older mapper/);
   assert.match(tc, /does not say which prior/);
-  assert.match(texts.contribution.content_withheld, /older mapper/);
 });
 
 test('shares are percentages with one decimal: a detection vote, a label score', () => {

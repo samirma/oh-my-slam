@@ -9,7 +9,7 @@ import { paths, writes } from './paths.mjs';
 import { readFragment, writeFragment } from './fragment.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { JOB_ACTIVE, committedVersion, downBanner, entryExtra, has, jobEnded, mapLine, mapsShown, versionOptions, versionsNote, weakScale } from './fields.mjs';
+import { JOB_ACTIVE, committedVersion, downBanner, entryExtra, has, jobEnded, levelWarning, mapLine, mapsShown, versionOptions, versionsNote, weakScale } from './fields.mjs';
 import { PlanView } from './plan.mjs';
 import { View3d } from './view3d.mjs';
 import { renderJobs, renderService, renderSide, renderVersions } from './panels.mjs';
@@ -17,6 +17,7 @@ import { UpdateRun, runLine, say, writeOff } from './compose.mjs';
 import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
 import { UpdateForm } from './update_form.mjs';
 
+const LIGHT_POLLS = 5; // the polls kept at once (ui.md §9: light polls in total per 2 s)
 const IMAGES_KEPT = 20; // keyframe images kept (each a stored image, read when its panel opens)
 const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, versions: 'O2', service: null };
 
@@ -39,6 +40,8 @@ export class App {
     this.jobsAll = true; // every map's jobs, or the selected map's
     this.watched = new Map(); // job id -> Job body (polled while active)
     this.jobErrors = new Map(); // job id -> the last failed read of a watched job, until one answers
+    this.jobIds = []; // the watched jobs that have not ended: they share the job polls (syncPollers)
+    this.jobReads = new Map(); // job id -> {name, at, period}: the poll that read it last, when, and the job's own period
     this.pose = null;
     this.poseError = null;
     this.gone = null; // a pinned version no longer kept
@@ -357,7 +360,8 @@ export class App {
   }
 
   // -- polls (ui.md §9): health and the map list always, the summary of the map shown, the
-  // job list in the jobs view, the jobs watched while active, the last pose in the plan view
+  // job list in the jobs view, the jobs watched while active, the last pose in the plan view; at
+  // most LIGHT_POLLS of them, the watched jobs taking turns in what the others leave
 
   syncPollers() {
     const want = new Map();
@@ -378,15 +382,42 @@ export class App {
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
     if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
-    for (const id of watch) {
-      if (jobEnded(this.watched.get(id), this.jobErrors.get(id))) continue;
-      want.set(`job:${id}`, { key: `job|${id}`, read: () => poll(paths.job(id)), ok: (b) => { this.jobErrors.delete(id); this.watched.set(id, b); this.onJob(b); }, err: (e) => this.onJobError(id, e) });
+    this.jobIds = [...watch].filter((id) => !jobEnded(this.watched.get(id), this.jobErrors.get(id)));
+    const jobs = this.jobIds.length;
+    // a dialog over the plan view reads the job list: a watched job then takes the pose's place
+    const pose = map && view === 'plan' && this.has('O5') && this.planOverlay('pose') && !(want.has('jobs') && jobs);
+    const free = LIGHT_POLLS - want.size - (pose ? 1 : 0);
+    // the polls of the watched jobs keep their names whatever job is watched, and so their spacing
+    for (let k = 0; k < Math.min(free, jobs); k += 1) {
+      const name = `job:${k}`;
+      let id = null; // the job asked last
+      const kept = (fn) => (x) => { if (this.jobIds.includes(id)) fn(x); }; // else its answer is dropped
+      want.set(name, {
+        key: name,
+        read: (at) => { id = this.readJob(name, at); return id === null ? Promise.reject(new Cancelled()) : poll(paths.job(id)); },
+        backoff: false, // each job has its own (readJob): one that fails slows no other
+        ok: kept((b) => { this.jobReads.get(id).period = LIMITS.pollMs; this.jobErrors.delete(id); this.watched.set(id, b); this.onJob(b); }),
+        err: kept((e) => { const r = this.jobReads.get(id); r.period = Math.min(r.period * 2, LIMITS.maxPollMs); this.onJobError(id, e); }),
+      });
     }
-    if (map && view === 'plan' && this.has('O5') && this.planOverlay('pose')) {
+    if (pose) {
       want.set('pose', { key: `pose|${map}`, read: () => poll(paths.pose(map)), ok: (b) => { this.pose = b; this.poseError = null; this.changed(); }, err: (e) => { this.pose = null; this.poseError = e; this.changed(); } });
     }
     // a read polled anew (a new version, map or filter, or its part reopened): its spacing holds
     this.polls.sync(want);
+  }
+
+  // The watched job that poll `name` reads at `at`: the one read longest ago of those whose own
+  // period has passed (2 s, doubled by each failed read of the job up to 30 s, whichever poll
+  // sent it; at 2 s the poll's own reads are spaced already); null for none.
+  readJob(name, at) {
+    const last = (id) => this.jobReads.get(id) || { name, at: -Infinity, period: LIMITS.pollMs };
+    const due = this.jobIds.filter((id) => at - last(id).at >= last(id).period
+      || (last(id).name === name && last(id).period === LIMITS.pollMs));
+    if (!due.length) return null;
+    const id = due.reduce((a, b) => (last(b).at < last(a).at ? b : a));
+    this.jobReads.set(id, { name, at, period: last(id).period });
+    return id;
   }
 
   planOverlay(name) {
@@ -704,6 +735,8 @@ export class App {
           parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_source and scale_sigma_rel of this version' },
             `scale ${s.scale_source ?? '—'} ± ${fmt.percent(s.scale_sigma_rel)}`, weak ? ' — weak' : ''));
         }
+        const level = levelWarning(this.texts, s);
+        if (level) parts.push(h('span', { class: 'weak', title: level.text }, `poses ${level.angle} off level — map tilted?`));
         if (has(s, 'floor_z_m')) {
           // the summary has no floor sigma: the default grid's header gives it once it is read
           const grid = this.results.get(this.key('grid', s.map_version, ''));

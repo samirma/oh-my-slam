@@ -38,27 +38,6 @@ def test_pose_compose_inverse(rng: np.random.Generator) -> None:
     np.testing.assert_allclose(Pose.from_dict(d).matrix(), a.matrix(), atol=1e-10)
 
 
-def test_sim3_and_umeyama(rng: np.random.Generator) -> None:
-    true = g.Sim3(2.5, random_rotation(rng), rng.normal(size=3))
-    src = rng.normal(size=(50, 3))
-    dst = true.apply(src)
-    est = g.umeyama(src, dst)
-    assert est.s == pytest.approx(2.5, rel=1e-9)
-    np.testing.assert_allclose(est.R, true.R, atol=1e-9)
-    np.testing.assert_allclose(est.apply(src), dst, atol=1e-9)
-    inv = true.inverse()
-    np.testing.assert_allclose(inv.apply(dst), src, atol=1e-9)
-    comp = true.compose(inv)
-    np.testing.assert_allclose(comp.apply(src), src, atol=1e-9)
-    rigid = g.umeyama(src, src @ true.R.T + 1.0, with_scale=False)
-    assert rigid.s == 1.0
-
-
-def test_umeyama_rejects_bad_input() -> None:
-    with pytest.raises(ValueError):
-        g.umeyama(np.zeros((2, 3)), np.zeros((2, 3)))
-
-
 def test_rotation_between_and_angles(rng: np.random.Generator) -> None:
     for _ in range(50):
         a, b = rng.normal(size=3), rng.normal(size=3)
@@ -163,5 +142,5 @@ def test_intrinsics_resize_and_dict() -> None:
     assert small.fx == pytest.approx(2658 * 1024 / 4000)
     assert small.cx == pytest.approx(512)
     assert Intrinsics.from_dict(intr.to_dict()) == intr
-    assert intr.with_source("colmap").source == "colmap"
+    assert intr.with_source("model").source == "model"
     assert 70 < intr.fov_x_deg < 75

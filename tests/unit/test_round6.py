@@ -1,8 +1,7 @@
 """oms/2.2 P11-P12 (round 6): the MapAnything path's distance limit and match graph, the
 re-registration rules (distance limit, eligibility, height gate), the drift support rule, the
 seeded component's sigmas, static content on textured frames, the measurable pairs of the
-rotation check and standpoint groups, the too-close exception without a depth image, and the
-older mapper's drift and kept-only updates."""
+rotation check and standpoint groups, the too-close exception without a depth image."""
 
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ from oh_my_slam.service import prior_first
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, frame, new_map, prior, shot
 from tests.unit.test_service_api import Client
-from tests.unit.test_service_api import client as old  # noqa: F401
 from tests.unit.test_service_prior_first import CAM, frames_for
 from tests.unit.test_service_prior_first import client as _client  # noqa: F401
 
@@ -409,153 +407,12 @@ def test_near_pairs() -> None:
     assert len(an.near_pairs(a, np.array([[100.0, 100.0]]), 2.0)[0]) == 0
 
 
-# -- the rotation check --------------------------------------------------------------------------
 
 
-def test_the_rotation_check_measures_every_pair_that_can_share_a_view() -> None:
-    """map.md §4 (audit r6 item 7): a pair beyond the six nearest views is measured too (no
-    count cap), only measurable pairs count (100 inliers and 10 % overlap), and the pairs do
-    not depend on the request order. (The stored pairs give the new frame's pairs their chains,
-    P27, so they stay inside the pair limits, P28b.)"""
-    from oh_my_slam.mapping import standpoint as sp
-
-    empty = an.Features(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8))
-    R = base_pose(0)[:3, :3]
-    bad = an.exp_so3(np.array([0.0, 0.0, np.radians(20.0)]))
-    new = sp.View("n", K, empty, R, np.zeros(3))
-    # the farthest committed 20° off what the images measure
-    stored = [sp.View(f"s{k}", K, empty, bad @ R if k == 7 else R,
-                      np.array([0.3 * (k + 1), 0.0, 0.0]), True) for k in range(8)]
-    pairs = sp.Pairs()
-    for v in stored:
-        pairs.fits[("n", v.name)] = sp.TwoView(np.eye(3), 5.0, 500 if v.name == "s0" else 200,
-                                               0.5, 0.01)
-        for w in stored:
-            pairs.fits[(v.name, w.name)] = sp.TwoView(np.eye(3), 5.0, 300, 0.5, 0.01)
-    med, mx = sp.consistency([*stored, new], pairs)
-    assert mx is not None and mx > 19.0 and sp.inconsistent(med, mx)
-    pairs.fits[("n", "s7")] = sp.TwoView(np.eye(3), 5.0, 99, 0.5, 0.01)  # not measurable
-    assert sp.consistency([new, *reversed(stored)], pairs)[1] == pytest.approx(0.0, abs=1e-6)
-    pairs.fits[("n", "s7")] = sp.TwoView(np.eye(3), 5.0, 500, 0.09, 0.01)  # overlaps too little
-    assert sp.consistency([*stored, new], pairs)[1] == pytest.approx(0.0, abs=1e-6)
-    assert not sp.TwoView(np.eye(3), 0.0, 99, 0.5, 0.01).standpoint  # grouping too
-
-
-# -- the older mapper (map.md §1 "Every engine", P12 S-6) -----------------------------------------
 
 
 def _metric(i: int, T: np.ndarray) -> dict[str, Any]:
     return {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5}
-
-
-def test_the_older_mapper_accepts_a_kept_only_update(old: Client) -> None:  # noqa: F811
-    """map.md §4: a later update whose frames are all kept_at_prior is accepted and stores them
-    (the mapper's map as it was)."""
-    from tests.unit.test_service_api import CAMERA, WORLD, frames_of, textured
-
-    frames, files, _ = frames_of(old, 3, prior=_metric)
-    assert old.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
-    files = {"lost": textured(91)}  # unknown to the fake mapper: not placed
-    frames = [{"name": "lost", "image": "lost", "camera_id": "cam", "prior": _metric(0, WORLD[4])}]
-    job = old.update("m", frames, files)
-    assert job["state"] == "committed" and job["result_version"] == 2, job["quality"]
-    assert (job["inputs"][0]["status"], job["inputs"][0]["reason"]) == ("kept_at_prior",
-                                                                        "no_overlap")
-    assert job["inputs"][0]["detail"] == "no_image_pose"
-    rows = old.get("/api/maps/m/frames", "Frames")["frames"]
-    assert [r["pose_state"] for r in rows] == ["fused"] * 3 + ["kept_at_prior"]
-    assert job["scale_source"] == "priors"
-    # not the map's first update, and its scale is the previous version's (api.schema.json
-    # Quality.scale_ratio_vs_prev)
-    assert job["quality"]["scale_ratio_vs_prev"] == 1.0
-
-
-def test_the_older_mapper_s_kept_only_first_update(old: Client) -> None:  # noqa: F811
-    """map.md §1 "With priors": a first update where no prior-carrying frame registers may be
-    rejected ``prior_frames_rejected`` by an engine that cannot tie kept frames to the priors'
-    frame, as the older mapper cannot; its kept frame is no hard limit (map.md §4)."""
-    from tests.unit.test_service_api import CAMERA, WORLD, textured
-
-    frames = [{"name": "lost", "image": "lost", "camera_id": "cam", "prior": _metric(0, WORLD[4])}]
-    job = old.update("m", frames, {"lost": textured(91)}, {"cam": CAMERA})
-    assert job["state"] == "rejected" and job["result_version"] is None
-    assert job["inputs"][0]["status"] == "kept_at_prior"
-    assert job["quality"]["failed_checks"] == ["prior_frames_rejected"]
-    assert job["quality"]["scale_ratio_vs_prev"] is None  # a map's first update
-
-
-def test_the_older_mapper_caches_its_stored_pairs_per_version(old: Client,  # noqa: F811
-                                                               monkeypatch: pytest.MonkeyPatch
-                                                               ) -> None:
-    """map.md §1 "Stored-to-stored pairs", every engine: the older mapper's stored-to-stored
-    fits are kept with the version (``STORED_PAIRS``) and reused by the next job while both
-    stored frames are unchanged: none is measured again."""
-    from oh_my_slam.mapping import standpoint as stp
-    from oh_my_slam.service import update as up
-    from tests.unit.test_service_api import CAMERA, frames_of
-
-    measured: list[tuple[str, str]] = []
-    real = stp.two_view
-    monkeypatch.setattr(stp, "two_view", lambda a, b: measured.append((a.name, b.name))
-                        or real(a, b))
-
-    def every_stored_pair(new: Any, stored: Any, pairs: Any) -> Any:
-        for i, a in enumerate(stored):
-            for b in stored[i + 1:]:
-                pairs.stored(a, b)
-        return False, []
-
-    monkeypatch.setattr(up.standpoint, "views_inconsistent", every_stored_pair)
-    frames, files, _ = frames_of(old, 3)
-    assert old.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
-    frames, files, _ = frames_of(old, 1, start=3)
-    assert old.update("m", frames, files)["state"] == "committed"
-    store = old.service.store
-    cache = up.stored_pairs(store, "m", store.version("m"))
-    assert len(cache) == 3 and len(measured) == 3  # f0_0..f0_2, each pair once
-    measured.clear()
-    frames, files, _ = frames_of(old, 1, start=4)
-    assert old.update("m", frames, files)["state"] == "committed"
-    # the three cached pairs from the cache; only those with f0_3 measured
-    assert sorted(measured) == [("f0_0", "f0_3"), ("f0_1", "f0_3"), ("f0_2", "f0_3")]
-    assert len(up.stored_pairs(store, "m", store.version("m"))) == 6
-    assert up.stored_pairs(store, "m", None) == {}
-    assert up.held_pairs({"a:1|b:2": None, "a:1|z:3": None},
-                         {"frames": [{"name": "a"}, {"name": "b"}]}) == {"a:1|b:2": None}
-
-
-def test_the_older_mapper_keeps_its_drift_estimate_across_versions(old: Client) -> None:  # noqa: F811
-    """map.md §1 "Drift estimate", every engine: three drifting frames make the estimate (in
-    the version record); a later lone frame whose odometry slipped cannot change it and is
-    rejected prior_conflict; a kept drifting frame takes the prior's sigma plus the estimate's
-    own."""
-    from oh_my_slam.mapping.anchor import Sim3
-    from tests.unit.test_service_api import CAMERA, WORLD, anchor_rot, frames_of, textured
-
-    frames, files, _ = frames_of(old, 3, prior=_metric)
-    assert old.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
-    drift = Sim3(1.0, anchor_rot(-30), np.array([5.0, 5.0, 0.0]))
-
-    def drifting(sim: Sim3) -> Any:
-        return lambda i, T: {"trust": "drifting", "T_map_cam": sim.pose(T).tolist(),
-                             "sigma_pos_m": 0.05, "sigma_rot_deg": 2.0}
-
-    frames, files, truth = frames_of(old, 3, start=3, prior=drifting(drift))
-    job = old.update("m", frames, files)
-    assert [i["status"] for i in job["inputs"]] == ["registered"] * 3, job["inputs"]
-    rec = old.service.store.version("m")
-    assert rec["drift_sim"] is not None and len(rec["drift_sigma"]) == 2
-    slip = Sim3(1.0, anchor_rot(-60), np.array([5.0, 5.0, 0.0]))
-    frames, files, _ = frames_of(old, 1, start=1, prior=drifting(slip), seed=2)
-    files["lost"] = textured(91)
-    frames.append({"name": "lost", "image": "lost", "camera_id": "cam",
-                   "prior": drifting(drift)(4, WORLD[4])})
-    job = old.update("m", frames, files)
-    st = {i["name"]: i for i in job["inputs"]}
-    assert (st["f2_1"]["status"], st["f2_1"]["reason"]) == ("rejected", "prior_conflict")
-    lost = st["lost"]
-    assert lost["status"] == "kept_at_prior" and lost["sigma_pos_m"] > 0.05
-    assert centre_error(lost["T_map_cam"], WORLD[4]) < 0.02
 
 
 def centre_error(T: Any, ref: np.ndarray) -> float:

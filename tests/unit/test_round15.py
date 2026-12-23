@@ -697,37 +697,6 @@ def _cam() -> dict[str, Any]:
     return CAM
 
 
-def test_gate_and_pair_edges(tmp_path: Any) -> None:
-    """Edges: the geometric gate without correspondences takes the confirmed pose as it is (no
-    other candidate to ask); a stored pair whose keyframes cannot share a view is not measured
-    for a chain; a depth agreement nothing counts in has ratio 0 (and logs its counts)."""
-    from tests.unit.test_anchored import frame, new_map
-
-    am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0))])  # (a prior: the map frame is the poses')
-    f = frame("c", base_pose(5.0), p=None)
-    s = an.Solve(base_pose(5.0)[:3, :3], base_pose(5.0)[:3, 3], np.eye(6) * 1e-6,
-                 np.ones(40, bool), 0.5)
-    got = am.depth_confirms(f, s, np.zeros(40, np.intp), list(am.keyframes))
-    # its pose, with the fewer agreeing points of the confirmation (oms/2.19)
-    assert got is not None and got[1] is None and got[0].T.tobytes() == s.T.tobytes()
-    assert got[0].confirmed is not None and got[0].confirmed >= an.MIN_AGREEING
-    mono = frame("m", base_pose(5.0), p=None, depth=False)
-    assert am.depth_confirms(mono, s, np.zeros(40, np.intp), list(am.keyframes)) == (s, None)
-    c = an.DepthCounts(10, 0, 0, 0, 10)
-    assert c.ratio == 0.0 and not c.passes and c.text().endswith("of 10 = 0.000")
-    feats = _shot(0)[0]
-    R = POSES[0][:3, :3]
-    views = [sp.View("s1", K, feats, R, np.zeros(3), True, kid="k1"),
-             sp.View("s2", K, feats, R, np.array([20.0, 0.0, 0.0]), True, kid="k2"),
-             sp.View("n", K, feats, R, np.array([10.0, 0.0, 0.0]), False, 0)]
-    pairs = sp.Pairs()
-    pairs.fits.update({("n", "s1"): _tv(500, 0.0), ("n", "s2"): _tv(300, 0.0)})
-    cand = [(2, 0, _tv(500, 0.0)), (2, 1, _tv(300, 0.0))]
-    assert sp.stored_pairs(views, pairs, cand) == [] and ("s1", "s2") not in pairs.fits
-    assert [(i, j) for i, j, _ in sp.consistent(views, cand)] == [(2, 0), (2, 1)]
-
-
 def test_a_twin_the_gate_picks_is_placed(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """The callers of the gate (map.md §2 step 2, P28): a twin it picks over the image pose is
     the pose placed, with its correspondences (the frame's ``place``, and the hypothesis near a
@@ -773,3 +742,36 @@ def _k_anch() -> Intrinsics:
 
 
 K_ANCH = _k_anch()
+
+
+def test_gate_edges(tmp_path: Any) -> None:
+    """Edges: the geometric gate without correspondences takes the confirmed pose as it is (no
+    other candidate to ask); a depth agreement nothing counts in has ratio 0 (and logs its counts)."""
+    from tests.unit.test_anchored import frame, new_map
+
+    am = new_map(tmp_path)
+    am.update([frame("a", base_pose(0.0))])  # (a prior: the map frame is the poses')
+    f = frame("c", base_pose(5.0), p=None)
+    s = an.Solve(base_pose(5.0)[:3, :3], base_pose(5.0)[:3, 3], np.eye(6) * 1e-6,
+                 np.ones(40, bool), 0.5)
+    got = am.depth_confirms(f, s, np.zeros(40, np.intp), list(am.keyframes))
+    # its pose, with the fewer agreeing points of the confirmation (oms/2.19)
+    assert got is not None and got[1] is None and got[0].T.tobytes() == s.T.tobytes()
+    assert got[0].confirmed is not None and got[0].confirmed >= an.MIN_AGREEING
+    mono = frame("m", base_pose(5.0), p=None, depth=False)
+    assert am.depth_confirms(mono, s, np.zeros(40, np.intp), list(am.keyframes)) == (s, None)
+    c = an.DepthCounts(10, 0, 0, 0, 10)
+    assert c.ratio == 0.0 and not c.passes and c.text().endswith("of 10 = 0.000")
+
+
+def test_stored_keyframes_that_cannot_share_a_view_are_not_measured() -> None:
+    """A stored pair whose keyframes cannot share a view (20 m apart) is not measured for a
+    chain (map.md §1 "Stored-to-stored pairs")."""
+    feats = _shot(0)[0]
+    R = POSES[0][:3, :3]
+    views = [sp.View("s1", K, feats, R, np.zeros(3), True, kid="k1"),
+             sp.View("s2", K, feats, R, np.array([20.0, 0.0, 0.0]), True, kid="k2"),
+             sp.View("n", K, feats, R, np.array([10.0, 0.0, 0.0]), False, 0)]
+    pairs = sp.Pairs()
+    cand = [(2, 0, _tv(500, 0.0)), (2, 1, _tv(300, 0.0))]
+    assert sp.stored_pairs(views, pairs, cand) == [] and ("s1", "s2") not in pairs.fits

@@ -1,4 +1,4 @@
-"""The inference client's failure handling (spec §2.1: every inference-requiring operation fails
+"""The inference client's failure handling (every inference-requiring operation fails
 with an actionable error when the server is not running, exit 3): an unreachable or unhealthy
 server, a server still loading or whose models failed, queue-full answers retried with back-off,
 input and server errors, timeouts. The server is an ``httpx.MockTransport`` on the client's
@@ -22,10 +22,9 @@ from PIL import Image
 from oh_my_slam.client import client as client_mod
 from oh_my_slam.client import protocol as p
 from oh_my_slam.client.client import InferenceClient
-from oh_my_slam.core import paths, timing
+from oh_my_slam.core import paths
 from oh_my_slam.core.errors import (
     DeviceMemoryError,
-    ExitCode,
     InferenceError,
     InputError,
     ServerBusyError,
@@ -89,7 +88,6 @@ def test_a_socket_nobody_listens_on_means_not_running() -> None:
             InferenceClient(path).health()
     finally:
         path.unlink()
-    assert err.value.exit_code == ExitCode.SERVER_UNAVAILABLE
     assert "ConnectError" in str(err.value) and "./server.sh" in str(err.value)
 
 
@@ -147,7 +145,7 @@ def test_the_wait_for_a_loading_server_is_bounded(sock: Path, clock: Clock) -> N
     msg = str(err.value)
     assert msg.startswith("inference server is still loading its models after 3 s")
     assert "./server.sh" in msg and str(paths.server_log()) in msg
-    assert "not running" not in msg and err.value.exit_code == ExitCode.SERVER_UNAVAILABLE
+    assert "not running" not in msg
 
 
 def test_a_stopping_server_has_its_own_message(sock: Path) -> None:
@@ -156,7 +154,7 @@ def test_a_stopping_server_has_its_own_message(sock: Path) -> None:
     msg = str(err.value)
     assert msg.startswith("inference server is stopping — start it again with "
                           "./server.sh")
-    assert "not running" not in msg and err.value.exit_code == ExitCode.SERVER_UNAVAILABLE
+    assert "not running" not in msg
 
 
 def test_failed_models_without_detail_are_still_actionable(sock: Path) -> None:
@@ -177,7 +175,6 @@ def test_a_server_of_another_protocol_says_how_to_restart_it(sock: Path, status:
         f"the running inference server speaks protocol {old}, this version needs "
         f"{PROTOCOL_VERSION} (it was started before an upgrade) — restart it with "
         "./server.sh --stop && ./server.sh")
-    assert err.value.exit_code == ExitCode.SERVER_UNAVAILABLE
 
 
 def test_requests_need_the_socket(tmp_path: Path, image: Path) -> None:
@@ -195,13 +192,9 @@ def test_a_queue_full_answer_is_retried_with_back_off(sock: Path, image: Path,
             return httpx.Response(503, json={"error": "busy", "detail": "queue full (8 jobs)"})
         return httpx.Response(200, json=GRAVITY)
 
-    with timing.collect(sample_every=None) as t:
-        res = served(sock, handler).gravity(p.GravityRequest(image_path=str(image)))
+    res = served(sock, handler).gravity(p.GravityRequest(image_path=str(image)))
     assert res.focal_px == 500.0 and len(calls) == 3
     assert clock.sleeps == [0.2, pytest.approx(0.3)]  # 0.2 s, then 1.5 times longer each time
-    # the request is recorded once, with the server's queue and compute time
-    assert t.requests["gravity"] == {"count": 1, "wall_s": pytest.approx(0.5), "queue_s": 0.25,
-                                     "compute_s": 0.5}
 
 
 def test_an_interactive_client_sends_its_priority(sock: Path, image: Path) -> None:

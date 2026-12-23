@@ -13,7 +13,7 @@ from PIL import Image
 
 from oh_my_slam.client import protocol as p
 from oh_my_slam.client.client import InferenceClient
-from oh_my_slam.client.images import remember_rgb, request_image, request_rgb
+from oh_my_slam.client.images import request_image, request_rgb
 from oh_my_slam.core import rle
 from oh_my_slam.core.images import load_rgb
 from oh_my_slam.server.gpu_worker import CpuFinish
@@ -54,18 +54,6 @@ def test_server_reads_the_same_pixels(tmp_path: Path, side: int, orientation: in
         assert sent.scale == (w / uw, h / uh) and max(w, h) == side
     assert not sent.path.exists()  # removed once the request is done
     np.testing.assert_array_equal(request_rgb(src, side), load_rgb(src, side))
-
-
-def test_remembered_pixels_are_sent_without_decoding_the_image(tmp_path: Path) -> None:
-    """The focal re-run hands over the pixels the first pass read; the image is not decoded again
-    (pixels that are not the image's show it: the file sent carries them)."""
-    src = _photo(tmp_path / "r.jpg", 1500, 1000, seed=5)
-    marked = 255 - load_rgb(src, 768)
-    remember_rgb(src, 768, marked)
-    with request_image(src, 768) as sent:
-        np.testing.assert_array_equal(load_rgb(sent.path, 768), marked)
-    np.testing.assert_array_equal(request_rgb(src, 768), marked)
-    np.testing.assert_array_equal(request_rgb(src, 640), load_rgb(src, 640))  # other sides decode
 
 
 def test_small_or_unreadable_images_are_sent_as_they_are(tmp_path: Path) -> None:
@@ -174,3 +162,13 @@ def test_multiview_intrinsics_reach_the_model_unchanged(photo: Path, tmp_path: P
 
 def test_protocol_sides_are_the_server_sides() -> None:
     assert p.GRAVITY_SIDE == _INPUT_SIDE and p.MULTIVIEW_SIDE == _LOAD_SIDE
+
+
+def test_the_header_of_an_unreadable_file_is_an_input_error(tmp_path: Path) -> None:
+    from oh_my_slam.core.errors import InputError
+    from oh_my_slam.core.images import open_header
+
+    bad = tmp_path / "bad.jpg"
+    bad.write_bytes(b"no image")
+    with pytest.raises(InputError, match="cannot read image"):
+        open_header(bad)

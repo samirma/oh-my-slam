@@ -83,6 +83,11 @@ def render() -> str:
         "and `scale_check`, the sent camera heights against the frames' own floor heights "
         "(ratio near 1: they agree).",
         "",
+        "The priors of a map's first update must be level (z up, against gravity). When the photos "
+        "show otherwise the job is `rejected` with `priors_not_level` and no map is made: "
+        "`quality.prior_gravity` gives the angle, the limit and the measured up to correct the "
+        "poses with; a dry run tells it beforehand.",
+        "",
         "```sh",
         "curl -s http://HOST:9091/api/maps/home/updates \\",
         "  -F 'request={\"cameras\":{\"head\":{\"fx\":525,\"fy\":525,\"cx\":320,\"cy\":240,"

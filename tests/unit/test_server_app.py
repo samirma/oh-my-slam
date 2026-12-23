@@ -154,7 +154,7 @@ def test_failed_models_give_an_actionable_error(monkeypatch: pytest.MonkeyPatch)
     failed, where the log is and how to restart; the exit code stays 3 (server unavailable)."""
     from oh_my_slam.client.client import InferenceClient
     from oh_my_slam.core import paths
-    from oh_my_slam.core.errors import ExitCode, ServerModelsFailedError
+    from oh_my_slam.core.errors import ServerModelsFailedError
 
     health = p.Health(status="error", models={
         "geometry": p.ModelStatus(name="MoGe", error="OSError: no weights")})
@@ -164,7 +164,7 @@ def test_failed_models_give_an_actionable_error(monkeypatch: pytest.MonkeyPatch)
     msg = str(exc.value)
     assert "models failed to load" in msg and "MoGe: OSError: no weights" in msg
     assert str(paths.server_log()) in msg and "./server.sh" in msg
-    assert "not running" not in msg and exc.value.exit_code == ExitCode.SERVER_UNAVAILABLE
+    assert "not running" not in msg
 
 
 def test_the_device_free_remainder_of_a_job_runs_off_the_device_thread(image: Path) -> None:

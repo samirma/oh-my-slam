@@ -248,34 +248,6 @@ def test_the_service_answers_mapanythings_gate(
     assert gate(f2, stored, rel0) is False
 
 
-def test_the_depth_agreement_counts_only_what_it_could_see() -> None:
-    """map.md §1 "Depth agreement" (P24), ``seen_through``: a point in front of the other
-    view's surface contradicts; one behind it (occluded), outside its image, behind the camera
-    or where it measures no depth in range counts neither way."""
-    from oh_my_slam.core.types import Intrinsics
-
-    K = Intrinsics(100.0, 100.0, 50.0, 40.0, 100, 80)
-    wall = np.full((80, 100), 2.0, np.float32)
-    p = an.DepthRef(np.eye(4), wall, K.K())
-
-    def counts(depth: np.ndarray, T: np.ndarray | None = None) -> tuple[int, int]:
-        return an.seen_through(p, an.DepthRef(np.eye(4) if T is None else T, depth, K.K()),
-                               0.1)
-
-    n = len(an.backproject(wall, K.K()))
-    assert counts(wall) == (n, 0)
-    assert counts(np.full_like(wall, 3.0)) == (0, n)  # q sees through: contradictions
-    assert counts(np.full_like(wall, 1.0)) == (0, 0)  # occluded behind q's surface
-    assert counts(np.full_like(wall, 7.0)) == (0, 0)  # beyond q's depth range
-    assert counts(np.zeros_like(wall)) == (0, 0)  # no depth
-    away = np.eye(4)
-    away[0, 3] = 50.0
-    assert counts(wall, away) == (0, 0)  # outside q's image
-    behind = np.eye(4)
-    behind[2, 3] = 5.0
-    assert counts(wall, behind) == (0, 0)  # behind q
-
-
 def test_the_dry_run_differs_from_the_job_only_where_mapanything_places(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """api.md §4, map.md §2 step 7 (P24): a depth frame the geometric engine leaves unplaced
@@ -319,84 +291,6 @@ def test_a_standpoint_join_takes_the_chain_through_stored_pairs(
             got = {frozenset((views[i].name, views[j].name))
                    for i, j, _ in sp.evaluated(views, pairs)}
             assert got == want
-
-
-# -- masked views and the older mapper's vote shares (map.md §5 "Ignored pixels", P24) ----------
-
-
-def test_the_older_mappers_masked_views_leave_the_vote_shares() -> None:
-    """``mapping.objects.MapObject.view_votes``: each keyframe's votes are recorded
-    (``frame_votes``), so a masked keyframe's leave the numerator and the denominator
-    (``label_votes / observations``); a merge and a round trip keep them; nothing masked:
-    nothing to take out. A map written before (no votes recorded): the masked keyframe leaves
-    the denominator, and its part of the total the numerator (R1368)."""
-    from oh_my_slam.mapping import objects as ob
-    from oh_my_slam.service.objects import _mapper_records
-
-    def obj(oid: int, votes: list[tuple[int, str, float]]) -> ob.MapObject:
-        o = ob.MapObject(oid, votes[0][1], {}, [], np.zeros((0, 3), np.float32))
-        for f, lab, sc in votes:
-            o.vote(lab, sc)
-            fv = o.frame_votes.setdefault(f, {})
-            fv[lab] = fv.get(lab, 0.0) + sc
-        o.frames = sorted({f for f, _, _ in votes})
-        return o
-
-    o = obj(1, [(0, "box", 1.0), (1, "bin", 1.0), (2, "box", 1.0)])
-    assert o.view_votes() == {}
-    o.masked = [1]
-    assert o.view_votes() == {"view_votes": {"box": 2.0}, "view_observations": 2}
-    d = o.to_dict()
-    assert d["view_votes"] == {"box": 2.0} and d["frame_votes"]["1"] == {"bin": 1.0}
-    back = ob.MapObject.from_dict(d, o.points)
-    assert back.frame_votes == o.frame_votes and back.view_votes() == o.view_votes()
-    old = ob.MapObject.from_dict({k: v for k, v in d.items() if k != "frame_votes"}, o.points)
-    got = old.view_votes()  # one of its three frames is masked: a third of every label's votes
-    assert old.frame_votes == {} and got["view_observations"] == 2
-    assert got["view_votes"] == pytest.approx({"box": 4 / 3, "bin": 2 / 3})
-    old.masked = [0, 1, 2]
-    assert old.view_votes() == {"view_votes": {}, "view_observations": 0}
-    other = obj(2, [(1, "bin", 0.5), (3, "bin", 1.0)])
-    o.absorb(other)
-    assert o.frame_votes[1] == {"bin": 1.5} and o.frame_votes[3] == {"bin": 1.0}
-    from types import SimpleNamespace
-
-    meta = {"objects": [{"id": 7, "label": "box", "score": 0.9, "created_update": 1,
-                         "label_votes": {"box": 2.0, "bin": 1.0}, "observations": 3,
-                         "view_votes": {"box": 2.0}, "view_observations": 2,
-                         "centre_m": [0.0, 0.0, 0.0], "size_m": [0.3, 0.3, 0.3],
-                         "yaw_deg": 0.0}]}
-    cloud = {"object_id": np.array([7, 7]), "rgb": np.full((2, 3), 100, np.uint8),
-             "xyz": np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]], np.float32)}
-    dv = SimpleNamespace(version=1, record={"frames": [], "update_versions": {}}, meta=meta,
-                         cloud=lambda: cloud)
-    rec = _mapper_records(dv)["objects"][0]  # type: ignore[arg-type]
-    assert rec["detection_votes"] == [{"label": "box", "share": 1.0}]
-    # the masked view counts in no view count: the spread (0.1 m) over the root of 2 views
-    assert rec["sigma_centre_m"] == pytest.approx(0.1 / np.sqrt(2), abs=1e-4)
-    assert rec["detected_as"] == ["box", "bin"]
-    # one frame's two detections (score sums 1.8 + 0.9 over 2 frames): scaled to at most one
-    # vote per frame, the shares sum to at most 1 (map.md §5), their order kept
-    meta["objects"][0].update({"view_votes": {"box": 1.8, "bin": 0.9}})
-    meta["objects"][0]["yaw_deg"] = -89.9999  # ObjectCore: in (-90, 90] once rounded
-    rec = _mapper_records(dv)["objects"][0]  # type: ignore[arg-type]
-    assert rec["yaw_deg"] == 90.0
-    assert rec["detection_votes"] == [{"label": "box", "share": 0.6666},
-                                      {"label": "bin", "share": 0.3333}]
-
-
-def test_add_records_each_keyframes_votes() -> None:
-    from types import SimpleNamespace
-
-    from oh_my_slam.mapping import objects as ob
-
-    o = ob.MapObject(1, "box", {}, [], np.zeros((0, 3), np.float32))
-    sighting = ob.Sighting(4, 1, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    obs = [SimpleNamespace(key=(4, k), label=lab, score=0.5, points=np.zeros((1, 3), np.float32),
-                           source=ob.SRC_RELIABLE, frame=4, depth=1.0, pixel_count=10,
-                           sighting=sighting) for k, lab in enumerate(["box", "box"])]
-    o.add(obs, 1)  # type: ignore[arg-type]
-    assert o.frame_votes == {4: {"box": 1.0}}
 
 
 # -- P25: label scores (oms/2.4) -----------------------------------------------------------------
@@ -443,7 +337,7 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/2.23"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
+    assert schema.SCHEMA_VERSION == "oms/2.24"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(

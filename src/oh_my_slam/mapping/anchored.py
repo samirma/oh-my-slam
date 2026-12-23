@@ -283,11 +283,12 @@ PARALLAX_PLAUSIBLE_MARGIN = 2.0
 EDGE_REL = 0.06  # a depth sample whose 3x3 neighbourhood spans more than this is a depth edge
 GN_ITERATIONS = 15
 BEHIND_PX = 1e6  # the pixel of a point behind the camera (a residual Huber ignores)
-HUBER_PX = 2.0
 HUBER_SIGMAS = 2.0
-MIN_PIXEL_SIGMA = 0.5
 VOXEL_M = 0.02
 FUSE_STRIDE = 2
+HELD_CELL_PX = 4  # a single image's depth against the cloud (``_held_surface``)
+HELD_VOXELS = 1.5  # nearer than this they share or touch a voxel
+SPARSE_VOXELS = 4  # a multi-view surface's samples farther apart than this drop the stride
 # map.md §3 "What a later observation does": a keyframe fused removes the cloud's voxels it sees
 # through by more than this many sigmas of fusion's agreement tolerance (its depth's relative
 # noise and the scale sigma at that depth, its position sigma), never fewer voxels than this
@@ -295,10 +296,29 @@ CARVE_SIGMAS = 3.0
 CARVE_MIN_VOXELS = 3
 SENSOR_DEPTH_REL = 0.01  # a depth image's relative noise (``anchored_objects``'s)
 MONO_DEPTH_REL = 0.05  # monocular depth's, once brought onto the map
+MULTI_VIEW_DEPTH_REL = 0.02  # a multi-view engine's between the placed views of one solve
 FUSE_MAX_DEPTH_M = 6.0
 # the depth image's valid range (api.md §4, README "Prior-first registration"): only depth in
 # [MIN_DEPTH_M, FUSE_MAX_DEPTH_M] metres is fused, a frame kept too close with a metric prior's too
 DEPTH_VALID_RANGE_M = (MIN_DEPTH_M, FUSE_MAX_DEPTH_M)
+# a multi-view engine's depth (``Keyframe.multi_view``) is fused to this many times its keyframe's
+# median depth, from FUSE_MAX_DEPTH_M to this many metres: its keyframes agree as well far as near (on a street 1.1-1.9 % apart in the
+# median, at 3 m and at 30-50 m), and 6 m, a depth camera's range, left out the facades across
+# it: README "Fusion range"
+MULTI_VIEW_MEDIANS = 2.5
+MULTI_VIEW_MAX_DEPTH_M = 30.0
+# of two multi-view depths of one surface, the one seen from less than this share of the other's
+# distance is the cloud's (README "Fusion range"): their noise grows with the distance
+CLOSER_VIEW = 0.7
+# a far wall seen almost edge-on read this share of its distance too far, from this many metres;
+# the share grows with the distance, as a triangulated depth's noise does. Up to it is depth error
+# against a much closer view, not a change, where the surface is seen aslant: its
+# ``surface_reach`` at least this many times its depth (60 degrees off its normal)
+FAR_OVER_REL, FAR_OVER_M = 0.2, 30.0
+ASLANT_REACH = 2.0
+BLANK_PX, BLANK_RANGE = 9, 8  # a patch this wide with no more grey levels than this is blank;
+BLANK_REL, BLANK_COLOUR = 0.2, 20.0  # how far behind, and how alike, the same surface is
+SLOPE_PX = 5  # pixels a multi-view pose may be off at its depth grid (0.3 deg, 2 px each way)
 FLOOR_BINS = 50
 FLOOR_PEAK_SHARE = 0.25
 FLOOR_MIN_POINTS = 200
@@ -328,7 +348,12 @@ FLOOR_CANDIDATES = 8  # the most supported height peaks tried as planes
 # seen only past its edge (map.md §6, ``AnchoredMap._floor_estimate``)
 FLOOR_NEAR_M = 1.0
 MAP_FLOOR_SHARE = 0.5  # the map's floor: the lowest plane with this share of the best one's
+# the up direction the gravity model gives of one image (deg, 1 sigma): medians of 0.9-2.1 deg
+# around the walls' vertical over 200 images of a street and two rooms
+GRAVITY_SIGMA_DEG = 2.0
+GRAVITY_ROUNDS = 50  # of the geometric median's reweighting (``_gravity``)
 LEVEL_MIN_DEG = 0.1  # a camera-only map's floor plane levels it from this tilt
+LEVEL_FITS = 8  # ... when as many samples of its points give it the same tilt
 LEVEL_BAND_REL = 0.3  # ... fitted on the points this near its height (a tilted floor spreads)
 TOO_CLOSE_M = 0.30  # median scene depth: the distance limit (as mapping.checks.TOO_CLOSE_M)
 # a registered frame this near a confirmed keyframe of its camera is a duplicate (api.md §4):
@@ -615,10 +640,10 @@ def _horizontal_plane(q: Array, h0: float, level: bool = False, sampled: bool = 
                                      got[4] if sampled else got[2], got[0], got[2])
 
 
-def horizontal_plane(q: Array, h0: float, band: float = FLOOR_BAND_REL
+def horizontal_plane(q: Array, h0: float, band: float = FLOOR_BAND_REL, seed: int = 0
                      ) -> tuple[Array, float, int, float, int] | None:
     """``_horizontal_plane`` with the plane's unit normal (z up) first, fitted among the points
-    within ``band`` of ``h0`` (relative; a sample of ``FLOOR_SAMPLE`` of them), then its
+    within ``band`` of ``h0`` (relative; a sample of ``FLOOR_SAMPLE`` of them, by ``seed``), then its
     distance to the origin, its support (all the points of ``q`` within the fit's tolerance of
     the plane, wherever they lie along it: the slice near ``h0`` of a plane that tilts counts
     the whole plane), its level and last the fit's inliers among its sample. Its level: how far its inliers lie below z 0 on
@@ -633,7 +658,7 @@ def horizontal_plane(q: Array, h0: float, band: float = FLOOR_BAND_REL
     near = q[np.abs(-q[:, 2] - h0) <= band * h0]
     if len(near) < FLOOR_MIN_POINTS // 2:
         return None
-    rng = np.random.default_rng(0)
+    rng = np.random.default_rng(seed)
     best: tuple[int, Array, float] | None = None
     tol = FLOOR_PLANE_TOL_REL * h0
     if len(near) > FLOOR_SAMPLE:
@@ -867,16 +892,6 @@ def cell_share(uv: Array, K: Intrinsics) -> float:
     return len(set(zip(cx.tolist(), cy.tolist(), strict=True))) / float(OVERLAP_GRID ** 2)
 
 
-def coverage(a: Features, Ka: Intrinsics, b: Features, Kb: Intrinsics) -> tuple[float, float]:
-    """The one overlap measure (map.md §1): the inlier-cell coverage (``cell_share``) of image
-    ``a`` and of image ``b`` by their epipolar inliers (``epipolar``); (0, 0) without a fit. A
-    check that names a reference takes its image's; a pair without one, the smaller."""
-    e = epipolar(a, Ka, b, Kb)
-    if e is None:
-        return 0.0, 0.0
-    return cell_share(e.ua, Ka), cell_share(e.ub, Kb)
-
-
 def edge_free(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
     """Valid depth samples off depth edges (their 3x3 neighbourhood within ``EDGE_REL``)."""
     d = np.where(np.isfinite(depth) & (depth > 0), depth, 0.0).astype(np.float32)
@@ -887,9 +902,57 @@ def edge_free(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
     return out
 
 
-def valid_depth(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
-    """The samples of a depth grid inside ``DEPTH_VALID_RANGE_M`` (finite)."""
-    lo, hi = DEPTH_VALID_RANGE_M
+def _depth_span(depth: NDArray[np.float32], size: int | tuple[int, int]) -> NDArray[np.float32]:
+    """The difference between the largest and the smallest depth of the ``size`` (a square's
+    side, or rows and columns) pixels around each one (0 where any of them has none)."""
+    k = np.ones(size if isinstance(size, tuple) else (size, size), np.uint8)
+    d = np.where(np.isfinite(depth) & (depth > 0), depth, 0.0).astype(np.float32)
+    lo = np.asarray(cv2.erode(d, k), np.float32)
+    out: NDArray[np.float32] = np.where(lo > 0, np.asarray(cv2.dilate(d, k)) - lo, 0.0
+                                        ).astype(np.float32)
+    return out
+
+
+def surface_reach(depth: NDArray[np.float32], K: Intrinsics) -> NDArray[np.float32]:
+    """Per pixel, how far away its surface is for the detail the view has of it: the depth over
+    the cosine of the angle between the surface's normal and the optical axis. A wall seen aslant
+    counts as farther than one seen head-on from the same place."""
+    across = (SLOPE_PX - 1) * depth / K.fx  # the window's width on the surface's plane
+    tan = _depth_span(depth, SLOPE_PX) / np.maximum(across, 1e-6)
+    out: NDArray[np.float32] = (depth * np.sqrt(1.0 + tan * tan)).astype(np.float32)
+    return out
+
+
+def _lattice(depth: NDArray[np.float32], K: Intrinsics, multi_view: bool) -> NDArray[np.bool_]:
+    """The samples of a depth grid that are fused: every ``FUSE_STRIDE``-th column and row. Where
+    a multi-view engine's surface would fall into dots at that (its samples more than
+    ``SPARSE_VOXELS`` apart), every one: along both axes on a far surface, along the one the depth
+    changes on where it is seen aslant, as the walls and the floor of a corridor are."""
+    out = np.ones(depth.shape, bool)
+    for axis, f in enumerate((K.fy, K.fx)):
+        on = np.zeros(depth.shape, bool)
+        on[(slice(None),) * axis + (slice(None, None, FUSE_STRIDE),)] = True
+        if multi_view:
+            window = (SLOPE_PX, 1) if axis == 0 else (1, SLOPE_PX)
+            step = np.hypot(depth / f, _depth_span(depth, window) / (SLOPE_PX - 1))
+            on |= FUSE_STRIDE * step > SPARSE_VOXELS * VOXEL_M
+        out &= on
+    return out
+
+
+def fusion_range_m(depth: NDArray[np.float32]) -> float:
+    """How far the depth grid of a multi-view engine is fused (metres): ``MULTI_VIEW_MEDIANS``
+    times its median, within [``FUSE_MAX_DEPTH_M``, ``MULTI_VIEW_MAX_DEPTH_M``]."""
+    v = depth[np.isfinite(depth) & (depth > 0)]
+    return float(np.clip(MULTI_VIEW_MEDIANS * np.median(v), FUSE_MAX_DEPTH_M,
+                         MULTI_VIEW_MAX_DEPTH_M)) if v.size else FUSE_MAX_DEPTH_M
+
+
+def valid_depth(depth: NDArray[np.float32], max_m: float = FUSE_MAX_DEPTH_M
+                ) -> NDArray[np.bool_]:
+    """The finite samples of a depth grid from ``MIN_DEPTH_M`` to ``max_m`` (a depth image's
+    ``DEPTH_VALID_RANGE_M`` by default)."""
+    lo, hi = MIN_DEPTH_M, max_m
     out: NDArray[np.bool_] = np.isfinite(depth) & (depth >= lo) & (depth <= hi)
     return out
 
@@ -1180,7 +1243,6 @@ class Agreement:
     points: int
     agree: int
     conflict: int
-    median_abs_m: float = 0.0  # median depth difference of the points references see (m)
     median_ratio: float = 1.0  # median ratio of the references' depth to the points' there
 
     @property
@@ -1233,7 +1295,7 @@ def agreement(points_cam: Array, T: Array, refs: list[DepthRef], tol: float) -> 
     seen_any = np.isfinite(best)
     if not seen_any.any():
         return Agreement(n, int(agree.sum()), int(conflict.sum()))
-    return Agreement(n, int(agree.sum()), int(conflict.sum()), float(np.median(best[seen_any])),
+    return Agreement(n, int(agree.sum()), int(conflict.sum()),
                      float(np.median(ratio[seen_any])))
 
 
@@ -1321,12 +1383,6 @@ def depth_counts(p: DepthRef, q: DepthRef, tol: float, margin_m: float = 0.0,
     occluded = seen & ~agree & ~through
     return DepthCounts(len(z), int(agree.sum()), int(through.sum()), int(occluded.sum()),
                        int((~seen).sum()))
-
-
-def seen_through(p: DepthRef, q: DepthRef, tol: float) -> tuple[int, int]:
-    """``depth_counts``' agreeing and seen-through points."""
-    c = depth_counts(p, q, tol)
-    return c.agree, c.through
 
 
 def depth_check(a: DepthRef, b: DepthRef, tol: float = SENSOR_DEPTH_TOL
@@ -1640,6 +1696,9 @@ class Keyframe:
     median_depth: float | None = None  # metres as fused
     method: str = "prior"
     inliers: int = 0
+    # its depth is a multi-view engine's (``register_ma``), solved together with other views' and
+    # checked against theirs: fused as far as ``fusion_range_m`` says
+    multi_view: bool = False
     # loaded or set while the update runs (kf/<id>.npz)
     feats: Features | None = None
     kdepth: NDArray[np.float32] | None = None  # depth of each keypoint as fused (NaN: none)
@@ -1838,7 +1897,7 @@ class Keyframe:
                 "stereo_sigma": self.stereo_sigma, "stereo_pairs": self.stereo_pairs,
                 "stereo_judged": self.stereo_judged, "body": self.body,
                 "stereo_links": self.stereo_links, "suspect": self.suspect,
-                "placed": self.placed, "order": self.order}
+                "placed": self.placed, "order": self.order, "multi_view": self.multi_view}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Keyframe:
@@ -1865,7 +1924,7 @@ class Keyframe:
                         stereo_judged=bool(d.get("stereo_judged", False)),
                         body=d.get("body"), stereo_links=d.get("stereo_links"),
                         suspect=d.get("suspect"), placed=d.get("placed"),
-                        order=d.get("order"))
+                        order=d.get("order"), multi_view=bool(d.get("multi_view", False)))
 
     @property
     def centre(self) -> Array:
@@ -1903,12 +1962,18 @@ class Keyframe:
 @dataclass
 class Cloud:
     """The fused cloud: per occupied ``VOXEL_M`` voxel the sum of its points, of their colours,
-    and their count."""
+    their count, and the best view it had: the smallest distance and ``surface_reach`` of its
+    samples (``near``, N x 2; 0: not known)."""
 
     keys: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, np.int64))
     xyz: NDArray[np.float64] = field(default_factory=lambda: np.zeros((0, 3)))
     rgb: NDArray[np.float64] = field(default_factory=lambda: np.zeros((0, 3)))
     count: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, np.int64))
+    near: NDArray[np.float32] = field(default_factory=lambda: np.zeros((0, 2), np.float32))
+
+    def __post_init__(self) -> None:
+        if len(self.near) != len(self.keys):  # a cloud stored without
+            self.near = np.zeros((len(self.keys), 2), np.float32)
 
     @staticmethod
     def _keys(p: NDArray[Any]) -> NDArray[np.int64]:
@@ -1916,7 +1981,8 @@ class Cloud:
         out: NDArray[np.int64] = (q[:, 0] << 42) | (q[:, 1] << 21) | q[:, 2]
         return out
 
-    def add(self, xyz: NDArray[Any], rgb: NDArray[Any]) -> None:
+    def add(self, xyz: NDArray[Any], rgb: NDArray[Any], near: Any = 0.0) -> None:
+        """The samples ``xyz`` with their colours, seen as ``near`` says."""
         if not len(xyz):
             return
         keys = np.concatenate([self.keys, self._keys(xyz)])
@@ -1932,7 +1998,10 @@ class Cloud:
         np.add.at(sx, inv[m:], xyz)
         np.add.at(sc, inv[m:], rgb)
         np.add.at(cnt, inv[m:], 1)
-        self.keys, self.xyz, self.rgb, self.count = uk, sx, sc, cnt
+        far = np.full((n, 2), np.inf, np.float32)
+        np.minimum.at(far, inv[:m], self.near)
+        np.minimum.at(far, inv[m:], np.broadcast_to(np.asarray(near, np.float32), (len(xyz), 2)))
+        self.keys, self.xyz, self.rgb, self.count, self.near = uk, sx, sc, cnt, far
 
     def points(self) -> NDArray[np.float64]:
         out: NDArray[np.float64] = self.xyz / np.maximum(self.count, 1)[:, None]
@@ -1955,18 +2024,20 @@ class Cloud:
         np.add.at(out.xyz, inv, sx)
         np.add.at(out.rgb, inv, self.rgb)
         np.add.at(out.count, inv, self.count)
+        out.near = np.full((n, 2), np.inf, np.float32)
+        np.minimum.at(out.near, inv, self.near)
         return out
 
     def drop(self, mask: NDArray[np.bool_]) -> None:
         """Remove the voxels ``mask`` selects (a struck object's place seen through)."""
         keep = ~np.asarray(mask, bool)
-        self.keys, self.xyz, self.rgb, self.count = (self.keys[keep], self.xyz[keep],
-                                                     self.rgb[keep], self.count[keep])
+        self.keys, self.xyz, self.rgb, self.count, self.near = (
+            self.keys[keep], self.xyz[keep], self.rgb[keep], self.count[keep], self.near[keep])
 
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp.npz")
         np.savez(tmp, keys=self.keys, xyz=self.xyz, rgb=self.rgb.astype(np.float32),
-                 count=self.count)
+                 count=self.count, near=self.near)
         tmp.replace(path)
 
     @staticmethod
@@ -1974,7 +2045,8 @@ class Cloud:
         if not path.exists():
             return Cloud()
         with np.load(path) as z:
-            return Cloud(z["keys"], z["xyz"], z["rgb"].astype(np.float64), z["count"])
+            return Cloud(z["keys"], z["xyz"], z["rgb"].astype(np.float64), z["count"],
+                         z["near"] if "near" in z.files else np.zeros((0, 2), np.float32))
 
 
 @dataclass
@@ -2402,7 +2474,7 @@ class Placement:
     method: str | None = None  # origin, prior, pnp, rotation
     prior_residual: tuple[float, float] | None = None
     keyframe: str | None = None  # the keyframe id when kept
-    # the lifted points it was registered on and their pixels (``AnchoredMap.align_depth``)
+    # the lifted points it was registered on and their pixels
     lifted: tuple[Array, Array] | None = None
     align_T: Array | None = None  # the image-only pose the lifted points agree with
     # the committed pose against the image-only pose on the stored map: how far the update puts
@@ -2456,6 +2528,9 @@ class Placement:
     # a frame kept at its prior (method ``prior``) with an image-only pose (``align_T``): that
     # pose's method, pnp or rotation (``image_method``)
     kept_image_method: str | None = None
+    # a multi-view engine's: how far its committed position is from what its solve and the map
+    # agree on (m: the solve's anchors' residual and what moved the frame since), None: another's
+    solve_m: float | None = None
 
     def own_sigma_pos(self) -> float | None:
         """Its own position sigma (``own_sigmas``), else its committed one."""
@@ -3123,7 +3198,6 @@ class AnchoredMap:
         self.origin_epoch = 0
         self.replaced: list[dict[str, Any]] = []
         self.reanchored: str | None = None
-        self.up_check_deg: float | None = None
         # the last update's largest disagreement of the images' relative rotation with the
         # priors' between overlapping frames (``_against_priors``)
         self.prior_disagreement_deg = 0.0
@@ -3225,6 +3299,9 @@ class AnchoredMap:
         # the running job's frames' places in its request, by name (set by the service when
         # several engines share the job, else by ``update``): the order of their fusion
         self.job_order: dict[str, int] = {}
+        # the camera's up direction of the job's keyframes (camera frame), by id, from the
+        # images of a new camera-only map (``_level``)
+        self.ups: dict[str, Array] = {}
         # the running job's one-view rule (map.md §1, oms/2.13; ``_one_view_rule``): the views it
         # held (kept by ``_close_drift``), their names (still observations in the next pass) and
         # its report (held, the views agreeing on the largest correction, those consumed)
@@ -4967,14 +5044,17 @@ class AnchoredMap:
     def record_placement(self, kf: Keyframe, pl: Placement) -> None:
         """How a keyframe's committed position rests on its prior (``Keyframe.placed``,
         map.md §1 "Prior scale", Re-placement): its prior's lever and placement scale
-        (``lever``; none without a prior), the prior's share and its main reference."""
+        (``lever``; none without a prior), the prior's share and its main reference; and the
+        position noise its depth is compared with the cloud at (``solve``, ``_carve``): its
+        multi-view solve's (``Placement.solve_m``), else its own sigma."""
         kf.own_sp = pl.own_sigma_pos()
         lv, sc = (np.zeros(3), 1.0) if kf.prior is None else self.lever(kf.prior)
         drift = kf.prior is not None and kf.prior["trust"] == "drifting" \
             and self.drift.ref_T is not None
         kf.placed = {"lever": [float(x) for x in lv], "scale": float(sc),
                      "share": float(pl.prior_share[0]), "ref": pl.main_ref,
-                     "drift": bool(drift)}
+                     "drift": bool(drift),
+                     "solve": kf.own_sp if pl.solve_m is None else pl.solve_m}
 
     def _keyframe_depth(self, f: FrameIn) -> tuple[NDArray[np.float32], Intrinsics, str, Any]:
         """The depth grid (metres as fused), its intrinsics, its kind and the descriptor."""
@@ -5126,15 +5206,16 @@ class AnchoredMap:
         return np.where(ignore, 0.0, depth).astype(np.float32)
 
     def add(self, f: FrameIn, feats: Features, pl: Placement, depth: NDArray[np.float32],
-            K_grid: Intrinsics, kind: str, descriptor: Any, raw_scale: float | None = None
-            ) -> Keyframe:
+            K_grid: Intrinsics, kind: str, descriptor: Any, raw_scale: float | None = None,
+            multi_view: bool = False) -> Keyframe:
         """Keep a placed frame as a keyframe and, when the images confirmed it, fuse it into the
         cloud (a frame kept at its prior is stored, not fused: map.md §2). A frame the height
         gate fails (``height_consistent``) stays a reference but gives no content, and is
         listed in ``height_inconsistent``; so does one the floor check fails (``floor_check``,
         listed in ``floor_inconsistent``), and a monocular one it keeps takes its own depth
         scale (``raw_scale``: its ``depth`` over its raw monocular depth; the map's ``k`` by
-        default). While an update runs, the fusion waits for its end (``update``: a frame
+        default). ``multi_view``: its depth is a multi-view engine's (``Keyframe.multi_view``).
+        While an update runs, the fusion waits for its end (``update``: a frame
         registered there may still be dropped)."""
         assert pl.T is not None and pl.sigma_pos_m is not None and pl.sigma_rot_deg is not None
         seed = self._seed_floor(pl) if pl.status == "registered" else None
@@ -5165,6 +5246,7 @@ class AnchoredMap:
                       pl.inliers, reason=pl.reason if pl.status == "kept_at_prior" else None,
                       conflict=pl.status == "kept_at_prior" and pl.detail == CONFLICT_DETAIL,
                       loose=pl.status == "kept_at_prior" and pl.detail == LOOSE_DETAIL)
+        kf.multi_view = multi_view
         self.record_placement(kf, pl)
         kf.feats = feats
         kf.kdepth = sample_depth(depth, K_grid, f.K, feats.kps) if len(feats.kps) \
@@ -5205,24 +5287,52 @@ class AnchoredMap:
               depth: NDArray[np.float32], K_grid: Intrinsics) -> None:
         from oh_my_slam.reconstruction.pointcloud import pixel_points
 
-        ok = edge_free(depth) & valid_depth(depth)
+        ok = edge_free(depth) & valid_depth(
+            depth, fusion_range_m(depth) if kf.multi_view else FUSE_MAX_DEPTH_M)
         if ignore is not None and ignore.any():
             ok &= cv2.resize(ignore.astype(np.uint8), (depth.shape[1], depth.shape[0]),
                              interpolation=cv2.INTER_NEAREST) == 0
         # the later observation wins where it shows a change (map.md §3): what it sees through
-        self._carve(kf, depth, K_grid, ok)
-        lattice = np.zeros_like(ok)
-        lattice[::FUSE_STRIDE, ::FUSE_STRIDE] = True
-        mask = ok & lattice
+        rgb = cv2.resize(image, (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
+        ok &= ~self._carve(kf, depth, K_grid, ok, rgb)
+        if kf.depth_kind == "mono" and not kf.multi_view:
+            ok &= ~self._held_surface(kf, depth, K_grid, ok)
+        mask = ok & _lattice(depth, K_grid, kf.multi_view)
         if not mask.any():
             return
         pts, idx = pixel_points(depth, K_grid, mask)
-        rgb = cv2.resize(image, (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
         col = rgb.reshape(-1, 3)[idx].astype(np.float64)
-        self.cloud.add(pts @ kf.T[:3, :3].T + kf.centre, col)
+        self.cloud.add(pts @ kf.T[:3, :3].T + kf.centre, col,
+                       np.stack([pts[:, 2], surface_reach(depth, K_grid).reshape(-1)[idx]], 1))
+
+    def _held_surface(self, kf: Keyframe, depth: NDArray[np.float32], K_grid: Intrinsics,
+                      ok: NDArray[np.bool_]) -> NDArray[np.bool_]:
+        """The pixels of a single image's depth whose surface the cloud already holds (map.md
+        §3: views that agree within fusion's tolerance saw one surface). Its scale and its
+        bends differ from image to image by several percent, within that tolerance but many
+        voxels: added as they are, each view would draw the wall once more. Compared per cell of
+        ``HELD_CELL_PX`` pixels with the cloud's nearest voxel there; samples within
+        ``HELD_VOXELS`` of it are not among them: they average in the voxels (``Cloud.add``)."""
+        if not len(self.cloud.keys):
+            return np.zeros_like(ok)
+        h, w = depth.shape
+        X = (self.cloud.points() - kf.centre) @ kf.T[:3, :3]
+        X = X[X[:, 2] > MIN_DEPTH_M]
+        u = np.floor((K_grid.fx * X[:, 0] / X[:, 2] + K_grid.cx) / HELD_CELL_PX).astype(np.int64)
+        v = np.floor((K_grid.fy * X[:, 1] / X[:, 2] + K_grid.cy) / HELD_CELL_PX).astype(np.int64)
+        cw, ch = math.ceil(w / HELD_CELL_PX), math.ceil(h / HELD_CELL_PX)
+        seen = (u >= 0) & (u < cw) & (v >= 0) & (v < ch)
+        front = np.full((ch, cw), np.inf)
+        np.minimum.at(front, (v[seen], u[seen]), X[seen, 2])
+        cell = np.repeat(np.repeat(front, HELD_CELL_PX, 0), HELD_CELL_PX, 1)[:h, :w]
+        margin = np.maximum(CARVE_SIGMAS * (kf.content_rel * depth + kf.sigma_pos_m),
+                            CARVE_MIN_VOXELS * VOXEL_M)
+        off = np.abs(cell - depth)
+        out: NDArray[np.bool_] = ok & (off <= margin) & (off > HELD_VOXELS * VOXEL_M)
+        return out
 
     def _carve(self, kf: Keyframe, depth: NDArray[np.float32], K_grid: Intrinsics,
-               ok: NDArray[np.bool_]) -> None:
+               ok: NDArray[np.bool_], rgb: NDArray[np.uint8]) -> NDArray[np.bool_]:
         """A later observation's change against the cloud (map.md §3 "What a later observation
         does"): the voxels a keyframe about to be fused sees through — in front of the surface
         its depth measures along their ray (``ok`` pixels, the smallest depth of the 3 x 3
@@ -5232,9 +5342,26 @@ class AnchoredMap:
         same-scale visibility comparison, a measured own scale's does not: ``content_rel``), plus its position sigma, and never less than
         ``CARVE_MIN_VOXELS`` voxels — are removed, so stale content never survives because it
         was once fused. Voxels it sees at its surface, behind it or not at all stay: agreeing
-        samples are averaged by the voxels (``Cloud.add``), occluded ones are no evidence."""
+        samples are averaged by the voxels (``Cloud.add``), occluded ones are no evidence.
+
+        A multi-view engine's depth is held to its views' measured spread
+        (``MULTI_VIEW_DEPTH_REL``) plus how far its solve disagrees with the map
+        (``Placement.solve_m``) in place of the position sigma. It also sees through beyond the range it is fused to
+        (``fusion_range_m``): what crossed an empty street stands in front of a far background.
+        Where its surface and the cloud's lie within that tolerance but are not one surface
+        (``CARVE_MIN_VOXELS``), two views measured the same thing from different distances: the
+        much closer one (``CLOSER_VIEW``) keeps it, so a wall does not stand twice; also
+        where the later view, seeing its surface almost edge-on (``ASLANT_REACH``), reads up to
+        ``FAR_OVER_REL`` too far at ``FAR_OVER_M``, less in proportion from closer.
+        Whatever it sees through by more goes, however close the earlier view was. On a blank
+        patch of the photo (``BLANK_PX``) a surface of its colour up to ``BLANK_REL`` behind is
+        the same one too: the later view has it. Returns the keyframe's pixels that give way to a
+        closer view's."""
+        gives = np.zeros_like(ok)
         if not len(self.cloud.keys):
-            return
+            return gives
+        if kf.multi_view:
+            ok = edge_free(depth) & (depth >= MIN_DEPTH_M)
         surf = np.asarray(cv2.erode(np.where(ok, depth, 0.0).astype(np.float32),
                                     np.ones((3, 3), np.uint8), borderValue=0.0), np.float32)
         X = (self.cloud.points() - kf.centre) @ kf.T[:3, :3]
@@ -5248,10 +5375,47 @@ class AnchoredMap:
         inside = front & (u >= 0) & (u < w) & (v >= 0) & (v < h)
         d = np.zeros(len(z), np.float32)
         d[inside] = surf[v[inside], u[inside]]
-        margin = np.maximum(CARVE_SIGMAS * (kf.content_rel * d + kf.sigma_pos_m), CARVE_MIN_VOXELS * VOXEL_M)
+        rel, sp = kf.content_rel, kf.sigma_pos_m
+        if kf.multi_view:
+            # the depth's spread between the views of one solve, and that solve's own error
+            # against the map: the sigma to the map's origin grows to metres along a walk, and
+            # is shared by the views around
+            rel, sp = MULTI_VIEW_DEPTH_REL, float((kf.placed or {}).get("solve", sp))
+        margin = np.maximum(CARVE_SIGMAS * (rel * d + sp), CARVE_MIN_VOXELS * VOXEL_M)
+        if kf.multi_view:  # the depth its surface spans over a few pixels: a wall seen aslant
+            slope = _depth_span(depth, SLOPE_PX)
+            margin[inside] += slope[v[inside], u[inside]]
         through = inside & (d > 0) & (d - z > margin)
+        if kf.multi_view:
+            mine = np.zeros(len(z), np.float32)
+            mine[inside] = surface_reach(depth, K_grid)[v[inside], u[inside]]
+            seen, reach = self.cloud.near.T
+            twice = inside & (d > 0) & (np.abs(d - z) <= margin) \
+                & (np.abs(d - z) > CARVE_MIN_VOXELS * VOXEL_M) & (reach > 0)
+            # a wall 30 m off and almost edge-on reads a fifth too far: up to its share of that,
+            # no view from much farther away cuts what a closer one measured
+            over = FAR_OVER_REL * np.minimum(z / FAR_OVER_M, 1.0) * z
+            coarse = through & (reach > 0) & (seen < CLOSER_VIEW * z) \
+                & (d - z <= over) & (mine >= ASLANT_REACH * d)
+            through &= ~coarse
+            closer = coarse | twice & (reach < CLOSER_VIEW * mine)
+            gives[v[closer], u[closer]] = True
+            gives = cv2.dilate(gives.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+            fused = d <= fusion_range_m(depth)  # only where it puts its own surface
+            through |= twice & fused & (mine < CLOSER_VIEW * reach)
+        if kf.multi_view:
+            # nothing on a blank patch tells its depth: the surface of its colour that an earlier
+            # view put a little behind is the same one, and the later view has it
+            blank = _depth_span(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY) + np.float32(1),
+                                BLANK_PX) <= BLANK_RANGE
+            at = np.nonzero(inside & (d > 0) & (z - d > margin) & (z <= (1 + BLANK_REL) * d))[0]
+            at = at[blank[v[at], u[at]]]
+            colour = self.cloud.rgb[at] / self.cloud.count[at, None]
+            at = at[np.abs(colour - rgb[v[at], u[at]]).max(axis=1) <= BLANK_COLOUR]
+            through[at] = True
         if through.any():
             self.cloud.drop(through)
+        return gives
 
     def depth_residual(self, f: FrameIn, T: Array, depth: NDArray[np.float32], K_grid: Intrinsics
                        ) -> None:
@@ -5357,7 +5521,7 @@ class AnchoredMap:
         estimate's restarts it (map.md §1 "Odometry epochs", oms/2.18): the identity of that
         epoch, its odometry scale the prior scale in force (else 1), no support, evidence or
         held views. The job's priors are its frames' and those of every frame of its request
-        (``job_priors``), one the input checks rejected included, as on the older mapper."""
+        (``job_priors``), one the input checks rejected included."""
         priors = [f.prior for f in frames if f.prior is not None] + self.job_priors
         eps = [prior_epoch(p) for p in priors if p["trust"] in ("metric", "drifting")]
         if eps and not self.keyframes:
@@ -5411,7 +5575,7 @@ class AnchoredMap:
         held the job open): the pose-duplicate pass (``_job_duplicates``), then the fusion of
         the keyframes left, in request order whatever order they registered in (``_addition``:
         the later observation wins, map.md §3, C13), the depth scale, and a new
-        camera-only map levelled by its floor (``_level_by_floor``, ``pls`` turned with it);
+        camera-only map levelled (``_level``, ``pls`` turned with it);
         the job's caches and its second-registration plan are dropped. Without ``fuse`` (a dry
         run) nothing is fused, so nothing is levelled by the cloud's floor either.
         Returns the duplicates' placements by frame name and the seconds of the fusion."""
@@ -5440,8 +5604,8 @@ class AnchoredMap:
                 assert got is not None
                 self._fuse(image, ignore, kf, got, K_grid)
         self._estimate()
-        if fuse and new and self.created_with == "none" and self.keyframes:
-            self._level_by_floor([pl for pl in pls if pl.name not in dups])
+        if fuse and new and self.levels() and self.keyframes:
+            self._level([pl for pl in pls if pl.name not in dups])
         for pl in dups.values():
             pl.keyframe = None
         # the job's caches end with it
@@ -5450,7 +5614,7 @@ class AnchoredMap:
         self._close_base = None
         self._evidence_from, self._rereg_by, self._rereg_state = set(), {}, {}
         self._mine, self._job_used, self.reran, self._retried_drifting = [], None, set(), False
-        self.job_order = {}
+        self.job_order, self.ups = {}, {}
         return dups, time.perf_counter() - t
 
     def _addition(self) -> dict[str, int]:
@@ -6043,8 +6207,7 @@ class AnchoredMap:
         return {"keyframes": list(self.keyframes), "added": list(self._added),
                 "next_id": self.next_id, "scale": copy.deepcopy(self.scale),
                 "drift": copy.deepcopy(self.drift), "bias": list(self.bias),
-                "origin": (self.created_with, self.origin_c, self.origin_height_m,
-                           self.up_check_deg),
+                "origin": (self.created_with, self.origin_c, self.origin_height_m),
                 "report": (self.prior_disagreement_deg, list(self.reregistered),
                            list(self.height_inconsistent), list(self.floor_inconsistent)),
                 "defer": None if self._defer is None else list(self._defer),
@@ -6060,7 +6223,7 @@ class AnchoredMap:
         self.keyframes, self._added = list(snap["keyframes"]), list(snap["added"])
         self.next_id, self.bias = snap["next_id"], list(snap["bias"])
         self.scale, self.drift = copy.deepcopy(snap["scale"]), copy.deepcopy(snap["drift"])
-        self.created_with, self.origin_c, self.origin_height_m, self.up_check_deg = snap["origin"]
+        self.created_with, self.origin_c, self.origin_height_m = snap["origin"]
         d, r, h, fi = snap["report"]
         self.prior_disagreement_deg, self.reregistered, self.height_inconsistent = \
             d, list(r), list(h)
@@ -6085,8 +6248,6 @@ class AnchoredMap:
         t = time.perf_counter()
         depth, Kg, kind, desc = self._keyframe_depth(f)
         raw = self.scale.k  # a monocular depth over its raw depth (``add``)
-        if not self.keyframes and self.created_with != "none" and f.mono is not None:
-            self._up_check(f, pl)
         if kind == "sensor" and pl.status == "registered" and pl.lifted is not None:
             assert pl.T is not None
             # the depth image against the map's lifted points: its source's residual
@@ -6813,27 +6974,52 @@ class AnchoredMap:
             return None
         return (pl, rgb) if pl.status == "registered" else None
 
-    def _level_by_floor(self, pls: list[Placement]) -> None:
-        """A new camera-only map's up from the floor plane too (map.md §1): the first-camera
-        rule levelled it by the origin frame's gravity; the large horizontal plane below the
-        cameras that holds the most points (``floor_candidates``, with ``FLOOR_MIN_SHARE`` of
-        the cloud's points, its normal within
-        ``FLOOR_TILT_DEG`` of that up) refines it. The whole map turns about the origin
-        camera's centre (it stays straight above the origin) by the rotation bringing that
-        normal onto +z, then about +z so its viewing direction stays +x on the horizontal
-        plane. Nothing turns without such a plane or when it tilts by less than
-        ``LEVEL_MIN_DEG``."""
+    def levels(self) -> bool:
+        """Whether the running job may still level the map: a new camera-only one (map.md §1);
+        a stored map is never turned."""
+        return self.created_with == "none" and not self._stored_ids
+
+    def _gravity(self) -> tuple[Array, float]:
+        """The up direction of a new camera-only map from every image's gravity (``ups``, each
+        turned by its keyframe's pose; the origin's is +z: ``first_camera``): their geometric
+        median, which a few wrong ones do not move, and how far (deg) a plane may tilt from it
+        and still be the floor: ``FLOOR_TILT_DEG`` for one image, else the images' own error
+        (``GRAVITY_SIGMA_DEG``) over the root of their number, at three sigma."""
+        u = np.array([[0.0, 0.0, 1.0]] + [k.T[:3, :3] @ unit(self.ups[k.id])
+                                         for k in self.keyframes if k.id in self.ups])
+        g = unit(np.median(u, axis=0))
+        for _ in range(GRAVITY_ROUNDS):
+            w = 1.0 / np.maximum(np.linalg.norm(u - g, axis=1), 1e-3)
+            g = unit(w @ u)
+        n = len(u)
+        return g, FLOOR_TILT_DEG if n == 1 else 3.0 * GRAVITY_SIGMA_DEG / math.sqrt(n)
+
+    def _level(self, pls: list[Placement]) -> None:
+        """A new camera-only map's up from gravity and the floor plane (map.md §1): the
+        first-camera rule levelled it by the origin frame's gravity alone; every image's
+        gravity (``_gravity``) says how far that is off, and the large horizontal plane below
+        the cameras that holds the most points (``floor_candidates``, with ``FLOOR_MIN_SHARE``
+        of the cloud's points) refines it when its normal agrees with them: a street climbs, and
+        a plane fitted on a desk or on a bent floor leans. A plane whose tilt depends on which
+        of its points are sampled (``LEVEL_FITS``) by more than the gravity's own sigma refines
+        nothing. The whole map turns about the origin
+        camera's centre (it stays straight above the origin) by the rotation bringing that up
+        onto +z, then about +z so its viewing direction stays +x on the horizontal plane.
+        Nothing turns when it tilts by less than ``LEVEL_MIN_DEG``."""
+        n, tol = self._gravity()
         pts = self.cloud.points()
         centres = np.array([k.centre for k in self.keyframes])
         below = float(centres[:, 2].min())
         q = pts - np.array([0.0, 0.0, below])
         planes = floor_candidates(q, MAP_FLOOR_SHARE, min_share=FLOOR_MIN_SHARE, sampled=True)
-        got = None if not planes else horizontal_plane(
-            q[np.isfinite(q).all(axis=1) & (q[:, 2] < -MIN_CAMERA_HEIGHT)], planes[0],
-            LEVEL_BAND_REL)
-        if got is None:
-            return
-        n = got[0]
+        under = q[np.isfinite(q).all(axis=1) & (q[:, 2] < -MIN_CAMERA_HEIGHT)]
+        fits = [horizontal_plane(under, planes[0], LEVEL_BAND_REL, seed)
+                for seed in range(LEVEL_FITS)] if planes else []
+        ups = [f[0] for f in fits if f is not None]
+        by = "its images' gravity"
+        if ups and float(ups[0] @ n) >= math.cos(math.radians(tol)) \
+                and min(float(u @ ups[0]) for u in ups) >= math.cos(math.radians(tol / 3.0)):
+            n, by = ups[0], "its floor plane"
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(n[2])))))
         if tilt < LEVEL_MIN_DEG:
             return
@@ -6850,7 +7036,7 @@ class AnchoredMap:
             pl.T = None if pl.T is None else M @ pl.T
             pl.align_T = None if pl.align_T is None else M @ pl.align_T
         self.cloud = self.cloud.rotated(R, M[:3, 3])
-        log.info("levelled the camera-only map by its floor plane (%.2f deg)", tilt)
+        log.info("levelled the camera-only map by %s (%.2f deg)", by, tilt)
 
     def _checked(self, f: FrameIn, pl: Placement,
                  mine: list[tuple[FrameIn, Placement, Features]], feats: Features) -> Placement:
@@ -6962,15 +7148,6 @@ class AnchoredMap:
         if k.grid is None or k.K_grid is None:
             return None
         return DepthRef(k.T, self._scaled(k, k.grid, content), k.K_grid.K())
-
-    def _up_check(self, f: FrameIn, pl: Placement) -> None:
-        """The angle between the origin prior's up axis and the monocular gravity estimate."""
-        assert f.mono is not None and pl.T is not None
-        up = f.mono()[3]
-        if up is None:
-            return
-        u = pl.T[:3, :3] @ unit(np.asarray(up, np.float64))
-        self.up_check_deg = round(math.degrees(math.acos(max(-1.0, min(1.0, float(u[2]))))), 3)
 
     def floor(self) -> tuple[float | None, float]:
         """The version's one floor estimate (map.md §5-§6): its height and the spread of the

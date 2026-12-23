@@ -30,7 +30,7 @@ def test_reconstruct_image_model_intrinsics_and_gravity(scene) -> None:  # type:
     client, img, pose = scene
     f = reconstruct_image(img, client=client, want_descriptor=True)
     assert f.intrinsics.source == "model" and f.intrinsics.fx == pytest.approx(260.0)
-    assert f.grid_size == (320, 240)
+    assert f.depth.shape == (240, 320)
     assert f.gravity is not None and f.gravity.source == "geocalib+floor"
     true_up = pose.R.T @ np.array([0.0, 0.0, 1.0])
     assert angle_between_deg(f.gravity.up_cam, true_up) < 1.0
@@ -40,7 +40,7 @@ def test_reconstruct_image_model_intrinsics_and_gravity(scene) -> None:  # type:
 
 def test_given_intrinsics_are_passed_as_fov_and_kept(scene) -> None:  # type: ignore[no-untyped-def]
     client, img, _ = scene
-    given = Intrinsics(300.0, 300.0, 160.0, 120.0, 320, 240, "colmap")
+    given = Intrinsics(300.0, 300.0, 160.0, 120.0, 320, 240, "exif")
     f = reconstruct_image(img, client=client, intrinsics=given, want_gravity=False)
     assert f.intrinsics == given and f.gravity is None
     assert f.K_grid.fx == pytest.approx(300.0)
@@ -60,3 +60,12 @@ def test_multiview_wrapper(scene, tmp_path: Path) -> None:  # type: ignore[no-un
     assert len(res) == 2 and scale == 1.0
     np.testing.assert_allclose(res[0].pose.matrix(), pose.matrix(), atol=1e-9)
     assert res[0].K.shape == (3, 3)
+
+
+def test_the_service_reaches_the_client_through_the_owner_of_depth(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from oh_my_slam.reconstruction import api
+
+    client = object()
+    monkeypatch.setattr(api, "connect", lambda: client)
+    assert api.connect_server() is client

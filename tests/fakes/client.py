@@ -159,7 +159,7 @@ class FakeClient:
         views = []
         for i, path in enumerate(req.image_paths):
             f = self._get(path)
-            pose = f.pose or Pose.identity()
+            pose = f.pose or Pose(np.eye(3), np.zeros(3))
             anchor = req.poses is not None and req.poses[i] is not None
             if any(self.mv_noise) and not anchor:
                 pose = _perturbed(pose, *self.mv_noise, seed=self.calls["multiview"] * 1000 + i)

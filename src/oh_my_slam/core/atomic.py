@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -15,14 +13,6 @@ import numpy as np
 _UMASK = os.umask(0)
 os.umask(_UMASK)
 _FILE_MODE = 0o666 & ~_UMASK  # mkstemp creates 0600; published files get the usual mode
-
-
-def clone_file(src: Path, dst: Path) -> None:
-    """Copy ``src`` to ``dst`` as an APFS clone (``cp -c``: instant, no extra space) when the
-    filesystem allows it, else as a plain copy."""
-    res = subprocess.run(["cp", "-c", str(src), str(dst)], capture_output=True)
-    if res.returncode != 0:
-        shutil.copyfile(src, dst)
 
 
 def atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -39,10 +29,6 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def atomic_write_json(path: Path, obj: Any) -> None:
@@ -69,11 +55,3 @@ def atomic_save_npy(path: Path, array: np.ndarray[Any, Any]) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)

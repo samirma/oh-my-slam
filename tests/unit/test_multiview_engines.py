@@ -5,6 +5,7 @@ registration of camera-only frames through it, with MapAnything behind it."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -283,6 +284,20 @@ def test_the_slot_runs_the_engine_in_its_own_process(slot: mx.ExternalMultiview,
     assert (v.width, v.height) == (16, 12) and v.fx_px == 180.0
 
 
+def test_mapanything_alone_is_loaded_on_demand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+                                               ) -> None:
+    monkeypatch.setenv("OH_MY_SLAM_NONE_ENGINE", "mapanything")
+    monkeypatch.setattr(mx, "MapAnythingMultiview", _MapAnything)
+    _MapAnything.loads = []
+    a = models.build_registry().adapters["multiview"]
+    a.load("cpu")
+    assert (a.name, a.detail, _MapAnything.loads) == ("MapAnything (test)", "on demand", [])
+    a.run(_ask(tmp_path, ["a"], engine=p.MAPANYTHING))
+    assert _MapAnything.loads == ["cpu"]
+    with pytest.raises(mx.EngineFailedError, match="runs mapanything, not loopmap"):
+        a.run(_ask(tmp_path, ["a"], engine="loopmap"))
+
+
 def test_mapanything_is_loaded_on_demand_and_released(slot: mx.ExternalMultiview, tmp_path: Path
                                                       ) -> None:
     ma = _ask(tmp_path, ["a"], engine=p.MAPANYTHING)
@@ -552,7 +567,7 @@ def test_a_missing_engine_leaves_the_server_ready_and_answers_typed(
         h = http.get(p.ROUTE_HEALTH).json()
         assert h["status"] == "ready" and "missing" in h["models"]["multiview"]["detail"]
         assert h["models"]["multiview"]["detail"].startswith("MapAnything (test) answers")
-        assert _MapAnything.loads == ["cpu"]  # resident: no engine needs its memory
+        assert _MapAnything.loads == []  # by the first request that needs it
         r = http.post(p.ROUTE_MULTIVIEW, json=_ask(tmp_path, ["a"]).model_dump())
         assert r.status_code == 500 and r.json()["error"] == p.MULTIVIEW_ENGINE
     finally:
@@ -593,7 +608,7 @@ def test_joint_views_types_its_errors_and_passes_a_cancel_on(
         return mv._results(p.MultiviewResponse(views=[view], engine=engine))
 
     monkeypatch.setattr(mv, "run_joint", views)
-    b = be.MapperBackend()
+    b = be.InferenceBackend()
     got = b.joint_views(NAME, [tmp_path / "a"], [K], tmp_path / "o")
     assert got[0].depth.dtype == np.float32 and got[0].pose.shape == (4, 4)
 
@@ -653,12 +668,56 @@ def test_the_engine_takes_the_place_of_mapanything(client: Client) -> None:
         assert np.linalg.norm(rel[:3, 3] - true[:3, 3]) < 0.05
     rows = client.service.store.version("m")["frames"]
     assert {f["method"] for f in rows[1:]} == {NAME}
+    state = json.loads((client.service.store.mapper_dir("m") / "state.json").read_text())
+    # their depth is fused as a multi-view engine's (README "Fusion range"), the first view's not
+    assert [k["multi_view"] for k in state["keyframes"]] == [False] + [True] * 8
     assert "multiview_test-joint" in job["timings_s"]
     assert "multiview_mapanything" not in job["timings_s"]
     # a dry run calls no joint engine and says that its answer for such a frame is a guess
     nf, nfiles = ma_frames(client, [base_pose(4.0, 0.0)], tag="n", trust=None, depth=False)
     out = dry(client, "m", nf, nfiles)
     assert out["frames"][0]["prediction_uncertain"] and len(client.backend.joint_calls) == 2
+
+
+def test_the_sky_of_an_engine_s_view_has_no_depth(client: Client,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine gives the sky a depth as it does everything; the monocular model does not see a
+    surface there. A new map also takes every image's gravity, a stored one is never levelled."""
+    asked: list[bool] = []
+    infer = client.backend.infer
+
+    def under_the_sky(image: Path, K: Intrinsics, gravity: bool = False,
+                      ignore: np.ndarray | None = None) -> be.Mono:
+        got = infer(image, K, gravity, ignore)
+        asked.append(gravity)
+        got.depth[:got.depth.shape[0] // 4] = 0.0
+        return got
+
+    monkeypatch.setattr(client.backend, "infer", under_the_sky)
+    for tag, x, first in (("a", 0.0, True), ("b", 0.3, False)):
+        fr, files = ma_frames(client, [base_pose(2.0 * k, x + 0.1 * k) for k in range(3)],
+                              tag=tag, trust=None, depth=False)
+        job = client.update("m", fr, files, cameras={"cam": CAM})
+        assert job["state"] == "committed", job
+        assert asked == [first] * 3  # one inference a photo, the origin's among them
+        asked.clear()
+    root = client.service.store.mapper_dir("m")
+    kfs = json.loads((root / "state.json").read_text())["keyframes"]
+    assert len(kfs) == 6
+    for k in kfs:
+        d = np.load(root / "kf" / f"{k['id']}.depth.npy")
+        assert not d[:d.shape[0] // 4 - 1].any() and (d[d.shape[0] // 4 + 1:] > 0).any()
+
+
+def test_a_post_before_the_lens_is_no_part_of_the_wall() -> None:
+    """The engine painted a post on the wall behind it; the monocular depth, on its own scale and
+    grid, sees it at a tenth of the distance. A chair at half the distance stays."""
+    wall = np.full((40, 80), 3.0, np.float32)
+    mono = np.full((20, 40), 1.5, np.float32)
+    mono[:, 30:], mono[12:, :10], mono[:2] = 0.15, 0.75, 0.0
+    out = prior_first.no_surface(wall, mono)
+    assert out[:, 60:].all() and out[:4].all() and not out[4:, :60].any()
+    assert prior_first.no_surface(wall, np.zeros((20, 40), np.float32)).all()
 
 
 def test_mapanything_takes_over_from_a_failed_engine(client: Client,
@@ -826,3 +885,96 @@ def test_a_cancelled_job_starts_no_further_mapanything_call(
                           depth=False)
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "cancelled"
     assert len(calls) == 1
+
+
+def _linked(tmp_path: Path, n_stored: int, table: dict[tuple[int, int], int], n: int,
+            overlap: int = 3) -> list[str]:
+    """The anchors a joint call of ``n`` new frames takes among ``n_stored`` stored views, with
+    ``table``: matches of (stored view, new frame), or of (stored, -stored - 1) among them."""
+    def links(pairs: list[tuple[str, str]]) -> list[int]:
+        return [table.get((int(a[1:]), int(b[3:]) if b.startswith("new") else -int(b[1:]) - 1), 0)
+                for a, b in pairs]
+
+    tmp_path.mkdir()
+    stored = _stored(tmp_path, [base_pose(0, 0.1 * i) for i in range(n_stored)])
+    keyed = [dataclasses.replace(s, name=f"s{i}") for i, s in enumerate(stored)]
+    new = [register_ma.New(i, stored[0].image, K) for i in range(n)]
+    reg = register_ma.Registration(lambda *a: [], new, keyed, None, register_ma.Joint(
+        NAME, 12, overlap, lambda *a: []), links)
+    got = reg._linked(sorted(reg.pool, key=lambda v: -v.order), new, overlap)
+    return [v.key for v in got]
+
+
+def test_a_joint_call_s_anchors_share_matches_with_its_frames(tmp_path: Path) -> None:
+    """README "Windows": thumbnails chose views of other places, which the engine placed metres
+    off; the views with verified matches are taken, in map order, a loop's other end with them."""
+    walk = {(3, 0): 20, (4, 0): 50, (5, 0): 200, (5, 1): 60}
+    assert _linked(tmp_path / "a", 6, walk, 4) == ["s3", "s4", "s5"]
+    # frames 2 and 3 meet the map again at view 0: it is worth more than a third neighbour
+    assert _linked(tmp_path / "b", 6, {**walk, (0, 2): 40, (0, 3): 40}, 4) == ["s0", "s4", "s5"]
+
+
+def test_one_linked_view_brings_its_neighbours(tmp_path: Path) -> None:
+    """One view alone leaves the call no baseline to be scaled on."""
+    table = {(5, 0): 200, (4, -6): 90, (3, -6): 70, (2, -6): 30}
+    assert _linked(tmp_path / "a", 6, table, 2) == ["s3", "s4", "s5"]
+    assert _linked(tmp_path / "b", 6, {(5, 0): 200}, 2) == ["s5"]
+    assert _linked(tmp_path / "c", 6, {}, 2) == []  # the thumbnails choose
+
+
+def test_what_one_photo_shows_before_the_lens_is_taken_out_of_the_next() -> None:
+    """Two photos from one place, a dark post 20 cm before the lens: the monocular model sees it
+    in the first and paints it on the wall in the second, as the engine does in both. A light
+    stripe at that place is no post."""
+    K = np.array([[100.0, 0.0, 64.0], [0.0, 100.0, 48.0], [0.0, 0.0, 1.0]])
+    wall, seen = np.full((96, 128), 3.0, np.float32), np.full((96, 128), 3.0, np.float32)
+    seen[:, 40:80] = 0.2
+    photo = np.full((96, 128, 3), 220, np.uint8)
+    photo[:, 40:80] = 40
+    clean = np.full((96, 128, 3), 220, np.uint8)
+    behind = np.eye(4)
+    behind[2, 3] = 0.5  # this one stands past the post
+    first, second, light, past = prior_first.shared_front([
+        (np.eye(4), K, wall, seen, photo), (np.eye(4), K, wall, wall, photo),
+        (np.eye(4), K, wall, wall, clean), (behind, K, wall, wall, photo)])
+    assert first[:, 40:80].all() and not first[:, 85:].any()
+    assert second[10:86, 50:70].all() and not second[:, :38].any() and not second[:, 82:].any()
+    assert not light.any() and not past.any()
+
+
+def test_a_wall_of_a_post_s_colour_stays() -> None:
+    """The first photo's monocular model takes a strip of the white wall beside a dark post for
+    the post's. A photo from the side, which sees that wall past the post, shows what it is: the
+    strip was cut out of the wall in every photo from that place."""
+    K = np.array([[100.0, 0.0, 64.0], [0.0, 100.0, 48.0], [0.0, 0.0, 1.0]])
+    wall, seen = np.full((96, 128), 3.0, np.float32), np.full((96, 128), 3.0, np.float32)
+    seen[:, 20:80] = 0.2  # the post is the columns 20-49
+    photo = np.full((96, 128, 3), 220, np.uint8)
+    photo[:, 20:50] = 40
+    white = np.full((96, 128, 3), 220, np.uint8)
+    side = np.eye(4)
+    side[0, 3] = 0.5  # the post is out of its view
+    views = [(np.eye(4), K, wall, seen, photo), (np.eye(4), K, wall, wall, photo),
+             (side, K, wall, wall, white)]
+    own, second, third = prior_first.shared_front(views)
+    assert own[:, 20:50].all()  # a photo's own reading is not in question here
+    assert second[10:86, 30:42].all() and not second[:, 56:].any()
+    assert not third.any()
+    # the second photo has the post on its wall: that is no witness for the first one's wall
+    near = np.eye(4)
+    near[0, 3] = 0.036  # 18 px for the post, 1 for the wall
+    shifted = np.full((96, 128, 3), 220, np.uint8)
+    shifted[:, 2:32] = 40
+    post = np.where(np.arange(128) < 50, seen, 3.0).astype(np.float32)
+    assert prior_first.shared_front([(np.eye(4), K, wall, post, photo),
+                                     (near, K, wall, wall, shifted)])[1][10:86, 10:24].all()
+    # a third photo has a piece of it painted there too, and speaks for that piece of the
+    # second one's wall: beside what is taken, in its colour, the piece goes with it
+    piece = np.full((96, 128, 3), 220, np.uint8)
+    piece[36:54, 0:30] = 40
+    notched = prior_first.shared_front([(np.eye(4), K, wall, post, photo),
+                                        (near, K, wall, wall, shifted),
+                                        (near, K, wall, wall, piece)])[1]
+    assert notched[10:86, 10:24].all() and not notched[:, 40:].any()
+    # nobody else sees the wall there: the one reading there is counts
+    assert prior_first.shared_front(views[:2])[1][10:86, 56:70].all()

@@ -7,23 +7,15 @@ from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 import numpy as np
 import pytest
 from PIL import Image
 
-from oh_my_slam.core.ply import PointCloud
-from oh_my_slam.core.types import Intrinsics, Pose
+from oh_my_slam.core.types import Pose
 from oh_my_slam.mapping import birdseye as be
-from oh_my_slam.mapping.store import FrameRecord
-from oh_my_slam.segmentation.api import SceneObject
 from oh_my_slam.segmentation.colors import color_for_id
-from oh_my_slam.segmentation.obb import OBB
 
-K = Intrinsics(100.0, 100.0, 80.0, 60.0, 160, 120, "given")
 FLOOR, WALL, CEILING = (90, 90, 90), (60, 120, 200), (200, 30, 30)
 
 
@@ -54,51 +46,36 @@ def room(ceiling: bool = True, step: float = 0.04) -> tuple[np.ndarray, np.ndarr
     return xyz, rgb
 
 
-def record(index: int, pose: Pose, update_id: int = 1) -> FrameRecord:
-    return FrameRecord(index, f"f{index:06d}", f"frames/f{index:06d}.jpg", f"/in/{index}.jpg", 1,
-                       K.width, K.height, K, pose, K.width, K.height, update_id=update_id)
-
-
 def obj(oid: int, centre: tuple[float, float], size: tuple[float, float], yaw: float = 0.0
-        ) -> SceneObject:
+        ) -> be.Footprint:
     c, s = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
-    R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
-    return SceneObject(oid, "box", 0.9, OBB(np.array([*centre, -1.0]), R,
-                                           np.array([*size, 1.0])), 10, 10)
+    return be.Footprint(oid, color_for_id(oid),
+                        be.corners(np.array(centre), size, np.array([[c, -s], [s, c]])))
 
 
-OBJECTS = [obj(1, (0.8, -0.6), (0.6, 0.4), 30.0), obj(2, (-1.2, 1.9), (0.5, 0.2)),
-           obj(23, (1.5, 1.2), (0.3, 0.3))]
-FRAMES = [record(0, cam(0.0)), record(1, cam(90.0, t=(0.3, 0.1, 0.0))),
-          record(2, cam(200.0, t=(-0.4, -0.3, 0.05)), update_id=2)]
-
-
-@pytest.fixture
-def scene(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):  # type: ignore[no-untyped-def]
-    """A map reader of the synthetic room (its points, objects and keyframes), read through the
-    code of mapping.export as a persisted map is."""
-    def make(ceiling: bool = True, objects: list[SceneObject] = OBJECTS,
-             frames: list[FrameRecord] = FRAMES, points: bool = True) -> Any:
-        xyz, rgb = room(ceiling) if points else (np.zeros((0, 3)), np.zeros((0, 3), np.uint8))
-        monkeypatch.setattr(be.export, "map_objects", lambda reader: (None, objects))
-        monkeypatch.setattr(be.export, "map_cloud", lambda reader: PointCloud(
-            xyz, rgb, np.zeros(len(xyz), np.int32)))
-        return SimpleNamespace(root=tmp_path / "room", frames=frames,
-                               meta={"next_frame_index": len(frames)})
-    return make
+def keyframe(index: int, pose: Pose) -> be.Camera:
+    return be.Camera(f"f{index:06d}", "keyframe", pose,
+                     {"frame": index, "translation": pose.t.tolist()})
 
 
 def located(k: int, pose: Pose) -> be.Camera:
     """A located camera as the image draws it, tagged with its image's number (``k + 1``)."""
-    t = pose.t.tolist()
     return be.Camera(f"located_{k}", "located", pose,
-                     {"located": True, "inliers": 40, "translation": t}, str(k + 1))
+                     {"located": True, "inliers": 40, "translation": pose.t.tolist()}, str(k + 1))
 
 
-def keyframes(frames: list[FrameRecord] = FRAMES) -> list[be.Camera]:
-    return [be.Camera(fr.name, "keyframe", fr.T_map_cam,
-                      {"keyframe": fr.name, "frame": fr.index, "source": fr.source,
-                       "translation": fr.T_map_cam.t.tolist()}) for fr in frames]
+OBJECTS = [obj(1, (0.8, -0.6), (0.6, 0.4), 30.0), obj(2, (-1.2, 1.9), (0.5, 0.2)),
+           obj(23, (1.5, 1.2), (0.3, 0.3))]
+FRAMES = [keyframe(0, cam(0.0)), keyframe(1, cam(90.0, t=(0.3, 0.1, 0.0))),
+          keyframe(2, cam(200.0, t=(-0.4, -0.3, 0.05)))]
+
+
+def draw(cameras: list[be.Camera], objects: list[be.Footprint] = OBJECTS,
+         frames: list[be.Camera] = FRAMES, points: bool = True) -> bytes:
+    """The image of the synthetic room."""
+    xyz, rgb = room() if points else (np.zeros((0, 3)), np.zeros((0, 3), np.uint8))
+    centres = np.array([f.T_map_cam.t for f in frames]).reshape(-1, 3)
+    return be.render(xyz, rgb, objects, cameras, centres, "room", lambda g: {"map": "room"})[0]
 
 
 def rgb_of(png: bytes) -> tuple[np.ndarray, dict[str, str]]:
@@ -176,31 +153,29 @@ def test_the_heading_is_the_viewing_direction_on_the_floor() -> None:
     np.testing.assert_allclose(be.heading(cam(90.0, pitch=30.0)), [0.0, 1.0], atol=1e-12)
     down = cam(0.0, pitch=-90.0)  # straight down: the image's top tells the way it faces
     np.testing.assert_allclose(be.heading(down), [1.0, 0.0], atol=1e-6)
-    np.testing.assert_allclose(be.heading(Pose.identity()), [0.0, -1.0], atol=1e-12)
+    np.testing.assert_allclose(be.heading(Pose(np.eye(3), np.zeros(3))), [0.0, -1.0], atol=1e-12)
 
 
 def test_the_footprint_is_the_upright_box_s_rectangle() -> None:
     o = obj(5, (1.0, 2.0), (0.4, 0.2), 90.0)
-    np.testing.assert_allclose(be.footprint(o), [[1.1, 1.8], [1.1, 2.2], [0.9, 2.2], [0.9, 1.8]],
+    np.testing.assert_allclose(o.corners, [[1.1, 1.8], [1.1, 2.2], [0.9, 2.2], [0.9, 1.8]],
                                atol=1e-12)
 
 
 # -- the image ---------------------------------------------------------------------------------------
 
 
-def test_the_image_draws_the_cloud_and_objects_under_the_cameras(scene: Any) -> None:
-    reader = scene()
-    cams = [*keyframes(), located(0, cam(45.0, t=(1.0, 1.0, 0.0)))]
-    png = be.birdseye_png(reader, cams)
-    assert png == be.birdseye_png(reader, cams)  # deterministic
+def test_the_image_draws_the_cloud_and_objects_under_the_cameras() -> None:
+    cams = [*FRAMES, located(0, cam(45.0, t=(1.0, 1.0, 0.0)))]
+    png = draw(cams)
+    assert png == draw(cams)  # deterministic
     rgb, text = rgb_of(png)
     with Image.open(io.BytesIO(png)) as img:
         assert img.mode == "RGB" and img.size == (rgb.shape[1], rgb.shape[0])
-    assert set(text) <= {"Description", *be.METADATA} and "layers" not in text
     assert json.loads(text["metres_per_pixel"]) == 0.01
     assert "orthographic projection along the map's +z" in text["Description"]
     assert "showing its point cloud and its objects' OBBs" in text["Description"]
-    assert text["map"].endswith("room")
+    assert text["map"] == "room"
     cut = json.loads(text["ceiling_cut_z"])
     assert 0.6 < cut < 1.0
     seen = colours(rgb)
@@ -209,7 +184,7 @@ def test_the_image_draws_the_cloud_and_objects_under_the_cameras(scene: Any) -> 
     meta = json.loads(text["cameras"])
     assert list(meta) == ["f000000", "f000001", "f000002", "located_0"]
     assert meta["located_0"]["located"] and meta["located_0"]["inliers"] == 40
-    assert meta["f000001"]["frame"] == 1 and meta["f000001"]["source"] == "/in/1.jpg"
+    assert meta["f000001"]["frame"] == 1
     for key, c in (("located_0", be.CAMERA_FILL), ("f000000", be.KEYFRAME_FILL)):
         t = meta[key]["translation"]
         assert tuple(rgb[pixel(text, t[0], t[1])]) == c, key
@@ -219,29 +194,27 @@ def test_the_image_draws_the_cloud_and_objects_under_the_cameras(scene: Any) -> 
     assert [m["shape"] for m in legend] == ["points", "outline", "disc", "triangle"]
     assert legend[2]["fill"] == "#c9d1dc" and legend[3]["fill"] == "#ffffff"
     assert all(m["text"] for m in legend)
-    alone = rgb_of(be.birdseye_png(reader, cams[-1:]))[1]
+    alone = rgb_of(draw(cams[-1:]))[1]
     assert list(json.loads(alone["cameras"])) == ["located_0"]
     assert [m["mark"] for m in json.loads(alone["legend"])] == ["cloud", "obb", "located"]
     assert alone["pixel_to_map"] == text["pixel_to_map"]  # one grid for both
 
 
-def test_an_empty_map_still_shows_its_cameras(scene: Any) -> None:
+def test_an_empty_map_still_shows_its_cameras() -> None:
     """No point, object or keyframe: the image covers the cameras alone, no ceiling is
     sought."""
-    reader = scene(objects=[], frames=[], points=False)
     be_cam = be.Camera("located_0", "located", cam(10.0, t=(3.0, -2.0, 0.0)), {})
-    rgb, text = rgb_of(be.birdseye_png(reader, [be_cam]))
+    rgb, text = rgb_of(draw([be_cam], [], [], points=False))
     assert json.loads(text["ceiling_cut_z"]) is None
     assert rgb.shape[:2] == (1 + 2 * be.MARGIN_PX, 1 + 2 * be.MARGIN_PX)
     assert tuple(rgb[pixel(text, 3.0, -2.0)]) == be.CAMERA_FILL
 
 
 def test_located_cameras_are_tagged_with_their_inputs_numbers_apart(
-        scene: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """Each located camera is tagged with the number of its image among the inputs (located_<k>:
     k + 1), black on white, where no other camera's tag is — three cameras a few centimetres
     apart keep three tags apart — and the description says what the image shows, in words."""
-    reader = scene()
     cams = [located(k, cam(10.0 * k, t=(0.5 + 0.03 * k, 0.5, 0.0))) for k in range(3)]
     placed: list[tuple[int, int, int, int]] = []
     tag_box = be.tag_box
@@ -249,7 +222,7 @@ def test_located_cameras_are_tagged_with_their_inputs_numbers_apart(
     tags: list[str] = []
     draw_tag = be._draw_tag
     monkeypatch.setattr(be, "_draw_tag", lambda d, g, c, t: (tags.append(c.tag), draw_tag(d, g, c, t)))
-    rgb, text = rgb_of(be.birdseye_png(reader, cams))
+    rgb, text = rgb_of(draw(cams))
     assert tags == ["1", "2", "3"] and len(placed) == 3
     assert not any(a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
                    for i, a in enumerate(placed) for b in placed[i + 1:])  # none over another
@@ -262,28 +235,26 @@ def test_located_cameras_are_tagged_with_their_inputs_numbers_apart(
     assert "pixel_to_map" not in text["Description"] and ";" not in text["Description"]
     # the keyframes have no tag
     tags.clear()
-    be.birdseye_png(reader, keyframes())
+    draw(FRAMES)
     assert tags == []
     # with nowhere free, a tag takes its first place, inside the image
     assert tag_box(np.array([5.0, 5.0]), 6, 6, [(0, 0, 999, 999)], 40, 40) == (2, 15, 7, 20)
 
 
-def test_a_tag_stays_inside_the_image(scene: Any) -> None:
+def test_a_tag_stays_inside_the_image() -> None:
     """An object at the top edge has its id above it clamped into the image, drawn in its
     colour."""
-    reader = scene(points=False)
-    rgb, text = rgb_of(be.birdseye_png(reader, []))
+    rgb, text = rgb_of(draw([], points=False))
     top = rgb[:be.MARGIN_PX + 5]
     assert np.any(np.all(top == color_for_id(2), axis=-1))  # object 2 lies at y = 1.9..2.0
 
 
-def test_a_tag_never_hides_another_object_s_outline(scene: Any) -> None:
+def test_a_tag_never_hides_another_object_s_outline() -> None:
     """A small object right where a neighbour's id tag goes (a cluttered desk) keeps its whole
     outline: the tags lie under every outline."""
     big = obj(1, (0.0, 0.0), (0.6, 0.4))
     small = obj(7, (0.0, 0.29), (0.05, 0.04))  # under the tag above object 1's footprint
-    reader = scene(objects=[big, small], points=False)
-    rgb, text = rgb_of(be.birdseye_png(reader, []))
+    rgb, text = rgb_of(draw([], [big, small], points=False))
     for x, y in ((-0.025, 0.29), (0.025, 0.29), (0.0, 0.27), (0.0, 0.31)):  # its four edges
         r, c = pixel(text, x, y)
         window = rgb[r - 1:r + 2, c - 1:c + 2].reshape(-1, 3)

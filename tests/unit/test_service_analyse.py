@@ -89,6 +89,7 @@ def an(tmp_path_factory: pytest.TempPathFactory) -> Iterator[An]:
         job = a.update("t", fr, files, labels=["Red Mug"],
                        cameras={"cam": CAM, "wrist": {**CAM, "ignore_mask": "wm"}})
         assert job["state"] == "committed", job
+        backend.up = (0.0, -1.0, 0.0)
         yield a
     jobs.stop(timeout=10)
     derived.stop()
@@ -144,7 +145,7 @@ def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
                       "T_map_cam": T.tolist(), "outputs": ALL,
                       "labels": [" Apple ", "cup", "apple"]}, {"i": img, "d": dep})
     summary = before[0]
-    assert doc["frame"] == "map" and doc["schema"] == "oms/2.23"
+    assert doc["frame"] == "map" and doc["schema"] == "oms/2.24"
     assert (doc["scale_source"], doc["scale_sigma_rel"]) == (summary["scale_source"],
                                                              summary["scale_sigma_rel"])
     # a depth image with a pose asks the detector alone, as an interactive request, with the
@@ -546,6 +547,7 @@ def test_ignored_pixels_give_nothing(an: An, shot: tuple[bytes, bytes, np.ndarra
                       "camera": {**CAM, "ignore_mask": "cm"}}, {"i": img, "cm": png(left)})
     out = decode(doc["depth"])
     assert doc["scale_source"] == "monocular" and not out[:, :240].any() and out[:, 240:].all()
+    assert np.array_equal(an.backend.infer_ignores[-1], left > 0)  # nor floor for its gravity
     # masks that ignore nothing leave the frame as sent
     none = png(np.zeros((480, 640), np.uint8))
     doc = an.analyse({"image": "i", "depth": "d", "T_map_cam": T.tolist(), "ignore_mask": "fm",

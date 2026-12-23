@@ -13,11 +13,10 @@ Modules:
 * ``app`` — the Starlette application;
 * ``store`` — maps, cameras and versions on disk;
 * ``jobs`` — update jobs and their worker;
-* ``update`` — an update job: per-frame checks, registration, anchoring, commit;
-* ``anchor`` — similarity transforms and the robust fit that anchors the map frame;
+* ``update`` — an update job: per-frame checks, then ``prior_first``;
+* ``prior_first`` — registration, fusion, objects and commit of an update;
 * ``cameras`` — the requests' cameras, rectified to the pinhole the mapper sees;
-* ``checks`` — per-frame image measurements behind the rejection reasons;
-* ``backend`` — the mapper and depth model behind an update (``mapper_proc`` runs the mapper);
+* ``backend`` — the mapper and depth model behind an update;
 * ``inference`` — the inference server's state, started and stopped with the service;
 * ``main`` — the command line.
 """

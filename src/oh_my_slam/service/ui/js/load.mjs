@@ -190,14 +190,15 @@ export class Loader {
   }
 }
 
-// A light read polled (ui.md §9): `read()` answers a Promise; `onResult(body)` and
+// A light read polled (ui.md §9): `read(at)`, `at` the time it starts, answers a Promise; `onResult(body)` and
 // `onError(exc)` get its outcome. It runs at most once per period, not while `hidden()`, the
 // period doubling after a failure up to the maximum and back at the first success. A Cancelled
 // read is neither. A read still in flight when the poller stops (the selection changed: another
 // version, map or filter, ui.md §9 "In flight") has its answer dropped: neither callback runs.
+// With `backoff` false a failure leaves the period: the read spaces what it asks itself.
 export class Poller {
-  constructor(read, onResult, onError, { clock = realClock, hidden = () => false, limits = LIMITS } = {}) {
-    Object.assign(this, { read, onResult, onError, clock, hidden, limits });
+  constructor(read, onResult, onError, { clock = realClock, hidden = () => false, limits = LIMITS, backoff = true } = {}) {
+    Object.assign(this, { read, onResult, onError, clock, hidden, limits, backoff });
     this.period = limits.pollMs;
     this.timer = null;
     this.lastStart = null;
@@ -243,14 +244,14 @@ export class Poller {
     if (this.hidden()) return; // wake() starts it again
     this.busy = true;
     this.lastStart = this.clock.now();
-    Promise.resolve().then(() => this.read()).then(
+    Promise.resolve().then(() => this.read(this.lastStart)).then(
       (body) => {
         this.period = this.limits.pollMs;
         if (this.active) this.onResult(body);
       },
       (exc) => {
         if (!(exc instanceof Cancelled) && this.active) {
-          this.period = Math.min(this.period * 2, this.limits.maxPollMs);
+          if (this.backoff) this.period = Math.min(this.period * 2, this.limits.maxPollMs);
           this.onError(exc);
         }
       },
@@ -261,7 +262,7 @@ export class Poller {
   }
 }
 
-// The page's polls (ui.md §9), by name: `sync(want)` (name -> {key, read, ok, err}) starts the
+// The page's polls (ui.md §9), by name: `sync(want)` (name -> {key, read, ok, err, backoff}) starts the
 // polls wanted and stops the others. A read polled anew under a name it was polled under before
 // (a new version, map or filter, or a part closed and opened again: the jobs view left and
 // entered, the last-pose overlay switched off and on) starts from that name's last start and
@@ -284,7 +285,7 @@ export class PollSet {
     }
     for (const [name, w] of want) {
       if (this.pollers.has(name)) continue;
-      const poller = new Poller(w.read, w.ok, w.err, this.options);
+      const poller = new Poller(w.read, w.ok, w.err, { ...this.options, backoff: w.backoff });
       this.pollers.set(name, { key: w.key, poller });
       poller.start(this.ended.get(name));
       this.ended.delete(name);

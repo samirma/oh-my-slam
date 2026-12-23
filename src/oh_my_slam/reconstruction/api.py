@@ -1,6 +1,6 @@
 """Single-image reconstruction: intrinsics, metric depth, descriptor and gravity.
 
-Intrinsics priority: explicitly given (e.g. from COLMAP) > EXIF > model estimate; the chosen
+Intrinsics priority: explicitly given > EXIF > model estimate; the chosen
 source is recorded. The depth grid has the long side <= ``max_side``; colours for points come from
 the same resized image (``core.images.load_rgb``), so PLY colours equal the resized pixels.
 """
@@ -18,18 +18,14 @@ from numpy.typing import NDArray
 
 from oh_my_slam.client import protocol as p
 from oh_my_slam.client.client import InferenceClient, connect
-from oh_my_slam.client.images import remember_rgb, request_rgb
-from oh_my_slam.core import paths, timing
-from oh_my_slam.core.images import exif_intrinsics
-from oh_my_slam.core.log import get_logger
+from oh_my_slam.client.images import request_rgb
+from oh_my_slam.core import paths
+from oh_my_slam.core.images import exif_intrinsics, on_grid
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.reconstruction.gravity import GravityEstimate, refine_with_floor
 from oh_my_slam.reconstruction.pointcloud import MAX_GRID_SIDE, pixel_mask, pixel_points
 
-log = get_logger("oh_my_slam.reconstruction")
-
 SINGLE_IMAGE_TOKENS = 2500
-KEYFRAME_TOKENS = 1400
 
 
 @dataclass
@@ -44,15 +40,10 @@ class FrameReconstruction:
     gravity: GravityEstimate | None = None
     meta: dict[str, Any] = field(default_factory=dict)
 
-    @property
-    def grid_size(self) -> tuple[int, int]:
-        return self.depth.shape[1], self.depth.shape[0]
-
 
 def connect_server() -> InferenceClient:
-    """The inference client, once the server is ready (``client.connect``; exit 3 otherwise):
-    how every command connects. Mapping and the viewer may not import the client (import-linter),
-    so they reach it here, through the owner of depth."""
+    """The inference client, once the server is ready (``client.connect``):
+    the service reaches it here, through the owner of depth."""
     return connect()
 
 
@@ -70,18 +61,14 @@ def reconstruct_image(
     num_tokens: int = SINGLE_IMAGE_TOKENS,
     want_gravity: bool = True,
     want_descriptor: bool = False,
+    ignore: NDArray[np.bool_] | None = None,
     work_dir: Path | None = None,
     client: InferenceClient | None = None,
-    keep_forward: bool = False,
-    rgb: NDArray[np.uint8] | None = None,
 ) -> FrameReconstruction:
-    """Run geometry (and gravity) for one image. ``work_dir`` keeps the server's files.
-    ``keep_forward``: the image will be reconstructed again with other intrinsics
-    (``GeometryRequest.keep_forward``). ``rgb``: the image on the grid as an earlier
-    reconstruction of it read it (its ``rgb``), sent instead of decoding the image again."""
+    """Run geometry (and gravity) for one image. ``ignore``: its ignored pixels, no floor evidence
+    for its gravity (map.md §2 "Ignored pixels"); the models get the image unaltered and the depth
+    keeps them. ``work_dir`` keeps the server's files."""
     image_path = Path(image_path).resolve()
-    if rgb is not None:
-        remember_rgb(image_path, max_side, rgb)
     client = client or connect()
     intr = intrinsics or exif_intrinsics(image_path)
     fov_x = intr.fov_x_deg if intr is not None else None
@@ -90,25 +77,23 @@ def reconstruct_image(
         Path(work_dir)  # type: ignore[arg-type]
     )
     out_dir.mkdir(parents=True, exist_ok=True)
-    with timing.part("geometry"):
-        try:
-            g = client.geometry(
-                p.GeometryRequest(
-                    image_path=str(image_path),
-                    out_dir=str(out_dir),
-                    max_side=max_side,
-                    fov_x_deg=fov_x,
-                    num_tokens=num_tokens,
-                    want_descriptor=want_descriptor,
-                    keep_forward=keep_forward,
-                )
+    try:
+        g = client.geometry(
+            p.GeometryRequest(
+                image_path=str(image_path),
+                out_dir=str(out_dir),
+                max_side=max_side,
+                fov_x_deg=fov_x,
+                num_tokens=num_tokens,
+                want_descriptor=want_descriptor,
             )
-            depth = np.load(g.depth_path).astype(np.float32)
-            valid = np.load(g.mask_path).astype(bool)
-        finally:
-            if own_dir:
-                shutil.rmtree(out_dir, ignore_errors=True)
-        rgb = request_rgb(image_path, max_side)  # the pixels the server read
+        )
+        depth = np.load(g.depth_path).astype(np.float32)
+        valid = np.load(g.mask_path).astype(bool)
+    finally:
+        if own_dir:
+            shutil.rmtree(out_dir, ignore_errors=True)
+    rgb = request_rgb(image_path, max_side)  # the pixels the server read
     if intr is None:
         intr = _intrinsics_from_grid(g, "model")
     K_grid = intr.resized(g.width, g.height)
@@ -125,22 +110,24 @@ def reconstruct_image(
         meta={"geometry_s": g.timings.compute_s, "model_fov_x_deg": g.fov_x_deg},
     )
     if want_gravity:
-        frame.gravity = estimate_gravity(frame, client)
+        frame.gravity = estimate_gravity(frame, client, ignore)
     return frame
 
 
-def estimate_gravity(frame: FrameReconstruction, client: InferenceClient) -> GravityEstimate:
+def estimate_gravity(frame: FrameReconstruction, client: InferenceClient,
+                     ignore: NDArray[np.bool_] | None = None) -> GravityEstimate:
     """GeoCalib's gravity for ``frame``, refined with the floor plane of its camera-frame points
-    (the default pixel selection, as float32 like an emitted cloud's)."""
-    with timing.part("gravity"):
-        gr = client.gravity(p.GravityRequest(image_path=str(frame.image_path),
-                                             focal_px=frame.intrinsics.fx))
-        prior = GravityEstimate(
-            up_cam=np.asarray(gr.up_cam, dtype=np.float64),
-            source="geocalib",
-            roll_unc_deg=gr.roll_unc_deg,
-            pitch_unc_deg=gr.pitch_unc_deg,
-        )
-        frame.meta["geocalib_focal_px"] = gr.focal_px
-        pts, _ = pixel_points(frame.depth, frame.K_grid, pixel_mask(frame.depth, frame.valid))
-        return refine_with_floor(pts.astype(np.float32), prior)
+    (the default pixel selection but the ``ignore``d ones, as float32 like an emitted cloud's)."""
+    gr = client.gravity(p.GravityRequest(image_path=str(frame.image_path),
+                                         focal_px=frame.intrinsics.fx))
+    prior = GravityEstimate(
+        up_cam=np.asarray(gr.up_cam, dtype=np.float64),
+        source="geocalib",
+        roll_unc_deg=gr.roll_unc_deg,
+        pitch_unc_deg=gr.pitch_unc_deg,
+    )
+    frame.meta["geocalib_focal_px"] = gr.focal_px
+    off = on_grid(ignore, frame.depth.shape)
+    valid = frame.valid if off is None else frame.valid & ~off
+    pts, _ = pixel_points(frame.depth, frame.K_grid, pixel_mask(frame.depth, valid))
+    return refine_with_floor(pts.astype(np.float32), prior)

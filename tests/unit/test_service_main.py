@@ -148,3 +148,7 @@ def test_main_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as e:
         sm.entry()
     assert e.value.code == 2
+
+
+def test_keep_versions_below_1_is_refused(tmp_path: Path) -> None:
+    assert sm.main(["--keep-versions", "0", "--data", str(tmp_path / "d")]) == 2

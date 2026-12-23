@@ -1,49 +1,22 @@
-"""Exit codes and the exception hierarchy that maps onto them.
-
-The mapper process of an update job (``service.mapper_proc``) exits with an uncaught
-:class:`OhMySlamError`'s ``exit_code``; the service maps errors to API error codes.
-"""
+"""The exception hierarchy of the package; the service maps it to API error codes
+(``service.backend.api_error``)."""
 
 from __future__ import annotations
 
-from enum import IntEnum
-
 from oh_my_slam.core.constants import RESTART_INFERENCE_SERVER, START_INFERENCE_SERVER
-
-
-class ExitCode(IntEnum):
-    OK = 0
-    INTERNAL = 1
-    USAGE = 2
-    SERVER_UNAVAILABLE = 3
-    NOT_A_MAP = 4
-    NOT_REGISTERED = 5
-    MAP_LOCKED = 6
-    INTERRUPTED = 130  # Ctrl-C / SIGINT
-
 
 SERVER_HINT = f"start it with {START_INFERENCE_SERVER}"
 
 
 class OhMySlamError(Exception):
-    """Base class; carries the process exit code."""
-
-    exit_code: ExitCode = ExitCode.INTERNAL
-
-
-class UsageError(OhMySlamError):
-    exit_code = ExitCode.USAGE
+    """Base class."""
 
 
 class InputError(OhMySlamError):
     """An input file is missing, unreadable or of an unsupported type."""
 
-    exit_code = ExitCode.USAGE
-
 
 class ServerUnavailableError(OhMySlamError):
-    exit_code = ExitCode.SERVER_UNAVAILABLE
-
     def __init__(self, detail: str = "") -> None:
         suffix = f" ({detail})" if detail else ""
         super().__init__(f"inference server is not running{suffix} — {SERVER_HINT}")
@@ -100,13 +73,9 @@ class ServerProtocolError(ServerUnavailableError):
 class ServerBusyError(OhMySlamError):
     """The server queue is full (HTTP 503) and retries were exhausted."""
 
-    exit_code = ExitCode.INTERNAL
-
 
 class InferenceError(OhMySlamError):
     """The server returned an error for a request."""
-
-    exit_code = ExitCode.INTERNAL
 
 
 class DeviceMemoryError(InferenceError):
@@ -115,17 +84,3 @@ class DeviceMemoryError(InferenceError):
 
 class MultiviewEngineError(InferenceError):
     """The external multi-view engine is missing or gave no answer; MapAnything may."""
-
-
-class NotAMapError(OhMySlamError):
-    exit_code = ExitCode.NOT_A_MAP
-
-
-class RegistrationError(OhMySlamError):
-    """No input frame could be placed in the map (e.g. no overlap)."""
-
-    exit_code = ExitCode.NOT_REGISTERED
-
-
-class MapLockedError(OhMySlamError):
-    exit_code = ExitCode.MAP_LOCKED

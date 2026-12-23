@@ -1,6 +1,6 @@
-"""Locate (O5) and the navigation grid and points (O6) through the API, with the mapper replaced by
+"""Locate (O5) and the navigation grid and points (O6) through the API, with the models replaced by
 ``tests.fakes.service.FakeBackend``: a box scene of two rooms and a door rendered analytically
-(``tests.synth.rooms``) for the grid, a textured room ray-cast by Open3D (``tests.synth.scene``)
+(``tests.synth.rooms``) for the grid, a textured room ray-cast in numpy (``tests.synth.scene``)
 for locate. Every body is checked against api.schema.json."""
 
 from __future__ import annotations
@@ -25,7 +25,14 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, multipart, textured
+from tests.fakes.service import (
+    FakeBackend,
+    FakeInference,
+    multipart,
+    placed_at_priors,
+    sparse,
+    textured,
+)
 from tests.synth import rooms
 
 CAM320 = {"fx": 320.0, "fy": 320.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240}
@@ -33,7 +40,9 @@ ERRORS = {400, 404, 405, 409, 410, 413, 500, 503}
 
 
 class Nav:
-    def __init__(self, http: TestClient, backend: FakeBackend, service: Service) -> None:
+    def __init__(self, http: TestClient, backend: FakeBackend, service: Service,
+                 monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
         self.http = http
         self.backend = backend
         self.service = service
@@ -79,13 +88,12 @@ class Nav:
 
 
 @pytest.fixture
-def nav(tmp_path: Path) -> Iterator[Nav]:
+def nav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Nav]:
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
     timings = Timings()
-    # the mapper's path (FakeBackend plays it); the prior-first path: test_service_prior_first
-    jobs = Jobs(store.jobs, Updater(store, backend, timings, prior_first=False),
+    jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
     jobs.start()
     derived = Derived(store, backend.read)
@@ -93,7 +101,7 @@ def nav(tmp_path: Path) -> Iterator[Nav]:
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
                       version="test", derived=derived)
     with TestClient(create_app(service)) as http:
-        yield Nav(http, backend, service)
+        yield Nav(http, backend, service, monkeypatch)
     jobs.stop(timeout=10)
     derived.stop()
 
@@ -109,12 +117,13 @@ def metric(T: np.ndarray) -> dict[str, Any]:
 
 def scene_frames(nav: Nav, scene: rooms.Scene, poses: list[np.ndarray], start: int = 0
                  ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
+    placed_at_priors(nav.monkeypatch)
     frames, files = [], {}
     for i, T in enumerate(poses, start=start):
-        img = nav.backend.add(textured(1000 + i), T)
+        img = nav.backend.add(sparse(1000 + i), T)
         import hashlib
 
-        nav.backend.depth_maps[hashlib.sha256(img).hexdigest()] = scene.depth(T)
+        nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = scene.depth(T)
         files[f"i{i}"] = img
         frames.append({"name": f"s{i}", "image": f"i{i}", "camera_id": "cam", "prior": metric(T)})
     return frames, files
@@ -122,10 +131,9 @@ def scene_frames(nav: Nav, scene: rooms.Scene, poses: list[np.ndarray], start: i
 
 @pytest.fixture
 def rooms_map(nav: Nav) -> Nav:
-    nav.backend.floor_z = 0.0
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour())
     job = nav.update("house", frames, files, {"cam": CAM320})
-    assert job["state"] == "committed", (job["inputs"], job["quality"])
+    assert job["state"] == "committed", str(job["quality"])
     return nav
 
 
@@ -195,7 +203,6 @@ def test_grid_ids_are_stable_and_bands_apply_as_asked(rooms_map: Nav) -> None:
 
 
 def test_overhangs_above_the_band_are_free_below_it(nav: Nav) -> None:
-    nav.backend.floor_z = 0.0
     frames, files = scene_frames(nav, rooms.two_rooms(table=True), rooms.tour())
     nav.update("t", frames, files, {"cam": CAM320})
     low = nav.get("/api/maps/t/grid?z_max=0.5", "Grid")
@@ -216,9 +223,8 @@ def test_overhangs_above_the_band_are_free_below_it(nav: Nav) -> None:
 
 
 def test_an_open_leaf_is_reported_and_narrows_the_gap(nav: Nav) -> None:
-    nav.backend.floor_z = 0.0
     # the leaf's door object (map.md §5): the passage names it
-    nav.backend.objects_world = [{"id": 4, "label": "door", "center": [4.5, 2.38, 1.0],
+    nav.backend.objects = [{"id": 4, "label": "door", "center": [4.5, 2.38, 1.0],
                                   "R": np.eye(3).tolist(), "size": [0.8, 0.04, 2.0]}]
     frames, files = scene_frames(nav, rooms.two_rooms(leaf=True), rooms.tour())
     nav.update("l", frames, files, {"cam": CAM320})
@@ -244,7 +250,7 @@ def test_grid_and_points_parameters_are_checked(rooms_map: Nav) -> None:
 def test_points_inside_a_box_are_thinned_and_capped(nav: Nav) -> None:
     rng = np.random.default_rng(0)
     xyz = rng.uniform(0, 2, (20000, 3)).astype(np.float32)
-    nav.backend.cloud_world = Cloud(xyz, rng.integers(0, 255, (20000, 3), dtype=np.uint8),
+    nav.backend.cloud = Cloud(xyz, rng.integers(0, 255, (20000, 3), dtype=np.uint8),
                                     (np.arange(20000) % 3).astype(np.uint32))
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour()[::12])
     nav.update("p", frames, files, {"cam": CAM320})
@@ -302,7 +308,7 @@ def room_map(nav: Nav) -> tuple[Nav, Any, Any]:
         buf = io.BytesIO()
         Image.fromarray(r.rgb).save(buf, format="JPEG", quality=95)  # the mapper gets it as is
         img = nav.backend.add(buf.getvalue(), P.matrix())
-        nav.backend.depth_maps[hashlib.sha256(img).hexdigest()] = r.depth
+        nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = r.depth
         files[f"k{i}"] = img
         frames.append({"name": f"k{i}", "image": f"k{i}", "camera_id": "cam",
                        "prior": metric(P.matrix())})
@@ -517,9 +523,7 @@ def test_versions_derive_incrementally_and_rebuild_when_a_pose_moves(
     moved[0]["T_map_cam"] = T.tolist()
     s.store.commit("house", {**rec, "frames": moved}, None)
     s.derived.get("house", 3)
-    # all of them again, but the frames kept at their prior that the mapper never placed (no
-    # internal frame: no depth to integrate)
-    assert len(calls) == len([f for f in moved if f.get("internal")]) < len(moved)
+    assert len(calls) == len(moved)  # all of them again
     for n in (1, 2, 3):  # the cache keeps CACHE_VERSIONS versions; older ones load again
         assert s.derived.get("house", n).version == n
     g = rooms_map.get("/api/maps/house/grid?version=1", "Grid")
@@ -536,7 +540,7 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
     T = rooms.camera(1.0, 1.0, 1.2, 0.0)
 
     def rec(frames: list[dict[str, Any]], floor: float | None = None) -> dict[str, Any]:
-        return {"kind": "update", "sim3": Sim3().to_dict(), "scale_source": "priors",
+        return {"kind": "update", "engine": "anchored", "sim3": Sim3().to_dict(), "scale_source": "priors",
                 "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "floor_z_m": floor,
                 "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}}
 
@@ -576,8 +580,7 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
 
 
 def test_derived_floor_from_the_volume_doors_and_unhashed_images(nav: Nav) -> None:
-    nav.backend.floor_z = None
-    nav.backend.objects_world = [
+    nav.backend.objects = [
         {"id": 5, "label": "Door", "center": [4.05, 1.95, 1.0], "R": np.eye(3).tolist(),
          "size": [0.9, 0.1, 2.0]},
         {"id": 6, "label": "chair", "center": [2.0, 2.0, 0.4], "size": [0.5, 0.5, 0.8]},
@@ -589,18 +592,19 @@ def test_derived_floor_from_the_volume_doors_and_unhashed_images(nav: Nav) -> No
     s = nav.service
     assert s.derived is not None
     v = s.store.version("f", 1)
-    assert v["floor_z_m"] is None
-    dv = s.derived.get("f", 1)
+    rec = {k: val for k, val in v.items() if k not in ("version", "created_at", "floor_sigma_m")}
+    rec["floor_z_m"] = None  # a record without a floor: the volume's
+    dv = s.derived.get("f", s.store.commit("f", rec, None))
     assert dv.floor_z == pytest.approx(-0.025, abs=0.03)
     assert dv.meta["doors"] == [pytest.approx([4.05, 1.95]), pytest.approx([6.0, 3.0])]
     assert [d["id"] for d in dv.meta["door_leaves"]] == [5]
     assert dv.meta["objects"][1]["yaw_deg"] == 0.0
     (p,) = nav.get("/api/maps/f/grid", "Grid")["passages"]
     assert p["kind"] == "door" and [lf["object_id"] for lf in p["leaves"]] == [5]
-    rec = {k: val for k, val in v.items() if k not in ("version", "created_at")}
     rec["frames"] = [{k: val for k, val in fr.items() if k != "sha256"} for fr in rec["frames"]]
     n = s.store.commit("f", rec, None)
-    assert s.derived.get("f", n).meta["keys"] == dv.meta["keys"]  # the same images
+    # keyed by the stored keyframes' own bytes
+    assert s.derived.get("f", n).meta["keys"].keys() == dv.meta["keys"].keys()
 
 
 def test_yaw_of_boxes() -> None:
@@ -613,8 +617,9 @@ def test_yaw_of_boxes() -> None:
 
 
 def test_derived_edges(rooms_map: Nav, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import hashlib
     import shutil
+
+    from oh_my_slam.mapping.anchored import KF_DIR
 
     s = rooms_map.service
     d = s.derived
@@ -623,10 +628,9 @@ def test_derived_edges(rooms_map: Nav, tmp_path: Path, monkeypatch: pytest.Monke
     v1 = s.store.version("house", 1)
     rec = {k: v for k, v in v1.items() if k not in ("version", "created_at")}
     # a frame whose depth the mapper no longer has, and one whose image is unreadable
-    sha0 = rec["frames"][0]["sha256"]
-    del rooms_map.backend.depth_m[sha0]
-    del rooms_map.backend.depth_maps[sha0]
-    bad = s.store.mapper_dir("house") / "images" / f"{rec['frames'][1]['internal']}.jpg"
+    mapper = s.store.mapper_dir("house")
+    (mapper / KF_DIR / f"{rec['frames'][0]['internal']}.depth.npy").unlink()
+    bad = mapper / KF_DIR / f"{rec['frames'][1]['internal']}.jpg"
     bad.write_bytes(b"not an image")
     frames = [dict(f) for f in rec["frames"]]
     frames[1].pop("sha256")
@@ -647,7 +651,6 @@ def test_derived_edges(rooms_map: Nav, tmp_path: Path, monkeypatch: pytest.Monke
     # a commit listener's failure never fails the commit
     s.store.listeners.append(lambda name, n: 1 / 0)
     assert s.store.commit("house", rec, None) == n3 + 1
-    assert hashlib.sha256(b"x").hexdigest()
 
 
 def test_ids_match_by_centre_and_area(tmp_path: Path) -> None:
@@ -786,7 +789,6 @@ def test_a_failed_read_answer_never_fails_the_commit(nav: Nav) -> None:
         raise RuntimeError("test")
 
     s.derived.prepared.append(boom)
-    nav.backend.floor_z = 0.0
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour()[:3])
     assert nav.update("house", frames, files, {"cam": CAM320})["state"] == "committed"
     assert nav.get("/api/maps/house/objects", "Objects")["map_version"] == 1
@@ -825,9 +827,22 @@ def test_passage_observers_are_the_frames_with_depth() -> None:
     T[:2, 3] = [1.0, 2.0]
     frames = [{"T_map_cam": T.tolist(), "sigma_pos_m": 0.1, "depth_kind": "sensor"},
               {"T_map_cam": T.tolist(), "sigma_pos_m": None, "depth_kind": "none"},
-              {"T_map_cam": T.tolist(), "sigma_pos_m": 0.2}]  # the older mapper: monocular
+              {"T_map_cam": T.tolist(), "sigma_pos_m": 0.2}]  # no kind: monocular
     got = nav_mod.observers(frames)
     assert [o.depth_rel for o in got] == [navgrid.SENSOR_DEPTH_REL, navgrid.MONO_DEPTH_REL]
     assert got[0].xy.tolist() == [1.0, 2.0] and got[0].sigma_pos_m == 0.1
     (only,) = nav_mod.observers(frames[1:2])
     assert only.sigma_pos_m == 0.0 and only.depth_rel == navgrid.MONO_DEPTH_REL
+
+
+def test_a_prior_without_a_placer_is_used_as_sent() -> None:
+    """A version without a stored mapper map places no prior (``nav.placer`` None)."""
+    from oh_my_slam.service import nav as service_nav
+    from oh_my_slam.service.cameras import Camera
+
+    T = np.eye(4)
+    T[0, 3] = 0.5
+    fr = service_nav.LocateFrame("q", Camera.from_json(CAM320), np.zeros((240, 320, 3), np.uint8),
+                                 None, {"trust": "metric", "T_map_cam": T.tolist()}, None, None)
+    q, _ = service_nav._query(fr, 0.0)
+    assert q.prior is not None and np.allclose(q.prior, T)

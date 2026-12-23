@@ -13,7 +13,6 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
-from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
@@ -27,7 +26,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import body as bl
-from oh_my_slam.service import analyse, console, nav, openapi, schema
+from oh_my_slam.service import analyse, console, nav, openapi, prior_level, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
 from oh_my_slam.service.backend import stored_image
@@ -472,18 +471,9 @@ class Api:
 
     def _frame_image(self, name: str, n: int, rec: dict[str, Any]) -> bytes:
         """The bytes of a keyframe's stored image; ``version_gone`` when the mapper map of
-        version ``n`` no longer holds them. A keyframe no mapper map holds (the older mapper's
-        kept at its prior) has its image beside the version that added it
-        (``Store.kept_image``)."""
-        path: Path | None
-        if not rec.get("internal"):
-            kept = None if not rec.get("added_version") or not rec.get("sha256") else \
-                self.s.store.kept_image(name, int(rec["added_version"]), str(rec["sha256"]))
-            path = kept if kept is not None and kept.is_file() else None
-        else:
-            mapper = self.s.store.mapper_for(name, n)  # version_gone when it is no longer kept
-            path = None if mapper is None else stored_image(
-                mapper, str(rec["internal"]), lambda m: self._derived().read_map(m))
+        version ``n`` no longer holds them."""
+        mapper = self.s.store.mapper_for(name, n)  # version_gone when it is no longer kept
+        path = None if mapper is None else stored_image(mapper, str(rec["internal"]))
         if path is None:
             raise ApiError("version_gone", f"version {n} of map {name!r} no longer holds its "
                            "stored images", {"map": name, "version": n,
@@ -598,7 +588,19 @@ class Api:
             "floor_z_m": v["floor_z_m"], "running_job": None if job is None else job.id,
             # the version's label vocabulary (oms/2.3, map.md §5), without the defaults
             "labels": list(v.get("labels") or []),
-            "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"]})
+            "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"],
+            **self._prior_gravity(name, meta)})
+
+    def _prior_gravity(self, name: str, meta: dict[str, Any]) -> dict[str, Any]:
+        """The summary's ``prior_gravity`` (map.md §1, oms/2.24): what the map's first update
+        found; for a map made before the check, the angle that update's job reported while the
+        job is kept. Nothing for a map without priors, or when no angle is known."""
+        level = meta.get("prior_gravity")
+        if level is None:
+            info = meta.get("index", {}).get("1") or {}
+            angle = self.s.jobs.first_gravity(info.get("job_id"))
+            level = None if angle is None else prior_level.recorded(angle)
+        return {} if level is None else {"prior_gravity": level}
 
     async def get_versions(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])

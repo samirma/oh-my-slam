@@ -405,13 +405,13 @@ export function closerBox(centre) {
 // The clip slider's range (ui.md §5) from the summary's bounds [min, max]: from the bounds'
 // lowest z, rounded down to the decimetre, to their highest rounded up plus 0.5 m.
 export function clipRange(bounds) {
-  return { min: Math.floor(bounds[0][2] * 10) / 10, max: Math.ceil(bounds[1][2] * 10) / 10 + 0.5 };
+  return { min: Math.floor(bounds[0][2] * 10) / 10, max: Math.round(Math.ceil(bounds[1][2] * 10) + 5) / 10 };
 }
 
-// The default clip: the highest keyframe camera plus 0.3 m (null without keyframes).
-export function defaultClip(frames) {
-  if (!frames.length) return null;
-  return Math.max(...frames.map((f) => f.T_map_cam[2][3])) + 0.3;
+// The clip a slider at `value` of its range up to `max` sets, metres: null, nothing hidden, when
+// it is fully raised.
+export function clipAt(value, max) {
+  return value >= max ? null : value;
 }
 
 // -- colour scales (README "Operator console"): sRGB between five stops, low to high

@@ -1,4 +1,4 @@
-"""Spec §2.5 display budget: the voxel-grid selection of a cloud above the budget
+"""The display budget: the voxel-grid selection of a cloud above the budget
 (``core.geometry.budget_voxel_indices``) — at most N points, the smallest edge that fits, one
 original point per occupied voxel (the first), deterministic, every occupied cell covered."""
 

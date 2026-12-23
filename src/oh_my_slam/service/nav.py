@@ -247,7 +247,7 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
 
 def observers(frames: list[dict[str, Any]]) -> list[navgrid.Observer]:
     """The frames of a version record as the passages' sigmas see them (``passage_sigmas``):
-    those with depth (a frame of the older mapper records no ``depth_kind``: monocular), every
+    those with depth, every
     frame when none has; a depth image's noise for ``sensor``, monocular depth's otherwise."""
     def one(f: dict[str, Any]) -> navgrid.Observer:
         return navgrid.Observer(np.asarray(f["T_map_cam"], np.float64)[:2, 3],

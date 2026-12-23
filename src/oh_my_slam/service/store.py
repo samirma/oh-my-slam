@@ -9,7 +9,7 @@ Under ``<data>/oms/maps/<name>/``:
 * ``versions/<n>.json`` — version *n*, immutable once written: its frames with their map-frame
   poses and sigmas, the similarity from the mapper's internal frame (``anchor.Sim3``), the scale
   and its source, the cameras known at that version, and the counts a summary reads;
-* ``mapper/`` — the mapper's map of the latest version (``mapping.store``), in its internal
+* ``mapper/`` — the mapper's map of the latest version (``mapping.anchored``), in its internal
   frame. An update works on a clone of it and moves the clone into place when it commits;
 * ``mappers/<k>/`` — the mapper maps a commit replaced (O2, map.md §2), each named by the first
   version it served: it serves the versions from ``k`` to the next one's first, a revert clones
@@ -19,9 +19,7 @@ Under ``<data>/oms/maps/<name>/``:
 Retention (``--keep-versions``, map.md §2): after each commit the versions older than the last
 ``keep`` are deleted (their record, their own files, their derived reads), except a held one
 (``hold``: a job holds its base version, a read the version it answers from, until it ends; a held
-version does not count toward ``keep`` and goes at the first commit after its last hold ended)
-and the files a kept version still reads (``kept_depth.json`` of the version that added a kept
-frame).
+version does not count toward ``keep`` and goes at the first commit after its last hold ended).
 
 Commits of one map are serialised (``_commit_lock``: a job's, a revert's), so two reverts never
 take the same version number; reads never take that lock.
@@ -44,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
-from oh_my_slam.mapping.anchored import recorded_scale_sigma
+from oh_my_slam.mapping.anchored import ENGINE, recorded_scale_sigma
 from oh_my_slam.service import object_ids
 from oh_my_slam.service.errors import ApiError, invalid
 
@@ -111,19 +109,6 @@ def clone_tree(src: Path, dst: Path) -> None:
 
 
 DEFAULT_KEEP_VERSIONS = 20  # versions kept per map (``--keep-versions``, README)
-KEPT_DEPTH = "kept_depth.json"  # a version file later versions read (``update.KEPT_DEPTH``)
-# a version's folder of the stored images of the keyframes it added that no mapper map holds
-# (the older mapper's ``kept_at_prior`` frames), each named by its frame row's ``sha256``
-KEPT_IMAGES = "images"
-
-
-def kept_image_readers(records: list[dict[str, Any]]) -> set[int]:
-    """The versions whose ``KEPT_IMAGES`` folder the frame rows of ``records`` read: the
-    ``added_version`` of each keyframe without a mapper map name (``internal``)."""
-    return {int(f["added_version"]) for r in records for f in r.get("frames", [])
-            if not f.get("internal") and f.get("added_version")}
-
-
 def read_scale(d: dict[str, Any]) -> dict[str, Any]:
     """``d`` (a version record, a recorded pose, a job record) with its ``scale_sigma_rel``
     as it reads now: a ``monocular`` scale reads the constant, also when it was stored before
@@ -212,7 +197,9 @@ class Store:
         return meta
 
     def version(self, name: str, n: int | None = None) -> dict[str, Any]:
-        """Version ``n`` (default: the latest committed) of a map."""
+        """Version ``n`` (default: the latest committed) of a map; ``version_gone`` when it is no
+        longer kept, or the map is in the format of the removed COLMAP mapper: every read, update,
+        dry run and revert starts here."""
         meta = self.require(name)
         latest = int(meta["latest_version"])
         if n is None:
@@ -220,26 +207,32 @@ class Store:
         if n < 1 or n > latest:
             raise invalid("version", f"version {n} of map {name!r} does not exist (latest is "
                           f"{latest})", latest_version=latest)
-        try:
-            out: dict[str, Any] = json.loads((self.dir(name) / "versions" / f"{n}.json")
-                                             .read_text())
-        except FileNotFoundError as exc:
-            raise ApiError("version_gone", f"version {n} of map {name!r} is no longer kept",
-                           {"map": name, "version": n, "latest_version": latest}) from exc
+        out = self._record(name, n, latest)
+        if out.get("engine") != ENGINE:
+            raise ApiError("version_gone", f"map {name!r} was made by a mapper this service no "
+                           "longer has, and cannot be opened: delete it and send its photos "
+                           "again", {"map": name, "version": n, "latest_version": latest,
+                                     "reason": "old_format"})
         if out.get("pose_states") != POSE_STATES:
             for r in out.get("frames", []):
                 if r.get("pose_state") == "provisional":
                     r["pose_state"] = "kept_at_prior"
         return read_scale(out)
 
+    def _record(self, name: str, n: int, latest: int) -> dict[str, Any]:
+        """The stored record of version ``n``, whatever engine made it (the map list and the
+        version list show a map that can no longer be opened, so that it can be deleted)."""
+        try:
+            out: dict[str, Any] = json.loads((self.dir(name) / "versions" / f"{n}.json")
+                                             .read_text())
+        except FileNotFoundError as exc:
+            raise ApiError("version_gone", f"version {n} of map {name!r} is no longer kept",
+                           {"map": name, "version": n, "latest_version": latest}) from exc
+        return out
+
     def version_file(self, name: str, n: int, fname: str) -> Path:
         """A file committed with version ``n`` (``commit``'s ``files``)."""
         return self.dir(name) / "versions" / f"{n}.{fname}"
-
-    def kept_image(self, name: str, added_version: int, sha: str) -> Path:
-        """The stored image of a keyframe no mapper map holds (``commit``'s ``images``), by the
-        version that added it and its row's ``sha256``; kept while a kept version lists it."""
-        return self.dir(name) / "versions" / f"{added_version}.{KEPT_IMAGES}" / sha
 
     def cameras(self, name: str) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = (self.meta(name) or {}).get("cameras", {})
@@ -298,15 +291,14 @@ class Store:
                files: dict[str, Any] | None = None,
                cameras: dict[str, dict[str, Any]] | None = None,
                masks: dict[str, tuple[str, bytes]] | None = None,
-               no_mapper: bool = False, images: dict[str, bytes] | None = None) -> int:
+               no_mapper: bool = False) -> int:
         """Commit a new version (``_commit``), serialised with the map's other commits."""
         with self._commit_lock(name):
-            return self._commit(name, record, mapper, files, cameras, masks, no_mapper, images)
+            return self._commit(name, record, mapper, files, cameras, masks, no_mapper)
 
     def _commit(self, name: str, record: dict[str, Any], mapper: Path | None,
                 files: dict[str, Any] | None, cameras: dict[str, dict[str, Any]] | None,
-                masks: dict[str, tuple[str, bytes]] | None, no_mapper: bool,
-                images: dict[str, bytes] | None = None) -> int:
+                masks: dict[str, tuple[str, bytes]] | None, no_mapper: bool) -> int:
         """Commit a new version: ``record`` (its ``version``, ``created_at`` and ``cameras``
         set here), the version's JSON ``files`` (``versions/<n>.<file name>``: the objects of an
         anchored map), the job's new ``cameras`` and their ignore ``masks`` (creating the map)
@@ -318,8 +310,7 @@ class Store:
         kept under ``mappers/`` (a revert clones it back). A version's ``cameras`` are the map's
         camera registry at its commit, a revert's too (map.md §2 Revert: camera ids are never
         freed). When a revert's target had no mapper map, ``no_mapper``: the version then has
-        none. ``images``: the stored images of the keyframes it adds that no mapper map holds,
-        by their rows' ``sha256`` (``kept_image``)."""
+        none."""
         if mapper is not None or no_mapper:
             self._replacing(name)
         self._prepare(name, record, mapper if not no_mapper else self.work / "no-mapper",
@@ -348,10 +339,10 @@ class Store:
                 meta["mappers"] = [*meta["mappers"], n if mapper is not None else -n]
             for fname, data in (files or {}).items():
                 atomic_write_json(self.version_file(name, n, fname), data)
-            for sha, data in (images or {}).items():
-                atomic_write_bytes(self.kept_image(name, n, sha), data)
             atomic_write_json(self.dir(name) / "versions" / f"{n}.json", record)
             meta["latest_version"] = n
+            if record.get("prior_gravity") is not None:  # the map frame's (map.md §1), for good
+                meta["prior_gravity"] = record["prior_gravity"]
             meta["created_at"] = meta.get("created_at") or utc(now)
             meta["index"] = {**meta.get("index", {}), str(n): _info(record)}
             self._write_meta(name, meta)
@@ -381,7 +372,7 @@ class Store:
             info = index.get(str(n))
             if info is None:  # a version committed before the index was kept
                 try:
-                    info = _info(self.version(name, n))
+                    info = _info(self._record(name, n, n))
                 except ApiError:
                     continue  # deleted meanwhile
             out.append(info)
@@ -399,7 +390,7 @@ class Store:
             info = index.get(str(n))
             if info is None:  # a version committed before the index was kept
                 try:
-                    info = _info(self.version(name, n))
+                    info = _info(self._record(name, n, n))
                 except ApiError:
                     continue  # deleted meanwhile
             if info.get("job_id"):
@@ -424,7 +415,7 @@ class Store:
             missing = [n for n in self.kept(name) if str(n) not in index]
             for n in missing:
                 try:
-                    index[str(n)] = _info(self.version(name, n))
+                    index[str(n)] = _info(self._record(name, n, n))
                 except (ApiError, ValueError):
                     continue  # deleted meanwhile, or unreadable: never indexed
             if len(index) > len(meta.get("index", {})):
@@ -450,7 +441,7 @@ class Store:
             info = meta.get("index", {}).get(str(n))
             if info is None:  # an index the service's start did not fill: read, never written
                 try:
-                    info = _info(self.version(d.name, n))
+                    info = _info(self._record(d.name, n, n))
                 except (ApiError, ValueError):
                     continue  # its latest version is gone, or unreadable
             out.append({"name": d.name, "latest_version": n,
@@ -565,9 +556,7 @@ class Store:
             files = {}
             prefix = f"{to_version}."
             for p in sorted((self.dir(name) / "versions").glob(f"{to_version}.*.json")):
-                fname = p.name[len(prefix):]
-                if fname != KEPT_DEPTH:  # read by the frames' added_version, not copied
-                    files[fname] = json.loads(p.read_text())
+                files[p.name[len(prefix):]] = json.loads(p.read_text())
             record = {k: v for k, v in src.items()
                       if k not in ("version", "created_at", "cameras")}
             record.update(kind="revert", job_id=None, reverted_to=to_version)
@@ -584,7 +573,7 @@ class Store:
         return object_ids.Ids(int(meta.get("next_object_id") or 1),
                               int(meta.get("next_surface_id") or 1))
 
-    def seed_ids(self, name: str, mapper: Path, anchored: bool) -> bool:
+    def seed_ids(self, name: str, mapper: Path) -> bool:
         """Before a job builds a new mapper map in ``mapper`` for a map that has versions but
         no stored mapper map (a revert to a version from before mapper maps were kept): seed it
         with the recorded high-water marks, so ids never repeat (map.md §2 Revert). False when
@@ -592,7 +581,7 @@ class Store:
         marks = self.id_marks(name)
         if marks == object_ids.Ids():
             return False
-        object_ids.seed(mapper, marks, anchored)
+        object_ids.seed(mapper, marks)
         return True
 
     def prune(self, name: str) -> None:
@@ -610,30 +599,15 @@ class Store:
             if not old:
                 return
             stay = [n for n in kept if n not in old]
-            records = {}
-            for n in stay:
-                with contextlib.suppress(ApiError, OSError, ValueError):
-                    records[n] = self.version(name, n)
-            # a kept version's frames read the kept depth of the version that added them
-            readers = {int(f["added_version"]) for r in records.values()
-                       for f in r.get("frames", []) if f.get("content") and f.get("added_version")}
-            image_readers = kept_image_readers(list(records.values()))
             vdir = self.dir(name) / "versions"
             for n in old:
                 (vdir / f"{n}.json").unlink(missing_ok=True)
                 for p in vdir.glob(f"{n}.*.json"):
-                    if not (p.name == f"{n}.{KEPT_DEPTH}" and n in readers):
-                        p.unlink(missing_ok=True)
+                    p.unlink(missing_ok=True)
                 d = self.dir(name) / "derived" / str(n)
                 if d.exists():
                     d.rename(self.trash / f"{name}-{n}-{uuid.uuid4().hex}")
                 gone.append(n)
-            # the kept keyframe images no kept version lists any more (their version may have
-            # gone at an earlier commit, while a later one still listed them)
-            for imgs in vdir.glob(f"*.{KEPT_IMAGES}"):
-                k = int(imgs.name.split(".")[0])
-                if k not in stay and k not in image_readers:
-                    imgs.rename(self.trash / f"{name}-i{k}-{uuid.uuid4().hex}")
             meta["index"] = {k: v for k, v in meta.get("index", {}).items()
                              if int(k) not in old}
             # the mapper maps no kept version uses: their range holds no kept version

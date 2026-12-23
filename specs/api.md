@@ -222,7 +222,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | `stereo_scale` | Optional (oms/2.14). Present when the frame's own depth scale was measured by motion stereo at the job's end (map.md §1, Keyframe depth scale): `{scale, sigma_rel, neighbours, judged}`, with `link_neighbours` (oms/2.15). `scale` is the factor from its raw depth to map metres (comparable to `depth_scale`), `sigma_rel` its relative sigma, `neighbours` the names of the keyframes whose pairs gave it, `link_neighbours` those of them whose pair's baseline was a body link path, and `judged` whether it decided the floor check (map.md §2, Floor check, About a measured scale: the frame then has `depth_scale` and its content instead of `detail` `floor_not_judged`). Absent when nothing was measured. It never changes the frame's registration or pose. |
   | `prior_residual_m`, `prior_residual_deg` | The residual between the committed pose and the frame's prior as placed (map.md §1, The prior as placed), for every status with a pose: registered, provisional and kept frames alike; null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is `quality.max_displacement_m` / `max_displacement_deg`, frames without a prior aside: those are measured against their image-only pose (map.md §1). |
   | `prior_residual_sent_m`, `prior_residual_sent_deg` | Optional (oms/2.13). The residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior **as sent**, before any prior scale or drift estimate placed it, for every status with a pose (a kept frame's included: its distance from what it sent); null without a prior or a pose. With `prior_residual_*` (against the prior as placed) and `quality.drift_correction`, a client separates what the drift estimate moved from what the images moved. |
-  | `inlier_floor_share` | Optional (oms/2.13). The share of the frame's image pose's inliers that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no image pose, a rotation-only fit, the older mapper) or the map has no floor. |
+  | `inlier_floor_share` | Optional (oms/2.13). The share of the frame's image pose's inliers that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no image pose, a rotation-only fit) or the map has no floor. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
   | `depth_inconsistent_with` | With reason `depth_inconsistent` only (oms/2.16): the names of the frames whose sensor depth its committed view contradicts (failing pairs, map.md §4), or, for a frame rejected because its registration rested only on rejected frames, the names of those frames; in canonical order. |
@@ -345,10 +345,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   (`update.sigma_containment`, evaluation.md) are met. Since oms/2.18 a registered frame's
   sigmas on the prior-first engine (points fits, multi-view, linked and standpoint placements,
   map.md §2 Reference sigma) also carry its references' own: a frame resting on a loosely
-  placed keyframe reports that looseness. The older mapper is exempt from that fixed-reference
-  composition (map.md §1, Every engine, and §2 Reference sigma): its poses come from joint
-  bundle adjustment, and its sigmas carry its alignment term and the same containment
-  calibration. All sigmas are 3-D RMS (§6) and mean the same for every engine.
+  placed keyframe reports that looseness. All sigmas are 3-D RMS (§6) and mean the same for every engine.
 
   **Drift correction** (oms/2.5). `quality.drift_correction` reports what the drift estimate did
   to the job's `drifting` priors: `{translation_m, rotation_deg, odo_scale, held,
@@ -365,9 +362,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   frames that carry a sent height (`height_above_floor_m`, per frame or per camera) and show a
   measurable floor plane of their own (map.md §2), whether or not the floor check judged them:
   the frames the job added, registered, provisional or `kept_at_prior` (not stored keyframes
-  it re-registers) (on the older mapper engine, its
-  registered frames, its own aligned depth taken as the raw monocular depth, and null on its dry
-  runs, which measure no per-frame depth).
+  it re-registers).
   A frame's ratio is H / h_f: its sent height over its own floor height in its raw depth (the
   sensor depth's metres, or the monocular model's own metres, before any map scale or per-frame
   `depth_scale`). `median_ratio` is their median, `spread` 1.4826 × their median absolute
@@ -479,7 +474,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     `stale_mount`, `from_stale_mount`, `from_moving` (a `none` motion from a stored frame that
     was not standing), `no_match` (fewer epipolar inliers between the two than
     the registration minimum), `inconsistent` (the images' relative rotation disagrees with the
-    link's beyond its bound) or `engine` (the older mapper uses no links). `baseline_m`,
+    link's beyond its bound) or `engine` (reserved: every engine now uses links). `baseline_m`,
     `sigma_m` and `rotation_deg` are the link's camera translation length, its 1-σ and its
     rotation angle (null when a mount is missing or stale or `from` is unknown);
     `rotation_residual_deg` the angle between the images' relative rotation and the link's when
@@ -513,9 +508,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   ahead of fusion on a single worker before `O3` (inference.md). It predicts with the
   procedure of map.md §2 (Match graph,
   steps 7 and 8), within the limit documented there for the frames a job places with the
-  multi-view engine. The older mapper skips registration and drift refitting (map.md §4),
-  so statuses that depend on the image fit, including `no_overlap` and `prior_conflict`,
-  can differ. On first and later updates it applies the input checks and predicts pose
+  multi-view engine. On first and later updates it applies the input checks and predicts pose
   duplicates for frames predicted `registered` with a prior: use metric priors as sent and
   drifting priors as placed under map.md §4 `drift_correction`, testing against stored
   image-confirmed keyframes and earlier predictions in canonical name order with the same
@@ -541,8 +534,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     every frame that sends `body.motion`. Its `baseline_m` and `sigma_m` follow from the request
     and the stored body records alone; `state`, `reason` and `rotation_residual_deg` come from
     the dry run's own matching, and its linked edges enter the predicted statuses (map.md §2,
-    Match graph). A dry run without the prior-first engine (a map of the older mapper) reports
-    every link `unused` with reason `engine`.
+    Match graph).
 
   It also gives a predicted `quality`, without fusion (`drift_correction` included, map.md §4),
   and `scale_source` and `scale_sigma_rel`. It accepts `labels` and reports in `labels` the vocabulary it would use
@@ -672,8 +664,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   conflict bound (§4: for a `drifting` prior σ_prior is the drift-grown sigma), the rivals'
   `outside_prior`, `consistent_with_prior` and the hypotheses' prior choice use.
   `prior_residual_*` stay against the prior as sent; `prior_residual_placed_*` are against the
-  prior as placed. A version without an anchored mapper map (the older mapper) uses priors as
-  sent.
+  prior as placed.
 * **Query depth** (oms/2.17). A frame that sends `depth` (§3) has every pose hypothesis tested
   against its references' sensor depth images, with registration's depth confirmation (map.md
   §1, Measurable pair and Depth agreement: `SENSOR_DEPTH_TOL`, `MIN_AGREEING`,
@@ -971,7 +962,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | `camera_conflict` | 409 | no | Camera redefined with other values |
   | `map_not_found`, `job_not_found` | 404 | no | Unknown name or id |
   | `frame_not_found` | 404 | no | The version holds no keyframe of that name (frame image, §10; oms/2.20) |
-  | `version_gone` | 410 | no | Version no longer kept |
+  | `version_gone` | 410 | no | Version no longer kept, or the map is in a format the service no longer reads (`details.reason` `old_format`, map.md §1) |
   | `no_pose` | 404 | no | No recorded pose |
   | `map_busy` | 409 | yes | Revert during a running job; delete during a queued or running job |
   | `inference_unavailable` | 503 | yes | Inference server down or restarting |

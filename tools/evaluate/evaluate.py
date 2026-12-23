@@ -4,7 +4,8 @@ reference captures of examples/ through the public HTTP API, camera-only (no pri
 and split into several, and optionally replays recorded request sets (--requests), for regression
 and latency without truth.
 
-A client-side tool: Python 3.11+ standard library, numpy and requests (jsonschema when present).
+A client-side tool: Python 3.11+ standard library, numpy and requests (jsonschema when
+present).
 It imports nothing from the service; it shares the replay evaluator's HTTP client, schema check
 and targets reader (tools/replay_eval/). Accuracy against truth comes only from the replay
 evaluator: the metrics the captures cannot measure are reported ``not_measured`` with the reason.
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -222,13 +224,11 @@ def headings(frames: dict[str, Any], heading: Callable[[str], float],
 
 # examples/camera's wide-angle lens (high_level_spec.md §11: the one reference capture through a
 # distorting lens, which covers the camera model's distortion for C1 and C8). The images carry no
-# EXIF and no calibration; this is the mapper's own fit of the lens recorded in README (Mapping,
-# "Lens distortion of a new multi-view map"; mapping/panorama.py): focal length 1392 px at a width
-# of 1920 and COLMAP's division coefficient -0.524, the principal point at the image centre. The
-# coefficients are OpenCV's rational model (k1, k2, p1, p2, k3, k4, k5, k6) fitted to that
-# division model over the radii up to a 1920x1080 image's corners
-# (oh_my_slam.core.types.Intrinsics.opencv_distortion; within 0.001 px of it). Override with
-# --cameras when the lens is calibrated.
+# EXIF and no calibration: a one-coefficient division model was fitted to the images themselves
+# (focal length 1392 px at a width of 1920, coefficient -0.524, the principal point at the image
+# centre). The coefficients are OpenCV's rational model (k1, k2, p1, p2, k3, k4, k5, k6) fitted to
+# that division model over the radii up to a 1920x1080 image's corners (within 0.001 px of it).
+# Override with --cameras when the lens is calibrated.
 CAMERA_LENS_FX = 1392.0
 CAMERA_LENS_OPENCV = [1.995316, 0.819515, 0.0, 0.0, 0.036361, 2.519306, 1.590713, 0.20375]
 # examples/ainex-captures/: 640x480 photos without EXIF, fx = fy, principal point at the centre.
@@ -450,20 +450,79 @@ def camera_cells(grid: dict[str, Any], frames: dict[str, Any], cams: dict[str, A
         s.add("grid.camera_cells_free", bool((state[disc] == 1).all()))
 
 
-def birdseye_agrees(meta: dict[str, Any], objs: dict[str, Any]) -> bool:
-    """The bird's-eye contract: every present object's centre falls inside the image through
-    the inverse of ``pixel_to_map``."""
-    A = np.asarray(meta["pixel_to_map"], dtype=float)
-    M = np.vstack([A, [0.0, 0.0, 1.0]])
+OUTLINE_REACH_PX = 2  # how far from a footprint's edge its outline may be drawn
+OUTLINE_MIN_SHARE = 0.5  # of a footprint's edge, found drawn (a keyframe's mark covers a little)
+
+
+def footprint(o: dict[str, Any]) -> Any:
+    """The corners (4, 2) of an object's box on the horizontal plane, in order around it."""
+    c, s = math.cos(math.radians(o["yaw_deg"])), math.sin(math.radians(o["yaw_deg"]))
+    half = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * np.array(o["size_m"][:2]) / 2
+    return np.array(o["centre_m"][:2]) + half @ np.array([[c, s], [-s, c]])
+
+
+def birdseye_agrees(meta: dict[str, Any], objs: dict[str, Any], png: bytes) -> bool:
+    """The bird's-eye contract: through the inverse of ``pixel_to_map``, every present object's
+    footprint falls inside the image (``png``, which must be readable: ``png_pixels``), and at least
+    ``OUTLINE_MIN_SHARE`` of its edge lies within ``OUTLINE_REACH_PX`` of a pixel in the
+    object's display colour, or in that of another present object, whose outline may cross
+    over it."""
+    M = np.vstack([np.asarray(meta["pixel_to_map"], dtype=float), [0.0, 0.0, 1.0]])
     try:
-        inv = np.linalg.inv(M)
-    except np.linalg.LinAlgError:
+        inv, image = np.linalg.inv(M), png_pixels(png)
+    except ValueError:  # LinAlgError too
         return False
-    for o in present(objs):
-        u, v, _ = inv @ np.array([o["centre_m"][0], o["centre_m"][1], 1.0])
-        if not (-0.5 <= u < meta["width"] - 0.5 and -0.5 <= v < meta["height"] - 0.5):
+    w, h, r = meta["width"], meta["height"], OUTLINE_REACH_PX
+    if image.shape[:2] != (h, w):
+        return False
+    shown = present(objs)
+    colours = {tuple(o["color"]) for o in shown}
+    for o in shown:
+        px = (inv[:2, :2] @ footprint(o).T).T + inv[:2, 2]
+        if not ((px >= -0.5) & (px < [w - 0.5, h - 0.5])).all():
+            return False
+        found = total = 0
+        for p, q in zip(px, np.roll(px, -1, axis=0), strict=True):
+            n = max(1, math.ceil(float(np.abs(q - p).max())))
+            for u, v in np.rint(p + (q - p) * (np.arange(n) / n)[:, None]).astype(int):
+                near = image[max(0, v - r):v + r + 1, max(0, u - r):u + r + 1].reshape(-1, 3)
+                seen = {tuple(c) for c in near.tolist()}
+                total += 1
+                found += bool(seen & colours)
+        if found < OUTLINE_MIN_SHARE * total:
             return False
     return True
+
+
+def png_pixels(data: bytes) -> Any:
+    """The pixels (rows x columns x RGB) of an 8-bit RGB PNG without interlacing, as the
+    service writes the bird's-eye image; ValueError for any other file."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    chunks: dict[bytes, bytes] = {}
+    at = 8
+    while at + 8 <= len(data):
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        chunks[kind] = chunks.get(kind, b"") + data[at + 8:at + 8 + n]
+        at += n + 12
+    try:
+        w, h, *form = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+        raw = np.frombuffer(zlib.decompress(chunks[b"IDAT"]), np.uint8).reshape(h, 1 + 3 * w)
+    except (KeyError, struct.error, zlib.error) as exc:
+        raise ValueError(f"a damaged PNG: {exc!r}") from exc
+    if form != [8, 2, 0, 0, 0] or raw[:, 0].max(initial=0) > 4:
+        raise ValueError(f"not an 8-bit RGB PNG without interlacing: {form}")
+    kinds, x = raw[:, :1], raw[:, 1:].reshape(h, w, 3)
+    out = np.zeros((h + 1, w + 1, 3), np.int16)  # a row above and a column to the left of zeros
+    for d in range(h + w - 1):  # a pixel needs its left, upper and upper left ones: by diagonals
+        r = np.arange(max(0, d - w + 1), min(h, d + 1))
+        c = d - r
+        left, up, corner = out[r + 1, c], out[r, c + 1], out[r, c]
+        dl, du, dc = abs(up - corner), abs(left - corner), abs(left + up - 2 * corner)
+        paeth = np.where((dl <= du) & (dl <= dc), left, np.where(du <= dc, up, corner))
+        guess = np.choose(kinds[r], [np.zeros_like(left), left, up, (left + up) // 2, paeth])
+        out[r + 1, c + 1] = (x[r, c] + guess) & 255
+    return out[1:, 1:].astype(np.uint8)
 
 
 def align(a: dict[str, Any], b: dict[str, Any]) -> Any:
@@ -786,7 +845,9 @@ class Runner:
         if "O1" in self.caps and objs is not None:
             meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye",
                                     params={"version": version})
-            self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs))
+            png, _ = self.api.call("GET", self.path + "/birdseye.png", "GET birdseye.png",
+                                   params={"version": version})
+            self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs, png))
 
     def under_load_ratios(self) -> dict[str, Any] | None:
         """interactive.latency_under_load#ratio over the run's idle median: one for the updates

@@ -133,4 +133,3 @@ def test_health_reports_the_memory_over_http() -> None:
     h = TestClient(create_app(state)).get(p.ROUTE_HEALTH).json()
     assert h["status"] == "ready" and h["last_oom"] is None
     assert h["memory"] == {"allocated_gib": 8.0, "driver_gib": 8.25, "limit_gib": 10.0}
-

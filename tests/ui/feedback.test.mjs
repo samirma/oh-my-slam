@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
-import { Loader } from '../../src/oh_my_slam/service/ui/js/load.mjs';
+import { LIMITS, Loader } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 import { ReadError } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { renderJobs, renderService } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
@@ -173,22 +173,26 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   Object.assign(app.state, { map: 'm', shown: 3, view: 'jobs', job: 'j1' });
   app.summary = { map: 'm', running_job: 'j1' };
   const last = () => syncs[syncs.length - 1];
+  const paths = [];
+  app.loader = { light: (path) => { paths.push(path); return new Promise(() => {}); } };
+  let at = 0;
+  const asked = () => { const w = last().get('job:0'); w.read(at += LIMITS.maxPollMs); return w; }; // its read is sent, past any back-off
   app.syncPollers();
-  assert.ok(last().has('job:j1'));
+  assert.ok(last().has('job:0'));
   // the first read fails before any answer: no body yet, still polled
-  last().get('job:j1').err(new ReadError('unreachable', 'no answer'));
+  asked().err(new ReadError('unreachable', 'no answer'));
   app.syncPollers();
-  assert.ok(last().has('job:j1'));
+  assert.ok(last().has('job:0'));
   assert.equal(app.watched.get('j1').error.code, 'unreachable');
   // an answer: the error is gone, the body kept
-  last().get('job:j1').ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
+  asked().ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
   assert.equal(app.jobErrors.has('j1'), false);
   // a transient failure: the last body stays, the error beside it, and the job is polled again
-  last().get('job:j1').err(new ReadError('internal', 'boom'));
+  asked().err(new ReadError('internal', 'boom'));
   assert.equal(app.watched.get('j1').state, 'registering');
   assert.equal(app.jobErrors.get('j1').code, 'internal');
   app.syncPollers(); // a new version shown, a view change, an overlay toggle
-  assert.ok(last().has('job:j1'));
+  assert.ok(last().has('job:0'));
   fakeDom();
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
@@ -197,19 +201,20 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   assert.ok(side.textContent.includes('job read: internal: boom (below: the last answer)'));
   assert.ok(side.textContent.includes('registering'));
   // a terminal state ends the poll
-  last().get('job:j1').ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
-  assert.ok(!last().has('job:j1'));
+  asked().ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
+  assert.ok(!last().has('job:0'));
   renderJobs(app, view, side);
   assert.ok(!side.textContent.includes('job read:'));
   // a job no longer kept ends it too
   app.state.job = 'j2';
   app.summary = { map: 'm', running_job: null };
   app.syncPollers();
-  assert.ok(last().has('job:j2'));
+  assert.ok(last().has('job:0'));
   const n = syncs.length;
-  last().get('job:j2').err(new ReadError('job_not_found', 'no such job'));
+  asked().err(new ReadError('job_not_found', 'no such job'));
   assert.equal(syncs.length, n + 1);
-  assert.ok(!last().has('job:j2'));
+  assert.deepEqual([...new Set(paths)], ['/api/jobs/j1', '/api/jobs/j2']);
+  assert.ok(!last().has('job:0'));
   delete globalThis.document;
   delete globalThis.Node;
 });

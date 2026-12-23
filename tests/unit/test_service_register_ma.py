@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping import register_ma
+from oh_my_slam.mapping import register_ma, standpoint
 from oh_my_slam.service import prior_first
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
@@ -119,6 +119,30 @@ def test_camera_only_frames_on_a_map_with_priors(client: Client) -> None:
     # MapAnything frames carry a displacement (0: committed at their image-only pose)
     assert job["quality"]["max_displacement_m"] == 0.0
     assert job["quality"]["max_displacement_deg"] == 0.0
+    # their depth meets the cloud at the solve's error against the map, not at the sigma to its
+    # origin (map.md §3); a frame registered on its prior and depth, at its own sigma
+    from oh_my_slam.mapping.anchored import AnchoredMap
+
+    kfs = {k.name: k for k in AnchoredMap.load(client.service.store.mapper_dir("m")).keyframes}
+    assert kfs["n0"].multi_view and kfs["n0"].sigma_pos_m >= 0.15
+    assert (kfs["n0"].placed or {})["solve"] < 0.01
+    assert 0 < (kfs["a1"].placed or {})["solve"] <= kfs["a1"].sigma_pos_m
+
+
+def test_a_solve_s_error_is_its_anchors_residual(tmp_path: Path) -> None:
+    """How far the call's stored views land from where the map has them; none with one."""
+    truth = [base_pose(0, -0.6), base_pose(0, 0.0), base_pose(0, 0.6)]
+    stored = _stored(tmp_path, truth)
+    off = [T.copy() for T in truth]
+    off[1][2, 3] += 0.3
+    views = [register_ma.MvView(T, np.ones((4, 4), np.float32), np.eye(3)) for T in off]
+
+    def solve_m(k: int) -> float:
+        reg = register_ma.Registration(lambda *_: [], [], stored[:k])
+        return reg._align(reg.pool, [], views[:k])[2][2]
+
+    assert solve_m(1) == 0.0
+    assert 0.1 < solve_m(3) < 0.3
 
 
 def test_a_mapanything_pose_unconstrained_in_translation_counts_its_rotation(
@@ -177,10 +201,11 @@ def test_too_close_and_a_new_map_without_origin(client: Client, tmp_path: Path) 
     am = AnchoredMap(tmp_path / "am")
     am.root.mkdir()
     work = type("W", (), {"name": "f", "camera_id": "cam", "index": 0})()
-    got, reg_s, fuse_s = prior_first._register_none(
-        None, am, [type("F", (), {"work": work})()], tmp_path, print,  # type: ignore[arg-type]
-        Job("j", "m", 0.0))
-    assert [(p.status, p.reason) for p in got] == [("rejected", "no_overlap")] and fuse_s == 0.0
+    run = prior_first._MaRun(
+        None, am, [type("F", (), {"work": work})()], tmp_path,  # type: ignore[arg-type]
+        standpoint.Pairs(), {}, Job("j", "m", 0.0), lambda: None)
+    assert run.first() == [] and run.fuse_s == 0.0
+    assert (run.got[0].status, run.got[0].reason) == ("rejected", "no_overlap")
 
 
 def test_out_of_memory_shrinks_the_calls(client: Client) -> None:

@@ -1,9 +1,10 @@
 # Default open vocabulary (curated LVIS/COCO nouns, indoor + outdoor). One label per line; the
 # first spelling of a concept is canonical. Lines starting with '#' are comments.
-# 'label = prompt' shows the detector 'prompt' for 'label', a wording it scores far higher (here
-# its COCO class names). 'tv' is COCO's name for TVs and monitors. See detect.py, Vocabulary.
+# 'label = prompt, prompt, ...' shows the detector these wordings for 'label': the first one it
+# scores far higher (COCO's class names), or the label and other names of the same thing (the best
+# one names it). 'tv' is COCO's name for TVs and monitors. See detect.py, Vocabulary.
 person
-chair
+chair = chair, office chair, swivel chair
 armchair
 stool
 bench
@@ -15,20 +16,20 @@ dining table
 coffee table
 side table
 desk
-cabinet
+cabinet = cabinet, kitchen cabinet, wall cabinet, overhead cabinet, base cabinet, sideboard
 cupboard
-wardrobe
+wardrobe = wardrobe, closet, armoire
 chest of drawers
 bookcase
-shelf
+shelf = shelf, floating shelf, wall shelf, metal shelf, shelving unit, ladder shelf, rack
 tv stand
 nightstand
 tv
-computer monitor
+computer monitor = computer monitor, monitor, screen, display
 laptop
 keyboard
-computer mouse = mouse
-cell phone
+computer mouse = mouse, vertical mouse
+cell phone = cell phone, phone, smart phone
 tablet computer
 remote control
 speaker
@@ -45,18 +46,18 @@ pendant lamp
 chandelier
 ceiling fan
 light switch
-power outlet
-air conditioner
+power outlet = power outlet, electrical outlet
+air conditioner = air conditioner, portable air conditioner
 radiator
 heater
 fan
 fireplace
-door
-window
+door = door, wooden door, door leaf, white door
+window = window, window pane, sliding window
 curtain
 blinds
 mirror
-picture frame
+picture frame = picture frame, framed picture, photo frame, framed photo, framed poster, picture
 painting
 poster
 rug
@@ -64,9 +65,9 @@ carpet
 cushion
 pillow
 blanket
-towel
+towel = towel, dishcloth, dishtowel
 basket
-box
+box = box, storage box, package, parcel
 cardboard box
 suitcase
 backpack
@@ -75,8 +76,8 @@ umbrella
 shoe
 boot
 hat
-jacket
-book
+jacket = jacket, coat, hoodie
+book = book, books, stack of books
 magazine
 newspaper
 notebook
@@ -90,7 +91,7 @@ potted plant
 flower
 vase
 candle
-figurine
+figurine = figurine, ornament, miniature house, cat figurine
 sculpture
 statue
 trophy
@@ -101,11 +102,11 @@ ball
 guitar
 piano
 drum
-bottle
+bottle = bottle, water bottle, plastic bottle
 wine bottle
 wine glass
 glass
-cup
+cup = cup, coffee cup, paper cup
 mug
 bowl
 plate
@@ -113,7 +114,7 @@ tray
 jar
 teapot
 kettle
-coffee maker
+coffee maker = coffee maker, coffee machine, espresso machine
 pitcher
 fork
 knife
@@ -127,7 +128,7 @@ pan
 pot
 microwave oven = microwave
 oven
-stove
+stove = stove, cooktop, gas stove, stove top, hob
 toaster
 blender
 refrigerator
@@ -142,7 +143,7 @@ bathtub
 shower
 soap dispenser
 toothbrush
-trash can
+trash can = trash can, waste bin, trash bin, garbage bin
 recycling bin
 bucket
 mop
@@ -154,7 +155,7 @@ fire extinguisher
 smoke detector
 thermostat
 bar counter
-counter
+counter = counter, kitchen counter, countertop, kitchen countertop, granite countertop
 kitchen island
 bar stool
 high chair
@@ -199,13 +200,13 @@ wine rack
 display case
 vending machine
 water dispenser
-column
+column = column, concrete column, concrete pillar
 pillar
 staircase
-railing
+railing = railing, metal railing, guardrail
 banister
 handrail
-ceiling light
+ceiling light = ceiling light, track light, light fixture, track lighting
 spotlight
 sign
 exit sign
@@ -236,7 +237,7 @@ mailbox
 bicycle
 motorcycle
 scooter
-car
+car = car, suv, parked car, hatchback
 taxi
 bus
 truck
@@ -260,7 +261,7 @@ flagpole
 banner
 billboard
 shop window
-storefront
+storefront = storefront, storefront window
 doorway
 window shutter
 shutter
@@ -269,7 +270,7 @@ steps
 sidewalk
 crosswalk
 road
-pole
+pole = pole, metal pole, post
 wire
 antenna
 satellite dish
@@ -317,3 +318,20 @@ folder
 binder
 drawer
 table
+# everyday things without which these take the nearest label above
+hose = hose, duct hose, corrugated pipe, vent hose, flexible duct
+partition = partition, divider, privacy panel, desk divider, room divider
+window sill = window sill, windowsill
+pen holder = pen holder, pencil cup, pencil holder, desk organizer
+clothes = clothes, clothing, garment
+sweater
+glove = glove, gloves
+sock
+reed diffuser
+air purifier
+dehumidifier
+circuit board = circuit board, electronic device
+pliers
+cabbage
+melon
+recycling container = recycling container, dumpster

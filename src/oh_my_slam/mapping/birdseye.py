@@ -6,8 +6,7 @@ both axes, as one 8-bit RGB PNG: image right is map +x, image up is map +y (seen
 image always covers the whole map — every map point, every OBB footprint, every keyframe camera
 centre — and the cameras it draws, so one map and one set of cameras give one pixel grid. From bottom to top:
 
-* ``cloud`` — the map cloud as ``color=rgb`` derives it (``reconstruction.cloud``), each pixel the
-  highest point that falls in it, without the ceiling or roof (``ceiling_cut``).
+* ``cloud`` — the map cloud in its photos' colours, each pixel the highest point that falls in it, without the ceiling or roof (``ceiling_cut``).
 * ``obb`` — every object of the map as the footprint of its upright OBB, outlined opaque in its
   colour (``OUTLINE_PX``, no anti-aliasing: the colour contract's exact triple), with its id in
   that colour on a tag of the background colour above the footprint; the tags lie under every
@@ -18,7 +17,7 @@ centre — and the cameras it draws, so one map and one set of cameras give one 
 
 Scale: ``MIN_METRES_PER_PX`` (1 cm) per pixel, or the smallest 1-2-5 step that keeps the drawn
 extent within ``MAX_SIDE_PX``; the grid is aligned to the scale, with ``MARGIN_PX`` around it. The
-PNG's text metadata (``Description`` and the keys of ``METADATA``) maps pixels to map coordinates
+PNG's text metadata (``render``) maps pixels to map coordinates
 and records the ceiling cut, the cameras' records and a
 legend of the marks drawn (``MARKS``: shape, colours, meaning)."""
 
@@ -33,10 +32,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from oh_my_slam.core.cloud_attrs import CloudAttrs
 from oh_my_slam.core.images import png_bytes
 from oh_my_slam.core.types import Pose
-from oh_my_slam.mapping import export, store
 
 LAYERS = ("cloud", "obb")
 MIN_METRES_PER_PX = 0.01
@@ -84,17 +81,6 @@ MARKS: dict[str, dict[str, str]] = {
     "located": {"shape": "triangle", "fill": _hex(CAMERA_FILL), "edge": _hex(CAMERA_EDGE),
                 "text": "a located camera, its tip and its line pointing where it looks, tagged "
                         "with the number of its image among the inputs (1: the first)"},
-}
-# the text metadata: key -> what it holds
-METADATA = {
-    "pixel_to_map": "2 x 3 affine matrix M: map (x, y) = M (u, v, 1)",
-    "map_to_pixel": "its inverse: pixel (u, v) = M (x, y, 1)",
-    "metres_per_pixel": "the scale",
-    "ceiling_cut_z": "the height from which map points are left out (null: none)",
-    "cameras": "the cameras drawn, as the JSON result represents them",
-    "map": "the map: its folder, or its name for the service's read",
-    "map_version": "the version drawn (the service's read)",
-    "legend": "the marks drawn (MARKS): each one's mark, shape, colours and meaning",
 }
 
 
@@ -213,11 +199,6 @@ def corners(centre: Any, size: Any, R2: Any) -> NDArray[np.float64]:
                       np.float64)
 
 
-def footprint(obj: Any) -> NDArray[np.float64]:
-    """The four horizontal corners (4, 2) of an object's upright OBB, in order around it."""
-    return corners(obj.obb.center, obj.obb.size, obj.obb.R[:2, :2])
-
-
 @dataclass(frozen=True)
 class Footprint:
     """An object as the image draws it: its id, its display colour and its footprint's corners
@@ -314,21 +295,6 @@ def _draw_camera(draw: Any, grid: Grid, cam: Camera) -> None:
     ahead, behind, half = LOCATED_PX  # a located camera
     shape = [c + d * ahead, c - d * behind + n * half, c - d * behind - n * half]
     draw.polygon([tuple(p) for p in shape], fill=CAMERA_FILL, outline=CAMERA_EDGE)
-
-
-def birdseye_png(reader: store.MapReader, cameras: Sequence[Camera]) -> bytes:
-    """The bird's-eye image of the map ``reader`` reads: its cloud and objects under
-    ``cameras``."""
-    from oh_my_slam.reconstruction.cloud import derive_cloud
-
-    _, objects = export.map_objects(reader)
-    cloud = derive_cloud(export.map_source(export.map_cloud(reader), objects, reader.frames),
-                         CloudAttrs(color="rgb"))
-    centres = np.array([fr.T_map_cam.t for fr in reader.frames]).reshape(-1, 3)
-    png, _ = render(np.asarray(cloud.xyz, np.float64).reshape(-1, 3), np.asarray(cloud.rgb),
-                    [Footprint(o.id, tuple(o.color), footprint(o)) for o in objects], cameras,
-                    centres, reader.root.name, lambda g: {"map": str(reader.root)})
-    return png
 
 
 def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],

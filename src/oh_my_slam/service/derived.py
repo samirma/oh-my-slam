@@ -72,8 +72,6 @@ from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import navgrid, relocalize
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import recorded_scale_sigma, valid_depth
-from oh_my_slam.mapping.objects import sightings_rgb
-from oh_my_slam.mapping.store import frame_name
 from oh_my_slam.segmentation.api import DOOR_LABEL, door_leaf
 from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.cameras import Camera
@@ -87,13 +85,7 @@ CACHE_OBJECTS = "objects.json"  # the objects read's answer of a version (``obje
 CACHE_VERSIONS = 3  # versions kept in memory beside each map's latest
 SHARED = ("volume.npz", "cloud.npz", "locate.npz")  # a version's files kept by content
 ANSWERS = 16  # read answers kept per version (grid parameters, objects)
-DEFAULT_CAMERA_HEIGHT_M = 1.0
-# what the older mapper records of an object beyond its box, kept for the objects read
-# the older mapper's sighting of an object is uncut (``objects.extent_from``) when none of its
-# mask lies in the image-border band (``Sighting.border``: that share)
-MAPPER_UNCUT_BORDER = 0.0
-MAPPER_OBJECT_KEYS = ("score", "label_votes", "observations", "created_update",
-                      "last_seen_update", "view_votes", "view_observations")  # a map with no floor at all: this far below its lowest camera
+DEFAULT_CAMERA_HEIGHT_M = 1.0  # a map with no floor at all: this far below its lowest camera
 
 
 @dataclass
@@ -366,7 +358,7 @@ class Derived:
                         internal = self.read_map(mapper)
                     except (OSError, OhMySlamError):
                         internal = None
-                self._derive(name, n, record, vdir, internal, cameras, files)
+                self._derive(name, n, record, vdir, internal, cameras)
                 self._share(name, vdir)
                 dv = DerivedVersion(name, n, record,
                                     json.loads((vdir / "meta.json").read_text()), vdir,
@@ -507,11 +499,11 @@ class Derived:
         return navgrid.Volume()
 
     def _derive(self, name: str, n: int, record: dict[str, Any], vdir: Path,
-                internal: InternalMap | None = None, cameras: dict[str, Any] | None = None,
-                files: dict[str, Any] | None = None) -> None:
+                internal: InternalMap | None = None, cameras: dict[str, Any] | None = None
+                ) -> None:
         """Derive a version into ``vdir`` (meta.json last) from its record, its mapper map
-        (``internal``; default: the map's current one), the map's cameras (default: the
-        store's) and, before it is committed, its JSON ``files``."""
+        (``internal``; default: the map's current one) and the map's cameras (default: the
+        store's)."""
         sim = Sim3.from_dict(record["sim3"])
         if cameras is None:
             internal = self._read(name)
@@ -535,10 +527,6 @@ class Derived:
                     raw = internal.depth(f["internal"])
                     if raw is not None:
                         d = (np.asarray(raw, np.float32) * np.float32(sim.s))
-                elif f.get("content") and f.get("added_version"):
-                    a = int(f["added_version"])
-                    d = self._kept_depth(name, a, f["name"],
-                                         (files or {}).get("kept_depth.json") if a == n else None)
                 depth_of[f["name"]] = d
             return depth_of[f["name"]]
 
@@ -567,11 +555,8 @@ class Derived:
             if ok is None or d is None:
                 continue
             K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
-            rel = internal.depth_rel(f["internal"]) if internal is not None and f.get("internal") \
-                else None
-            if rel is None:
-                rel = navgrid.SENSOR_DEPTH_REL if f.get("depth_kind") == "sensor" \
-                    else navgrid.MONO_DEPTH_REL
+            assert internal is not None  # its depth came from it
+            rel = internal.depth_rel(f["internal"]) or navgrid.MONO_DEPTH_REL
             # in the order of addition: what a later frame contradicts is removed (map.md §3)
             vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok, rel,
                           float(f.get("sigma_pos_m") or 0.0), stood)
@@ -667,23 +652,9 @@ class Derived:
         for o in (internal.objects() if internal is not None else []):
             R = np.asarray(o.get("R") or np.eye(3), np.float64)
             size = np.asarray(o.get("size") or [0.0, 0.0, 0.0], np.float64) * sim.s
-            # its views but those that are no view of it (map.md §5 "Ignored pixels")
-            masked = {int(f) for f in o.get("masked_frames") or []}
-            views = [{"frame": frame_name(int(v[0])),
-                      "centroid": sim.point(np.asarray(v[3:6], np.float64)).round(5).tolist(),
-                      "uncut": float(v[2]) <= MAPPER_UNCUT_BORDER}
-                     for v in o.get("sightings") or [] if len(v) >= 6 and int(v[0]) not in masked]
             objects.append({"id": o.get("id"), "label": o["label"],
                             "centre_m": sim.point(np.asarray(o["center"], np.float64)).tolist(),
-                            "size_m": size.tolist(), "yaw_deg": yaw_of(sim.R @ R),
-                            **{k: o[k] for k in MAPPER_OBJECT_KEYS if k in o},
-                            **({"views": views} if "sightings" in o else {}),
-                            # its observed colour from the sightings that carry one (map.md §5
-                            # ``mean_rgb``; none: a legacy record, the cloud's median then)
-                            **({"mean_rgb": rgb} if (rgb := sightings_rgb(
-                                o.get("sightings") or [], masked)) is not None else {}),
-                            # a support plane measured under it (``objects.support_level``)
-                            "supported": o.get("support_z") is not None})
+                            "size_m": size.tolist(), "yaw_deg": yaw_of(sim.R @ R)})
         atomic_write_json(vdir / "meta.json", {
             "version": n, "floor_z": float(floor), "floor_sigma": floor_sigma, "objects": objects,
             "doors": [o["centre_m"][:2] for o in objects if "door" in o["label"].lower()],
@@ -692,26 +663,6 @@ class Derived:
                             for o in objects if o["label"].lower() == DOOR_LABEL and o.get("id")
                             and door_leaf(o["size_m"])],
             "keyframes": [k.name for k in kfs], "keys": keys})
-
-    def _kept_depth(self, name: str, n: int, frame: str, held: dict[str, Any] | None = None
-                    ) -> NDArray[np.float32] | None:
-        """A too-close kept frame's depth image on the older mapper (metres; the version file
-        ``update.KEPT_DEPTH`` of the version that added it, ``held`` while that version is
-        being committed), or None."""
-        import base64
-
-        import cv2
-
-        if held is None:
-            p = self.store.version_file(name, n, "kept_depth.json")
-            if not p.exists():
-                return None
-            held = json.loads(p.read_text())
-        b64 = held.get(frame)
-        if not b64:
-            return None
-        mm = cv2.imdecode(np.frombuffer(base64.b64decode(b64), np.uint8), cv2.IMREAD_UNCHANGED)
-        return None if mm is None else (mm.astype(np.float32) / 1000.0)
 
     def _features(self, name: str, key: str, img: Path, ignore: NDArray[np.bool_] | None = None
                   ) -> tuple[NDArray[np.float32], NDArray[np.uint8], int, int] | None:

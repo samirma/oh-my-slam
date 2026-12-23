@@ -6,19 +6,17 @@ Part of the [high-level specification](../high_level_spec.md) (§8, §10).
   * monocular depth;
   * gravity and intrinsics;
   * segmentation;
-  * multi-view registration;
+  * multi-view registration (on demand, below);
   * whatever else mapping needs.
 
   Requests pay no start-up cost for resident models. `server.sh` starts and stops the server
   and talks to it over a local socket. Only the inference server loads models, except:
-  * The older mapper's COLMAP subprocess may load its built-in CPU `SIFT_LIGHTGLUE`
-    matcher to re-match weak or loosely verified SIFT pairs during updates.
   * For an external multi-view engine the server may start one isolated, offline child per
     call, at most one at a time, after verifying the pinned commit and SHA-256 digests of
     sources and weights. The server owns and reaps it, terminating it on cancellation,
-    shutdown or timeout. Each process confines MPS work to one thread. In this configuration
-    the external engine and MapAnything load on demand; release MapAnything before starting
-    the child.
+    shutdown or timeout. Each process confines MPS work to one thread. In every
+    configuration the multi-view models (an external engine, MapAnything) load on demand, by
+    the first request that needs them; release MapAnything before starting the child.
 * **Lanes.** These two lanes and the bulk step bound are required once `O3` itself is
   claimed. `O3-jobs` alone permits the single worker below (high_level_spec.md §12).
   * The **interactive** lane serves locate, frame analysis, dry runs and the registration phase

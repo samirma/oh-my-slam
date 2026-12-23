@@ -19,8 +19,7 @@ from oh_my_slam.mapping.anchored import AnchoredMap, Drift
 from oh_my_slam.service import prior_first
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, frame, new_map, prior
-from tests.unit.test_service_api import CAMERA, Client, frames_of
-from tests.unit.test_service_api import client as old  # noqa: F401
+from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, frames_for
 from tests.unit.test_service_prior_first import client as _client  # noqa: F401
 
@@ -105,29 +104,6 @@ def test_overlap_is_the_reference_image_s_coverage() -> None:
 
 
 # -- SI-13: prior conflicts on every engine ------------------------------------------------------
-
-
-def test_the_older_mapper_keeps_a_conflict_below_the_measurable_threshold(
-        old: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §4 (P16) on the older mapper: a conflicting frame whose mapper inliers fall short
-    of the measurable-pair threshold is kept at its prior, ``conflict_unsupported``, and the
-    mapper runs again without it."""
-    # no reference alone gives the measurable-pair threshold (``update._measurable``)
-    monkeypatch.setitem(old.backend.stats, "ref_measurable", 0.0)
-
-    def pr(i: int, T: np.ndarray) -> dict[str, Any]:
-        P = T.copy()
-        if i == 2:
-            P[:3, 3] += [0.0, 0.0, 0.5]
-        return {"trust": "metric", "T_map_cam": P.tolist(), "sigma_pos_m": 0.02}
-
-    frames, files, _ = frames_of(old, 6, prior=pr)
-    job = old.update("m", frames, files, {"cam": CAMERA})
-    assert job["state"] == "committed"
-    bad = job["inputs"][2]
-    assert (bad["status"], bad["reason"], bad["detail"]) == ("kept_at_prior", "no_overlap",
-                                                             "conflict_unsupported")
-    assert len(old.backend.calls) == 2 and len(old.backend.calls[1]) == 5
 
 
 # -- SI-12: pose duplicates that served the job --------------------------------------------------

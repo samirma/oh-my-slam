@@ -60,8 +60,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("POST", "/api/maps/{name}/updates", "post_update",
              "Start an update job (creates the map); with dry_run=1, check the frames and write "
              "nothing", {202: "Job", 200: "DryRun"},
-             ("invalid_request", "camera_conflict", "inference_unavailable", "payload_too_large"),
-             request="UpdateRequest", multipart=True,
+             ("invalid_request", "camera_conflict", "version_gone", "inference_unavailable",
+              "out_of_memory", "payload_too_large"), request="UpdateRequest", multipart=True,
              params=(MAP, Param("dry_run", "query", "integer", "1: answer a DryRun "
                                 "synchronously, write nothing (O10).", minimum=0, maximum=1)),
              groups=("O1", "O4", "O10")),
@@ -158,7 +158,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("GET", "/api/maps/{name}/pose", "get_pose",
              "Last recorded pose, with the version it was located in and that version's scale; "
              "takes no ?version (400 invalid_request, details.field version)", {200: "Pose"},
-             ("map_not_found", "no_pose", "invalid_request"), params=(MAP,), groups=("O5",)),
+             ("map_not_found", "no_pose", "version_gone", "invalid_request"), params=(MAP,),
+             groups=("O5",)),
     Endpoint("DELETE", "/api/maps/{name}", "delete_map", "Delete the map and its versions; "
              "map_busy while a job of the map is queued or running (never cancels a job)",
              {204: None}, ("map_not_found", "map_busy", "invalid_request"), params=(MAP,),
@@ -168,6 +169,6 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "client label), image masks, points, a range scan, depth and its sigma, in the map "
              "frame (map and T_map_cam), the pose's own frame (T_map_cam alone) or a "
              "gravity-aligned camera frame; frames[] adds motion stereo (baseline scale)", {200: "Analysis"},
-             ("invalid_request", "map_not_found", "inference_unavailable", "out_of_memory",
-              "payload_too_large"), request="AnalyseRequest", multipart=True, groups=("O7",)),
+             ("invalid_request", "map_not_found", "version_gone", "inference_unavailable",
+              "out_of_memory", "payload_too_large"), request="AnalyseRequest", multipart=True, groups=("O7",)),
 )

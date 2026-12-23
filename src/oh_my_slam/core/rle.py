@@ -81,10 +81,3 @@ def decode(rle: dict[str, Any]) -> NDArray[np.bool_]:
     if isinstance(counts, str):
         counts = string_to_counts(counts)
     return decode_counts(list(counts), h, w)
-
-
-def area(rle: dict[str, Any]) -> int:
-    counts = rle["counts"]
-    if isinstance(counts, str):
-        counts = string_to_counts(counts)
-    return int(sum(counts[1::2]))

@@ -191,37 +191,6 @@ def test_cloud_roundtrip(tmp_path: Path) -> None:
     assert len(Cloud.load(tmp_path / "none.npz").keys) == 0
 
 
-def test_drift() -> None:
-    d = Drift()
-    P = base_pose(0, 1.0, 0.0)
-    T0, sp, sr = d.predict(P, 0.02, 1.0)
-    assert np.allclose(T0, P) and (sp, sr) == (0.02, 1.0)
-    d.confirm(base_pose(0), P)
-    T1, sp1, sr1 = d.predict(base_pose(90, 2.0, 0.0), 0.02, 1.0)
-    assert np.allclose(T1[:3, 3], base_pose(90, 1.0, 0.0)[:3, 3]) and sp1 > 0.09 and sr1 > 2
-    # map.md §1 (P16): the root sum of squares of the prior's and the drift's own, which is its
-    # fit's sigma and its growth with the distance to the nearest supporting frame's prior
-    P2 = base_pose(90, 2.0, 0.0)
-    dist = float(np.linalg.norm(P2[:3, 3] - P[:3, 3]))
-    assert d.support == [P[:3, 3].tolist()]
-    assert sp1 == pytest.approx(math.hypot(0.02, an.DRIFT_POS_REL * dist))
-    d.fit_sigma = (0.03, 0.4)
-    sp2, sr2 = d.predict(P2, 0.02, 1.0)[1:]
-    assert sp2 == pytest.approx(math.hypot(0.02, 0.03, an.DRIFT_POS_REL * dist))
-    assert sr2 == pytest.approx(math.hypot(1.0, 0.4, an.DRIFT_ROT_DEG_PER_M * dist))
-    # the same rule as the older mapper's (every engine)
-    from oh_my_slam.service.update import drift_grown
-    assert (sp2, sr2) == drift_grown(0.02, 1.0, P2, d.fit_sigma, d.support)
-    assert Drift.from_json(d.to_json()).fit_sigma == (0.03, 0.4)
-    d.fit_sigma = (0.0, 0.0)
-    d.confirm(base_pose(0, 0.05), base_pose(0, 1.05))  # too short to tell the odometry's scale
-    assert d.evidence == []
-    d.confirm(base_pose(0, 1.0), base_pose(0, 2.13))
-    assert d.odo_scale == pytest.approx(0.95 / 1.08, rel=1e-6)
-    assert Drift.from_json(d.to_json()).odo_scale == d.odo_scale
-    assert Drift.from_json(Drift().to_json()).ref_T is None
-
-
 def test_scale_state() -> None:
     s = ScaleState()
     s.estimate(1.0)
@@ -290,7 +259,7 @@ def test_cold_start_sweep_with_depth(tmp_path: Path) -> None:
     m = new_map(tmp_path)
     first = m.update([frame("a0", base_pose(0))])
     assert first[0].status == "registered" and first[0].method == "origin"
-    assert m.created_with == "metric" and m.up_check_deg is None  # depth image: no gravity asked
+    assert m.created_with == "metric"
     pls = m.update(sweep(30.0, 11))
     # s0 stands where a0 does: a pose duplicate of it (api.md §4)
     assert (pls[0].status, pls[0].reason, pls[0].duplicate_of) == ("rejected", "duplicate", "a0")
@@ -332,7 +301,6 @@ def test_cold_start_sweep_with_depth(tmp_path: Path) -> None:
 def test_sweep_with_monocular_depth_and_camera_height(tmp_path: Path) -> None:
     m = new_map(tmp_path)
     m.update([frame("a0", base_pose(0), depth=False, mono=1.2, height=0.5)])
-    assert m.up_check_deg is not None and m.up_check_deg < 15
     pls = m.update(sweep(30.0, 6, depth=False, mono=1.2, height=0.5))
     assert pls[0].reason == "duplicate"  # where the origin stands
     assert all(p.status == "registered" for p in pls[1:])
@@ -550,10 +518,7 @@ def test_fusion_ignores_masked_pixels(tmp_path: Path) -> None:
     assert len(m.cloud.keys) > n
 
 
-def test_up_check_without_gravity(tmp_path: Path) -> None:
-    m = new_map(tmp_path)
-    m.update([frame("a0", base_pose(0), depth=False, mono=1.0, up=None)])
-    assert m.up_check_deg is None
+def test_an_empty_map_has_no_floor(tmp_path: Path) -> None:
     floor, pts = AnchoredMap(tmp_path / "e").floor_and_bounds()
     assert floor is None and len(pts) == 0
     assert AnchoredMap(tmp_path / "e").floor() == (None, FLOOR_SIGMA_DEFAULT_M)
@@ -892,7 +857,7 @@ def test_a_snapshot_of_a_map_without_mapper_folder(tmp_path: Path) -> None:
     assert s.snapshot("m", tmp_path / "x") is None
     s.add_cameras("m", {"cam": {"fx": 1.0, "fy": 1.0, "cx": 0.5, "cy": 0.5, "width": 1,
                                 "height": 1}}, {})
-    s.commit("m", {"frames": []}, None)
+    s.commit("m", {"engine": "anchored", "frames": []}, None)
     assert s.snapshot("m", tmp_path / "x")["version"] == 1  # type: ignore[index]
     assert not (tmp_path / "x").exists()
 

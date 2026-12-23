@@ -52,7 +52,6 @@ LOW_RATIO = 0.4  # a located pose's inlier ratio below this is a weak consensus 
 WEAK_CONSENSUS_SIGMA = (0.05, 1.0)  # ... whose sigmas are then at least these (m, deg)
 SIGMA_SCALE = 1.0  # the covariance sigma's factor before the floor is added
 DEPTH, NO_DEPTH = "depth", "nodepth"
-TRUSTS = ("metric", "drifting", "none")
 # (m, deg): the image-registration noise of one image pose, by data kind (module docstring).
 # With depth: the measured 7.2 mm / 1.06° of a pose fused with a metric prior of 2° (the default)
 # needs an image noise of about 8 mm / 1.25° (1 / 1.06² = 1 / 1.25² + 1 / 2²). Without depth

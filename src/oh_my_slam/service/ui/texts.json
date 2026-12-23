@@ -35,9 +35,9 @@
   "contribution": {
     "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent or floor_inconsistent, which withhold that content.",
     "provisional": "Its pose is in the map; its content (points, occupancy, heights, objects) enters with its fusion.",
-    "content_withheld": "It keeps its pose and counts for free-by-rule cells, but its content (points, occupancy, heights, objects) is left out; on the older mapper engine only its grid evidence (occupancy, free space from its depth, heights) is left out, its cloud points and objects stay.",
+    "content_withheld": "It keeps its pose and counts for free-by-rule cells, but its content (points, occupancy, heights, objects) is left out.",
     "kept_at_prior": "It contributes only free-by-rule grid cells (its camera stand and near blind disc), until a later job's images confirm it.",
-    "too_close": "With a metric prior it still contributes at its prior pose, never as scale evidence: its detections to object records and detection_votes and, from a depth image, its depth points to the cloud, occupancy and heights; on the older mapper engine only its depth, to occupancy and heights. With a drifting prior it contributes only free-by-rule grid cells. The input status does not say which prior it had.",
+    "too_close": "With a metric prior it still contributes at its prior pose, never as scale evidence: its detections to object records and detection_votes and, from a depth image, its depth points to the cloud, occupancy and heights. With a drifting prior it contributes only free-by-rule grid cells. The input status does not say which prior it had.",
     "conflict_unsupported": "It contributes nothing to the map, not even free-by-rule cells, until a later job's images confirm it.",
     "rejected": "It contributes nothing to the map."
   },
@@ -50,8 +50,15 @@
     "max_rejected_share": "Too large a share of the frames was rejected.",
     "hard_limit": "A hard limit of the service refused the update.",
     "prior_frames_rejected": "Frames with metric priors were rejected on the map's first update.",
+    "priors_not_level": "The poses sent are not level: their z axis is not the direction the photos show as up.",
     "rotation_inconsistent": "The images contradict the committed rotations between frames beyond the limit.",
     "depth_inconsistent": "The new frames' depth contradicts the map's keyframes."
+  },
+  "prior_gravity_state": {
+    "level": "The poses sent are level: {angle} from the gravity the photos show (limit {limit}).",
+    "tilted": "The poses sent are {angle} from level (limit {limit}), by the gravity {agreeing} of {frames} photos show. A map made with them would be tilted.",
+    "weak": "The first poses may not be level: they are {angle} from the gravity the photos show (limit {limit}), but only {agreeing} of {frames} photos agree, too few to be sure.",
+    "unchecked": "This map is probably tilted: its first poses are {angle} from the gravity one photo showed (limit {limit}). It was made before such poses were refused."
   },
   "body_link_state": {
     "used": "Used: the body link constrained this frame's pose.",
@@ -66,7 +73,7 @@
     "from_moving": "The from frame was not standing.",
     "no_match": "The two images matched too little.",
     "inconsistent": "The images' relative rotation disagrees with the link's.",
-    "engine": "The older mapper uses no body links."
+    "engine": "The engine that placed the frame uses no body links."
   },
   "pose_state": {
     "fused": "Fused: registered and merged into the map.",
@@ -111,6 +118,8 @@
     "blur": "Some images are blurred: hold the camera still for each photo.",
     "too_close": "Some images were taken too close to what they show: step back.",
     "priors": "The poses sent disagree with the images: check that each pose belongs to its image, that it is the camera's optical frame (x right, y down, z forward) in a map frame with z up, and that its sigmas are honest.",
+    "level_map": "Correct the poses: the frame they are given in is tilted. Its z axis must point up, against gravity. The direction the photos show as up is prior_gravity.up in the quality report. Without poses, the photos alone level a new map.",
+    "level_camera": "Correct the poses: every camera points higher or lower than its pose says. Check the angle at which the camera is mounted on the robot. The direction the photos show as up, seen from each camera's heading, is prior_gravity.up in the quality report. Without poses, the photos alone level a new map.",
     "duplicate": "Some images are already in the map, by name or by content: remove them, or give them new names.",
     "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them.",
     "depth": "Some images contradict the depth of the others: check the camera's focal length and the poses.",

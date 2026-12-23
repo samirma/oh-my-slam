@@ -3,10 +3,12 @@ splits, metrics, contracts, baseline, recorded request sets and the local servic
 
 from __future__ import annotations
 
+import io
 import json
 import stat
 import struct
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +17,11 @@ import evaluate as ev
 import numpy as np
 import pytest
 import rpl_targets as rt
+from PIL import Image
 from rpl_api import Api, Log
 from rpl_validate import Validator
 
-from .fake_server import Config, Fake
+from .fake_server import Config, Fake, birdseye_png
 
 NAMES = [f"2026_{i:02d}.jpg" for i in range(6)]
 
@@ -107,7 +110,8 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
         assert m[mid]["status"] != "not_measured", (mid, m[mid])
     # the lists were timed on a data folder topped up to 8 maps and 40 kept jobs, the fillers
     # deleted with the runs' maps afterwards
-    assert {k: res["operator_lists"][k] for k in ("maps", "jobs")} == {"maps": 8, "jobs": 40}
+    # a filler job that ends before its cancel arrives commits, and its one map is listed too
+    assert res["operator_lists"]["jobs"] == 40 and res["operator_lists"]["maps"] in (8, 9)
     assert res["operator_lists"]["filler_maps"] >= 3
     assert m["operator.lists_latency"]["n"] == 10 and m["operator.lists_latency"]["basis"]
     # the run's largest map stands for the house-sized one: named, with its keyframes
@@ -392,6 +396,50 @@ def test_images_cameras_and_splits(examples: Path) -> None:
         ev.split(3, "bogus")
 
 
+def test_the_birdseye_image_must_show_each_footprint_where_its_metadata_says() -> None:
+    """evaluation.md "Contracts": ``pixel_to_map`` agrees with the objects' footprints. A mirrored,
+    turned or shifted one that keeps every object inside the image is still wrong."""
+    s = 0.05
+    meta = {"width": 200, "height": 160, "pixel_to_map": [[s, 0, -5.0], [0, -s, 4.0]]}
+    a = {"id": 1, "label": "desk", "centre_m": [2.0, 1.5, 0.4], "size_m": [1.6, 0.6, 0.8],
+         "yaw_deg": 30.0, "color": [200, 40, 40], "state": "confirmed"}
+    b = {**a, "id": 2, "centre_m": [-3.0, -2.0, 0.4], "yaw_deg": 0.0, "color": [40, 200, 40]}
+    objs = {"objects": [a, b, {**b, "id": 3, "centre_m": [90, 0, 0], "state": "struck"}]}
+    png = birdseye_png(meta, objs)
+    assert ev.birdseye_agrees(meta, objs, png)
+    for wrong in ([[-s, 0, 5.0], [0, -s, 4.0]], [[s, 0, -5.0], [0, s, -4.0]],
+                  [[s, 0, -4.5], [0, -s, 4.0]], [[0, 0, 0], [0, 0, 0]]):
+        assert not ev.birdseye_agrees({**meta, "pixel_to_map": wrong}, objs, png), wrong
+    assert not ev.birdseye_agrees(meta, {"objects": [{**a, "yaw_deg": 120.0}, b]}, png)
+    assert not ev.birdseye_agrees(meta, {"objects": [{**a, "centre_m": [50, 0, 0]}]}, png)
+    assert not ev.birdseye_agrees({**meta, "width": 199}, objs, png)
+    assert not ev.birdseye_agrees(meta, objs, png[:200])  # no image is no agreement
+
+
+def test_a_png_is_read_without_pillow() -> None:
+    """The evaluator needs only numpy: every row filter of the format, against Pillow's reading."""
+    rng = np.random.default_rng(0)
+    h, w = 15, 11
+    rows = b"".join(bytes([r % 5]) + rng.integers(0, 256, 3 * w, np.uint8).tobytes()
+                    for r in range(h))
+
+    def png(form: tuple[int, ...], body: bytes) -> bytes:
+        def chunk(kind: bytes, b: bytes) -> bytes:
+            return struct.pack(">I", len(b)) + kind + b + struct.pack(">I", zlib.crc32(kind + b))
+
+        z = zlib.compress(body)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, *form)) \
+            + chunk(b"IDAT", z[:50]) + chunk(b"IDAT", z[50:]) + chunk(b"IEND", b"")
+
+    good = png((8, 2, 0, 0, 0), rows)
+    with Image.open(io.BytesIO(good)) as img:
+        assert np.array_equal(ev.png_pixels(good), np.asarray(img))
+    for bad in (b"GIF89a", good[:60], png((8, 2, 0, 0, 1), rows), png((8, 2, 0, 0, 0), rows[1:]),
+                png((8, 2, 0, 0, 0), b"\x05" + rows[1:])):
+        with pytest.raises(ValueError):
+            ev.png_pixels(bad)
+
+
 def test_measures() -> None:
     s = ev.Samples()
     a = {"frames": [{"name": "a", "T_map_cam": np.eye(4).tolist(), "pose_state": "fused"},
@@ -407,11 +455,6 @@ def test_measures() -> None:
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "id": 2}]}, s)
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "centre_m": [5, 0, 0]}]}, s)
     assert s.values["objects.id_stability"] == [0.0]
-    meta = {"width": 10, "height": 10, "pixel_to_map": [[1, 0, 0], [0, 1, 0]]}
-    assert ev.birdseye_agrees(meta, {"objects": [obj]})
-    assert not ev.birdseye_agrees(meta, {"objects": [{**obj, "centre_m": [50, 0, 0]}]})
-    assert not ev.birdseye_agrees({**meta, "pixel_to_map": [[0, 0, 0], [0, 0, 0]]},
-                                  {"objects": []})
     ev.later_wins([{"objects": [obj]}], ["cup"], s)  # one version: nothing to compare
     other = {**obj, "id": 3, "label": "book"}
     ev.later_wins([{"objects": [obj, other]}, {"objects": [{**other, "centre_m": [0.1, 0, 0]}]}],

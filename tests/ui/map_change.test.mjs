@@ -111,6 +111,43 @@ test('while another map loads nothing of the previous one is drawn; a new versio
   assert.deepEqual([view.clip, view.closer, view.d.points.state], [null, null, 'loading']);
 }));
 
+// ui.md §5 "Clip": the height each point mesh is cut at, as the shader is told it
+const cutAt = (view) => {
+  view.loc.clip = 'clip';
+  view.canvas.drawn = [];
+  view.draw();
+  return view.canvas.drawn.filter((c) => c[0] === 'uniform1f' && c[1] === 'clip').map((c) => c[2]);
+};
+const readout = (view) => [view.info.textContent, view.legend.textContent];
+
+test('the 3-D view shows the full height until the slider hides points, and again when it is fully raised', () => withDom(() => {
+  const { app, bodies } = setup();
+  // the camera far below the top of the bounds: a ceiling or an upper storey
+  bodies['a|frames|1'] = { frames: [{ name: 'f1', pose_state: 'fused', camera_id: 'c', T_map_cam: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.4], [0, 0, 0, 1]] }] };
+  app.summary = { ...summary('a', 4), bounds_m: { min: [0, 0, 0], max: [4, 4, 9] } };
+  const view = view3dOf(app);
+  view.closer = { centre: [0, 0, 8] };
+  view.update();
+  assert.ok(cutAt(view).every((z) => z > 1e6), String(cutAt(view)));
+  assert.deepEqual([view.clip, view.clipInput.max, view.clipInput.value], [null, '9.5', '9.5']);
+  for (const text of readout(view)) assert.match(text, /clip off: full height/);
+  // lowered: the overview and the closer look are cut, never the lines
+  view.clipInput.on.input({ target: { value: '2', max: '9.5' } });
+  assert.deepEqual([view.clip, cutAt(view)[0], cutAt(view).at(-1) > 1e6], [2, 2, true]);
+  for (const text of readout(view)) assert.match(text, /clip above 2\.00 m/);
+  // Fit changes the camera only
+  view.root.all((e) => e.attrs['data-key'] === '3d-fit')[0].on.click();
+  assert.equal(view.clip, 2);
+  // fully raised: nothing hidden, not at a taller new version either
+  view.clipInput.on.input({ target: { value: '9.5', max: '9.5' } });
+  assert.equal(view.clip, null);
+  app.maps[0].latest_version = app.state.shown = 2;
+  app.summary = { ...summary('a', 4, 2), bounds_m: { min: [0, 0, 0], max: [4, 4, 12] } };
+  view.update();
+  assert.ok(cutAt(view).every((z) => z > 1e6));
+  assert.deepEqual([view.clipInput.max, view.clipInput.value], ['12.5', '12.5']);
+}));
+
 test('the closer look and the points coloured by object follow the bodies they are drawn from', () => withDom(() => {
   const { app, bodies } = setup();
   const view = view3dOf(app);

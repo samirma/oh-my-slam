@@ -12,7 +12,9 @@ translation-unconstrained: one standpoint. The pair's *overlap* is the smaller o
 8 x 8 inlier-cell coverages (``anchored.cell_share``, map.md §1 "Overlap"). The image-measured
 relative rotation is that of the relative pose refined on the epipolar inliers
 (``refined_rotation``: Huber-robust Sampson error, from the essential matrix's pose and from the
-rotation-only fit), independent of any joint solve. When both frames carry depth images, the fit
+rotation-only fit), independent of any joint solve; where a plain turn, or the other relative pose
+of a plane, explains the matches too, the cycle rule's chain of stronger pairs chooses, and without
+one the pair is not measurable (``two_readings``, ``plane_reading``, ``_reading``). When both frames carry depth images, the fit
 is the first of up to ``EPIPOLAR_HYPOTHESES`` sequential hypotheses that the pair's depth images
 confirm (``anchored.depth_check``) after a PnP refinement on its depth-lifted inliers kept on its
 hypothesis (``depth_pose``), whose rotation is then the measured one: repetitive or symmetric
@@ -80,7 +82,6 @@ from oh_my_slam.mapping.anchored import (
     CANDIDATE_MAX_DIST_M,
     DEPTH_CONFIRM_AGREEMENT,
     EPIPOLAR_HYPOTHESES,
-    EPIPOLAR_MIN_MATCHES,
     K_SIGMA,
     MEASURABLE_INLIERS,
     MEASURABLE_OVERLAP,
@@ -135,7 +136,6 @@ PAIR_MAX_DEG = 10.0  # ... or one pair's above this
 # its registered frames (the depth-consistency resolution's limits)
 ROTATION_RUNS = 3
 ROTATION_MAX_SHARE = 0.5
-MIN_MATCHES = EPIPOLAR_MIN_MATCHES  # a pair with fewer epipolar inliers is not measured
 # a measurable pair (map.md §1) has this many epipolar inliers: a weakly overlapping pair's
 # two-view rotation is off by 4-8 deg on 50 inliers (test room), which no committed map could
 # meet within the 10 deg pair limit
@@ -169,6 +169,20 @@ PNP_MAX_STEP_DEG = 5.0
 # map.md §1 "Cycle consistency" (P20, P28: every pair): a pair whose two-view rotation disagrees
 # by more than this with the chain of stronger measured pairs is not measurable
 CYCLE_MAX_DEG = 10.0
+# ``TwoView.turn``: a pair has two readings when a plain turn holds this share of its epipolar
+# inliers and lies at least this far from its refined relative pose. A camera turning in place by
+# an angle also fits, almost exactly, a camera turning by twice that angle while it moves past
+# points that all lie near the circle through its two centres (``two_readings``)
+TURN_READING_SHARE = 0.5
+TURN_READING_MIN_DEG = 5.0
+# ``TwoView.plane``: the matches of one plane (a facade) fit two relative poses (``plane_reading``):
+# a homography holds at least this share of the epipolar inliers, and the other pose, at least
+# this far away (a refined pose is good to 0.1-0.6 deg), costs at most this many times the refined one's (on a street's
+# facades the true pose cost 0.89-1.13 times the false one's; a false one a few points off the
+# plane give away, 2.1 times and more)
+PLANE_READING_SHARE = 0.5
+PLANE_READING_MIN_DEG = 2.0
+PLANE_READING_COST = 2.0
 LOG_HYPOTHESES = EPIPOLAR_HYPOTHESES  # (L1) at most this many hypothesis lines per pair
 # ``turn_parallax``: a rotation-only consensus holding this share of the epipolar inliers (the
 # supported-hypothesis share) and one standpoint measures a turn in place whose epipolar
@@ -241,9 +255,20 @@ class TwoView:
     # fit's depth pose predicts there (``anchored.predicted_parallax``): translational twins
     measured_px: float | None = None
     predicted_px: float | None = None
+    # the pair's other reading, the plain turn that explains its matches too (``two_readings``);
+    # None when it has one reading. The chain of stronger pairs chooses (``_reading``)
+    turn: Array | None = None
+    # its other reading when its matches lie on one plane, that plane's other relative pose
+    # (``plane_reading``); chosen as the turn is
+    plane: Array | None = None
     # the pair's matches: a's and b's pixels of its largest consensus (not cached on disk)
     ua: Array | None = field(default=None, repr=False)
     ub: Array | None = field(default=None, repr=False)
+
+    @property
+    def others(self) -> list[Array]:
+        """Its readings but the refined pose ``R_ab`` (``turn``, ``plane``)."""
+        return [R for R in (self.turn, self.plane) if R is not None]
 
     @property
     def unconstrained(self) -> bool:
@@ -266,8 +291,10 @@ class TwoView:
         """The same fit with the frames swapped (a's camera in b's)."""
         t = None if self.t_m is None else -self.R_ab.T @ self.t_m
         ag = None if self.agreement is None else (self.agreement[1], self.agreement[0])
-        return dataclasses.replace(self, R_ab=self.R_ab.T, t_m=t, agreement=ag, ua=self.ub,
-                                   ub=self.ua)
+        turn = None if self.turn is None else self.turn.T
+        plane = None if self.plane is None else self.plane.T
+        return dataclasses.replace(self, R_ab=self.R_ab.T, t_m=t, agreement=ag, turn=turn,
+                                   plane=plane, ua=self.ub, ub=self.ua)
 
     def to_json(self) -> dict[str, Any]:
         """For the stored pairs' cache (``Pairs.cache``): its fields but the pixels."""
@@ -276,7 +303,9 @@ class TwoView:
                 "depth": self.depth, "ambiguous": self.ambiguous, "hyp": self.hyp,
                 "t_m": None if self.t_m is None else self.t_m.tolist(),
                 "agreement": None if self.agreement is None else list(self.agreement),
-                "measured_px": self.measured_px, "predicted_px": self.predicted_px}
+                "measured_px": self.measured_px, "predicted_px": self.predicted_px,
+                "turn": None if self.turn is None else self.turn.tolist(),
+                "plane": None if self.plane is None else self.plane.tolist()}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> TwoView:
@@ -287,15 +316,18 @@ class TwoView:
                        int(d.get("hyp", 0)),
                        None if d.get("t_m") is None else np.asarray(d["t_m"], np.float64),
                        None if ag is None else (float(ag[0]), float(ag[1])),
-                       d.get("measured_px"), d.get("predicted_px"))
+                       d.get("measured_px"), d.get("predicted_px"),
+                       None if d.get("turn") is None else np.asarray(d["turn"], np.float64),
+                       None if d.get("plane") is None else np.asarray(d["plane"], np.float64))
 
 
 def refined_rotation(ra: Array, rb: Array, starts: list[tuple[Array, Array]], thr: float
-                     ) -> Array:
+                     ) -> tuple[Array, float]:
     """The relative rotation R (b's camera in a's: x_a ~ R x_b + t) of the relative pose that
     minimises the Huber-robust Sampson error of the essential matrix [t]x R over the pair's
     epipolar inliers (rays ``ra``, ``rb``, normalised image units, ``thr`` the Huber scale),
-    from each start (rotation, translation direction); the lowest cost wins."""
+    from each start (rotation, translation direction); the lowest cost wins. Returns it with
+    its cost."""
     from scipy.optimize import least_squares
 
     xa, xb = np.asarray(ra, np.float64), np.asarray(rb, np.float64)
@@ -317,7 +349,7 @@ def refined_rotation(ra: Array, rb: Array, starts: list[tuple[Array, Array]], th
         if best is None or r.cost < best[0]:
             best = (float(r.cost), exp_so3(r.x[:3]) @ R0)
     assert best is not None
-    return best[1]
+    return best[1], best[0]
 
 
 def turn_parallax(px: Array, rot: NDArray[np.bool_]) -> float:
@@ -336,6 +368,43 @@ def turn_parallax(px: Array, rot: NDArray[np.bool_]) -> float:
         return allp
     own = float(np.median(px[rot]))
     return own if own < PARALLAX_MAX_PX else allp
+
+
+def two_readings(R_ab: Array, R_turn: Array, turn_share: float) -> bool:
+    """Whether a pair's matches have two readings (map.md §1: a turn in place satisfies every
+    essential matrix): the refined relative pose ``R_ab`` and the plain turn ``R_turn`` that
+    holds ``turn_share`` of its epipolar inliers, clearly apart. Neither the inliers nor the
+    fits' costs tell which is true: on ``examples/camera`` (a head turning in place) the refined
+    pose doubled the tilt of 15 pairs at 6-22 times the lower cost, on ``examples/office_sequence``
+    (a phone carried along) the refined pose is the true one, by as much (README "Two readings
+    of a turn")."""
+    return turn_share >= TURN_READING_SHARE and rot_deg(R_turn.T @ R_ab) >= TURN_READING_MIN_DEG
+
+
+def plane_reading(e: Epipolar, R_ab: Array, cost: float) -> Array | None:
+    """The other relative rotation of a pair whose matches lie on one plane (a facade, a wall, a
+    poster), None without one. The homography of a plane decomposes into two relative poses with
+    the plane in front of the cameras, and on matches of that plane alone both have the same
+    epipolar error: the few matches off it, noise and lens error choose the refined pose
+    (``R_ab``, its ``cost``), which was 5-10 deg off the photos' true rotation on two pairs of
+    a street video (README "Two readings of a plane"). When a homography holds
+    ``PLANE_READING_SHARE`` of the epipolar inliers, each of its poses at least
+    ``PLANE_READING_MIN_DEG`` from ``R_ab`` is refined on all of them; the cheapest that is still
+    as far, at no more than ``PLANE_READING_COST`` times ``cost``, is the other reading."""
+    H, mask = cv2.findHomography(e.rb[:, :2], e.ra[:, :2], cv2.RANSAC, 2.0 * e.thr)
+    if H is None or float(np.mean(mask)) < PLANE_READING_SHARE:
+        return None
+    on = e.rb[mask.ravel().astype(bool)]
+    _, Rs, ts, ns = cv2.decomposeHomographyMat(H, np.eye(3))
+    starts = [(np.asarray(R, np.float64), np.asarray(t, np.float64).ravel())
+              for R, t, n in zip(Rs, ts, ns, strict=True)
+              if np.mean(on @ np.asarray(n, np.float64).ravel() > 0) > 0.5
+              and np.linalg.norm(t) > 0 and rot_deg(R.T @ R_ab) >= PLANE_READING_MIN_DEG]
+    if not starts:
+        return None
+    R, c = refined_rotation(e.ra, e.rb, starts, e.thr)
+    return R if c <= PLANE_READING_COST * cost and rot_deg(R.T @ R_ab) >= PLANE_READING_MIN_DEG \
+        else None
 
 
 def _fit(a: View, b: View, e: Epipolar) -> TwoView | None:
@@ -368,12 +437,16 @@ def _fit(a: View, b: View, e: Epipolar) -> TwoView | None:
     n = len(e.ua)
     noise = math.degrees(float(np.sqrt(np.mean(np.minimum(ang, 2.0 * thr) ** 2))))
     share = min(cell_share(e.ua, a.K), cell_share(e.ub, b.K))
-    R_ab = R_epi
+    R_ab, turn, plane = R_epi, None, None
     if n >= CHECK_MIN_INLIERS and share >= VIEW_SHARE:
         t_a = -(np.asarray(R_e, np.float64).T @ np.asarray(t_e, np.float64).ravel())
-        R_ab = refined_rotation(e.ra, e.rb, [(R_epi, t_a), (R_rot, t_a), (R_rot, -t_a)], thr)
+        R_ab, cost = refined_rotation(e.ra, e.rb, [(R_epi, t_a), (R_rot, t_a), (R_rot, -t_a)],
+                                      thr)
+        if two_readings(R_ab, R_rot, float(np.mean(ang <= 2.0 * thr))):
+            turn = np.asarray(R_rot, np.float64)
+        plane = plane_reading(e, R_ab, cost)
     return TwoView(np.asarray(R_ab, np.float64), parallax, n, share,
-                   noise / math.sqrt(max(n, 1)), ua=e.ua, ub=e.ub)
+                   noise / math.sqrt(max(n, 1)), turn=turn, plane=plane, ua=e.ua, ub=e.ub)
 
 
 @dataclass
@@ -517,6 +590,7 @@ def two_view(a: View, b: View) -> TwoView | None:
                 if ok:
                     tv.R_ab, tv.t_m, tv.depth, tv.hyp = dp.T[:3, :3].copy(), \
                         dp.T[:3, 3].copy(), True, k
+                    tv.turn = tv.plane = None  # its depth images chose the reading
                     tv.agreement, tv.measured_px = (ab.ratio, ba.ratio), first.parallax
                     tv.predicted_px = predicted_parallax(e0.ua, a.K, da[0], da[1], dp.T,
                                                          math.sqrt(a.K.fx * b.K.fx))
@@ -768,10 +842,20 @@ def _chain(tree: dict[int, list[tuple[int, Array]]], i: int, j: int) -> Array | 
     return got.get(j)
 
 
-def consistent(views: Sequence[View], cand: list[tuple[int, int, TwoView]]
-               ) -> list[tuple[int, int, TwoView]]:
-    """``_cycle``'s kept pairs as (i, j, fit)."""
-    return [(g.i, g.j, g.tv) for g in _cycle(views, cand)]
+def _reading(a: View, b: View, tv: TwoView, chain: Array) -> TwoView:
+    """A pair of several readings (``TwoView.others``) at the one nearest to the ``chain`` of
+    strictly stronger pairs: its refined pose, or the plain turn or the plane's other pose. The
+    cycle rule then judges it as any pair."""
+    other = min(tv.others, key=lambda r: rot_deg(chain.T @ r))
+    pose_deg, other_deg = rot_deg(chain.T @ tv.R_ab), rot_deg(chain.T @ other)
+    if other_deg >= pose_deg:
+        return tv
+    kind = "turning in place" if other is tv.turn else "as the plane's other pose"
+    log.info("two-view %s-%s: two readings, %.1f deg moving or %.1f deg %s: the chain of "
+             "stronger pairs takes the %s (%.1f deg off it, the other %.1f)", a.name, b.name,
+             rot_deg(tv.R_ab), rot_deg(other), kind,
+             "turn" if other is tv.turn else "plane's", other_deg, pose_deg)
+    return dataclasses.replace(tv, R_ab=other, turn=None, plane=None)
 
 
 def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[Judged]:
@@ -784,7 +868,10 @@ def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[
     names), so the outcome depends on the pairs' inliers and names, not on the request order,
     and never on any pose. A pair with no stronger chain passes (the accepted degenerate case,
     as a lattice geometry consistent around a whole cycle), its ``chain_deg`` None: the pair
-    limits read it (``outside``)."""
+    limits read it (``outside``). A pair whose own images leave several readings
+    (``TwoView.others``) is judged at the one nearest to that chain (``_reading``), and without
+    a chain it is ambiguous: not measurable."""
+    cand = list(cand)
     parent = list(range(len(views)))
 
     def find(x: int) -> int:
@@ -805,6 +892,14 @@ def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[
         for c in level:
             i, j, tv = cand[c]
             R = _chain(tree, i, j)
+            if tv.others:
+                if R is None:
+                    log.info("two-view %s-%s: two readings and no chain of stronger pairs (%d "
+                             "inliers): ambiguous, not measurable", views[i].name, views[j].name,
+                             tv.inliers)
+                    continue
+                tv = _reading(views[i], views[j], tv, R)
+                cand[c] = (i, j, tv)
             deg = None if R is None else rot_deg(R.T @ tv.R_ab)
             if deg is not None and deg > CYCLE_MAX_DEG:
                 log.info("two-view %s-%s: %.1f deg off the chain of stronger pairs (%d "
@@ -936,16 +1031,6 @@ class PairCheck:
                 "measured_deg": round(self.measured_deg, 3),
                 "committed_deg": round(self.committed_deg, 3),
                 "difference_deg": round(self.deg, 3)}
-
-
-def consistency(views: Sequence[View], pairs: Pairs) -> tuple[float | None, float | None]:
-    """The median and largest disagreement (deg) between committed and image-measured relative
-    rotations over the measurable pairs of the new frames of ``views`` (with each other and
-    with the stored ones, ``measured``); (None, None) without a measurable pair."""
-    dis = [c.deg for c in measured(views, pairs)]
-    if not dis:
-        return None, None
-    return float(np.median(dis)), float(max(dis))
 
 
 def measured(views: Sequence[View], pairs: Pairs) -> list[PairCheck]:
@@ -1219,16 +1304,6 @@ def _rotation_views(am: AnchoredMap, placed: list[Placement]) -> list[View]:
                    depth=keyframe_depth(am, k))
               for i, k in enumerate(kfs) if k.feats is not None]
     return views
-
-
-def views_inconsistent(new: list[View], stored: list[View], pairs: Pairs | None = None
-                       ) -> tuple[bool, list[dict[str, Any]]]:
-    """The hard limit ``rotation_inconsistent`` (map.md §4) for an engine that hands its
-    committed poses as views (the older mapper): the new views against each other and the
-    stored ones that can share a view with one of them (``close``), with the pairs evaluated
-    (through ``pairs``: its stored-to-stored seconds)."""
-    near = [w for w in stored if any(close(v.R, v.c, w.R, w.c) for v in new)]
-    return check([*near, *new], Pairs() if pairs is None else pairs)
 
 
 # -- the depth-consistency hard limit (map.md §4, P30) ------------------------------------------

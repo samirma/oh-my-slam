@@ -217,7 +217,7 @@ def work(store: Store, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
         raise invalid("z_band_m", f"z_band_m [{lo}, {hi}]: its top must be above its bottom")
     step = float(req.get("bearing_step_deg", DEFAULT_BEARING_STEP_DEG))  # >= 0.1: the schema
     others = []
-    for i, f in enumerate(req.get("frames", [])):  # at most MAX_MOTION_FRAMES: the schema
+    for i, f in enumerate(req.get("frames", [])):  # at most 4: the schema
         at = f"frames[{i}]"
         other = decode_rgb(part(f"{at}.image", f["image"]), f"{at}.image")
         sized(f"{at}.image", other, cam)
@@ -298,7 +298,7 @@ class Analyser:
                 sensor[ignore] = 0.0
             if not np.count_nonzero(sensor > 0):
                 sensor = None  # a depth image without a value is none
-        mono, dets, rgb = self._infer(w, dv, K, sensor is None or w.T is None)
+        mono, dets, rgb = self._infer(w, dv, K, sensor is None or w.T is None, ignore)
         if sensor is not None:
             depth, K_grid, rel = sensor, K, SENSOR_DEPTH_REL
         else:
@@ -497,8 +497,8 @@ class Analyser:
                                        f.T_ref_frame, f.sigma_pos_m, f.sigma_rot_deg))
         return motion.motion_stereo(rgb, ignore, K, others, depth, K_grid)
 
-    def _infer(self, w: Work, dv: DerivedVersion | None, K: Any, geometry: bool
-               ) -> tuple[Any, list[Any], NDArray[np.uint8]]:
+    def _infer(self, w: Work, dv: DerivedVersion | None, K: Any, geometry: bool,
+               ignore: NDArray[np.bool_] | None) -> tuple[Any, list[Any], NDArray[np.uint8]]:
         """The frame's monocular depth (with its gravity when it has no pose; None unless
         ``geometry``: it has no depth image or no pose), its detections (none unless objects are
         asked) and its image on the canonical pinhole, the two requests sent together as
@@ -523,7 +523,7 @@ class Analyser:
             else:
                 save_jpeg(rgb, path, quality=JPEG_QUALITY)
             with ThreadPoolExecutor(2) as pool:
-                mono = pool.submit(backend.infer, path, K, w.T is None) if geometry else None
+                mono = pool.submit(backend.infer, path, K, w.T is None, ignore) if geometry else None
                 # asked on an update's detection grid, down to the floor that keeps the objects
                 # independent of min_score (``segmentation.detect.request_floor``)
                 found = pool.submit(backend.detect, path, detection_grid(K), shown,

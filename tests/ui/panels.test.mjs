@@ -166,7 +166,7 @@ test('the 3-D legend names every layer drawn, with its units, and the closer loo
   assert.ok(legend3d({ struck: true }).some(([, t]) => t.includes('struck object (shown): box edges dotted')));
   assert.ok(legend3d({ colourBy: 'camera_id' }).some(([, t]) => t.includes('coloured by camera_id')));
   assert.ok(legend3d({ colourMode: 'height' })[0][1].includes('height above floor_z_m'));
-  assert.ok(legend3d({ clip: null })[0][1].includes('clip above —'));
+  assert.ok(legend3d({ clip: null })[0][1].includes('clip off: full height'));
 });
 
 test("an input's body link: state and reason in plain words, then every other field with its unit", () => {

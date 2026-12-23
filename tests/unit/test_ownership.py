@@ -81,10 +81,6 @@ def test_import_contracts_express_the_ownership_rules() -> None:
     assert "oh_my_slam.client" in by_source["oh_my_slam.mapping"]
     assert {"oh_my_slam.segmentation", "oh_my_slam.mapping"} <= by_source[
         "oh_my_slam.reconstruction"]
-    assert "oh_my_slam.core.ply" in by_source["oh_my_slam.segmentation"]  # it writes no PLY
-    # Open3D (depth fusion) lives in reconstruction and mapping's geometry
-    for pkg in ("segmentation", "service", "server", "client", "core"):
-        assert "open3d" in by_source[f"oh_my_slam.{pkg}"], pkg
     for pkg in ("service", "mapping", "segmentation", "reconstruction", "client", "core"):
         assert {"torch", "ultralytics"} <= by_source[f"oh_my_slam.{pkg}"], pkg
     # the service is the top: nothing imports it
@@ -101,48 +97,30 @@ def test_import_contracts_express_the_ownership_rules() -> None:
     assert "oh_my_slam.server.lifecycle" not in by_source["oh_my_slam.service"]
 
 
-def test_point_clouds_are_reconstructions_and_colours_segmentations() -> None:
-    """§4: the reconstruction code alone derives every emitted cloud (pixel selection, voxel
-    thinning, normals, PLY), which segmentation, mapping and the viewer reuse; the segmentation
-    code alone assigns colours, which the derivation receives as data and never names."""
-    defs = _grep(r"def (derive_cloud|derive_thinned|cloud_ply)\(|"
-                 r"class (ImageCloudSource|MapCloudSource|PointColors)\b", _py_files())
-    assert defs == {"reconstruction/cloud.py"}, defs
-    users = _py_files("segmentation") + _py_files("service")
-    assert not _grep(r"\b(pixel_mask|pixel_points|depth_normals|PointNormals|"
-                     r"voxel_downsample_indices|budget_voxel_indices|ply_bytes)\(", users)
-    assert _grep(r"def (segment_colors|height_colors|color_for_id)\(", _py_files()) == {
-        "segmentation/colors.py"}
-    assert not _grep(r"segment_colors|height_colors|color_for_id|UNSEGMENTED|PALETTE|VIRIDIS|"
-                     r"#808080", _py_files("reconstruction"))
-    # segmentation hands its colour assignment to the derivation, as data
-    api = (SRC / "segmentation" / "api.py").read_text("utf-8")
-    assert "POINT_COLORS = PointColors(segment=segment_colors, height=height_colors)" in api
+def test_colours_are_segmentations() -> None:
+    """§4: the segmentation code alone assigns colours, and reconstruction never names them."""
+    assert _grep(r"def color_for_id\(", _py_files()) == {"segmentation/colors.py"}
+    assert not _grep(r"color_for_id|UNSEGMENTED|PALETTE|#808080", _py_files("reconstruction"))
 
 
 def test_mapping_delegates_depth_and_segmentation() -> None:
     """Mapping gets keyframe depth from ``reconstruction.api`` and detections, lifting, boxes and
     colours from ``segmentation.api``; it never fits, lifts, detects or colours by itself."""
     files = _py_files("mapping")
-    # api: keyframes; locate: the retrieval descriptor of a query image (large maps)
-    assert _grep(r"reconstruct_image\(", files) == {"mapping/api.py", "mapping/locate.py"}
-    assert _grep(r"detect_alongside\(", files) == {"mapping/api.py"}
-    assert _grep(r"lift_detections\(", files) == {"mapping/objects.py"}
-    assert _grep(r"fit_object_obb\(", files) == {"mapping/objects.py",
-                                                  "mapping/anchored_objects.py"}
+    assert not _grep(r"reconstruct_image\(", files)  # the service's backend asks for the depth
+    assert _grep(r"fit_object_obb\(", files) == {"mapping/anchored_objects.py"}
     # (an OpenCV keypoint detector's ``.detect(`` is not an object detection)
-    assert not _grep(r"\bfit_obb\(|\blift_mask\(|(?<![.\w])detect\(|color(_hex)?_for_id\(|"
+    assert not _grep(r"\bfit_obb\(|\blift_mask\(|(?<![.\w])detect\(|color_for_id\(|"
                      r"segmentation\.(detect|lift|obb|colors)\b", files)
     # segmentation owns lifting and colours; it does not know the mapper's keyframe settings
     seg = _py_files("segmentation")
-    assert not _grep(r"KEYFRAME_TOKENS|KEYFRAME_GRID_SIDE|want_descriptor", seg)
+    assert not _grep(r"KEYFRAME_GRID_SIDE|want_descriptor", seg)
 
 
-# Mapping re-implements none of the shared geometry (spec §4, "Neither reconstruction, mapping nor
+# Mapping re-implements none of the shared geometry ("Neither reconstruction, mapping nor
 # the viewer re-implements that logic"): pixels are unprojected and points projected by
-# ``core.geometry`` (``unproject_pixels``, ``project``), voxel keys come from ``voxel_keys``,
-# normals from ``reconstruction.pointcloud.PointNormals``, and the depth correction of the image
-# borders is reconstruction's (``reconstruction.borders``).
+# ``core.geometry`` (``unproject_pixels``, ``project``), voxel keys come from ``voxel_keys``, and
+# normals from ``reconstruction.pointcloud.PointNormals``.
 MAPPING_REIMPLEMENTATION = (
     r"\(\s*[\w\[\]:, ]+-\s*\w+\.c[xy]\s*\)\s*/\s*\w+\.f[xy]"  # (u - K.cx) / K.fx
     r"|-\s*\w*K\w*\[[01], 2\]\s*\)\s*/\s*\w*K\w*\[[01], [01]\]"  # (u - K[0, 2]) / K[0, 0]
@@ -150,7 +128,6 @@ MAPPING_REIMPLEMENTATION = (
     r"|K\w*\[[01], [01]\]\s*\*\s*[\w\[\]:, ]+/\s*\w+\s*\+\s*\w*K\w*\[[01], 2\]"
     r"|linalg\.(eigh|eigvalsh)\(|einsum\(\"nki,nkj"  # normals by a local PCA
     r"|np\.floor\([^\n]*/\s*(cell|voxel|\w*VOXEL\w*)\)"  # voxel keys
-    r"|BORDER_(SAME|NEIGHBOURS)\s*="  # the border depth correction
 )
 
 
@@ -161,10 +138,5 @@ def test_mapping_reimplements_no_shared_geometry() -> None:
                     "Kg.fx * Y[:, 0] / zz + Kg.cx", "K.fy * pc[:, 1] / z + K.cy",
                     "(u - K[0, 2]) / K[0, 0] * z", "K[1, 1] * p[:, 1] / z + K[1, 2]",
                     'np.linalg.eigh(np.einsum("nki,nkj->nij", q, q))',
-                    "np.floor(flat / BRIDGE_VOXEL)", "np.floor(np.asarray(p, np.float64) / cell)",
-                    "BORDER_SAME = 0.1"):
+                    "np.floor(flat / BRIDGE_VOXEL)", "np.floor(np.asarray(p, np.float64) / cell)"):
         assert re.search(MAPPING_REIMPLEMENTATION, formula), formula
-    # mapping applies reconstruction's border correction to its keyframes, nothing more
-    geometry = (SRC / "mapping" / "geometry.py").read_text("utf-8")
-    assert "border_depths(" in geometry
-    assert "def correct_borders(" in (SRC / "reconstruction" / "borders.py").read_text("utf-8")

@@ -87,7 +87,6 @@ from oh_my_slam.mapping.anchored import (
     DepthRef,
     depth_counts,
 )
-from oh_my_slam.mapping.locate import kabsch, turn_ransac
 
 Array = NDArray[np.float64]
 
@@ -109,6 +108,9 @@ MIN_PX_SIGMA = 0.3
 ONE_SPOT_REL = 0.02
 ONE_SPOT_M = 0.05
 TURN_MIN_SHARE = 0.25
+# a rotation from rays alone (``turn_ransac``): two-match rounds, inliers within this angle
+TURN_INLIER_DEG = 0.5
+TURN_RANSAC_ROUNDS = 500
 RIVAL_KEYFRAMES = 6
 RIVAL_PLACES = 4
 PLACE_M = 1.5  # keyframes within this of a place's best-matched keyframe belong to it
@@ -117,8 +119,6 @@ RIVAL_ROT_DEG = 5.0  # ... or is turned more than this (api.md §6)
 SUPPORT_MIN = 0.25  # a hypothesis is supported at this share of the best one's inliers
 HEIGHT_SLACK_M = 0.05  # a pose agrees with the camera's height within 3 sigma plus this
 LOW_RATIO = sigmas.LOW_RATIO  # an inlier ratio below this floors the sigmas at (README "Locate")
-# the defaults of ``sigmas.weak_consensus`` (OH_MY_SLAM_WEAK_CONSENSUS_SIGMA tunes them)
-LOW_RATIO_SIGMA_POS_M, LOW_RATIO_SIGMA_ROT_DEG = sigmas.WEAK_CONSENSUS_SIGMA
 K_SIGMA = 3.0
 DEFAULT_HEIGHT_SIGMA_M = 0.02
 EDGE_REL = 0.04
@@ -143,6 +143,36 @@ DEPTH_AGREEMENT_MARGIN = 0.05
 
 # ------------------------------------------------------------------------------------------------
 # features
+
+
+def kabsch(a: NDArray[Any], b: NDArray[Any]) -> NDArray[np.float64]:
+    """The rotation ``R`` that best turns the unit vectors ``a`` (N, 3) onto ``b``: R a ~ b."""
+    U, _, Vt = np.linalg.svd(np.asarray(a, np.float64).T @ np.asarray(b, np.float64))
+    D = np.diag([1.0, 1.0, float(np.sign(np.linalg.det(Vt.T @ U.T)))])
+    return np.asarray(Vt.T @ D @ U.T, np.float64)
+
+
+def _angles_deg(R: NDArray[Any], a: NDArray[Any], b: NDArray[Any]) -> NDArray[np.float64]:
+    return np.degrees(np.arccos(np.clip(np.sum((a @ R.T) * b, axis=1), -1.0, 1.0)))
+
+
+def turn_ransac(a: NDArray[Any], b: NDArray[Any]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """(rotation, inliers) turning the rays ``a`` onto ``b`` (see ``TURN_INLIER_DEG``): the
+    two-match rotation with most inliers (seeded: one input, one result), refitted on them."""
+    rng = np.random.default_rng(0)
+    best: tuple[int, NDArray[np.float64]] = (-1, np.eye(3))
+    for _ in range(TURN_RANSAC_ROUNDS):
+        i = rng.choice(len(a), 2, replace=False)
+        R = kabsch(a[i], b[i])
+        n = int(np.sum(_angles_deg(R, a, b) < TURN_INLIER_DEG))
+        if n > best[0]:
+            best = (n, R)
+    inl = _angles_deg(best[1], a, b) < TURN_INLIER_DEG
+    if inl.sum() >= 2:
+        R = kabsch(a[inl], b[inl])
+        inl = _angles_deg(R, a, b) < TURN_INLIER_DEG
+        return R, inl
+    return best[1], inl
 
 
 def work_scale(width: int, height: int) -> float:
@@ -504,11 +534,6 @@ PLAUSIBLE_KEYFRAMES = 2  # inliers on this many keyframes, or twice MIN_INLIERS 
 def _depth_of(kf_xyz: NDArray[Any], T: Array) -> Array:
     """Z along the optical axis of map points (NaN where none)."""
     return np.asarray(((np.asarray(kf_xyz, np.float64) - T[:3, 3]) @ T[:3, :3])[:, 2])
-
-
-def triangulate(kfs: Sequence[Keyframe], pair_matches: Any = None) -> list[NDArray[np.float32]]:
-    """Each keyframe's keypoint points (``triangulated``)."""
-    return triangulated(kfs, pair_matches)[0]
 
 
 def triangulated(kfs: Sequence[Keyframe], pair_matches: Any = None

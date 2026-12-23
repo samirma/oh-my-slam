@@ -1,4 +1,4 @@
-"""The quality report of an update and its gate (map.md §1, §4), shared by both engines and the
+"""The quality report of an update and its gate (map.md §1, §4), shared by the job and the
 dry run: residual statistics, the new frames' displacement, the distance limit, the
 re-registrations, and ``accept_if``."""
 
@@ -77,8 +77,7 @@ def drift_correction(moved: list[tuple[float, float]], odo_scale: float,
     """``quality.drift_correction`` (map.md §4, oms/2.5): the largest translation and rotation
     over the job's frames with a drifting prior between the prior as sent and as placed (one
     (m, deg) pair per frame: ``moved``) and the estimate's odometry scale; the one-view rule's
-    ``held`` and ``agreeing_frames`` (oms/2.13, ``rule``; none held without it: the older
-    mapper); ``restarted`` (oms/2.18, map.md §1 "Odometry epochs"): ``signalled`` or
+    ``held`` and ``agreeing_frames`` (oms/2.13, ``rule``; none held without it); ``restarted`` (oms/2.18, map.md §1 "Odometry epochs"): ``signalled`` or
     ``detected`` when the job restarted the estimate, else None; None without such a frame."""
     if not moved:
         return None
@@ -91,7 +90,7 @@ def drift_correction(moved: list[tuple[float, float]], odo_scale: float,
 
 def prior_scale(ps: PriorScale | None) -> dict[str, Any]:
     """``quality.prior_scale`` (map.md §4, oms/2.18) of a map's prior scale (``PriorScale``;
-    None: the older mapper, which applies none)."""
+    None: no frame reached the engine)."""
     if ps is None:
         return {"value": 1.0, "sigma": None, "applied": False, "evidence_count": 0}
     return {"value": round(ps.value, 5), "sigma": None if ps.sigma is None
@@ -110,10 +109,11 @@ def reregistered(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def gate(q: dict[str, Any], kept_any: bool, accept_if: dict[str, float] | None,
          prior_frames_rejected: bool = False, rotation_inconsistent: bool = False,
-         depth_inconsistent: bool = False) -> dict[str, Any]:
+         depth_inconsistent: bool = False, priors_not_level: bool = False) -> dict[str, Any]:
     """``accepted`` and ``failed_checks`` of a quality report (map.md §4): nothing kept is the
     hard limit, a map's first update whose frames with a prior are all rejected is
-    ``prior_frames_rejected`` (map.md §1), and an update without priors whose committed relative
+    ``prior_frames_rejected`` (map.md §1), one whose priors are tilted against gravity is
+    ``priors_not_level`` (oms/2.24, ``service.prior_level``), and an update without priors whose committed relative
     rotations disagree with the images' is ``rotation_inconsistent`` (``mapping.standpoint``),
     an update two of whose committed views contradict each other's sensor depth images is
     ``depth_inconsistent`` (oms/2.6, ``standpoint.depth_consistency``). ``accept_if`` checks,
@@ -128,6 +128,8 @@ def gate(q: dict[str, Any], kept_any: bool, accept_if: dict[str, float] | None,
         failed.append("hard_limit")
     if prior_frames_rejected:
         failed.append("prior_frames_rejected")
+    if priors_not_level:
+        failed.append("priors_not_level")
     if rotation_inconsistent:
         failed.append("rotation_inconsistent")
     if depth_inconsistent:

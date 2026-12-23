@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from oh_my_slam.client import protocol as p
 from oh_my_slam.client.images import request_image
-from oh_my_slam.core import paths, timing
+from oh_my_slam.core import paths
 from oh_my_slam.core.constants import RESTART_INFERENCE_SERVER
 from oh_my_slam.core.errors import (
     DeviceMemoryError,
@@ -121,7 +121,6 @@ class InferenceClient:
 
     def _post(self, route: str, req: BaseModel, model: type[M],
               cancelled: Callable[[], bool] = lambda: False) -> M:
-        t0 = time.perf_counter()
         data = req.model_dump()
         deadline = time.monotonic() + BUSY_RETRY_S
         delay = 0.2
@@ -136,11 +135,7 @@ class InferenceClient:
             except httpx.HTTPError as exc:
                 raise ServerUnavailableError(type(exc).__name__) from exc
             if r.status_code == 200:
-                out = model.model_validate(r.json())
-                t = getattr(out, "timings", None)
-                timing.record_request(route, time.perf_counter() - t0,
-                                      getattr(t, "queue_s", 0.0), getattr(t, "compute_s", 0.0))
-                return out
+                return model.model_validate(r.json())
             body = _error_body(r)
             if r.status_code == 503:
                 if cancelled():

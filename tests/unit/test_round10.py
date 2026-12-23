@@ -205,21 +205,19 @@ def test_retention_keeps_the_last_versions(tmp_path: Path) -> None:
         (d / "tag").write_text(tag)
         return d
 
-    rec = {"frames": [], "sim3": {}, "scale_source": "priors", "scale_sigma_rel": 0.01}
+    rec = {"engine": "anchored", "frames": [], "sim3": {}, "scale_source": "priors", "scale_sigma_rel": 0.01}
     assert store.commit("m", rec, mapper("1")) == 1
     with store.hold("m", 1):
-        store.commit("m", rec, mapper("2"), {"objects.json": {"objects": []},
-                                             "kept_depth.json": {}})
+        store.commit("m", rec, mapper("2"), {"objects.json": {"objects": []}})
         store.commit("m", rec, None)
         assert store.kept("m") == [1, 2, 3]  # held by a read
-    store.commit("m", {**rec, "frames": [{"content": True, "added_version": 2}]}, mapper("4"))
+    store.commit("m", rec, mapper("4"))
     assert store.kept("m") == [3, 4]
     with pytest.raises(ApiError) as e:
         store.version("m", 1)
     assert e.value.code == "version_gone"
     vdir = store.dir("m") / "versions"
-    # version 4's kept frame reads the kept depth of version 2, which added it
-    assert (vdir / "2.kept_depth.json").exists() and not (vdir / "2.objects.json").exists()
+    assert not (vdir / "2.objects.json").exists()
     assert not (store.dir("m") / "mappers" / "1").exists()
     assert (store.dir("m") / "mappers" / "2" / "tag").read_text() == "2"  # serves version 3
     assert (store.mapper_for("m", 3) or Path()).name == "2"
@@ -297,8 +295,12 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
     assert _near_occupied(client, "control") > 0
     cam = {**CAM, "ignore_mask": "mask"}
     fr, files = _feet_frames(client, poses, "m", depth)
+    asked = client.backend.infer_ignores
+    asked.clear()
     job = client.update("m", fr, {**files, "mask": _png8(mask)}, cameras={"cam": cam})
     assert job["state"] == "committed"
+    # nor floor evidence for the up direction each photo shows
+    assert asked and all(i is not None and i[FEET_ROW:].all() for i in asked)
     assert _near_occupied(client, "m") == 0
     from oh_my_slam.mapping.anchored import AnchoredMap
 
@@ -316,39 +318,6 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
     # the locate index's keypoints avoid them too
     feats = list((client.service.store.dir("m") / "derived" / "features").glob("*-m*.npz"))
     assert feats and all((np.load(p)["uv"][:, 1] < FEET_ROW).all() for p in feats)
-
-
-@pytest.mark.skipif(shutil.which("colmap") is None, reason="needs Homebrew colmap")
-def test_colmap_extracts_no_keypoint_on_ignored_pixels(tmp_path: Path) -> None:
-    """The older mapper's SIFT (Homebrew colmap CLI, ``Sfm.extract``): no keypoint on a
-    keyframe's ignored pixels (``frame_masks/<name>.png``), so no match (SIFT's or LightGlue's,
-    both on those keypoints) either; a keyframe without a mask keeps them all."""
-    import pycolmap
-
-    from oh_my_slam.mapping.sfm import CameraPrior, Sfm, ignore_mask_path
-    from tests.fakes.service import textured
-
-    frames = tmp_path / "frames"
-    frames.mkdir()
-    for n in ("a.jpg", "b.jpg"):
-        (frames / n).write_bytes(textured(3, 320, 240))
-    mask = np.zeros((240, 320), np.uint8)
-    mask[:, :160] = 255
-    p = ignore_mask_path(frames, "a.jpg")
-    p.parent.mkdir()
-    p.write_bytes(_png8(mask))
-    sfm = Sfm(tmp_path / "db.db", frames, tmp_path / "work")
-    sfm.extract(["a.jpg", "b.jpg"], CameraPrior(320, 240, focal=300.0))
-    db = pycolmap.Database.open(str(tmp_path / "db.db"))
-    try:
-        ids = {im.name: im.image_id for im in db.read_all_images()}
-        a, b = (np.asarray(db.read_keypoints(ids[n])) for n in ("a.jpg", "b.jpg"))
-    finally:
-        db.close()
-    assert len(a) > 20 and (a[:, 0] >= 159.0).all()
-    assert (b[:, 0] < 159.0).sum() > 20
-    assert Sfm(tmp_path / "db2.db", frames, tmp_path / "w2")._keypoint_inputs(["b.jpg"]) \
-        == (frames, None)
 
 
 def test_detections_mostly_on_ignored_pixels_are_dropped() -> None:
@@ -514,24 +483,6 @@ def test_objects_seen_from_many_views_are_seen_in_full(tmp_path: Path) -> None:
         assert o["extent_seen"] == {"x": "full", "y": "full", "z": "full"}, o["label"]
 
 
-def test_the_older_mapper_s_recorded_views_give_its_extents() -> None:
-    """``service.objects._mapper_extent``: the older mapper records each object's views (its
-    ``Sighting``: keyframe, centroid, border share), so its extents follow the same rule; a view
-    whose keyframe the version does not hold counts for nothing; none recorded: partial."""
-    from oh_my_slam.service.objects import _mapper_extent
-
-    cams = {"f000000": np.array([-2.0, 0.0, 0.5]), "f000001": np.array([0.0, -2.0, 0.5])}
-    side = {"frame": "f000000", "centroid": [0.0, 0.0, 0.5], "uncut": True}
-    o = {"yaw_deg": 0.0, "views": [side, {"frame": "f000001", "centroid": [0.0, 0.0, 0.5],
-                                          "uncut": False},
-                                   {"frame": "gone", "centroid": [0, 0, 0], "uncut": True},
-                                   {"frame": "f000000", "centroid": [-2.0, 0.0, 0.5],
-                                    "uncut": True}]}
-    assert _mapper_extent(o, cams) == {"x": "partial", "y": "full", "z": "full"}
-    assert _mapper_extent({"yaw_deg": 10.0}, cams) == {"x": "partial", "y": "partial",
-                                                       "z": "partial"}
-
-
 def test_store_versions_edges(tmp_path: Path) -> None:
     """O2 store edges: a revert to a version without a mapper map has none; a map from before
     the mapper history; the version index of an earlier map; nested holds; retention's derived
@@ -540,10 +491,10 @@ def test_store_versions_edges(tmp_path: Path) -> None:
 
     store = Store(tmp_path, keep_versions=2)
     store.create()
-    rec = {"frames": [], "sim3": Sim3().to_dict(), "scale_source": "priors",
+    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "scale_source": "priors",
            "scale_sigma_rel": 0.01}
     store.prune("nothing")  # no such map: nothing to do
-    assert store.commit("m", rec, None, {"kept_depth.json": {}, "objects.json": {}}) == 1
+    assert store.commit("m", rec, None, {"objects.json": {}}) == 1
     assert store.mapper_for("m", 1) is None
     m = store.work / "m2"
     m.mkdir()
@@ -569,11 +520,11 @@ def test_store_versions_edges(tmp_path: Path) -> None:
     assert [v["version"] for v in store.versions("m")] == [3, 4]
     # a list answering from version 3 never lists the version committed after it (R0063)
     assert [v["version"] for v in store.versions("m", 3)] == [3]
-    monkey = store.version
-    store.version = lambda name, n=None: (_ for _ in ()).throw(  # type: ignore[method-assign]
+    monkey = store._record
+    store._record = lambda name, n, latest: (_ for _ in ()).throw(  # type: ignore[method-assign]
         ApiError("version_gone", "gone"))
     assert [v["version"] for v in store.versions("m")] == [4]
-    store.version = monkey  # type: ignore[method-assign]
+    store._record = monkey  # type: ignore[method-assign]
     # a map from before the mapper history
     old = Store(tmp_path / "old")
     old.create()
@@ -604,73 +555,6 @@ def test_store_versions_edges(tmp_path: Path) -> None:
     assert (old.mapper_for("o", 2) or Path()).name == "mapper"
 
 
-def test_ignore_mask_files_of_the_older_mapper(tmp_path: Path) -> None:
-    """The older mapper's keyframe masks: copied beside re-extracted frames once; an image or
-    mask COLMAP cannot read leaves it to COLMAP or unmasked; ``InternalMap.ignore`` reads them;
-    ``--keep-versions`` below 1 is refused."""
-    import cv2
-
-    from oh_my_slam.mapping.sfm import Sfm, copy_ignore_mask, ignore_mask_path
-    from oh_my_slam.service import main as sm
-    from tests.fakes.service import textured
-
-    a, b = tmp_path / "a" / "frames", tmp_path / "b" / "frames"
-    a.mkdir(parents=True)
-    b.mkdir(parents=True)
-    copy_ignore_mask(a, b, "x.jpg")  # none: nothing
-    assert not ignore_mask_path(b, "x.jpg").exists()
-    ignore_mask_path(a, "x.jpg").parent.mkdir()
-    ignore_mask_path(a, "x.jpg").write_bytes(_png8(np.full((4, 4), 255)))
-    copy_ignore_mask(a, b, "x.jpg")
-    copy_ignore_mask(a, b, "x.jpg")  # once
-    assert ignore_mask_path(b, "x.jpg").read_bytes() == ignore_mask_path(a, "x.jpg").read_bytes()
-    (a / "x.jpg").write_bytes(textured(1, 16, 12))
-    (a / "bad.jpg").write_bytes(b"no image")
-    ignore_mask_path(a, "y.jpg").write_bytes(b"no png")
-    (a / "y.jpg").write_bytes(textured(2, 16, 12))
-    images, out = Sfm(tmp_path / "db", a, tmp_path / "w")._keypoint_inputs(
-        ["x.jpg", "bad.jpg", "y.jpg"])
-    assert out is not None and not (out / "bad.jpg.png").exists()
-    assert not cv2.imread(str(out / "x.jpg.png"), cv2.IMREAD_GRAYSCALE).any()
-    assert cv2.imread(str(out / "y.jpg.png"), cv2.IMREAD_GRAYSCALE).all()
-    # COLMAP reads the ignored pixels filled (no keypoint on the body's outline); the map's
-    # frames stay unaltered, as the models see them; the others are linked as they are
-    assert (images / "x.jpg").is_file() and not (images / "x.jpg").is_symlink()
-    assert (images / "x.jpg").read_bytes() != (a / "x.jpg").read_bytes()
-    assert (a / "x.jpg").read_bytes() == textured(1, 16, 12)
-    assert (images / "y.jpg").is_symlink() and (images / "bad.jpg").is_symlink()
-    assert (images / "y.jpg").read_bytes() == (a / "y.jpg").read_bytes()
-    assert sm.main(["--keep-versions", "0", "--data", str(tmp_path / "d")]) == 2
-
-
-def test_older_mapper_internal_map_reads_keyframe_masks(tmp_path: Path) -> None:
-    import json as js
-
-    from oh_my_slam.core.types import Intrinsics, Pose
-    from oh_my_slam.mapping.sfm import ignore_mask_path
-    from oh_my_slam.mapping.store import FrameRecord
-    from oh_my_slam.service import backend as be
-
-    K = Intrinsics(30.0, 30.0, 16.0, 12.0, 32, 24)
-    m = tmp_path / "map"
-    (m / "frames").mkdir(parents=True)
-    recs = [FrameRecord(i, f"f00000{i}", f"frames/f00000{i}.jpg", f"/in/{i}.jpg", 1, 32, 24, K,
-                        Pose(np.eye(3), np.zeros(3)), 32, 24) for i in range(3)]
-    (m / "frames.json").write_text(js.dumps({"frames": [r.to_dict() for r in recs]}))
-    (m / "map.json").write_text(js.dumps({}))
-    mask = np.zeros((24, 32), np.uint8)
-    mask[12:] = 255
-    p = ignore_mask_path(m / "frames", "f000000.jpg")
-    p.parent.mkdir()
-    p.write_bytes(_png8(mask))
-    ignore_mask_path(m / "frames", "f000001.jpg").write_bytes(b"broken")
-    r = be.MapperBackend().read(m)
-    got = r.ignore("f000000")
-    assert got is not None and got[12:].all() and not got[:12].any()
-    assert r.ignore("f000001") is None and r.ignore("f000002") is None
-    assert r.ignore("nope") is None
-
-
 def test_a_version_without_a_mapper_map_derives_without_one(tmp_path: Path) -> None:
     """``Derived._load`` of a version committed before the map had a mapper map, after a later
     one replaced it: derived without one (never from a later map); a keyframe mask with no
@@ -685,11 +569,11 @@ def test_a_version_without_a_mapper_map_derives_without_one(tmp_path: Path) -> N
 
     def read_map(p: Path) -> InternalMap:
         read.append(p)
-        return InternalMap([], None, None, False, lambda name: None,
+        return InternalMap([], None, None, lambda name: None,
                            ignore=lambda name: np.zeros((2, 2), bool))
 
     d = Derived(s, read_map)
-    rec = {"frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
+    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
     s.add_cameras("m", {}, {})
     assert s.commit("m", rec, None) == 1
     m = s.work / "mm"

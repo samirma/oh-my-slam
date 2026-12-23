@@ -1,5 +1,5 @@
 """Shared fixtures. Runtime files go to a short per-session directory so Unix socket paths fit,
-and the unit tests run offline (spec §4): this process connects to this machine only, and the
+and the unit tests run offline: this process connects to this machine only, and the
 processes a test starts reach the network through no proxy-aware client (``OFFLINE_ENV``)."""
 
 from __future__ import annotations
@@ -19,9 +19,7 @@ import pytest
 
 # the suites that use the real server, a browser or the evaluator may reach further
 ONLINE_MARKERS = ("models", "browser", "eval")
-# The environment of the processes an offline test starts: every proxy-aware client — libcurl,
-# with which the Homebrew COLMAP downloads a model it lacks (sift-lightglue.onnx, when a video's
-# weak links are matched again), Python's urllib, httpx, huggingface_hub — sends anything but this
+# The environment of the processes an offline test starts: every proxy-aware client — libcurl, Python's urllib, httpx, huggingface_hub — sends anything but this
 # machine to a proxy on a closed loopback port, so it fails at once instead of reaching the
 # network; the Hugging Face hub is offline too.
 DEAD_PROXY = "http://127.0.0.1:9"
@@ -71,7 +69,7 @@ def _offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
 
     def check(sock: socket.socket, address: Any) -> None:
         if not is_local(sock.family, address):
-            raise OfflineError(f"the unit tests run offline (spec §4): refused a connection to "
+            raise OfflineError(f"the unit tests run offline: refused a connection to "
                                f"{address!r}")
 
     def connect(self: socket.socket, address: Any) -> None:

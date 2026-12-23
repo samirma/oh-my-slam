@@ -1,5 +1,5 @@
 """``core.geometry`` at its edges: half-turn rotations, mirrored point sets, disabled edge tests,
-planes without a prior, and the display budget's voxel-grid search (spec §2.5) on layouts that
+planes without a prior, and the display budget's voxel-grid search on layouts that
 reach its limits — grids too fine for one int64 per voxel, points below the finest grid it may
 use, points no grid can hold, and the parallel voxel coding of large clouds."""
 
@@ -19,17 +19,6 @@ def test_a_half_turn_rotation_between_opposite_directions() -> None:
         np.testing.assert_allclose(R @ np.asarray(a), -np.asarray(a), atol=1e-12)
         np.testing.assert_allclose(R @ R.T, np.eye(3), atol=1e-12)
         assert np.linalg.det(R) == pytest.approx(1.0)
-
-
-def test_umeyama_returns_a_rotation_even_for_mirrored_points(rng: np.random.Generator) -> None:
-    src = rng.normal(size=(30, 3))
-    mirrored = src * [-1.0, 1.0, 1.0]  # a reflection fits best, but it is not a rotation
-    sim = g.umeyama(src, mirrored)
-    assert np.linalg.det(sim.R) == pytest.approx(1.0)
-    np.testing.assert_allclose(sim.R @ sim.R.T, np.eye(3), atol=1e-12)
-    rigid = g.umeyama(src, src @ g.rot_z(0.5).T + 1.0, with_scale=False)
-    assert rigid.s == 1.0
-    np.testing.assert_allclose(rigid.R, g.rot_z(0.5), atol=1e-12)
 
 
 def test_a_non_positive_edge_threshold_disables_the_edge_test() -> None:

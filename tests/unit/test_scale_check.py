@@ -1,6 +1,5 @@
 """``quality.scale_check`` (api.md §4, oms/2.8): the camera heights a job's frames sent against
-the frames' own floor heights in their raw depth, on the prior-first engine (jobs and dry runs)
-and the older mapper, and the helpers behind it and behind frame analysis's ``scale_check``
+the frames' own floor heights in their raw depth, in jobs and dry runs, and the helpers behind it and behind frame analysis's ``scale_check``
 (api.md §7: ``tests/unit/test_service_analyse.py``). Every body is checked against the schema."""
 
 from __future__ import annotations
@@ -11,13 +10,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import analysis
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping.quality import scale_check
 from tests.fakes.service import named
 from tests.synth.room import base_pose
-from tests.unit.test_round14 import _floor_points, old  # noqa: F401
+from tests.unit.test_round14 import _floor_points
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import (
     CAM,
@@ -168,56 +166,6 @@ def test_floor_ratios_skip_a_frame_without_a_height_a_depth_or_a_floor_plane(
     got = m.floor_ratios()
     assert got == [pytest.approx(1.0, abs=0.03), pytest.approx(1.25, abs=0.05)]
     assert len(m._added) == 4
-
-
-def test_the_older_mapper_measures_a_registered_frames_floor() -> None:
-    from oh_my_slam.service.update import Updater
-
-    z, Kg, T = _floor_points(0.5)
-
-    class Cam:
-        height_above_floor_m = 0.5
-        height_sigma_m = None
-
-        @staticmethod
-        def canonical() -> Intrinsics:
-            return Kg
-
-    class Work:
-        height_m: float | None = None
-        height_sigma_m: float | None = None
-
-    class Fr:
-        internal = type("I", (), {"name": "k"})()
-        pose: Any = T
-        cam, work = Cam(), Work()
-        depth_m: Any = None
-        ignore = None
-
-    mapper_depth: Any = z * 0.8  # the mapper's monocular depth
-    internal = type("M", (), {})()
-    internal.depth = lambda name: mapper_depth
-    fr = Fr()
-    # a monocular frame: the mapper's own metres, before the similarity to the map
-    got = Updater._floor_ratio(fr, internal)  # type: ignore[arg-type]
-    assert got == pytest.approx(0.5 / (0.8 * 0.5), abs=0.03)
-    # a depth image: its own sensor metres, whatever the mapper's depth says
-    fr.depth_m = z * 2.0
-    assert Updater._floor_ratio(fr, internal) == pytest.approx(0.5, abs=0.02)  # type: ignore[arg-type]
-    fr.depth_m = None
-    # the frame's own height over the camera's
-    fr.work = type("W", (), {"height_m": 1.0, "height_sigma_m": None})()
-    assert Updater._floor_ratio(fr, internal) == pytest.approx(2.5, abs=0.1)  # type: ignore[arg-type]
-    fr.work = Work()
-    # none: no depth in the mapper, no floor plane, no height, no pose
-    mapper_depth = None
-    assert Updater._floor_ratio(fr, internal) is None  # type: ignore[arg-type]
-    mapper_depth = np.full_like(z, 2.0)
-    assert Updater._floor_ratio(fr, internal) is None  # type: ignore[arg-type]
-    fr.cam = type("C", (), {"height_above_floor_m": None})()
-    assert Updater._floor_ratio(fr, internal) is None  # type: ignore[arg-type]
-    fr.cam, fr.pose = Cam(), None
-    assert Updater._floor_ratio(fr, internal) is None  # type: ignore[arg-type]
 
 
 def test_an_own_floor_plane_and_its_inlier_share() -> None:

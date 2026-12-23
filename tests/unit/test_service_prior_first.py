@@ -140,7 +140,6 @@ def test_cold_start_then_a_sweep(client: Client) -> None:
     assert summary["floor_z_m"] is not None and abs(summary["floor_z_m"]) < 0.05
     v = client.service.store.version("m")
     assert v["engine"] == "anchored" and v["sim3"]["s"] == 1.0
-    assert client.backend.calls == []  # the mapper never ran
     assert len(client.backend.infers) == 1  # depth images: no monocular depth asked
 
 
@@ -296,7 +295,7 @@ def test_ignore_mask_and_new_map_without_priors(client: Client) -> None:
     fr, files = frames_for(client, [base_pose(0), base_pose(20), base_pose(40)], tag="z",
                            trust=None, depth=False)
     job = client.update("other", fr, files, cameras={"cam": CAM})
-    assert job["state"] == "committed" and not client.backend.calls
+    assert job["state"] == "committed"
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 3
     assert job["inputs"][0]["prior_residual_m"] is None
     v = client.service.store.version("other")
@@ -826,47 +825,6 @@ def test_late_camera_only_frames_too_close(client: Client,
     assert job["inputs"][1]["reason"] in ("few_features", "too_close")
 
 
-def test_the_dry_run_scale_of_a_new_map() -> None:
-    from types import SimpleNamespace
-
-    from oh_my_slam.service.dry_run import _scale
-
-    def fr(prior: Any = None, depth: Any = None, h: Any = None, cam_h: Any = None) -> Any:
-        trust = "none" if prior is None else prior["trust"]
-        return SimpleNamespace(reason=None, depth_m=depth, work=SimpleNamespace(
-            trust=trust, prior=prior, height_m=h, height_sigma_m=None),
-            cam=SimpleNamespace(height_above_floor_m=cam_h, height_sigma_m=0.01))
-
-    def P(x: float) -> dict[str, Any]:
-        T = np.eye(4)
-        T[0, 3] = x
-        return {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.02}
-
-    assert _scale(None, None, [fr(P(0)), fr(P(1.0))])[0] == "priors"
-    assert _scale(None, None, [fr(P(0)), fr(P(0.1))])[0] == "monocular"  # too short a span
-    assert _scale(None, None, [fr(depth=np.ones((2, 2)))]) == ("depth", 0.01)
-    src, sig = _scale(None, None, [fr(h=0.5), fr(cam_h=1.0), fr()])
-    assert src == "camera_height" and 0 < sig < 0.1
-    assert _scale({"scale_source": "depth", "scale_sigma_rel": 0.02}, None, []) == ("depth", 0.02)
-
-
-def test_the_dry_run_camera_height_sigma_is_the_sent_one() -> None:
-    """map.md §1: several camera_height frames do not shrink the sent relative sigma."""
-    from types import SimpleNamespace
-
-    from oh_my_slam.service.dry_run import _scale
-
-    def fr(h: float, sig: float) -> Any:
-        return SimpleNamespace(reason=None, depth_m=None, work=SimpleNamespace(
-            trust="none", prior=None, height_m=h, height_sigma_m=sig),
-            cam=SimpleNamespace(height_above_floor_m=None, height_sigma_m=None))
-
-    src, sig = _scale(None, None, [fr(0.37, 0.03) for _ in range(8)])
-    assert src == "camera_height" and sig == pytest.approx(0.03 / 0.37)
-    assert _scale(None, None, [fr(1.0, 0.01), fr(0.5, 0.02), fr(0.5, 0.01)])[1] == \
-        pytest.approx(0.02)
-
-
 def test_a_stored_kept_frame_is_re_registered_by_a_later_job(client: Client) -> None:
     """map.md §2: a frame kept at its prior (nothing mapped there yet) is confirmed by a later
     job whose frames reach it: fused in that version and listed in quality.reregistered, its
@@ -986,3 +944,27 @@ def test_a_dry_run_predicts_rotation_inconsistent(client: Client,
     assert all(p["a"] <= p["b"] for p in q["rotation_pairs"])
     job = client.update("m", fr, files)
     assert job["quality"]["rotation_pairs"] and job["state"] == "rejected"
+
+
+def test_a_dry_run_tells_a_failed_frame_that_is_too_close(client: Client) -> None:
+    """A frame without a prior that fails a quality check and whose depth image is too close is
+    predicted ``rejected``, ``too_close``, with its distance (api.md §4)."""
+    from tests.fakes.service import plain, png16
+
+    img = plain(CAM["width"], CAM["height"])
+    dep = png16(np.full((CAM["height"], CAM["width"]), 100))
+    doc = dry(client, "m", [{"name": "p", "image": "p", "depth": "pd", "camera_id": "cam"}],
+              {"p": img, "pd": dep}, cameras={"cam": CAM})
+    (row,) = doc["frames"]
+    assert (row["predicted_status"], row["predicted_reason"]) == ("rejected", "too_close")
+    assert row["scene_distance_m"] == pytest.approx(0.1) and row["min_distance_m"] > 0.1
+
+
+def test_accept_if_bounds_the_prior_disagreement() -> None:
+    from oh_my_slam.mapping.quality import gate
+
+    q = {"previous_residuals": None, "gauge_shift": None, "prior_disagreement_deg": 2.0,
+         "rejected_share": 0.5, "max_displacement_m": None, "max_displacement_deg": None}
+    got = gate(dict(q), True, {"max_prior_disagreement_deg": 1.0, "max_rejected_share": 0.1})
+    assert got["failed_checks"] == ["max_prior_disagreement_deg", "max_rejected_share"]
+    assert gate(dict(q), True, {"max_prior_disagreement_deg": 3.0})["accepted"]

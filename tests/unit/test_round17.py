@@ -584,39 +584,6 @@ def test_a_contradicted_prior_makes_no_camera_stand(
     assert len(_stands(c)) == 3
 
 
-def test_the_older_mapper_withholds_a_contradicted_prior(
-        old: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """P30b/P30c on the older mapper: a conflicting frame short of the measurable-pair threshold
-    is kept ``conflict_unsupported`` with no stand (its row ``no_stand``); a too-close frame
-    whose pose conflicts keeps ``too_close`` with ``conflict_unsupported`` and no too-close
-    content; the depth-consistency limit is not this engine's (``depth_pairs`` empty)."""
-    from oh_my_slam.service import update
-    from tests.unit.test_service_api import CAMERA, frames_of
-
-    # no reference alone gives the measurable-pair threshold (``update._measurable``)
-    monkeypatch.setitem(old.backend.stats, "ref_measurable", 0.0)
-
-    def pr(i: int, T: np.ndarray) -> dict[str, Any]:
-        P = T.copy()
-        if i == 2:
-            P[:3, 3] += [0.0, 0.0, 0.5]
-        return {"trust": "metric", "T_map_cam": P.tolist(), "sigma_pos_m": 0.02}
-
-    frames, files, _ = frames_of(old, 6, prior=pr)
-    job = old.update("m", frames, files, {"cam": CAMERA})
-    assert job["state"] == "committed" and job["quality"]["depth_pairs"] == []
-    assert job["inputs"][2]["detail"] == "conflict_unsupported"
-    rows = old.service.store.version("m")["frames"]
-    assert [r.get("no_stand", False) for r in rows] == [False, False, True, False, False, False]
-    fr = update._Frame.__new__(update._Frame)  # the exception's own test
-    fr.unconfirmed, fr.detail = "too_close", "conflict_unsupported"
-    fr.work = type("W", (), {"trust": "metric"})()  # type: ignore[assignment]
-    monkeypatch.setattr(update, "_has_depth", lambda fr: True)
-    assert not update._too_close_content(fr)
-    fr.detail = None
-    assert update._too_close_content(fr)
-
-
 def test_a_not_judged_frame_gives_no_height_evidence_from_its_own_depth(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §2 (P30c): a monocular frame the floor check would not judge keeps its sent height
@@ -632,33 +599,6 @@ def test_a_not_judged_frame_gives_no_height_evidence_from_its_own_depth(
     m.update([frame("b", base_pose(30.0, pitch_deg=0.0), p=None, depth=False, mono=1.3,
                     height=0.5)])
     assert len(m.scale.heights) == n
-
-
-def test_the_older_mapper_shows_a_too_close_conflict(
-        old: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §4 (P30c) on the older mapper: a frame registered within the distance limit whose
-    pose conflicts with its prior is kept ``too_close`` with ``detail`` ``conflict_unsupported``
-    (no too-close content, no stand)."""
-    from oh_my_slam.service import update
-    from tests.unit.test_service_api import CAMERA, WORLD, frames_of
-
-    monkeypatch.setattr(update, "TOO_CLOSE_INLIERS", 10 ** 6)
-
-    def pr(i: int, T: np.ndarray) -> dict[str, Any]:
-        P = T.copy()
-        if i == 1:
-            P[:3, 3] += [0.0, 0.0, 0.5]
-        return {"trust": "metric", "T_map_cam": P.tolist(), "sigma_pos_m": 0.01,
-                "sigma_rot_deg": 0.5}
-
-    frames, files, _ = frames_of(old, 4, prior=pr)
-    old.backend.add(files["img1"], WORLD[1], depth_m=0.15)
-    job = old.update("m", frames, files, {"cam": CAMERA})
-    i = job["inputs"][1]
-    assert (i["status"], i["reason"], i["detail"]) == ("kept_at_prior", "too_close",
-                                                       "conflict_unsupported")
-    rows = {r["name"]: r for r in old.service.store.version("m")["frames"]}
-    assert rows[i["name"]].get("no_stand") is True and not rows[i["name"]]["content"]
 
 
 def test_floor_not_judged_on_a_registered_or_provisional_frame(tmp_path: Any) -> None:

@@ -11,8 +11,8 @@ from typing import Any
 
 
 def select_device() -> str:
-    """MPS when available (spec §4: preferred, not mandatory), else CUDA on a CUDA host
-    (high_level_spec.md §10, Platforms), else the CPU."""
+    """MPS when available, else CUDA on a CUDA host (high_level_spec.md §10, Platforms), else the
+    CPU."""
     import torch
 
     if torch.backends.mps.is_available():
@@ -77,7 +77,7 @@ class Registry:
 def build_registry() -> Registry:
     """The adapters, one per route; the multi-view one with the external engine of
     ``OH_MY_SLAM_NONE_ENGINE`` or the default one (it answers with MapAnything when that is not
-    installed), else MapAnything alone."""
+    installed), else MapAnything alone; both load on demand."""
     from oh_my_slam.core import multiview_engines
 
     reg = Registry()
@@ -85,11 +85,10 @@ def build_registry() -> Registry:
     from oh_my_slam.server.models.geometry_moge import MoGeGeometry
     from oh_my_slam.server.models.gravity_geocalib import GeoCalibGravity
     from oh_my_slam.server.models.multiview_external import ExternalMultiview
-    from oh_my_slam.server.models.multiview_mapanything import MapAnythingMultiview
     from oh_my_slam.server.models.seg_yoloe import YoloeSegmenter
 
     reg.add(MoGeGeometry())
     reg.add(GeoCalibGravity())
     reg.add(YoloeSegmenter())
-    reg.add(MapAnythingMultiview() if engine is None else ExternalMultiview(engine))
+    reg.add(ExternalMultiview(engine))
     return reg

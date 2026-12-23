@@ -19,7 +19,6 @@ import numpy as np
 
 DEFAULT_TARGETS = Path(__file__).resolve().parents[2] / "examples" / "targets.json"
 OPS = ("<=", ">=", "<", ">")
-REDUCERS = ("share", "median", "p90", "max", "sum")
 
 
 class Targets:

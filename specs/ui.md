@@ -76,6 +76,8 @@ extends and deletes maps on it (§12).
   * `scale_source` and `scale_sigma_rel` (as a percentage), as prominent as the map's name. The
     scale is marked **weak** when `scale_source` is `monocular` or `scale_sigma_rel` is above
     0.10;
+  * a warning that the map may be tilted, with the angle, when the summary's `prior_gravity`
+    exceeds its limit;
   * `floor_z_m`, the keyframe count with the provisional ones apart, and the object count;
   * the map's active job, with its state and progress;
   * the service and inference states. When the service does not answer, a banner says since
@@ -182,7 +184,8 @@ The version in three dimensions, z up.
 * **References.** The floor at `floor_z_m` as 1 m squares, and the map axes at the origin:
   x red, y green, z blue.
 * **Clip.** A height above which points are hidden, set in the browser with no request. By
-  default it is the highest keyframe camera plus 0.3 m, so a ceiling does not hide a room.
+  default, and with the slider fully raised, no point is hidden: the view shows the map's full
+  height, a taller later version included.
 * **Moving about.** Orbit with z kept up, pan, zoom, a top view and a fit to the bounds. A
   click selects a camera or an object.
 * **Another map.** Selecting another map clears everything of the previous one at once, in this
@@ -241,11 +244,12 @@ The version in three dimensions, z up.
 * **Quality report.** `accepted` and `failed_checks` first, then every field of `quality`
   (map.md §4), numbers with their units, and its lists (`rotation_pairs`, `depth_pairs`,
   `suspect_keyframes`, `reregistered`, `replaced`, `height_inconsistent`,
-  `floor_inconsistent`) as tables.
+  `floor_inconsistent`) as tables. A `prior_gravity` beyond its limit is told in plain words at
+  the top of the job, with the angle and the limit.
 * **Texts.** The plain words for each value of a job's state, an input's `status`, `reason`
-  and `detail`, `failed_checks`, a body link's `state` and `reason`, `pose_state`, an object's
-  `state` and a passage's `kind` are data, one JSON file of the console. Every value the schema
-  lists has an entry (§11).
+  and `detail`, `failed_checks`, `prior_gravity`'s `state`, a body link's `state` and `reason`,
+  `pose_state`, an object's `state` and a passage's `kind` are data, one JSON file of the
+  console. Every value the schema lists has an entry (§11).
 * **Active jobs.** A queued or running job is polled (§9). When it commits a version and the
   console follows, the views move to it. It can be cancelled (§12).
 * **No version.** A job that ended without a commit is followed by what to try, in plain words

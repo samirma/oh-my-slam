@@ -127,7 +127,7 @@ test('every polled read is marked as such, so it waits in the queue while the pa
     app.syncPollers();
     Object.assign(app.state, { view: 'plan' });
     app.syncPollers();
-    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m|3', 'jobs|null', 'job|j1', 'job|j2', 'pose|m']));
+    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m|3', 'jobs|null', 'job:0', 'pose|m']));
     assert.ok(asked.length >= 7 && asked.every(([, opts]) => opts && opts.poll === true), JSON.stringify(asked));
     // the loader of the page knows when it is hidden
     const page = new App();

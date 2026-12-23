@@ -16,11 +16,10 @@ import numpy as np
 import pytest
 
 from oh_my_slam.service import object_ids
-from oh_my_slam.service.derived import Derived, DerivedVersion, content_key
+from oh_my_slam.service.derived import Derived, content_key
 from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.objects import _mapper_records
 from oh_my_slam.service.store import Store
-from oh_my_slam.service.update import Updater, update_versions
+from oh_my_slam.service.update import Updater
 from tests.synth.room import base_pose
 from tests.unit.test_round10 import _revert, _three
 from tests.unit.test_service_api import Client
@@ -30,7 +29,8 @@ from tests.unit.test_service_prior_first import (
     frames_for,
 )
 
-REC = {"frames": [], "sim3": {}, "scale_source": "priors", "scale_sigma_rel": 0.01}
+REC = {"engine": "anchored", "frames": [], "sim3": {}, "scale_source": "priors",
+       "scale_sigma_rel": 0.01}
 
 
 def test_the_versions_list_takes_no_version(client: Client) -> None:  # noqa: F811
@@ -74,39 +74,6 @@ def _anchored(root: Path, objects: dict[str, Any] | None = None) -> Path:
     return root
 
 
-def test_object_ids_count_on_both_engines(tmp_path: Path) -> None:
-    assert object_ids.next_id(None) == 1
-    a = _anchored(tmp_path / "a")
-    assert object_ids.next_id(a) == 1
-    object_ids.reserve(a, 7)  # no object yet: an empty object map numbering from 7
-    from oh_my_slam.mapping.anchored_objects import ObjectMap
-
-    om = ObjectMap.load(a)
-    assert om.next_id == 7 and om.objects == []
-    object_ids.reserve(a, 5)  # never lowered
-    assert object_ids.next_id(a) == 7
-    object_ids.reserve(a, 9)
-    assert ObjectMap.load(a).next_id == 9
-    # the older mapper: its map.json count, and its objects.json one when it has objects
-    old = tmp_path / "old"
-    old.mkdir()
-    (old / "map.json").write_text(json.dumps({"format_version": 1, "next_object_id": 4}))
-    assert object_ids.next_id(old) == 4
-    object_ids.reserve(old, 6)
-    assert json.loads((old / "map.json").read_text())["next_object_id"] == 6
-    (old / "objects.json").write_text(json.dumps({"next_id": 8, "objects": []}))
-    assert object_ids.next_id(old) == 8
-    object_ids.reserve(old, 11)
-    assert json.loads((old / "objects.json").read_text())["next_id"] == 11
-    assert json.loads((old / "map.json").read_text())["next_object_id"] == 11
-    bad = tmp_path / "bad"
-    bad.mkdir()
-    (bad / "objects.json").write_text("{")
-    assert object_ids.next_id(bad) == 1
-    object_ids.reserve(bad, 3)  # neither engine's layout: nothing to number
-    assert object_ids.next_id(bad) == 1
-
-
 def test_a_revert_never_reuses_an_object_id(tmp_path: Path) -> None:
     """map.md §2 Revert: the clone a revert commits numbers new objects past every id the map
     gave, those of versions reverted away too, across reverts."""
@@ -121,15 +88,15 @@ def test_a_revert_never_reuses_an_object_id(tmp_path: Path) -> None:
     store.commit("m", REC, mapper("1", 3))
     store.commit("m", REC, mapper("2", 10))  # ids 3..9 created in version 2
     assert store.revert("m", 1) == 3
-    assert object_ids.next_id(store.mapper_dir("m")) == 10
+    assert object_ids.next_ids(store.mapper_dir("m")).objects == 10
     assert store.meta("m")["next_object_id"] == 10  # type: ignore[index]
     # a later update on the reverted line gives 10..11; a revert to 2 starts past them
     store.commit("m", REC, mapper("4", 12))
     assert store.revert("m", 2) == 5
-    assert object_ids.next_id(store.mapper_dir("m")) == 12
+    assert object_ids.next_ids(store.mapper_dir("m")).objects == 12
     # a revert back to 1 again: past every id given on any line
     assert store.revert("m", 1) == 6
-    assert object_ids.next_id(store.mapper_dir("m")) == 12
+    assert object_ids.next_ids(store.mapper_dir("m")).objects == 12
 
 
 def test_surface_ids_count_and_a_revert_raises_them(tmp_path: Path) -> None:
@@ -145,12 +112,6 @@ def test_surface_ids_count_and_a_revert_raises_them(tmp_path: Path) -> None:
     b = _anchored(tmp_path / "b")
     object_ids.reserve(b, object_ids.Ids(1, 4))
     assert ObjectMap.load(b).next_surface_id == 4
-    # the older mapper numbers no surfaces: its objects file gets no surface counter
-    old = tmp_path / "old"
-    old.mkdir()
-    (old / "objects.json").write_text(json.dumps({"next_id": 2, "objects": []}))
-    object_ids.reserve(old, object_ids.Ids(5, 7))
-    assert json.loads((old / "objects.json").read_text()) == {"next_id": 5, "objects": []}
     store = Store(tmp_path / "s")
     store.create()
 
@@ -165,111 +126,6 @@ def test_surface_ids_count_and_a_revert_raises_them(tmp_path: Path) -> None:
     assert store.revert("m", 1) == 3
     assert object_ids.next_ids(store.mapper_dir("m")) == object_ids.Ids(2, 5)
     assert store.id_marks("m") == object_ids.Ids(2, 5)
-
-
-def test_a_new_mapper_map_is_seeded_with_the_marks(tmp_path: Path) -> None:
-    """map.md §2 Revert (P23): after a revert to a version without a stored mapper map, the
-    next mapper map a job builds numbers from the recorded high-water marks."""
-    from oh_my_slam.mapping.anchored_objects import ObjectMap
-    from oh_my_slam.mapping.store import MapReader
-
-    store = Store(tmp_path)
-    store.create()
-    assert store.seed_ids("m", tmp_path / "x", anchored=True) is False  # no mark: nothing
-    store.commit("m", REC, None)
-    assert store.seed_ids("m", tmp_path / "x", anchored=True) is False
-    store.commit("m", REC, _anchored(store.work / "m2", {
-        "objects": [], "next_id": 8, "surface_ids": [], "next_surface_id": 4, "version": 0,
-        "surfaces": []}))
-    assert store.revert("m", 1) == 3  # version 1 had no mapper map
-    assert store.mapper_for("m", 3) is None and not store.mapper_dir("m").exists()
-    assert store.id_marks("m") == object_ids.Ids(8, 4)
-    a = tmp_path / "anchored"
-    assert store.seed_ids("m", a, anchored=True)
-    assert (ObjectMap.load(a).next_id, ObjectMap.load(a).next_surface_id) == (8, 4)
-    old = tmp_path / "old"
-    assert store.seed_ids("m", old, anchored=False)
-    assert object_ids.next_id(old) == 8
-    reader = MapReader(old)  # a new map the older mapper extends
-    assert reader.frames == [] and reader.meta["update_count"] == 0
-
-
-def test_jobs_seed_a_new_mapper_map_on_both_engines(
-        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """A job on a map with versions but no stored mapper map builds a new one numbering past
-    the recorded marks: the prior-first engine's object map, the older mapper's ``map.json``."""
-    from oh_my_slam.service import update as update_mod
-
-    _three(client)
-    store = client.service.store
-    meta = store.meta("m")
-    assert meta is not None
-    meta.update(next_object_id=40, next_surface_id=9)
-    store._write_meta("m", meta)
-    import shutil as sh
-
-    sh.rmtree(store.mapper_dir("m"))
-    seen: list[tuple[bool, int]] = []
-    real = Store.seed_ids
-
-    def spy(self: Store, name: str, mapper: Path, anchored: bool) -> bool:
-        out = real(self, name, mapper, anchored)
-        seen.append((anchored, object_ids.next_id(mapper)))
-        return out
-
-    monkeypatch.setattr(Store, "seed_ids", spy)
-    fr, files = frames_for(client, [base_pose(60.0)], tag="e")
-    assert client.update("m", fr, files)["state"] == "committed"
-    assert seen == [(True, 40)]
-    surfaces = client.get("/api/maps/m/objects", "Objects")["surfaces"]
-    assert surfaces and min(x["id"] for x in surfaces) >= 9
-    # the older mapper's path: the folder it extends holds the seeded count
-    from tests.fakes.service import CAMERA
-    from tests.unit.test_service_api import frames_of
-
-    old = client.backend.register
-    counts: list[int] = []
-
-    def register(mapper_dir: Path, *a: Any, **k: Any) -> Any:
-        counts.append(object_ids.next_id(mapper_dir))
-        return old(mapper_dir, *a, **k)
-
-    monkeypatch.setattr(client.backend, "register", register)
-    up = Updater(store, client.backend, prior_first=False)
-    frames, files, _ = frames_of(client, 2)
-    client.service.jobs.runner = up
-    assert client.update("o", frames, files, {"cam": CAMERA})["state"] == "committed"
-    meta = store.meta("o")
-    assert meta is not None
-    meta.update(next_object_id=30)
-    store._write_meta("o", meta)
-    sh.rmtree(store.mapper_dir("o"))
-    frames, files, _ = frames_of(client, 2, start=2)
-    client.update("o", frames, files)  # the new map lacks the stored frames: may be rejected
-    assert counts == [1, 30] and seen[-1] == (False, 30)
-    assert update_mod is not None
-
-
-def test_older_mapper_update_ids_follow_the_versions() -> None:
-    """map.md §5 ``first_seen_version`` (SI-23): the older mapper's update ids become versions
-    through each version's line: a version with no mapper update and a revert shift nothing."""
-    v1 = {"update_versions": update_versions(None, 1, 1)}
-    v2 = {**v1}  # every frame kept at its prior: no mapper update
-    v3 = {"update_versions": update_versions(v2, 2, 3)}
-    assert v3["update_versions"] == {"1": 1, "2": 3}
-    assert update_versions(v3, None, 4) == {"1": 1, "2": 3}
-    rec = {"frames": [], "update_versions": {"1": 1, "2": 3}}
-    meta = {"objects": [
-        {"id": 1, "label": "box", "score": 0.9, "created_update": 2, "last_seen_update": 2,
-         "centre_m": [0.0, 0.0, 0.5], "size_m": [0.2, 0.2, 0.2], "yaw_deg": 0.0},
-        {"id": 2, "label": "cup", "score": 0.8, "created_update": 1,
-         "centre_m": [1.0, 0.0, 0.5], "size_m": [0.1, 0.1, 0.1], "yaw_deg": 0.0}]}
-    dv = DerivedVersion("m", 3, rec, meta, Path("."), [])
-    dv._cloud = {"xyz": np.zeros((2, 3), np.float32), "rgb": np.zeros((2, 3), np.uint8),
-                 "object_id": np.array([1, 2], np.uint32)}
-    got = {o["id"]: o for o in _mapper_records(dv)["objects"]}
-    assert (got[1]["first_seen_version"], got[1]["last_seen_version"]) == (3, 3)
-    assert (got[2]["first_seen_version"], got[2]["last_seen_version"]) == (1, 1)
 
 
 # -- derived reads shared between versions (SI-24, M-21) -----------------------------------------
@@ -544,3 +400,39 @@ def test_a_revert_whose_target_has_no_objects_answer(client: Client) -> None:  #
     assert _revert(client, 1)["map_version"] == 4
     assert (d / "4" / "volume.npz").stat().st_ino == (d / "1" / "volume.npz").stat().st_ino
     assert client.get("/api/maps/m/objects", "Objects")["map_version"] == 4
+
+
+def test_a_new_mapper_map_is_seeded_with_the_marks(tmp_path: Path) -> None:
+    """map.md §2 Revert (P23): after a revert to a version without a stored mapper map, the
+    next mapper map a job builds numbers from the recorded high-water marks."""
+    from oh_my_slam.mapping.anchored_objects import ObjectMap
+
+    store = Store(tmp_path)
+    store.create()
+    store.commit("m", REC, None)
+    assert store.seed_ids("m", tmp_path / "x") is False  # no mark: nothing
+    store.commit("m", REC, _anchored(store.work / "m2", {
+        "objects": [], "next_id": 8, "surface_ids": [], "next_surface_id": 4, "version": 0,
+        "surfaces": []}))
+    assert store.revert("m", 1) == 3  # version 1 had no mapper map
+    assert store.id_marks("m") == object_ids.Ids(8, 4)
+    a = tmp_path / "anchored"
+    assert store.seed_ids("m", a)
+    assert (ObjectMap.load(a).next_id, ObjectMap.load(a).next_surface_id) == (8, 4)
+
+
+def test_a_job_numbers_a_new_mapper_map_past_the_marks(client: Client) -> None:  # noqa: F811
+    """A job on a map with versions but no stored mapper map builds a new one numbering past
+    the recorded marks."""
+    _three(client)
+    store = client.service.store
+    meta = store.meta("m")
+    assert meta is not None
+    meta.update(next_object_id=40, next_surface_id=9)
+    store._write_meta("m", meta)
+    shutil.rmtree(store.mapper_dir("m"))
+    fr, files = frames_for(client, [base_pose(60.0)], tag="e")
+    assert client.update("m", fr, files)["state"] == "committed"
+    assert object_ids.next_ids(store.mapper_dir("m")).objects >= 40
+    surfaces = client.get("/api/maps/m/objects", "Objects")["surfaces"]
+    assert surfaces and min(x["id"] for x in surfaces) >= 9

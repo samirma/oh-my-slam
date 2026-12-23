@@ -6,12 +6,11 @@ import pytest
 from oh_my_slam.core.geometry import rot_z, rotation_between
 from oh_my_slam.core.types import Intrinsics, Pose
 from oh_my_slam.segmentation.lift import (
-    largest_cluster,
     lift_mask,
     shrink_mask,
     statistical_outliers,
 )
-from oh_my_slam.segmentation.obb import OBB, fit_obb, fit_upright_obb, obb_iou_upright
+from oh_my_slam.segmentation.obb import fit_obb, fit_upright_obb
 
 
 def box_surface(rng: np.random.Generator, size: tuple[float, float, float], yaw: float,
@@ -35,8 +34,6 @@ def test_rotated_box_recovered(rng: np.random.Generator, yaw: float) -> None:
     box = fit_upright_obb(pts)
     np.testing.assert_allclose(box.size, [1.2, 0.5, 0.8], atol=0.06)
     np.testing.assert_allclose(box.center, [1.0, -2.0, 0.4], atol=0.03)
-    truth = OBB(np.array([1.0, -2.0, 0.4]), rot_z(yaw), np.array([1.2, 0.5, 0.8]))
-    assert obb_iou_upright(box, truth) > 0.85
     # canonical: x is the longer horizontal side, R is a z rotation with yaw in (-90, 90]
     assert box.size[0] >= box.size[1]
     assert np.allclose(box.R[:, 2], [0, 0, 1])
@@ -67,25 +64,15 @@ def test_fit_obb_in_camera_frame_uses_up(rng: np.random.Generator) -> None:
     cam = T_map_cam.inverse().apply(world)
     up_cam = T_map_cam.inverse().R @ np.array([0, 0, 1.0])
     box_cam = fit_obb(cam, up_cam)
-    box_map = box_cam.transformed(T_map_cam)
-    np.testing.assert_allclose(box_map.size, [1.0, 0.5, 0.8], atol=0.06)
-    np.testing.assert_allclose(box_map.R[:, 2], [0, 0, 1], atol=1e-6)
-    d = OBB.from_dict(box_cam.to_dict())
-    np.testing.assert_allclose(d.corners(), box_cam.corners())
-    assert box_cam.volume == pytest.approx(np.prod(box_cam.size))
+    np.testing.assert_allclose(box_cam.size, [1.0, 0.5, 0.8], atol=0.06)
+    np.testing.assert_allclose(T_map_cam.R @ box_cam.R[:, 2], [0, 0, 1], atol=1e-6)
     with pytest.raises(ValueError):
         fit_upright_obb(np.zeros((0, 3)))
     few = fit_upright_obb(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0.0]]))
     assert few.size.min() >= 0.01
 
 
-def test_largest_cluster_and_sor(rng: np.random.Generator) -> None:
-    a = rng.normal(0, 0.05, (500, 3))
-    b = rng.normal(0, 0.05, (100, 3)) + [2, 0, 0]
-    keep = largest_cluster(np.vstack([a, b]), 0.05)
-    assert keep[:500].mean() > 0.95 and not keep[500:].any()
-    assert largest_cluster(np.zeros((0, 3)), 0.1).size == 0
-    assert largest_cluster(np.zeros((3, 3)), 0.1).all()
+def test_statistical_outliers(rng: np.random.Generator) -> None:
     pts = np.vstack([rng.normal(0, 0.01, (300, 3)), [[1, 1, 1]]])
     inl = statistical_outliers(pts)
     assert not inl[-1] and inl[:300].mean() > 0.9
@@ -108,3 +95,9 @@ def test_lift_mask_with_bleeding() -> None:
     assert len(empty.points) == 0
     assert shrink_mask(mask, 0).sum() == mask.sum()
     assert shrink_mask(mask, 3).sum() == (48 - 6) ** 2
+
+
+def test_no_points_have_no_cluster() -> None:
+    from oh_my_slam.segmentation.lift import cluster_labels
+
+    assert cluster_labels(np.zeros((0, 3)), 0.1).size == 0

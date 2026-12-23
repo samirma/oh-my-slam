@@ -13,7 +13,7 @@ from contextvars import ContextVar
 _LOGGER_NAME = "oh_my_slam"
 
 
-def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
+def get_logger(name: str) -> logging.Logger:
     """Return a logger writing to stderr (configured once)."""
     root = logging.getLogger(_LOGGER_NAME)
     if not root.handlers:
@@ -22,8 +22,6 @@ def get_logger(name: str = _LOGGER_NAME) -> logging.Logger:
         root.addHandler(handler)
         root.setLevel(logging.INFO)
         root.propagate = False
-    if name == _LOGGER_NAME:
-        return root
     return root.getChild(name.removeprefix(_LOGGER_NAME + "."))
 
 

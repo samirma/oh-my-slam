@@ -13,13 +13,10 @@ import pytest
 
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import relocalize
-from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import AnchoredMap, Drift
 from oh_my_slam.service import prior_first
-from oh_my_slam.service.update import Updater, _Anchored
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, frame, new_map, prior
-from tests.unit.test_round7 import _drifting
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, frames_for
 from tests.unit.test_service_prior_first import client as _client  # noqa: F401
@@ -155,148 +152,6 @@ def test_a_changed_estimate_resets_the_supporting_frames(tmp_path: Path,
     assert old[0] not in m.drift.support and [1.0, 2.0, 3.0] in m.drift.support
 
 
-def _older(name: str, T: np.ndarray, index: int, trust: str = "drifting",
-           internal: bool = True) -> Any:
-    fr = _drifting(name, T, T, index, 500)
-    fr.work.trust = fr.work.prior["trust"] = trust
-    fr.work.camera_id = "cam"
-    if not internal:
-        fr.internal = None
-    return fr
-
-
-def test_the_older_mapper_s_n_counts_frames_a_rerun_left_out() -> None:
-    """map.md §1 "Drift estimate": n counts every drifting frame of the job that can support
-    the estimate, whatever its final status. Three frames agreeing make a first estimate on
-    their own; on a re-run that left out four more that could support it in the first attempt
-    (``held``: their measured image-only poses stay in the fit's pool and in n, map.md §1 "Across
-    reruns"), each disagreeing with the others, three of seven are under half: refused, the
-    drift stays the identity."""
-    shift = np.eye(4)
-    shift[0, 3] = 0.5
-    poses = [base_pose(20 * k) for k in range(3)]
-
-    def job() -> list[Any]:
-        return [_drifting(f"d{k}", T, shift @ T, k, 500) for k, T in enumerate(poses)]
-
-    def gone(k: int) -> Any:
-        T = base_pose(20 * k + 10)
-        off = np.eye(4)
-        off[2, 3] = 2.0 * (k + 1)  # each its own conflict: no two agree
-        fr = _drifting(f"h{k}", T, off @ T, 10 + k, 500)
-        fr.drift_obs = (T, 0.01, 0.2)
-        return fr
-
-    sim, _, _, _ = Updater._drift_estimate(job(), Sim3(), None)  # type: ignore[arg-type]
-    assert sim is not None
-    held = [gone(k) for k in range(4)]
-    sim, sig, support, kept = Updater._drift_estimate(job(), Sim3(), None, held)  # type: ignore[arg-type]
-    assert (sim, sig, support, kept) == (None, None, None, False)
-    # held frames that agree with the job's are fit inliers and supporting ones
-    agree = []
-    for k in range(4):
-        fr = gone(k)
-        T = base_pose(20 * k + 10)
-        fr.work.prior["T_map_cam"] = (shift @ T).tolist()
-        agree.append(fr)
-    sim, _, support, _ = Updater._drift_estimate(job(), Sim3(), None, agree)  # type: ignore[arg-type]
-    assert sim is not None and support is not None and len(support) == 7
-    # a frame the post-checks keep too close is in neither the pool nor n; alone, nothing fits
-    frames = job()
-    sim, _, _, _ = Updater._drift_estimate(  # type: ignore[arg-type]
-        frames, Sim3(), None, held[:1], frozenset({0, 1, 2}))
-    assert sim is None and all(fr.drift_obs is None and not fr.drift_outlier for fr in frames)
-    assert all(fr.prior_residual is not None for fr in frames)
-    frames = job()
-    sim, _, _, kept = Updater._drift_estimate(  # type: ignore[arg-type]
-        frames, Sim3(), None, (), frozenset({0, 1, 2}))
-    assert sim is None and not kept and frames[0].prior_residual == pytest.approx((0.5, 0.0))
-
-
-def test_the_older_mapper_s_supporting_frames() -> None:
-    """P17 on the older mapper: a changed estimate's fit gives its inliers; under the estimate
-    in force (kept or changed), its registered drifting frames join
-    (canonical order, each once, no count bound), never a kept, a metric or a prior-less one."""
-    shift = np.eye(4)
-    shift[0, 3] = 0.5
-    poses = [base_pose(20 * k) for k in range(3)]
-    frames = [_drifting(f"d{k}", T, shift @ T, k, 500) for k, T in enumerate(poses)]
-    prev = {"drift_sim": Sim3().to_dict(), "drift_sigma": [0.01, 0.2],
-            "drift_support": [[99.0, 99.0, 99.0]]}
-    sim, _, support, kept = Updater._drift_estimate(frames, Sim3(), prev)  # type: ignore[arg-type]
-    assert sim is not None and not kept and support is not None
-    assert [99.0, 99.0, 99.0] not in support and len(support) == 3
-    # refused: the previous estimate stays
-    weak = [_drifting(f"w{k}", T, shift @ T, k, 10) for k, T in enumerate(poses)]
-    got = Updater._drift_estimate(weak, Sim3(), prev)  # type: ignore[arg-type]
-    assert got[2] == prev["drift_support"] and got[3]
-    assert Updater._drift_estimate([], Sim3(), prev)[3]  # type: ignore[arg-type]
-    assert not Updater._drift_estimate([], Sim3(), None)[3]  # type: ignore[arg-type]
-    an_ = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_sim=Sim3(),
-                    drift_support=[[99.0, 99.0, 99.0]], drift_kept=True)
-    regs = [_older("r10", _moved(np.eye(4), 3.0), 0), _older("r2", _moved(np.eye(4), 2.0), 1),
-            _older("r2b", _moved(np.eye(4), 2.0), 2),
-            _older("k", _moved(np.eye(4), 5.0), 3, internal=False),
-            _older("m", _moved(np.eye(4), 6.0), 4, trust="metric")]
-    none = _older("n", _moved(np.eye(4), 7.0), 5)
-    none.work.prior = None
-    Updater._confirmed_support(an_, [*regs, none])  # type: ignore[arg-type]
-    assert an_.drift_support == [[99.0, 99.0, 99.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
-    changed = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_sim=Sim3(),
-                        drift_support=[[1.0, 0.0, 0.0]])
-    Updater._confirmed_support(changed, regs)  # type: ignore[arg-type]
-    # a changed estimate: its new fit's inliers, then the job's registered drifting frames
-    # confirmed under it, fit inliers or not (map.md §1 "Supporting frames")
-    assert changed.drift_support == [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
-    # the new fit's outliers never join the support, even registered (map.md §1, R0896)
-    outlier = _older("o", _moved(np.eye(4), 8.0), 6)
-    outlier.drift_outlier = True
-    changed.drift_support = [[1.0, 0.0, 0.0]]
-    Updater._confirmed_support(changed, [*regs, outlier])  # type: ignore[arg-type]
-    assert changed.drift_support == [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]
-    identity = _Anchored(Sim3(), "priors", 0.01, 0.0)  # no estimate: no supporting frame
-    Updater._confirmed_support(identity, regs)  # type: ignore[arg-type]
-    assert identity.drift_support is None
-    empty = _Anchored(Sim3(), "priors", 0.01, 0.0, drift_kept=True)
-    Updater._confirmed_support(empty, regs[:1])  # type: ignore[arg-type]
-    assert empty.drift_support == [[3.0, 0.0, 0.0]]
-
-
-def test_the_older_mapper_s_floor_sigma_is_its_kept_frames_under_the_robot() -> None:
-    """map.md §6 "Floor sigma", every engine: the older mapper's ``floor_sigma_m`` is the spread
-    of the floor-level heights of the points under the robot from the fused frames the floor
-    check kept; a frame it excluded or did not judge (``floor_inconsistent``) adds none, nor a
-    wall beyond ``FLOOR_NEAR_M`` of every camera, nor a kept frame."""
-    from oh_my_slam.service.cameras import Camera
-    from oh_my_slam.service.update import kept_floor_sigma
-    from tests.fakes.service import CAMERA
-
-    rng = np.random.default_rng(3)
-    down = np.eye(4)
-    down[:3, :3] = np.diag([1.0, -1.0, -1.0])  # looking straight down from 1 m
-    down[2, 3] = 1.0
-    ahead = np.eye(4)  # looking along +x at a wall 3 m away, its foot at the floor's level
-    ahead[:3, :3] = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
-    ahead[2, 3] = 0.05
-    grids = {"a": (1.0 + rng.normal(0.0, 0.003, (24, 32))).astype(np.float32),
-             "b": (1.0 + rng.normal(0.0, 0.05, (24, 32))).astype(np.float32),
-             "w": np.full((24, 32), 3.0, np.float32)}
-    internal = SimpleNamespace(depth=lambda name: grids.get(name))
-    cams = {"cam": Camera.from_json(CAMERA)}
-
-    def row(name: str, T: np.ndarray, **kw: Any) -> dict[str, Any]:
-        return {"name": name, "internal": name, "camera_id": "cam", "T_map_cam": T.tolist(),
-                "pose_state": "fused", **kw}
-
-    rows = [row("a", down), row("b", down, floor_inconsistent=True),
-            {**row("k", down), "pose_state": "kept_at_prior", "internal": None},
-            row("x", down, camera_id="other"), row("w", ahead), row("n", down)]  # n: no depth
-    sigma = kept_floor_sigma(rows, internal, Sim3(), cams, 0.0)  # type: ignore[arg-type]
-    assert sigma == pytest.approx(0.003, abs=0.001)
-    assert kept_floor_sigma(rows[1:2], internal, Sim3(), cams, 0.0) \
-        == an.FLOOR_SIGMA_DEFAULT_M  # type: ignore[arg-type]
-
-
 # -- SI-20: locate's height_sigma over registered references ------------------------------------
 
 
@@ -354,52 +209,6 @@ def test_the_locate_index_carries_each_reference_s_status(tmp_path: Path) -> Non
     assert [k.registered for k in idx.keyframes] == [True, False]
     assert [k.scale_sigma_rel for k in idx.keyframes] == [0.65, 0.08]
     assert idx.keyframes[0].lifted is None and idx.keyframes[1].lifted is not None
-
-
-def test_the_older_mapper_s_drifting_displacement_is_in_map_metres() -> None:
-    """map.md §1 (displacement): on the older mapper a drifting frame's ``prior_residual`` is
-    its committed pose against the prior as placed in the map frame through the drift estimate
-    (``drift_sim.inverse()``), in map metres, not in the priors' odometry metres."""
-    from oh_my_slam.mapping import anchor
-    from oh_my_slam.mapping.anchor import Anchor
-
-    S = Sim3(2.0, np.eye(3), np.array([0.3, 0.0, 0.0]))  # the odometry runs at twice the map
-    poses = [base_pose(20 * k) for k in range(5)]
-    priors = [S.pose(T) for T in poses]
-    priors[4][0, 3] += 0.02  # 1 cm in the map, 2 cm of odometry
-    frames = [_drifting(f"d{k}", T, P, k, 500) for k, (T, P) in enumerate(zip(poses, priors,
-                                                                               strict=True))]
-    sim, _, _, _ = Updater._drift_estimate(frames, Sim3(), None)  # type: ignore[arg-type]
-    assert sim is not None and sim.s == pytest.approx(2.0, rel=0.05)
-    for fr, T, P in zip(frames, poses, priors, strict=True):
-        dp, dr = fr.prior_residual
-        want = float(np.linalg.norm(T[:3, 3] - sim.inverse().pose(P)[:3, 3]))
-        assert dp == pytest.approx(want, abs=1e-9)
-        odo = anchor.residual(sim, Anchor(fr.work.name, "drifting", T, P))[0]
-        assert dp == pytest.approx(odo / sim.s, rel=1e-6, abs=1e-9)
-    assert frames[4].prior_residual[0] > 0.004
-
-
-def test_the_older_mapper_keeps_its_floor_by_the_kept_frames_sigma() -> None:
-    """map.md §6 "Floor across versions" (oms/2.5) on the older mapper: the retention band is
-    the new estimate's own ``floor_sigma_m`` (the kept frames' spread about it,
-    ``kept_floor_sigma``), not the mapper cloud's; the sigma recorded is the one about the floor
-    kept."""
-    from oh_my_slam.service.update import floor_across
-
-    asked: list[float] = []
-
-    def sigma_of(z: float) -> float:
-        asked.append(z)
-        return 0.04 if z == 0.2 else 0.01  # 3 x 0.04 = 0.12 m about the new estimate
-
-    # 0.1 m apart: beyond the 0.06 m band the cloud's sigma (default) gives, within the 0.12 m
-    # one the kept frames' gives: the previous floor stays, with the spread about it
-    assert floor_across(0.1, 0.2, sigma_of, 0.02) == (0.1, 0.01) and asked == [0.2, 0.1]
-    asked.clear()
-    assert floor_across(0.5, 0.2, sigma_of, 0.02) == (0.2, 0.04) and asked == [0.2]
-    assert floor_across(None, 0.2, sigma_of, 0.02) == (0.2, 0.04)
-    assert floor_across(0.1, None, sigma_of, 0.02) == (None, 0.02)
 
 
 def test_a_heightless_base_volume_is_rebuilt(tmp_path: Path) -> None:

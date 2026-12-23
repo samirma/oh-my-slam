@@ -1,4 +1,4 @@
-"""The inference server process (spec §2.1) beyond the happy path: its entry point refusing a
+"""The inference server process beyond the happy path: its entry point refusing a
 second instance, model loading on the device thread, the lock / state / socket bookkeeping, the
 single device thread at its limits, and the HTTP answers when the device thread or a model fails."""
 
@@ -266,4 +266,3 @@ def test_a_model_failure_answers_500_with_its_type_and_message(tmp_path: Path) -
     # the server keeps answering
     assert client.get(p.ROUTE_HEALTH).json()["status"] == "ready"
     state.worker.stop()
-

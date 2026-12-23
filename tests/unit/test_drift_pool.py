@@ -1,7 +1,6 @@
 """The drift estimate's candidate pool (map.md §1 "Drift estimate"): prior-placed poses (the
-origin, a component seed) are no observation, confirmation or supporting frame of the prior-first
-engine's fit, and the older mapper measures a drifting frame's residual against its prior as
-placed in map metres through the estimate's odometry scale."""
+origin, a component seed) are no observation, confirmation or supporting frame of the
+fit."""
 
 from __future__ import annotations
 
@@ -12,11 +11,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import AnchoredMap, FrameIn, Placement
 from oh_my_slam.service.update import Updater
 from tests.synth.room import base_pose
-from tests.unit.test_round7 import _drifting
 from tests.unit.test_texture_aliasing import K, cam
 
 
@@ -53,25 +50,6 @@ def test_an_image_confirmed_pose_is_drift_evidence(tmp_path: Path) -> None:
     assert [o.name for o in m._drift_evidence([f], {0: pl})] == ["a"]
     m._close_drift([f], {0: pl}, m.drift)
     assert m.drift.ref_T is not None and m.drift.support == [P[:3, 3].tolist()]
-
-
-def test_the_older_mapper_s_drifting_residual_is_in_map_metres() -> None:
-    """A drifting prior as placed through an estimate whose odometry over-counts by 25 %: the
-    residual of a frame 1 m off it is 1 m in the map, not 1.25 m of odometry (map.md §1
-    "New-frame displacement", R0859)."""
-    S = Sim3(1.25, np.eye(3), np.array([0.2, -0.1, 0.0]))
-    poses = [base_pose(0, 0.8 * k, 0.3 * (k % 2)) for k in range(4)]
-    frames: list[Any] = []
-    for k, T in enumerate(poses):
-        moved = T.copy()
-        if k == 3:
-            moved[:3, 3] += [0.0, 1.0, 0.0]  # its prior lies 1 m (map) off its image pose
-        frames.append(_drifting(f"d{k}", T, S.pose(moved), k, 500))
-    sim, _, _, _ = Updater._drift_estimate(frames, Sim3(), None)
-    assert sim is not None and sim.s == pytest.approx(1.25, rel=1e-3)
-    assert frames[3].drift_outlier
-    assert frames[3].prior_residual[0] == pytest.approx(1.0, abs=0.01)
-    assert frames[0].prior_residual[0] == pytest.approx(0.0, abs=0.01)
 
 
 def test_a_later_keyframe_carves_what_it_sees_through(tmp_path: Path) -> None:
@@ -187,7 +165,6 @@ def test_the_service_gives_the_engines_the_request_order(tmp_path: Path) -> None
     """``service.prior_first``: the order of fusion is the request's over both engines' frames,
     a frame rejected before registration left out."""
     from oh_my_slam.service.store import Store
-    from oh_my_slam.service.update import Updater
 
     seen: list[str] = []
     real = AnchoredMap._fuse

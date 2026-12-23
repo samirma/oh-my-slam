@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { UPLOAD_CAP_BYTES, UpdateRun, activeJobs, adviceKeys, checkSummary, chooseCameras, frameNames, jobOutcome, multipart, nameProblem, parseHeight, parseLabels,
   parsePriors, priorProblem, runLine, say, splitParts, updateRequest, writeOff } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
+import { levelWarning } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { send } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { isWrite, writes } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
 import { Loader } from '../../src/oh_my_slam/service/ui/js/load.mjs';
@@ -186,6 +187,7 @@ test('what to try comes from the reasons, the turning camera first unless poses 
   assert.deepEqual(adviceKeys([input('prior_conflict')], ['prior_frames_rejected'], true), ['priors']);
   assert.deepEqual(adviceKeys([], ['rotation_inconsistent'], false), ['turning', 'camera']);
   assert.deepEqual(adviceKeys([input(null, 'registered')]), []);
+  assert.deepEqual(['map', 'camera'].map((t) => adviceKeys([], ['priors_not_level'], true, { tilt_of: t })), [['level_map'], ['level_camera']]);
   assert.deepEqual(adviceKeys([input('rotation_inconsistent')], [], false), ['turning', 'camera']);
   for (const r of ['too_close', 'duplicate', 'unusable_image', 'depth_inconsistent']) {
     const [key] = adviceKeys([input(r)], [], true);
@@ -220,6 +222,22 @@ test('the check tells the counts, whether it would be accepted, and each image i
   const may = checkSummary(texts, unsure, { isNew: true, priors: false });
   assert.match(may.uncertain, /uncertain prediction: 2\. .*full pose check may change whether the update is accepted/);
   assert.deepEqual(may.rows.map((r) => r.text), ['Will be placed in the map (uncertain)', `Will be rejected: ${texts.predicted_reason.rotation_inconsistent} (uncertain)`]);
+});
+
+test('priors that are not level: the check and the job say by how much, the limit and what to correct', () => {
+  const quality = { accepted: false, failed_checks: ['priors_not_level'], prior_gravity: { angle_deg: 15.23, limit_deg: 10, state: 'tilted', tilt_of: 'camera', up: [-0.26, 0, 0.96], frames: 8, agreeing: 7 } };
+  const no = checkSummary(texts, { quality, frames: [] }, { isNew: true, priors: true });
+  assert.equal(no.lines[1], texts.failed_checks.priors_not_level);
+  assert.equal(no.lines[2], 'The poses sent are 15.2° from level (limit 10.0°), by the gravity 7 of 8 photos show. A map made with them would be tilted.');
+  assert.deepEqual(no.advice, ['level_camera']);
+  assert.deepEqual(jobOutcome({ ...job('j', 'rejected'), quality, inputs: [] }, []), { noMap: true, advice: ['level_camera'] });
+  // a weak estimate beyond the limit warns; one within it, or none, says nothing
+  const told = (g) => levelWarning(texts, { prior_gravity: g && { ...quality.prior_gravity, ...g } });
+  assert.deepEqual([told({ state: 'weak', agreeing: 3 }).tone, told({}).tone], ['warn', 'error']);
+  assert.match(told({ state: 'weak', agreeing: 3 }).text, /only 3 of 8 photos agree/);
+  assert.match(levelWarning(texts, { prior_gravity: { angle_deg: 44.981, limit_deg: 10, state: 'unchecked' } }).text, /probably tilted: its first poses are 45\.0° .* \(limit 10\.0°\)/);
+  for (const g of [null, { state: 'level', angle_deg: 3 }, { state: 'weak', angle_deg: 10 }]) assert.equal(told(g), null);
+  assert.equal(levelWarning(texts, null), null);
 });
 
 test('every {name} of a text is filled in by its use', () => {

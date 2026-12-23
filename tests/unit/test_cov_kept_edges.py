@@ -7,10 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-import sys
-import types
 from pathlib import Path
-from typing import Any
 
 import httpx
 import numpy as np
@@ -38,50 +35,6 @@ def test_a_clone_is_a_separate_client_and_a_small_image_is_sent_as_it_is(tmp_pat
     assert (res.orig_width, res.orig_height) == (64, 48)
 
 
-def test_pixel_level_attributes_are_refused_for_a_map() -> None:
-    from oh_my_slam.core.cloud_attrs import CloudScope, parse_cloud_attrs
-    from oh_my_slam.core.errors import UsageError
-
-    with pytest.raises(UsageError, match="pixel-level"):
-        parse_cloud_attrs("stride=2", CloudScope.MAP)
-
-
-def test_the_mapper_s_default_progress_logs(caplog: pytest.LogCaptureFixture) -> None:
-    import logging
-
-    from oh_my_slam.mapping import api
-
-    logger = logging.getLogger("oh_my_slam")
-    logger.propagate = True
-    try:
-        with caplog.at_level(logging.INFO, logger="oh_my_slam"):
-            api._progress("mapping")
-    finally:
-        logger.propagate = False
-    assert "mapping" in caplog.text
-
-
-def test_incremental_mapping_registers_only_the_images_named(tmp_path: Path,
-                                                            monkeypatch: pytest.MonkeyPatch) -> None:
-    from oh_my_slam.mapping.sfm import Sfm
-
-    seen: dict[str, Any] = {}
-
-    class Options:
-        pass
-
-    def incremental_mapping(db: str, images: str, out: str, opts: Any, input_path: str) -> dict:
-        seen["names"] = opts.image_names
-        return {}
-
-    fake = types.SimpleNamespace(IncrementalPipelineOptions=Options,
-                                 incremental_mapping=incremental_mapping)
-    sfm = Sfm(tmp_path / "db.db", tmp_path / "frames", tmp_path / "work", only=["b.jpg", "a.jpg"])
-    monkeypatch.setitem(sys.modules, "pycolmap", fake)
-    assert sfm.map_incremental(tmp_path / "out", seed=7) is None
-    assert seen["names"] == ["a.jpg", "b.jpg"]
-
-
 def test_normals_are_kept_and_computed_in_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.reconstruction import pointcloud
 
@@ -93,45 +46,6 @@ def test_normals_are_kept_and_computed_in_chunks(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(pointcloud, "_NORMAL_CHUNK", 64)
     chunked = pointcloud.PointNormals(xyz, np.zeros((0, 3)))
     assert np.allclose(chunked.at(np.arange(400)), first)
-
-
-def test_map_points_without_labels() -> None:
-    from oh_my_slam.segmentation.api import map_cloud_source
-
-    src = map_cloud_source(np.zeros((3, 3)), np.zeros((3, 3), np.uint8), None, {1},
-                           np.zeros((1, 3)))
-    assert src is not None
-
-
-def test_detections_alongside_on_the_caller_s_client(monkeypatch: pytest.MonkeyPatch,
-                                                     tmp_path: Path) -> None:
-    from oh_my_slam.segmentation import api
-
-    class Client:
-        def clone(self) -> Client:
-            return self  # one connection only: nothing extra to close
-
-        def close(self) -> None:
-            raise AssertionError("the caller's own client is not closed")
-
-    monkeypatch.setattr(api, "detect", lambda *a, **k: ["det"])
-    closed: list[bool] = []
-
-    class Own(Client):
-        def close(self) -> None:
-            closed.append(True)
-
-    class Pooled(Client):
-        def clone(self) -> Client:
-            return Own()
-
-    api.detect_alongside(tmp_path / "a.jpg", Pooled(), lambda client: "frame",  # type: ignore[arg-type]
-                         max_side=64)
-    assert closed == [True]  # the second connection is closed
-    c = Client()
-    frame, dets = api.detect_alongside(tmp_path / "a.jpg", c, lambda client: "frame",  # type: ignore[arg-type]
-                                       max_side=64)
-    assert (frame, dets) == ("frame", ["det"])
 
 
 def test_state_file_and_pids(monkeypatch: pytest.MonkeyPatch) -> None:

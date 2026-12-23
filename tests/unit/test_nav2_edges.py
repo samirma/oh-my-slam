@@ -8,6 +8,7 @@ import pytest
 
 from oh_my_slam.mapping import navgrid as ng
 from oh_my_slam.mapping import relocalize as rl
+from oh_my_slam.mapping import sigmas
 from tests.synth import rooms
 from tests.unit.test_relocalize import A, _apply, _kf, _query, _scene
 
@@ -120,8 +121,8 @@ def test_a_low_inlier_ratio_floors_the_sigmas(monkeypatch: pytest.MonkeyPatch) -
         (rng.random(int(bad.sum())) < 0.7)[:, None]
     o = rl.locate(q, idx)
     assert o.located and o.inlier_ratio is not None and o.inlier_ratio < rl.LOW_RATIO
-    assert o.sigma_pos_m is not None and o.sigma_pos_m >= rl.LOW_RATIO_SIGMA_POS_M
-    assert o.sigma_rot_deg is not None and o.sigma_rot_deg >= rl.LOW_RATIO_SIGMA_ROT_DEG
+    assert o.sigma_pos_m is not None and o.sigma_pos_m >= sigmas.WEAK_CONSENSUS_SIGMA[0]
+    assert o.sigma_rot_deg is not None and o.sigma_rot_deg >= sigmas.WEAK_CONSENSUS_SIGMA[1]
     monkeypatch.setenv("OH_MY_SLAM_WEAK_CONSENSUS_SIGMA", "[5, 40]")  # tunable (README "Locate")
     tuned = rl.locate(q, idx)
     assert (tuned.sigma_pos_m, tuned.sigma_rot_deg) == (5.0, 40.0)

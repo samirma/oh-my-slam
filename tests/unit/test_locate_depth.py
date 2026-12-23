@@ -338,7 +338,7 @@ def test_the_query_depth_is_read_with_the_camera_s_scale_and_emptied_by_the_mask
 
 
 def _internal(depth: np.ndarray | None, ignore: np.ndarray | None = None) -> InternalMap:
-    return InternalMap([], None, None, False, lambda name: depth, ignore=lambda name: ignore)
+    return InternalMap([], None, None, lambda name: depth, ignore=lambda name: ignore)
 
 
 def test_sensor_grid_takes_only_a_sensor_depth_in_use() -> None:

@@ -2,7 +2,7 @@
 ray-cast table scene (``tests.synth.table``) with depth images, metric priors and exact
 detections; the records validate against ``Objects``, ids persist, the item taken away is
 struck and gone the version after, the answer is kept per version, regions and doors come from
-the grid; a map of the older mapper lists its objects too."""
+the grid."""
 
 from __future__ import annotations
 
@@ -16,14 +16,13 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping.objects import Sighting
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import CAMERA, FakeBackend, FakeInference, pose
+from tests.fakes.service import FakeBackend, FakeInference
 from tests.synth.room import jpeg, png_depth
 from tests.synth.table import K_TABLE, TOP, TableScene, default_items, look_at
 from tests.unit.test_anchored_objects import EYES, TARGET, detections
@@ -74,7 +73,8 @@ def frames(c: Client, scene: str, eyes: list[tuple[float, float, float]], tag: s
     out, files = [], {}
     for i, eye in enumerate(eyes):
         img, dep, T, dets = _shot(scene, eye)
-        c.backend.detections[hashlib.sha256(img).hexdigest()] = dets
+        sha = hashlib.sha256(img).hexdigest()
+        c.backend.detections[sha], c.backend.ups[sha] = dets, T[2, :3]
         files[f"{tag}{i}"], files[f"{tag}{i}d"] = img, dep
         out.append({"name": f"{tag}{i}", "image": f"{tag}{i}", "depth": f"{tag}{i}d",
                     "camera_id": "cam", "prior": {"trust": "metric", "T_map_cam": T.tolist(),
@@ -147,80 +147,6 @@ def test_detection_failure_fails_the_job(client: Client) -> None:
     fr, files = frames(client, "full", EYES[:1], "a")
     job = client.update("t", fr, files, cameras={"cam": CAM})
     assert job["state"] == "failed"
-
-
-def test_objects_of_a_map_of_the_older_mapper(tmp_path: Path,
-                                             monkeypatch: pytest.MonkeyPatch) -> None:
-    from oh_my_slam.service import nav
-
-    real_regions = nav.object_regions
-    seen: dict[int, Any] = {}
-
-    def regions(answer: Any, objects: Any, seen_from: Any = None) -> Any:
-        seen.update(seen_from or {})
-        return real_regions(answer, objects, seen_from)
-
-    monkeypatch.setattr(nav, "object_regions", regions)
-    store = Store(tmp_path / "data")
-    store.create()
-    backend = FakeBackend(gauge=__import__("oh_my_slam.mapping.anchor", fromlist=["Sim3"]).Sim3())
-    rec = {"score": 0.8, "label_votes": {"door": 1.6, "cabinet": 0.4}, "observations": 4,
-           "created_update": 1, "last_seen_update": 7}
-    backend.objects_world = [
-        {"id": 3, "label": "door", "center": [1.0, 0.0, 1.0], "size": [0.9, 0.05, 2.0], **rec},
-        {"id": None, "label": "ghost", "center": [0.0, 0.0, 0.5], "size": [0.1, 0.1, 0.1]},
-        # no score recorded: not listed (never made up)
-        {"id": 4, "label": "old", "center": [2.0, 0.0, 0.5], "size": [0.1, 0.1, 0.1]},
-        # no points in the cloud: no observed colour, not listed
-        {"id": 5, "label": "lamp", "center": [2.0, 1.0, 0.5], "size": [0.1, 0.1, 0.1], **rec},
-        # map.md §5: a door is a leaf (thin, vertical, tall); an opening is never an object
-        {"id": 6, "label": "door", "center": [3.0, 0.0, 1.0], "size": [0.9, 0.8, 2.0], **rec},
-        {"id": 7, "label": "doorway", "center": [4.0, 0.0, 1.0], "size": [0.9, 0.05, 2.0],
-         **rec},
-        # map.md §5 ``mean_rgb``: its sightings' colours (the views that saw it best), not its
-        # cloud points' (a legacy record's sightings carry none: the door's median above)
-        {"id": 8, "label": "chair", "center": [5.0, 0.0, 0.5], "size": [0.5, 0.5, 0.9], **rec,
-         "label_votes": {"chair": 2.0}, "sightings": [Sighting(0, 40, 0.0, (5.0, 0.0, 0.5), (4.8, -0.2, 0.1), (5.2, 0.2, 0.9),
-                                pixels=400, rgb=(10.0, 20.0, 30.0)).to_list()]}]
-    from oh_my_slam.service.backend import Cloud
-
-    xyz = np.array([[0.9, 0.0, 1.0], [1.1, 0.0, 1.0], [1.0, 0.0, 0.5], [0.0, 0.0, 0.0],
-                    [3.0, 0.0, 1.0], [4.0, 0.0, 1.0], [5.0, 0.0, 0.5]], np.float32)
-    backend.cloud_world = Cloud(xyz, np.array([[200, 40, 40]] * 3 + [[0, 0, 0]] * 4, np.uint8),
-                                np.array([3, 3, 3, 0, 6, 7, 8], np.uint32))
-    timings = Timings()
-    updater = Updater(store, backend, timings, prior_first=False)
-    jobs = Jobs(store.jobs, updater, timings.predict_update)
-    jobs.start()
-    derived = Derived(store, backend.read)
-    service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", derived=derived)
-    from tests.fakes.service import textured
-
-    with TestClient(create_app(service)) as http:
-        c = Client(http, backend, service)
-        imgs = {f"i{k}": backend.add(textured(k), pose(10.0 * k, 0.1 * k, 0.0)) for k in range(3)}
-        job = c.update("m", [{"name": n, "image": n, "camera_id": "c"} for n in imgs], imgs,
-                       cameras={"c": CAMERA})
-        assert job["state"] == "committed", job
-        doc = c.get("/api/maps/m/objects", "Objects")
-        assert [o["label"] for o in doc["objects"]] == ["door", "chair"]
-        assert doc["objects"][1]["mean_rgb"] == [10, 20, 30]
-        o = doc["objects"][0]
-        assert doc["surfaces"] == [] and o["state"] == "confirmed"
-        assert o["score"] == 0.8 and o["detected_as"] == ["door", "cabinet"]
-        assert o["mean_rgb"] == [200, 40, 40] and o["sigma_centre_m"] > 0
-        # the mapper's update ids are the versions, at most the version read
-        assert o["first_seen_version"] == 1 and o["last_seen_version"] == 1
-        assert o["extent_seen"] == {"x": "partial", "y": "partial", "z": "partial"}
-        # map.md §5 ``region``: the keyframes that saw it (the chair's one sighting, frame 0),
-        # for an object on a wall
-        fr = c.get("/api/maps/m/frames", "Frames")["frames"]
-        T0 = np.asarray(fr[0]["T_map_cam"])
-        assert seen[3] == [] and len(seen[8]) == 1
-        assert np.allclose(seen[8][0], T0[:2, 3], atol=1e-3)
-        c.get("/api/maps/nothing/objects", status=404)
-    jobs.stop(timeout=10)
 
 
 def test_an_empty_anchored_map_lists_nothing(client: Client) -> None:

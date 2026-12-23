@@ -1,10 +1,11 @@
-"""The multi-view slot with an external engine (``core.multiview_engines``; README "External
-multi-view engines"): it answers the requests that name the engine, MapAnything the others.
+"""The multi-view slot: an external engine (``core.multiview_engines``; README "External
+multi-view engines") answers the requests that name it, MapAnything the others. Without an
+external engine MapAnything answers all.
 
 The engine runs in a process of its own, started for one call in the engine's own environment
 (``server/runners/launch.py``), which ends with its answer: its 5-9 GB go back at once and its
-packages never meet this process's. MapAnything, which it replaces, is not loaded at the start but
-by the first request that needs it (a fallback, the older mapper), and leaves the device before
+packages never meet this process's. MapAnything is not loaded at the start but by the first
+request that needs it, whatever the engine, and leaves the device before
 the engine starts. That release is the device thread's part of a request; waiting for the process
 is not (``CpuFinish``), so interactive requests are served meanwhile, with the engine's process
 suspended while they need the device (``server.turns``). One engine process runs at a time."""
@@ -58,14 +59,14 @@ def engine_env() -> dict[str, str]:
 class ExternalMultiview:
     key = "multiview"
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine | None) -> None:
         self.engine = engine
-        self.name = f"{engine.title} (external)"
         self.detail: str | None = None
         self.device = "cpu"
         self.problem: str | None = None  # why the engine cannot run (checked at the start)
         self.fallback = MapAnythingMultiview()
         self.fallback_loaded = False
+        self.name = self.fallback.name if engine is None else f"{engine.title} (external)"
         self.turns = Turns()
         self._one = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
@@ -73,18 +74,20 @@ class ExternalMultiview:
 
     def load(self, device: str) -> None:
         """Verify the pinned checkout and weights; nothing is loaded. A missing engine is no
-        failed server: MapAnything is loaded in its place, and requests that name the engine
+        failed server: MapAnything answers in its place, and requests that name the engine
         answer ``MULTIVIEW_ENGINE``."""
         self.device = device
+        if self.engine is None:
+            self.detail = "on demand"
+            return
         try:
             self.engine.verify()
             self.detail = f"{self.engine.name} at commit {self.engine.commit[:12]}, on demand"
         except EngineUnavailableError as exc:
             self.problem = str(exc)
-            self.detail = f"{self.fallback.name} answers; unavailable: {exc}"
+            self.detail = f"{self.fallback.name} answers, on demand; unavailable: {exc}"
             log.warning("multi-view engine unavailable, %s in its place: %s",
                         self.fallback.name, exc)
-            self._load_fallback()
 
     def warmup(self) -> None:
         pass
@@ -99,8 +102,9 @@ class ExternalMultiview:
         if req.engine == MAPANYTHING:
             self._load_fallback()
             return self.fallback.run(req)
-        if req.engine != self.engine.name:
-            raise EngineFailedError(f"this server runs {self.engine.name}, not {req.engine}")
+        if self.engine is None or req.engine != self.engine.name:
+            runs = MAPANYTHING if self.engine is None else self.engine.name
+            raise EngineFailedError(f"this server runs {runs}, not {req.engine}")
         if self.problem is not None:
             raise EngineFailedError(self.problem)
         self._release()
@@ -196,6 +200,7 @@ class ExternalMultiview:
     def _check(self, req: MultiviewRequest) -> None:
         """Raise when the call is not wanted any more: the server stops (no failure of the
         engine: nothing takes over), or the job was cancelled."""
+        assert self.engine is not None  # ``run`` checked it
         if self._closed:
             raise WorkerStoppedError("server stopping")
         if cancel_requested(req):

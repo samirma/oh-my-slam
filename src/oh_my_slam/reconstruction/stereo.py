@@ -1,6 +1,6 @@
 """Motion-stereo depth (api.md §7 "Motion stereo", oms/2.11): a reference frame's monocular depth
 brought onto the points triangulated from other frames of the same camera at known relative
-poses (``reports/motion_stereo_eval.md`` §3 method ``b2``, §9). Everything here is depth and
+poses (README "Frame analysis", *Motion stereo*). Everything here is depth and
 point generation on given rays and poses; the matches and the poses' refinement are mapping's
 (``mapping.motion``).
 
@@ -51,12 +51,10 @@ S2D_POINT_FLOOR = 0.03  # a point's sigma(ln z) in the correction's weights is a
 @dataclass
 class Triangulated:
     """Triangulated matches: the depth ``z`` in the reference (metres of the translation),
-    σ(ln z) ``sigma`` and the parallax angle (degrees), with ``ok`` over the matches given (the
-    ones these values are for)."""
+    σ(ln z) ``sigma``, with ``ok`` over the matches given (the ones these values are for)."""
 
     z: Array
     sigma: Array
-    parallax_deg: Array
     ok: NDArray[np.bool_]
 
 
@@ -82,11 +80,9 @@ def triangulate(ra: Array, rb: Array, R: Array, t: Array, f: float, sigma_rot_ra
         moved = np.hypot(Xs[:, 0] / Xs[:, 2] - Xo[:, 0] / Xo[:, 2],
                          Xs[:, 1] / Xs[:, 2] - Xo[:, 1] / Xo[:, 2]) * f / PARALLAX_STEP
         sigma = math.hypot(MATCH_SIGMA_PX, sigma_rot_rad * f) / moved
-        cosang = ab / np.sqrt(aa * bb)
-    ang = np.degrees(np.arccos(np.clip(np.nan_to_num(cosang, nan=1.0), -1.0, 1.0)))
     ok = (np.isfinite(z) & (z > MIN_TRIANGULATED_Z_M) & np.isfinite(z2) & (z2 > 0)
           & (Xo[:, 2] > MIN_TRIANGULATED_Z_M) & np.isfinite(sigma))
-    return Triangulated(np.where(ok, z, np.nan), np.where(ok, sigma, np.inf), ang, ok)
+    return Triangulated(np.where(ok, z, np.nan), np.where(ok, sigma, np.inf), ok)
 
 
 def sample(depth: NDArray[Any], uv: Array) -> Array:

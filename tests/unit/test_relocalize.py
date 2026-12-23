@@ -331,8 +331,8 @@ def test_triangulated_points_follow_the_keyframe_poses_and_rescale_the_depth() -
     for k in (a, b):  # depth 20 % too far, and half the keypoints without a match elsewhere
         k.xyz = (k.centre + 1.2 * (k.xyz - k.centre)).astype(np.float32)
     lone = rl.Keyframe("d", A, K, a.uv[:5], a.desc[:5], a.xyz[:5], 0.0, 0.0)
-    assert rl.triangulate([a])[0] is not a.xyz and np.allclose(rl.triangulate([a])[0], a.xyz)
-    pts = rl.triangulate([a, b, far_away, lone])
+    assert rl.triangulated([a])[0][0] is not a.xyz and np.allclose(rl.triangulated([a])[0][0], a.xyz)
+    pts = rl.triangulated([a, b, far_away, lone])[0]
     _, _, idx = _view(A, P, D)
     err = np.linalg.norm(pts[0] - P[idx], axis=1)
     assert np.nanmedian(err) < 0.01  # triangulated, or depth rescaled to them
@@ -344,7 +344,7 @@ def test_triangulated_points_follow_the_keyframe_poses_and_rescale_the_depth() -
         calls.append((i, j))
         return np.zeros((0, 2), np.int64)
 
-    out = rl.triangulate([a, b], cached)
+    out = rl.triangulated([a, b], cached)[0]
     assert calls == [(0, 1), (1, 0)] and np.allclose(out[0], a.xyz, equal_nan=True)
 
 
@@ -357,11 +357,11 @@ def test_a_triangulation_that_disagrees_with_the_depth_is_not_taken() -> None:
     b = _kf("b", rooms.camera(0.0, 0.6, 1.0, -10.0, -10.0), P, D)
     a2 = rl.Keyframe("a2", a.T, a.K, a.uv, a.desc,
                      (a.centre + 2.0 * (a.xyz - a.centre)).astype(np.float32))
-    pts = rl.triangulate([a2, b])
+    pts = rl.triangulated([a2, b])[0]
     assert np.allclose(pts[0], a2.xyz, equal_nan=True)
     a3 = rl.Keyframe("a3", a.T, a.K, a.uv, a.desc, a.xyz.copy())
     a3.xyz[:20] = (a.centre + 3.0 * (a.xyz[:20] - a.centre)).astype(np.float32)
-    pts = rl.triangulate([a3, b])
+    pts = rl.triangulated([a3, b])[0]
     _, _, idx = _view(A, P, D)
     assert np.nanmedian(np.linalg.norm(pts[0] - P[idx], axis=1)) < 0.01
 
@@ -480,8 +480,8 @@ def test_a_weak_turn_floors_its_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:
     strong = rl.locate(q, rl.Index(kfs))
     assert strong.method == "turn" and strong.inlier_ratio is not None
     assert strong.inlier_ratio >= rl.LOW_RATIO and strong.sigma_pos_m is not None
-    assert strong.sigma_pos_m < rl.LOW_RATIO_SIGMA_POS_M
-    assert strong.sigma_rot_deg is not None and strong.sigma_rot_deg < rl.LOW_RATIO_SIGMA_ROT_DEG
+    assert strong.sigma_pos_m < sigmas.WEAK_CONSENSUS_SIGMA[0]
+    assert strong.sigma_rot_deg is not None and strong.sigma_rot_deg < sigmas.WEAK_CONSENSUS_SIGMA[1]
     real = rl.turn_ransac
 
     def third(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -492,8 +492,8 @@ def test_a_weak_turn_floors_its_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:
     weak = rl.locate(q, rl.Index(kfs))
     assert weak.method == "turn" and weak.inlier_ratio is not None
     assert rl.TURN_MIN_SHARE <= weak.inlier_ratio < rl.LOW_RATIO
-    assert weak.sigma_pos_m == rl.LOW_RATIO_SIGMA_POS_M
-    assert weak.sigma_rot_deg == rl.LOW_RATIO_SIGMA_ROT_DEG
+    assert weak.sigma_pos_m == sigmas.WEAK_CONSENSUS_SIGMA[0]
+    assert weak.sigma_rot_deg == sigmas.WEAK_CONSENSUS_SIGMA[1]
     monkeypatch.setenv("OH_MY_SLAM_WEAK_CONSENSUS_SIGMA", "[0.2, 3]")  # README "Locate": tunable
     tuned = rl.locate(q, rl.Index(kfs))
     assert (tuned.sigma_pos_m, tuned.sigma_rot_deg) == (0.2, 3.0)
@@ -533,3 +533,13 @@ def test_a_keyframe_located_with_its_own_tight_prior_locates_and_a_far_prior_con
     off[0, 3] += 1.0
     far = rl.locate(_query(A, P, D, noise=2.0, prior=off, **tight), idx)
     assert not far.located and far.reason == "prior_conflict"
+
+
+def test_rays_no_rotation_turns_give_no_inliers() -> None:
+    """Two rays 10 degrees apart against two 60 degrees apart: the best rotation leaves both out."""
+    def rays(deg: float) -> np.ndarray:
+        a = np.radians(deg)
+        return np.array([[0.0, 0.0, 1.0], [np.sin(a), 0.0, np.cos(a)]])
+
+    R, inl = rl.turn_ransac(rays(10.0), rays(60.0))
+    assert not inl.any() and np.allclose(R @ R.T, np.eye(3))

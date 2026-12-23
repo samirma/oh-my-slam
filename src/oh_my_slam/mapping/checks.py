@@ -45,7 +45,6 @@ SIFT_CONTRAST = 0.01
 SUSPECT_FEATURES = 150  # below this (or a low texture) the median depth is measured
 SUSPECT_TEXTURE = 0.05
 TOO_CLOSE_M = 0.30  # median depth along the optical axis
-QUALITY = ("plain", "blur", "few_features")  # the quality checks
 
 
 @dataclass(frozen=True)

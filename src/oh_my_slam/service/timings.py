@@ -42,13 +42,6 @@ DEFAULTS: dict[str, float] = {
     "grid_read": 0.5,
     "objects_read": 0.1,
 }
-# the mapper's stages (``core.timing.Stage``) that fuse what registration placed
-FUSION_STAGES = frozenset({"persist_frames", "validity", "objects", "cloud", "export", "commit"})
-
-
-FUSION_CLASSES = ("prior_depth", "prior_mono", "none_depth", "none_mono")
-
-
 def fusion_class(trusted: bool, depth: bool) -> str:
     """A frame's fusion class: ``prior`` (metric or drifting) or ``none``, and ``depth`` (a
     depth image) or ``mono``."""
