@@ -217,7 +217,7 @@ def test_a_body_schema_error_never_precedes_another_frame_field(client: Client  
     broken = {"standing": True}  # image_stamp_s missing: a schema error of the body
     fr, files = frames_for(client, poses, tag="f")
     fr[0]["body"] = broken
-    bad(fr, files, cams, client, "frames[0].body")  # alone: the body (its required field)
+    bad(fr, files, cams, client, "frames[0].body.image_stamp_s")  # alone: the missing field
     fr[1]["camera_id"] = "nocam"  # a later frame's unknown camera
     bad(fr, files, cams, client, "frames[1].camera_id")
     fr, files = frames_for(client, poses, tag="f")

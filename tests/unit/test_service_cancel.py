@@ -3,6 +3,7 @@ at least 24 hours after a job ends, and as long as a version it committed is kep
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -82,7 +83,7 @@ def test_a_running_job_ends_cancelled_at_its_next_checkpoint(tmp_path: Path) -> 
         out = jobs.cancel(job.id)
         assert out.state == "registering" and job.cancel_requested
         go.set()
-        assert jobs.wait(job.id, 10).state == "cancelled"
+        assert asyncio.run(jobs.wait(job.id, 10)).state == "cancelled"
     finally:
         jobs.stop(10)
     assert committed == [] and job.result_version is None and job.ended is not None
@@ -112,7 +113,7 @@ def test_a_cancel_past_the_last_checkpoint_or_after_the_end_changes_nothing(tmp_
         assert jobs.cancel(job.id).state == "registering"
         assert not job.cancel_requested
         go.set()
-        assert jobs.wait(job.id, 10).state == "committed"
+        assert asyncio.run(jobs.wait(job.id, 10)).state == "committed"
         assert jobs.cancel(job.id).state == "committed"  # ended: as it is
     finally:
         jobs.stop(10)

@@ -36,8 +36,14 @@ def _param(p: Param) -> dict[str, Any]:
         schema["minimum"] = p.minimum
     if p.maximum is not None:
         schema["maximum"] = p.maximum
+    if p.above is not None:
+        schema["exclusiveMinimum"] = p.above
     if p.enum is not None:
         schema["enum"] = list(p.enum)
+    if p.pattern is not None:
+        schema["pattern"] = p.pattern
+    if p.default is not None:
+        schema["default"] = p.default
     return {"name": p.name, "in": p.where, "required": p.required, "description": p.description,
             "schema": schema}
 
@@ -85,7 +91,8 @@ def build(version: str) -> dict[str, Any]:
         "openapi": "3.1.0",
         "info": {"title": "oh-my-slam", "version": version,
                  "description": f"Schema {SCHEMA_VERSION}. {document()['description']} Every "
-                 "response carries per-stage timings in a Server-Timing header."},
+                 "response carries per-stage timings in a Server-Timing header. A GET endpoint also "
+                 "answers HEAD: the same status and headers, no body."},
         "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
         "paths": paths,
         "components": {"schemas": _components()},

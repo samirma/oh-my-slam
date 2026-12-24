@@ -107,7 +107,8 @@ they need. New maps take the *prior-first registration* (below).
   `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.24; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
-  field. An unknown route or method is `invalid_request` with HTTP 404 or 405.
+  field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
+  `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
   (oms/2.24), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape, except the
@@ -116,7 +117,15 @@ they need. New maps take the *prior-first registration* (below).
   removes or renames a field would raise the major version (oms/3); none has.
 * **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
-* **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit.
+* **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit. Names are
+  matched exactly, also on a disk that ignores case (macOS): `HOME` is `map_not_found` when the
+  map is `home` (`Store.meta`), and an update that would create a map whose name differs only in
+  case from a map's or a waiting job's is `invalid_request` on `name` (`Api._own_name`).
+* **Request JSON** (`schema.parse`): a number that is not finite (`NaN`, `Infinity`, `1e999`,
+  which Python reads and writes), a text that is not valid Unicode and a body nested deeper than
+  32 levels are `invalid_request`. `dry_run` takes `0` or `1` only.
+* **Long polls** (`?wait_s`) wait on the event loop (`Jobs.wait`), so they take no thread from
+  the reads, however many clients wait.
 * **Server-Timing** on every response: the request's stages (`upload`, `validate`) and `total`.
   A job's stages are in its body, `timings_s` (`checks`, `register`, `anchor`, `commit`, `total`,
   and on every job `stored_pairs`, oms/2.4: the seconds of `register` spent measuring

@@ -3,6 +3,7 @@ checks, the store, jobs and the update job's scale sources."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import math
@@ -60,7 +61,7 @@ def test_validation_names_the_deepest_failing_field() -> None:
     with pytest.raises(ApiError) as e:  # an if/then branch: the prior's T_map_cam
         schema.validate("FrameInput", {"name": "a", "image": "a", "camera_id": "c",
                                        "prior": {"trust": "metric"}})
-    assert e.value.details["field"] == "prior"
+    assert e.value.details["field"] == "prior.T_map_cam"
     with pytest.raises(ApiError) as e:  # a oneOf: the deepest of its branches
         schema.validate("InputStatus", {"name": "a", "status": "rejected", "reason": "bad",
                                         "inliers": 0, "T_map_cam": None, "sigma_pos_m": None,
@@ -468,7 +469,7 @@ def test_the_worker_survives_bad_runners(tmp_path: Path) -> None:
         jobs = Jobs(tmp_path, runner)
         jobs.start()
         job = jobs.submit("m", None)
-        assert jobs.wait(job.id, 10).state == "failed" or jobs.wait(job.id, 10).state == "failed"
+        assert asyncio.run(jobs.wait(job.id, 10)).state == "failed"
         deadline = time.monotonic() + 10
         while job.state != "failed" and time.monotonic() < deadline:
             time.sleep(0.01)

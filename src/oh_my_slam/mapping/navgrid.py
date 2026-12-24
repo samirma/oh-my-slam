@@ -890,13 +890,14 @@ def _disc(lay: Layers, xy: Array, radius: float
     its own."""
     R, C = lay.shape
     r0, c0 = lay.cell_of(xy)
-    k = math.ceil(radius / lay.cell) + 1
-    rr, cc = np.mgrid[r0 - k:r0 + k + 1, c0 - k:c0 + k + 1]
+    # the disc's square, clipped to the grid: a radius of any size costs at most the grid
+    k = math.ceil(min(radius / lay.cell, float(R + C + abs(r0) + abs(c0)))) + 1
+    (ra, rb), (ca, cb) = (np.clip([i - k, i + k + 1], 0, n) for i, n in ((r0, R), (c0, C)))
+    rr, cc = np.mgrid[ra:rb, ca:cb]
     cen_x = lay.origin[0] + (cc + 0.5) * lay.cell
     cen_y = lay.origin[1] + (rr + 0.5) * lay.cell
     dist = np.hypot(cen_x - xy[0], cen_y - xy[1])
     inside = (dist <= radius) | ((rr == r0) & (cc == c0))
-    inside &= (rr >= 0) & (rr < R) & (cc >= 0) & (cc < C)
     return rr[inside], cc[inside], dist[inside]
 
 
@@ -1955,12 +1956,16 @@ def thin_points(xyz: NDArray[Any], lo: Array, hi: Array, voxel: float, max_point
                 ) -> tuple[NDArray[np.int64], bool]:
     """(indices, truncated) of the points inside the box ``[lo, hi]``: one per ``voxel``
     (``core.geometry.voxel_downsample_indices``), then, beyond ``max_points``, the budget grid
-    (``core.geometry.budget_voxel_indices``)."""
+    (``core.geometry.budget_voxel_indices``), or, when no grid is that coarse (a cap of a few
+    points on a cloud around the origin), ``max_points`` of them evenly spaced in the cloud."""
     from oh_my_slam.core.geometry import budget_voxel_indices, voxel_downsample_indices
 
     idx = np.flatnonzero(np.all((xyz >= lo) & (xyz <= hi), axis=1))
     sel = idx[np.sort(voxel_downsample_indices(xyz[idx], voxel))] if idx.size else idx
     if sel.size <= max_points:
         return sel, False
-    keep, _ = budget_voxel_indices(xyz[sel], max_points)
+    try:
+        keep, _ = budget_voxel_indices(xyz[sel], max_points)
+    except ValueError:
+        keep = np.linspace(0, sel.size - 1, max_points).astype(np.int64)
     return sel[np.sort(keep)], True

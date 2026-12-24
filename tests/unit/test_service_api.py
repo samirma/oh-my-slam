@@ -348,8 +348,8 @@ def one(**f: Any) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("request_", "files", "field"), [
     ({"frames": []}, {}, "frames"),
-    (one(extra=1), {"a": b""}, "frames[0]"),
-    (one(prior={"trust": "metric"}), {}, "frames[0].prior"),
+    (one(extra=1), {"a": b""}, "frames[0].extra"),
+    (one(prior={"trust": "metric"}), {}, "frames[0].prior.T_map_cam"),
     (one(), {}, "frames[0].image"),
     ({**one(), "cameras": {}}, {"a": b"x"}, "frames[0].camera_id"),
     (one(depth="d"), {"a": textured(1), "d": textured(2)}, "frames[0].depth"),

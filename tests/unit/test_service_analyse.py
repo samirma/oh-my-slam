@@ -687,7 +687,7 @@ def test_requests_are_validated(an: An, shot: tuple[bytes, bytes, np.ndarray, li
 
     small = png(np.zeros((10, 10), np.uint8))
     assert field({**ok, "outputs": []}) == "outputs"
-    assert field({k: v for k, v in ok.items() if k != "camera"}) == "body"
+    assert field({k: v for k, v in ok.items() if k != "camera"}) == "camera"
     assert field({**ok, "camera_id": "cam", "map": "t"}) == "body"  # a camera, or a map's
     assert field({**ok, "labels": ["a", "  "]}) == "labels"
     assert field({**ok, "labels": ["x" * 65]}) == "labels"

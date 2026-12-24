@@ -12,6 +12,7 @@ service stopped is ``failed`` when it starts again."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import queue
@@ -176,6 +177,8 @@ class Jobs:
         self.committed = committed
         self._jobs: dict[str, Job] = {}
         self._cond = threading.Condition()
+        # the long polls waiting now (``wait``): each one's event loop and wake-up
+        self._polls: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self.running: str | None = None
@@ -287,7 +290,7 @@ class Jobs:
                 job.ended = time.time()
                 job.eta_s = 0.0
                 self._save(job)
-                self._cond.notify_all()
+                self._notify()
             elif job.active:
                 with _CANCEL:
                     job.cancel_requested = not job.committing
@@ -303,18 +306,42 @@ class Jobs:
                 job.ended = time.time()
             job.eta_s = self._eta(job)
             self._save(job)
-            self._cond.notify_all()
+            self._notify()
 
-    def wait(self, job_id: str, wait_s: float) -> Job:
+    def _notify(self) -> None:
+        """A job's state changed (called under ``_cond``): wake the worker and the polls."""
+        self._cond.notify_all()
+        for loop, woken in self._polls:
+            with contextlib.suppress(RuntimeError):  # a loop closed under its poll
+                loop.call_soon_threadsafe(woken.set)
+
+    async def wait(self, job_id: str, wait_s: float) -> Job:
         """The job once its state differs from the current one, or after ``wait_s``; at once
-        when it has ended (committed, rejected, cancelled or failed: its state never changes)."""
+        when it has ended (committed, rejected, cancelled or failed: its state never changes).
+        It waits on the event loop: however many clients poll, they take no thread from the
+        reads (high_level_spec.md §8: reads never wait for an update)."""
         job = self.get(job_id)
-        state = job.state
-        deadline = time.monotonic() + min(max(wait_s, 0.0), MAX_WAIT_S)
+        loop = asyncio.get_running_loop()
+        woken = asyncio.Event()
+        poll = (loop, woken)
+        deadline = loop.time() + min(max(wait_s, 0.0), MAX_WAIT_S)
         with self._cond:
-            while job.active and job.state == state and (left := deadline - time.monotonic()) > 0:
-                self._cond.wait(left)
+            state = job.state
+            self._polls.add(poll)
+        try:
+            while job.active and job.state == state and (left := deadline - loop.time()) > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(woken.wait(), left)
+                woken.clear()
+        finally:
+            with self._cond:
+                self._polls.discard(poll)
         return job
+
+    def map_names(self) -> set[str]:
+        """The maps that have a queued or running job."""
+        with self._cond:
+            return {j.map for j in self._jobs.values() if j.active}
 
     def entries(self, map_name: str | None, limit: int) -> tuple[list[dict[str, Any]], bool]:
         """The job list (api.md §10): the kept jobs (of ``map_name`` only, when given) as

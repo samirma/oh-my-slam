@@ -45,8 +45,9 @@ from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
 from oh_my_slam.mapping.anchored import ENGINE, recorded_scale_sigma
 from oh_my_slam.service import object_ids
 from oh_my_slam.service.errors import ApiError, invalid
+from oh_my_slam.service.routes import MAP_NAME
 
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME = re.compile(MAP_NAME)  # matched in full: ``$`` alone would take a final newline
 ROOT = "oms"  # under --data, beside what the earlier tools keep there
 # a version record's ``pose_states``: its frames' ``pose_state`` follows oms/2.2 (a frame kept at
 # its prior is ``kept_at_prior``). Earlier records named such frames ``provisional``, before the
@@ -89,7 +90,7 @@ def utc(t: float) -> str:
 
 
 def check_name(name: str) -> str:
-    if not NAME.match(name):
+    if not NAME.fullmatch(name):
         raise invalid("name", f"map name {name!r}: 1-64 characters of letters, digits, '.', '_' "
                       "and '-', starting with a letter or digit")
     return name
@@ -174,12 +175,18 @@ class Store:
     def dir(self, name: str) -> Path:
         return self.maps / check_name(name)
 
+    def names(self) -> set[str]:
+        """The names of the map folders, as they are spelled on the disk."""
+        return {p.name for p in self.maps.iterdir()} if self.maps.is_dir() else set()
+
     def meta(self, name: str) -> dict[str, Any] | None:
+        """The map's metadata, None without such a map. A disk may ignore case (macOS):
+        ``HOME`` then opens the folder of ``home``, which is another map's."""
         try:
             out: dict[str, Any] = json.loads((self.dir(name) / "map.json").read_text())
-            return out
         except FileNotFoundError:
             return None
+        return out if name in self.names() else None
 
     def _write_meta(self, name: str, meta: dict[str, Any]) -> None:
         atomic_write_json(self.dir(name) / "map.json", meta)
@@ -404,7 +411,7 @@ class Store:
         version's content (api.md §10). Returns the index of ``name`` (``{}`` without it)."""
         if name is None:
             for d in sorted(self.maps.iterdir()) if self.maps.is_dir() else []:
-                if d.is_dir() and NAME.match(d.name):
+                if d.is_dir() and NAME.fullmatch(d.name):
                     self.index_versions(d.name)
             return {}
         with self._commit_lock(name), self._lock:
@@ -432,7 +439,7 @@ class Store:
         (``index_versions``)."""
         out = []
         for d in sorted(self.maps.iterdir(), key=lambda p: p.name):
-            if not d.is_dir() or not NAME.match(d.name):
+            if not d.is_dir() or not NAME.fullmatch(d.name):
                 continue  # a scratch entry, never a map
             meta = self.meta(d.name)
             if meta is None or not meta.get("latest_version"):
@@ -683,7 +690,7 @@ class Store:
         """Remove a map and its versions; False when there is none."""
         with self._lock:
             d = self.dir(name)
-            if not d.exists():
+            if name not in self.names():  # not only another spelling of it (``meta``)
                 return False
             gone = self.trash / f"{name}-{uuid.uuid4().hex}"
             d.rename(gone)

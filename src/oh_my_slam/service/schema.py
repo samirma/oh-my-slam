@@ -5,6 +5,7 @@ against it."""
 from __future__ import annotations
 
 import json
+import sys
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -12,10 +13,11 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from oh_my_slam.service.errors import invalid
+from oh_my_slam.service.errors import ApiError, invalid
 
 SCHEMA_FILE = Path(__file__).with_name("api.schema.json")
 SCHEMA_VERSION = "oms/2.24"
+MAX_DEPTH = 32  # of a request's JSON: the deepest body of the API nests far less
 
 
 @cache
@@ -52,6 +54,57 @@ def problems(name: str, body: Any) -> list[str]:
             for e in sorted(_validator(name).iter_errors(body), key=lambda e: list(e.path))]
 
 
+def _text(s: str) -> bool:
+    """Whether ``s`` can be written as UTF-8 (JSON escapes can spell half a surrogate pair)."""
+    try:
+        s.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def parse(data: bytes, what: str, field: str) -> Any:
+    """The JSON of a request (``what`` names it in messages); ``invalid_request`` on ``field``
+    when it is not JSON or nests too deep, and on the value's own field for a number that is
+    not finite (Python writes and reads ``NaN``; JSON has none, and an answer that holds one
+    cannot be written) or a text that is not Unicode."""
+    try:
+        out = json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        raise invalid(field, f"{what} is not JSON ({exc})") from exc
+    todo: list[tuple[tuple[Any, ...], Any]] = [((), out)]
+    while todo:
+        path, v = todo.pop()
+        bad = None
+        if len(path) > MAX_DEPTH:
+            raise invalid(field, f"{what} nests deeper than {MAX_DEPTH} levels")
+        if isinstance(v, dict):
+            if not all(map(_text, v)):
+                bad = "a key is not valid Unicode text"
+            todo.extend(reversed([((*path, k), x) for k, x in v.items()]))
+        elif isinstance(v, list):
+            todo.extend(reversed([((*path, i), x) for i, x in enumerate(v)]))
+        elif isinstance(v, str) and not _text(v):
+            bad = "not valid Unicode text"
+        elif isinstance(v, int | float) and not abs(v) <= sys.float_info.max:
+            bad = "not a finite number"
+        if bad is not None:
+            at = field_path(path) if path else field
+            raise invalid(at, f"{at}: {bad}")
+    return out
+
+
+def _failing(e: Any) -> list[Any]:
+    """The path of the field an error is about: a missing or unknown field itself, not the
+    object it is missing from or was sent in."""
+    path = list(e.absolute_path)
+    if e.validator == "required":
+        path.append(next(k for k in e.validator_value if k not in e.instance))
+    elif e.validator == "additionalProperties":
+        path.append(next(k for k in e.instance if k not in e.schema.get("properties", {})))
+    return path
+
+
 def validate(name: str, body: Any) -> None:
     """``invalid_request`` naming the first failing field when ``body`` fails ``$defs/name``."""
     errors = sorted(_validator(name).iter_errors(body), key=lambda e: list(e.absolute_path))
@@ -60,5 +113,15 @@ def validate(name: str, body: Any) -> None:
         e = errors[0]
         while e.context:
             e = sorted(e.context, key=lambda c: -len(c.absolute_path))[0]
-        raise invalid(field_path(e.absolute_path), f"{field_path(e.absolute_path)}: {e.message}",
+        raise invalid(field_path(_failing(e)), f"{field_path(e.absolute_path)}: {e.message}",
                       schema=name)
+
+
+def label_error(exc: ApiError) -> ApiError:
+    """A request's validation error, a label's as the field ``labels`` (api.md §3, §7), never
+    the label's own index."""
+    field = str(exc.details.get("field", ""))
+    if field == "labels" or field.startswith("labels["):
+        return invalid("labels", exc.message, **{k: v for k, v in exc.details.items()
+                                                 if k != "field"})
+    return exc

@@ -9,6 +9,7 @@ area within a factor ``ID_AREA_RATIO``), else the next free id."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import threading
@@ -316,19 +317,23 @@ def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str,
 
     cam_masks: dict[str, NDArray[np.bool_] | None] = {}
     for cid, cam in (req.get("cameras") or {}).items():
-        if cid in known and not same_camera(known[cid], cam):
-            raise ApiError("camera_conflict", f"camera {cid!r} of map {name!r} is already "
-                           "defined with other values: omit it, or use a new camera id",
-                           {"field": f"cameras.{cid}", "camera_id": cid, "known": known[cid]})
-        cams[cid] = cam
+        digest = None
         if "ignore_mask" in cam:
-            m = decode_mask(part(f"cameras.{cid}.ignore_mask", cam["ignore_mask"]),
-                            f"cameras.{cid}.ignore_mask")
+            data = part(f"cameras.{cid}.ignore_mask", cam["ignore_mask"])
+            m = decode_mask(data, f"cameras.{cid}.ignore_mask")
             if m.shape != (cam["height"], cam["width"]):
                 raise invalid(f"cameras.{cid}.ignore_mask", f"cameras.{cid}.ignore_mask is "
                               f"{m.shape[1]}x{m.shape[0]}, the camera "
                               f"{cam['width']}x{cam['height']}")
+            digest = hashlib.sha256(data).hexdigest()
             cam_masks[cid] = m
+        # its mask is one of its values, as in an update (api.md §3)
+        if cid in known and (not same_camera(known[cid], cam) or (
+                digest is not None and digest != store.mask_digest(name, cid))):
+            raise ApiError("camera_conflict", f"camera {cid!r} of map {name!r} is already "
+                           "defined with other values: omit it, or use a new camera id",
+                           {"field": f"cameras.{cid}", "camera_id": cid, "known": known[cid]})
+        cams[cid] = cam
     out, seen = [], set()
     for i, f in enumerate(req["frames"]):
         field = f"frames[{i}]"

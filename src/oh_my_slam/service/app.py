@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import json
 import math
 import shutil
 import time
@@ -195,6 +194,12 @@ def suspect_version(f: dict[str, Any]) -> dict[str, Any]:
     marked the keyframe suspect, when one did."""
     got = f.get("depth_suspect")
     return {} if not got else {"depth_suspect_version": int(got["version"])}
+
+
+def whole(raw: str) -> int | None:
+    """A query value as a whole number: 1 to 18 ASCII digits, else None (``str.isdigit``
+    alone takes digits ``int`` refuses, such as a superscript)."""
+    return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 18 else None
 
 
 def _rotation_ok(T: list[list[float]]) -> bool:
@@ -441,13 +446,13 @@ class Api:
         """The job list (O11, api.md §10)."""
         q = request.query_params
         name = q.get("map")
-        if name is not None and not NAME.match(name):
+        if name is not None and not NAME.fullmatch(name):
             raise invalid("map", f"map {name!r} is not a map name: 1-64 characters of letters, "
                           "digits, '.', '_' and '-', starting with a letter or digit")
-        raw = q.get("limit", str(JOB_LIST_LIMIT[0]))
-        if not raw.isdigit() or not 1 <= int(raw) <= JOB_LIST_LIMIT[1]:
+        limit = whole(q.get("limit", str(JOB_LIST_LIMIT[0])))
+        if limit is None or not 1 <= limit <= JOB_LIST_LIMIT[1]:
             raise invalid("limit", f"limit must be an integer from 1 to {JOB_LIST_LIMIT[1]}")
-        jobs, truncated = self.s.jobs.entries(name, int(raw))
+        jobs, truncated = self.s.jobs.entries(name, limit)
         return body({"jobs": jobs, "truncated": truncated})
 
     async def get_frame_image(self, request: Request) -> Response:
@@ -480,10 +485,25 @@ class Api:
                                              "latest_version": self.s.store.latest(name)})
         return path.read_bytes()
 
+    def _own_name(self, name: str) -> None:
+        """``invalid_request`` for a new map whose name differs only in case from a map's or a
+        waiting job's: a disk that ignores case would keep both in one folder."""
+        names = self.s.jobs.map_names()  # first: a job that commits meanwhile leaves its map
+        names |= self.s.store.names()
+        if name not in names:
+            for other in sorted(names):
+                if other.lower() == name.lower():
+                    raise invalid("name", f"map name {name!r} differs only in case from the map "
+                                  f"{other!r}: use that name, or another one")
+
     async def post_update(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
+        flag = request.query_params.get("dry_run", "0")
+        if flag not in ("0", "1"):
+            raise invalid("dry_run", f"dry_run must be 0 or 1, got {flag!r}")
+        dry = flag == "1"
+        self._own_name(name)
         await run_in_threadpool(self.s.require_inference)
-        dry = request.query_params.get("dry_run") not in (None, "0", "false")
         if dry and self.s.dry_run is None:
             raise invalid("dry_run", "dry runs (?dry_run=1) are not served by this service")
         t0 = time.perf_counter()
@@ -498,17 +518,11 @@ class Api:
         t0 = time.perf_counter()
         if "request" not in parts:
             raise invalid("request", "no multipart part named 'request' (the JSON body)")
-        try:
-            req = json.loads(parts["request"])
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise invalid("request", f"the 'request' part is not JSON ({exc})") from exc
         try:  # the frames' bodies are validated last, in ``update_work`` (api.md §4 Body links)
+            req = schema.parse(parts["request"], "the 'request' part", "request")
             schema.validate("UpdateRequest", without_bodies(req))
         except ApiError as exc:
-            # a label is refused as the field labels (api.md §3), never as a frame status
-            if str(exc.details.get("field", "")).startswith("labels"):
-                raise invalid("labels", exc.message, schema="UpdateRequest") from exc
-            raise
+            raise schema.label_error(exc) from exc
         pending: dict[str, dict[str, Any]] = {}
         pending_frames: dict[str, Any] = {}
         for j in self.s.jobs.active_jobs(name):
@@ -525,6 +539,7 @@ class Api:
             return body(out)
         latest = self.s.store.latest(name)
         keyframes = len(self.s.store.version(name, latest)["frames"]) if latest else 0
+        self._own_name(name)  # again: nothing runs between this and the job that takes the name
         job = self.s.jobs.submit(name, work, len(work.frames), camera_only(work), classes(work),
                                  keyframes)
         return JSONResponse(job.queued_view, 202, {"Location": f"/api/jobs/{job.id}"})
@@ -540,8 +555,7 @@ class Api:
             if not 0 <= wait <= 30:
                 raise invalid("wait_s", "wait_s must be a number of seconds between 0 and 30")
         job_id = request.path_params["id"]
-        job = await run_in_threadpool(self.s.jobs.wait, job_id, wait) if wait else \
-            self.s.jobs.get(job_id)
+        job = await self.s.jobs.wait(job_id, wait) if wait else self.s.jobs.get(job_id)
         return JSONResponse(self.s.jobs.view(job))
 
     async def delete_job(self, request: Request) -> Response:
@@ -554,9 +568,9 @@ class Api:
         raw = request.query_params.get("version")
         n = None
         if raw is not None:
-            if not raw.isdigit() or int(raw) < 1:
+            n = whole(raw)
+            if n is None or n < 1:
                 raise invalid("version", "version must be a positive integer")
-            n = int(raw)
         self.s.store.require(name)
         n = self._hold(request, name, n)
         return name, self.s.store.require(name), self.s.store.version(name, n)
@@ -620,10 +634,7 @@ class Api:
         if media != "application/json":  # a request without images (api.md §1)
             raise invalid("body", f"the body must be application/json, got {media or 'none'}")
         data = await read_body(request, self.s.upload_cap)
-        try:
-            req = json.loads(data)
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise invalid("body", f"the body is not JSON ({exc})") from exc
+        req = schema.parse(data, "the body", "body")
         schema.validate("RevertRequest", req)
         with self.s.jobs.holding(name):  # map_busy while a job registers or fuses
             n = await run_in_threadpool(self.s.store.revert, name, int(req["to_version"]))
@@ -731,13 +742,11 @@ class Api:
         t0 = time.perf_counter()
         if "request" not in parts:
             raise invalid("request", "no multipart part named 'request' (the JSON body)")
-        try:
-            req = json.loads(parts["request"])
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise invalid("request", f"the 'request' part is not JSON ({exc})") from exc
+        req = schema.parse(parts["request"], "the 'request' part", "request")
         schema.validate("LocateRequest", req)
         # the version it answers from, held from now until it ends (map.md §2 Holds)
-        n = self._hold(request, name, req.get("version"))
+        # (JSON Schema's integer takes 8.0 too)
+        n = self._hold(request, name, int(req["version"]) if "version" in req else None)
         frames = await run_in_threadpool(nav.locate_frames, self.s.store, name, req, parts)
         v = self.s.store.version(name, n)
         dv = await run_in_threadpool(self._derived().get, name, v["version"])
@@ -776,17 +785,10 @@ class Api:
         if "request" not in parts:
             raise invalid("request", "no multipart part named 'request' (the JSON body)")
         try:
-            req = json.loads(parts["request"])
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise invalid("request", f"the 'request' part is not JSON ({exc})") from exc
-        try:
+            req = schema.parse(parts["request"], "the 'request' part", "request")
             schema.validate("AnalyseRequest", req)
         except ApiError as exc:
-            # a label is refused as the field labels (api.md §7), as an update's
-            field = str(exc.details.get("field", ""))
-            if field == "labels" or field.startswith("labels["):
-                raise invalid("labels", exc.message, schema="AnalyseRequest") from exc
-            raise
+            raise schema.label_error(exc) from exc
         dv = records = None
         if "map" in req:
             # the map's latest version, held until the answer ends (map.md §2 Holds): its
@@ -848,6 +850,10 @@ async def _http_error(request: Request, exc: Exception) -> Response:
     resp = error_response(ApiError("invalid_request", f"{what}: see /api/openapi.json",
                                    {"field": "path", "path": request.url.path},
                                    status=exc.status_code))
+    if exc.status_code == 405:  # every method of the path, whichever route has it (RFC 9110)
+        allowed = {m for r in request.app.routes
+                   if r.path_regex.match(request.url.path) for m in r.methods}
+        resp.headers["Allow"] = ", ".join(sorted(allowed))
     if console.under_ui(request.url.path):  # every /ui/ answer carries them (ui.md §2)
         console.stamp(resp)
     return resp
@@ -868,4 +874,5 @@ def create_app(service: Service) -> ASGIApp:
     routes = [Route(e.path, _wrap(getattr(api, e.handler)), methods=[e.method])
               for e in ENDPOINTS] + console.routes()
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
+    app.router.redirect_slashes = False  # a path with a slash too many is an unknown route
     return ServerTiming(app)

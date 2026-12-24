@@ -162,6 +162,7 @@ def test_blind_disc_is_validated_and_documented(top_map: Nav) -> None:
     params = {p["name"]: p for p in top_map.get("/api/openapi.json")["paths"][
         "/api/maps/{name}/grid"]["get"]["parameters"]}
     assert params["blind_disc"]["schema"] == {"type": "string",
-                                              "enum": ["full", "footprint", "none"]}
+                                              "enum": ["full", "footprint", "none"],
+                                              "default": "full"}
     assert params["blind_disc"]["in"] == "query" and not params["blind_disc"]["required"]
     assert "enum" not in params["cell_m"]["schema"]

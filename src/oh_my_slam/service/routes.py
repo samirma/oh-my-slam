@@ -15,6 +15,9 @@ class Param:
     minimum: float | None = None
     maximum: float | None = None
     enum: tuple[str, ...] | None = None  # the words a string parameter takes
+    above: float | None = None  # an exclusive minimum
+    default: float | str | None = None  # what it is when it is not sent (None: see its text)
+    pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -36,8 +39,9 @@ class Endpoint:
     groups: tuple[str, ...] = ()
 
 
+MAP_NAME = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAP = Param("name", "path", "string", "Map name: 1-64 of letters, digits, '.', '_', '-'.",
-            required=True)
+            required=True, pattern=MAP_NAME)
 VERSION = Param("version", "query", "integer", "A kept version (default: the latest).",
                 minimum=1)
 
@@ -53,9 +57,10 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "job list), queued and running ones included, newest first, each without its "
              "inputs, quality and timings", {200: "Jobs"}, ("invalid_request",),
              params=(Param("map", "query", "string", "Keep one map's jobs (a valid map name; "
-                           "an unknown map answers an empty list)."),
+                           "an unknown map answers an empty list).", pattern=MAP_NAME),
                      Param("limit", "query", "integer", "At most this many jobs (default 50); "
-                           "truncated says whether it applied.", minimum=1, maximum=500)),
+                           "truncated says whether it applied.", minimum=1, maximum=500,
+                           default=50)),
              operator=True, groups=("O11",)),
     Endpoint("POST", "/api/maps/{name}/updates", "post_update",
              "Start an update job (creates the map); with dry_run=1, check the frames and write "
@@ -63,14 +68,15 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              ("invalid_request", "camera_conflict", "version_gone", "inference_unavailable",
               "out_of_memory", "payload_too_large"), request="UpdateRequest", multipart=True,
              params=(MAP, Param("dry_run", "query", "integer", "1: answer a DryRun "
-                                "synchronously, write nothing (O10).", minimum=0, maximum=1)),
+                                "synchronously, write nothing (O10).", minimum=0, maximum=1,
+                                default=0)),
              groups=("O1", "O4", "O10")),
     Endpoint("GET", "/api/jobs/{id}", "get_job", "Job state and result", {200: "Job"},
              ("job_not_found", "invalid_request"),
              params=(Param("id", "path", "string", "Job id.", required=True),
                      Param("wait_s", "query", "number", "Hold the answer until the state "
                            "changes or this many seconds pass (at most 30).", minimum=0,
-                           maximum=30)), groups=("O3", "O3-jobs")),
+                           maximum=30, default=0)), groups=("O3", "O3-jobs")),
     Endpoint("DELETE", "/api/jobs/{id}", "delete_job",
              "Cancel a job and answer it: a queued one ends cancelled at once, a registering "
              "one at its next checkpoint, committing nothing; once it commits, or after it "
@@ -89,8 +95,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "map_busy while a job of the map is registering or fusing, never for queued ones, "
              "which then start from it; keeps the camera registry and object ids, reuses the "
              "target's derived reads", {200: "MapSummary"},
-             ("map_not_found", "version_gone", "map_busy", "invalid_request"),
-             request="RevertRequest", params=(MAP,), groups=("O2",)),
+             ("map_not_found", "version_gone", "map_busy", "invalid_request",
+              "payload_too_large"), request="RevertRequest", params=(MAP,), groups=("O2",)),
     Endpoint("GET", "/api/maps/{name}/frames", "get_frames", "Keyframes and their poses",
              {200: "Frames"}, ("map_not_found", "version_gone", "invalid_request"),
              params=(MAP, VERSION), groups=("O1",)),
@@ -111,12 +117,12 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              ("map_not_found", "version_gone", "invalid_request"),
              params=(MAP, VERSION,
                      Param("cell_m", "query", "number", "Cell size in metres (default 0.05).",
-                           minimum=0.01, maximum=1.0),
+                           minimum=0.01, maximum=1.0, default=0.05),
                      Param("z_min", "query", "number", "Bottom of the height band, metres above "
-                           "the floor estimate floor_z_m (default 0.05)."),
+                           "the floor estimate floor_z_m (default 0.05).", default=0.05),
                      Param("z_max", "query", "number", "Top of the height band, metres above "
-                           "the floor estimate (default 1.8): the robot's height plus a margin "
-                           "marks everything it could hit."),
+                           "the floor estimate (default 1.8), above z_min: the robot's height "
+                           "plus a margin marks everything it could hit.", default=1.8),
                      Param("footprint_radius_m", "query", "number", "The robot's radius: its "
                            "footprint is free where cameras stood, and a passage narrower than "
                            "twice it has narrow: true (null without it).", minimum=0),
@@ -124,10 +130,12 @@ ENDPOINTS: tuple[Endpoint, ...] = (
                            "by rule around each camera stand (oms/2.9): full (default), "
                            "footprint (limited to footprint_radius_m, which it then needs) or "
                            "none (the stand's own cell only); never over or past a drop cell; "
-                           "echoed in the header.", enum=("full", "footprint", "none")),
+                           "echoed in the header.", enum=("full", "footprint", "none"),
+                           default="full"),
                      Param("height_cap_m", "query", "number", "Ceiling of the height_m layer, "
                            "metres above the floor estimate: surfaces above it are left out "
-                           "(default: z_max when given, else 2.0); echoed in the header.")),
+                           "(default: z_max when given, else 2.0); echoed in the header.",
+                           above=0)),
              groups=("O6",)),
     Endpoint("GET", "/api/maps/{name}/points", "get_points", "Fused points inside a box",
              {200: "Points"}, ("map_not_found", "version_gone", "invalid_request"),
@@ -137,10 +145,10 @@ ENDPOINTS: tuple[Endpoint, ...] = (
                      Param("max", "query", "string", "Opposite box corner x,y,z.",
                            required=True),
                      Param("voxel_m", "query", "number", "Thinning voxel in metres (default "
-                           "0.01).", minimum=0.001, maximum=1.0),
+                           "0.01).", minimum=0.001, maximum=1.0, default=0.01),
                      Param("max_points", "query", "integer", "Cap on the points returned "
                            "(default 200000); truncated says whether it applied.", minimum=1,
-                           maximum=2000000)), groups=("O6",)),
+                           maximum=2000000, default=200000)), groups=("O6",)),
     Endpoint("GET", "/api/maps/{name}/birdseye.png", "get_birdseye_png",
              "Bird's-eye image: the cloud, the objects' footprints with their ids and the "
              "keyframe cameras seen from above; its text metadata records map_version and "

@@ -65,7 +65,7 @@ def test_every_request_that_opens_it_answers_version_gone(old: Nav) -> None:
     img = {"i": textured(1)}
     frames = [{"name": "b", "image": "i", "camera_id": "cam", "prior": PRIOR}]
     for path, req in (("updates", {"frames": frames}),
-                      ("updates?dry_run=true", {"frames": frames}),
+                      ("updates?dry_run=1", {"frames": frames}),
                       ("locate", {"frames": [{"name": "q", "image": "i", "camera_id": "cam"}]})):
         body, ctype = multipart(req, img)
         gone(old.http.post(f"/api/maps/old/{path}", content=body, headers={"content-type": ctype}))

@@ -302,7 +302,7 @@ def test_a_dry_run_and_a_versioned_locate_hold_their_version(
     monkeypatch.setattr(Updater, "_check", check)
     fr, files = frames_for(client, [base_pose(60.0)], tag="e")
     data, ctype = multipart({"frames": fr}, files)
-    r = client.http.post("/api/maps/m/updates?dry_run=true", content=data,
+    r = client.http.post("/api/maps/m/updates?dry_run=1", content=data,
                          headers={"content-type": ctype})
     assert r.status_code == 200, r.text
     assert seen == [{("m", 3): 1}] and store._holds == {}
