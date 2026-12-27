@@ -574,8 +574,9 @@ def test_other_updates_accepted(world: Any) -> None:
 
 def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     """grid.floor_height's reference (evaluation.md): the truth's large horizontal plane nearest
-    the priors' origin height, else the lowest one below the cameras; grid.floor_observed counts
-    every free floor cell, one free by rule (floor_observed 2) a miss."""
+    the priors' origin height, else the lowest one below the cameras at most the furniture step
+    below the nearest; grid.floor_observed counts every free floor cell, one free by rule
+    (floor_observed 2) a miss."""
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]
     rec = record(["O6"], frames={1: {"frames": rows(ep, names)}})
@@ -585,6 +586,8 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     assert base.values["grid.floor_height"] == [pytest.approx(0.2)]
     arm = dataclasses.replace(ep, kind="arm", worktop_z=0.2)
     assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]  # still lowest
+    over = dataclasses.replace(arm, floor_z=-2.0)  # a level far below the surface stood on
+    assert measure(rec, over).values["grid.floor_height"] == [pytest.approx(0.0)]
     high = dataclasses.replace(ep, floor_z=5.0)  # no plane below the cameras: not measured
     assert "grid.floor_height" not in measure(rec, high).values
     by = {f.name: f for f in ep.all_frames()}

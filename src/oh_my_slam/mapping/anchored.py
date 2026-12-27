@@ -347,7 +347,11 @@ FLOOR_CANDIDATES = 8  # the most supported height peaks tried as planes
 # (horizontally) of an image-confirmed camera: the surface the robot stands on, never a lower one
 # seen only past its edge (map.md §6, ``AnchoredMap._floor_estimate``)
 FLOOR_NEAR_M = 1.0
-MAP_FLOOR_SHARE = 0.5  # the map's floor: the lowest plane with this share of the best one's
+MAP_FLOOR_SHARE = 0.5  # a camera-only map's planes hold this share of the best one's points
+# without priors or a camera height, the map's floor lies at most this far below the nearest large
+# plane (``standing_floor``): between furniture, at most about 0.95 m above its floor, and a
+# storey, at least about 2.7 m, for the monocular scale's error either way (README "The floor")
+FURNITURE_STEP_M = 1.6
 # the up direction the gravity model gives of one image (deg, 1 sigma): medians of 0.9-2.1 deg
 # around the walls' vertical over 200 images of a street and two rooms
 GRAVITY_SIGMA_DEG = 2.0
@@ -626,6 +630,20 @@ def floor_planes(p: Array, share: float = 0.25, level: bool = False, min_share: 
         out = [(h, nrm) for h, n, nrm, support in sorted(planes, key=lambda hn: -hn[1])
                if n >= least and support >= min_share * len(p)]
     return out
+
+
+def standing_floor(q: Array) -> float | None:
+    """How far below the lowest camera (the origin of the points ``q``, z up) the surface the
+    cameras' carrier stands on lies, on a map with neither priors nor a camera height (map.md
+    §6): the lowest large horizontal plane at most ``FURNITURE_STEP_M`` below the nearest one (the
+    room floor under a table, never a river below a square). The planes are looked for again
+    among the points more than that step above the nearest one found, so that a far surface
+    never hides a nearer one by its number of points. None without a plane."""
+    planes: list[float] = []
+    while found := floor_candidates(q, MAP_FLOOR_SHARE, min_share=FLOOR_MIN_SHARE, sampled=True):
+        planes += found
+        q = q[q[:, 2] > FURNITURE_STEP_M - min(found)]
+    return max((h for h in planes if h <= min(planes) + FURNITURE_STEP_M), default=None)
 
 
 def _horizontal_plane(q: Array, h0: float, level: bool = False, sampled: bool = False
@@ -7329,7 +7347,8 @@ class AnchoredMap:
         * a camera-only map whose first frame had a camera height: z 0 (the floor that height
           defines, map.md §1), refined to the observed plane nearest it when that lies within
           ``FLOOR_BAND_SIGMAS`` of its own points' spread (``floor_sigma_m``);
-        * otherwise the lowest; without one, the lowest dense layer.
+        * otherwise the lowest at most ``FURNITURE_STEP_M`` below the nearest
+          (``standing_floor``); without a plane, the lowest dense layer.
 
         On a camera-only map the planes are those holding ``MAP_FLOOR_SHARE`` of the best
         one's sampled points, at their distance below the lowest camera, as before, and (map.md
@@ -7374,9 +7393,8 @@ class AnchoredMap:
                 floor = 0.0  # z 0 itself within the floor band of it (map.md §6, oms/2.5)
                 self._floor_convention = True
         elif len(pts):
-            planes = floor_candidates(pts - np.array([0.0, 0.0, below]), MAP_FLOOR_SHARE,
-                                      min_share=FLOOR_MIN_SHARE, sampled=True)
-            floor = below - max(planes) if planes else lowest_layer(pts[:, 2], below)
+            h = standing_floor(pts - np.array([0.0, 0.0, below]))
+            floor = lowest_layer(pts[:, 2], below) if h is None else below - h
         if floor is None:
             return None, FLOOR_SIGMA_DEFAULT_M
         return floor, floor_spread(spread, floor)

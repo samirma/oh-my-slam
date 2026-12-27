@@ -45,7 +45,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.26) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/2.27) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
 list, revert and retention: *Versions and revert*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -104,13 +104,13 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.26; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.27; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/2.26), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
+  (oms/2.27), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape, except the
   single-client in-step removals, narrowings and meaning changes that §7's changelog records
   (among them oms/2.2, oms/2.5 and oms/2.25), each shipped with the robot-guide client's update in
@@ -2951,9 +2951,42 @@ update before locate runs and queued as an ordinary update once it has answered 
     defines, map.md §1), refined to the observed plane nearest it when that lies within 3 × its
     own points' spread of z 0 (`FLOOR_BAND_SIGMAS`; `floor_sigma_m` that spread), else 0 (the
     mapper's engine: its floor when within 3 × its spread of 0, else 0).
-  * **Otherwise** the lowest; without one, the lowest dense layer.
+  * **Otherwise** (neither priors nor a camera height; `anchored.standing_floor`, oms/2.27) the
+    lowest plane at most the furniture step, `FURNITURE_STEP_M` = 1.6 m, below the nearest one;
+    without a plane, the lowest dense layer. The planes are looked for again among the points
+    more than 1.6 m above the nearest one found, until there is none, each time with the shares
+    below taken of those points.
+    * *Why.* Before, it was the lowest plane. A square mapped from phone videos had its floor at
+      −1.10 m until a second update looked down at the river beside it: the floor became
+      −10.90 m, and the plan view, the grid band and the object boxes with it. The nearest plane
+      alone is no rule either: over a table or a worktop that is the furniture, not the room
+      floor.
+    * *The constant.* What a camera looks down on and does not stand on is furniture, at most
+      about 0.95 m above its floor (a worktop); the next level down past a balcony or a landing
+      is a storey, at least about 2.7 m. 1.6 m is their geometric mean, 1.7 × from each. The
+      monocular scale's sigma is larger (0.65 in ln, a factor of 1.9), so a map scaled wrong by
+      more than 1.7 × can still take a worktop for the floor (depth read too long) or the lower
+      storey (too short). The two heights are assumptions, not measurements.
+    * *Measured* (2026-12-27, the floor estimated again on stored maps, version by version): the
+      square's four versions −1.10 m (−1.10, −10.90, −10.90, −11.07 before); from a wrong stored
+      −10.90 m its next version takes −1.21 m, a part of the ground that lies 0.11 m lower
+      elsewhere on the square. The same place without the river images, `ainex-captures`, `camera`, `office_sequence` and `street2`
+      keep every version's floor, to the 0.1 mm.
+    * *What it cannot decide.* A lower surface within 1.6 m of the ground the cameras stand on (a
+      quay, a terrace, a stair's half landing) is taken as the floor, as before, whatever its
+      place. A ground that holds no large plane (a climbing street, stairs) is no candidate, so
+      a level surface far below it is the floor. While the images show only the far surface, it
+      is the floor, until an update shows a nearer one. Among cameras on several levels only
+      planes below the lowest camera count. A robot on a worktop that sees the room floor gets
+      the room floor. A camera height or priors settle all of these.
+    * *Not used:* the camera's height above a plane, whose limit would have to hold a person's
+      1.7 m apart from a low camera on a balcony; the planes' extent, a long worktop's being a
+      balcony's; the cameras standing over the plane, true of a phone held over a table; the
+      previous version's floor, which would hold a wrong one and make the order of the updates
+      matter.
 
-  On a camera-only map the planes are those of the whole cloud holding ≥ 50 % of the best
+  On a camera-only map the planes are those of the whole cloud (without a camera height, also of
+  its part above a far one, above) holding ≥ 50 % of the best
   one's points counted on the 5000-point sample they are fitted on (`MAP_FLOOR_SHARE`,
   `floor_candidates(sampled=True)`), at their distance below the lowest camera, as before: its
   cameras start above its origin and its frame is levelled by that plane (map.md §1). Each

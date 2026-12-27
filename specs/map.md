@@ -1588,8 +1588,16 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
     accepted when within 3 × that plane's own point spread; `floor_sigma_m` is a robust
     standard deviation of the plane's points' heights (below). The
     height used is the first registered frame's `height_above_floor_m`;
-  * with neither priors nor a camera height, it is the lowest large horizontal plane seen below
-    the cameras.
+  * with neither priors nor a camera height, it is the lowest of the large horizontal planes seen
+    below every camera that lies at most the **furniture step** (a constant in `README.md`) below
+    the nearest of them. So under a table or a worktop that the cameras look at, the room floor
+    is the floor when it is seen; a river below a square, a street below a balcony or a lower
+    storey is not, while a large plane is seen nearer the cameras. A far lower surface never
+    hides a nearer one, however many images show it: planes are looked for again among the
+    points more than the furniture step above the nearest plane found, until there is none (the
+    share that makes a plane large is then of those points). The estimate reads the version's
+    content alone, so the order of the updates does not matter: a far surface that was the only
+    one seen gives way in the version that first shows a nearer one.
 
   **Floor across versions** (oms/2.5). On every map, whatever fixed its frame, a version keeps
   the previous version's `floor_z_m` unless the new estimate (by whichever of the rules above

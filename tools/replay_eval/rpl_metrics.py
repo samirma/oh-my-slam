@@ -212,6 +212,7 @@ CLEAN_SIGMAS = 3.0  # ... and a clean one's priors stay within this many sigmas 
 DIRECTIONS_DEG = (0.0, 45.0, 90.0, 135.0)  # scale.error_by_direction: the directions measured
 SCALE_SIGMAS = 3.0  # ... within this many stated scale sigmas
 FLOOR_ZERO_M = 0.02  # ... and with a camera height floor_z_m this near 0
+FURNITURE_STEP_M = 1.6  # map.md §6: the floor lies at most this far below the nearest plane
 VIEW_RAYS = 64  # grid.unconfirmed_occupancy: rays per camera bounding its view by the walls
 FLOOR_BAND_M = 0.06  # grid.drops: a worktop this far or less above the floor makes no drop
 LABEL_MATCH_M = 0.10  # analysis.label_match: a match's centre within this of the truth's
@@ -496,15 +497,16 @@ class Measure:
     def floor_reference(self) -> float | None:
         """grid.floor_height's reference, the surface the robot stands on (evaluation.md, map.md
         §6): of the truth's large horizontal planes (the floor, a worktop), the one nearest the
-        priors' origin height when priors were sent, else the lowest one below the keyframes'
-        truth cameras. None without such a plane."""
+        priors' origin height when priors were sent, else the lowest one at most
+        FURNITURE_STEP_M below the nearest one below the keyframes' truth cameras. None without
+        such a plane."""
         planes = [z for z in (self.ep.floor_z, self.ep.worktop_z) if z is not None]
         origin = self.prior_origin_z()
         if origin is not None and planes:
             return min(planes, key=lambda z: abs(z - origin))
         cams = [float(f.truth[2, 3]) for f in self.held if f.truth is not None]
         below = [z for z in planes if z < min(cams, default=math.inf)]
-        return min(below, default=None)
+        return min((z for z in below if z >= max(below) - FURNITURE_STEP_M), default=None)
 
     def prior_origin_z(self) -> float | None:
         """The world height of the priors' origin (z = 0 of the frame they are given in): the

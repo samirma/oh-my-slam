@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.26. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.27. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
@@ -2528,7 +2528,7 @@
         },
         "floor_z_m": {
           "type": "number",
-          "description": "Absolute map-frame z of the floor estimate: with priors, the large plane nearest the priors' origin height; without priors but with a camera height, the floor plane the height defines (about 0), refined by an observed plane within 3 sigma; otherwise the lowest large plane below the cameras."
+          "description": "Absolute map-frame z of the floor estimate: with priors, the large plane nearest the priors' origin height; without priors but with a camera height, the floor plane the height defines (about 0), refined by an observed plane within 3 sigma; otherwise the lowest large plane below the cameras that is at most the furniture step (map.md section 6) below the nearest one."
         },
         "floor_sigma_m": {
           "type": "number",
