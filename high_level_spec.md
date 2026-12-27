@@ -153,7 +153,8 @@ integer **version**.
 * **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
   of the request itself (for a job, of the update that made it). The camera poses of earlier
   requests are the mapper's internal working data: no request asks for them, and no answer, image,
-  list or page gives them.
+  list or page gives them. A camera's mount on the robot's body (`T_body_cam`) is no such pose: it
+  does not say where the camera stood.
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -210,7 +211,7 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
 | oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: every read and field that gave a camera pose or an image of an earlier request, with their errors. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
-| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the extents cover no camera, the summary's `bounds_m` the cloud alone and the bird's-eye image the cloud and the object footprints | api.md §4; map.md §1, §6, §8 |
+| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the summary's `bounds_m` covers the cloud alone, and the bird's-eye image the cloud and the object footprints; neither covers a camera | api.md §4; map.md §1, §6, §8 |
 
 ## 8. Concurrency and latency
 

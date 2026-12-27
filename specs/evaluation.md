@@ -126,8 +126,8 @@ up to 500 keyframes.
 | `operator.console_load` | U6, C12 | Locate latency (as `locate.latency_idle`) and read latency (as `reads.latency`) while two console sessions run against the same house-sized map: ratio to the same measurement without them, and absolute. Measured again while an update runs, where `interactive.latency_under_load` must still hold |
 
 **Camera poses.** An answer gives a camera pose only for an image of its own request
-(high_level_spec.md §5), so every pose a metric uses is one the service gave for an image the
-evaluator sent:
+(high_level_spec.md §5), so every pose of the service that a metric uses is one it gave for an
+image the evaluator sent:
 * **In the map frame**, where a metric needs an image's pose (the alignment to the truth, the
   sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` the
   update answered for that image in its `inputs[]`. When a metric measures a later version and a

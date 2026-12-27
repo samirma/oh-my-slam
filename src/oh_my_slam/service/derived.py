@@ -76,7 +76,7 @@ from oh_my_slam.segmentation.api import DOOR_LABEL, door_leaf
 from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.cameras import Camera
 from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.store import DEPTH_UNUSED, NO_STAND, OWN_SCALE_SIGMA, Store
+from oh_my_slam.service.store import DEPTH_UNUSED, NO_STAND, OWN_SCALE_SIGMA, Store, cloud_box
 
 log = get_logger("oh_my_slam.service.derived")
 
@@ -100,6 +100,7 @@ class DerivedVersion:
     stands: list[navgrid.Stand]
     _volume: navgrid.Volume | None = None
     _cloud: dict[str, NDArray[Any]] | None = None
+    _box: dict[str, list[float]] | None = None
     _index: relocalize.Index | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # read answers by key (``answer``) and the locks that compute each once
@@ -161,6 +162,12 @@ class DerivedVersion:
                                    "rgb": np.zeros((0, 3), np.uint8),
                                    "object_id": np.zeros(0, np.uint32)}
             return self._cloud
+
+    def box(self) -> dict[str, list[float]]:
+        """The cloud's box (``cloud_box``), computed once: the console reads it every 2 s."""
+        if self._box is None:
+            self._box = cloud_box(self.cloud()["xyz"])
+        return self._box
 
 
 def sensor_grid(f: dict[str, Any], internal: InternalMap | None, sim: Sim3

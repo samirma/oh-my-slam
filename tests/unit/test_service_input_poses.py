@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,8 @@ def _numbers(v: Any) -> np.ndarray | None:
                              ).reshape(v["shape"]).astype(np.float64)
     if not isinstance(v, list) or not v:
         return None
+    if not any(isinstance(e, list | dict) for e in v):  # beside a name or a null too
+        v = [e for e in v if isinstance(e, int | float)]
     try:
         a = np.asarray(v)
     except ValueError:  # rows of unequal lengths
@@ -80,6 +83,9 @@ def _numbers(v: Any) -> np.ndarray | None:
 def _holds(a: np.ndarray, centre: np.ndarray) -> bool:
     """Whether consecutive numbers along any axis of ``a`` are a camera's centre, or a row of two
     its place on the floor plan."""
+    if a.ndim == 1 and a.size > 1 and (np.linalg.norm(
+            np.lib.stride_tricks.sliding_window_view(a, 2) - centre[:2], axis=-1) < NEAR_M).any():
+        return True  # x and y beside anything else, a heading say
     for axis in range(a.ndim):
         rows = np.moveaxis(a, axis, -1)
         if rows.shape[-1] == 2:
@@ -97,17 +103,26 @@ def _holds(a: np.ndarray, centre: np.ndarray) -> bool:
 def leaks(doc: Any, others: dict[str, np.ndarray], own: frozenset[str] = frozenset(),
           path: str = "") -> list[str]:
     """Where ``doc`` gives a camera pose that is not one of the request's ``own`` images, or the
-    camera centre of an image of ``others`` (by name)."""
+    camera centre of an image of ``others`` (by name): its x and y, with z or without. A single
+    coordinate and a rounded place are not found: ``bounds_m``, the PNG text and the grid, which
+    could hold one, are not this walk's."""
     out = []
+    if isinstance(doc, str):
+        doc = [float(n) for n in re.findall(r"[-+]?\d+\.\d+", doc)]
     a = _numbers(doc)
     if a is not None:
         if a.shape[-2:] in ((4, 4), (3, 4)) or a.shape == (16,):
             out.append(f"{path}: a pose matrix")
         return out + [f"{path}: the camera of {n}" for n, c in others.items() if _holds(a, c)]
     if isinstance(doc, dict):
-        scalars = [float(v) for v in doc.values() if isinstance(v, int | float)]
-        out += [f"{path}: the camera of {n}" for n, c in others.items()
-                if len(scalars) > 2 and _holds(np.array(scalars), c)]
+        scalars = np.array([float(v) for v in doc.values() if isinstance(v, int | float)])
+        lists = [v for v in doc.values() if isinstance(v, list) and len(v) > 1
+                 and all(isinstance(e, int | float) for e in v)]
+        for n, c in others.items():
+            if all((np.abs(scalars - x) < NEAR_M).any() for x in c[:2]) or any(  # in any order
+                    len(u) == len(v) and _holds(np.array([u, v]).T, c)  # x[] and y[]
+                    for u in lists for v in lists):
+                out.append(f"{path}: the camera of {n}")
         parent = path.rsplit("[", 1)[0].rsplit(".", 1)[-1]
         for k, v in doc.items():
             if k == "T_map_cam" and parent in ("inputs", "frames") and doc.get("name") in own:
@@ -129,7 +144,10 @@ def test_the_walk_finds_a_pose_however_it_is_written() -> None:
     for doc in ({"T_map_cam": T.tolist()}, {"inputs": [{"name": "a", "T_map_cam": T.tolist()}]},
                 {"pose": T.tolist()}, {"pose": T[:3].tolist()}, {"pose": T.ravel().tolist()},
                 {"at": c.tolist()}, {"at": (c + 0.0004).tolist()}, {"path": [c[:2].tolist()] * 2},
-                {"x": c[0], "y": c[1], "z": c[2]}, {"xyz": f32}, [[{"q": [0.0, *c.tolist()]}]]):
+                {"x": c[0], "y": c[1], "z": c[2]}, {"xyz": f32}, [[{"q": [0.0, *c.tolist()]}]],
+                {"at": ["a", *c.tolist()]}, {"at": [*c.tolist(), None]}, {"at": f"at {c.tolist()}"},
+                {"y": c[1], "n": 3, "x": c[0]}, {"at": [c[0], c[1], 90.0]},
+                {"x": [0.0, c[0]], "n": 2, "y": [0.0, c[1]], "z": [0.0, c[2]]}):
         assert leaks(doc, others), doc
     own = {"inputs": [{"name": "b", "T_map_cam": T.tolist()}], "n": [1, 2.5], "s": ["x"],
            "rows": [[1], [1, 2]], "at": (c + 0.01).tolist(), "none": {"T_map_cam": None}}

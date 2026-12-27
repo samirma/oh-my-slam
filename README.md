@@ -674,7 +674,12 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   image sigma alone against the priors as sent, and the estimate in force did not count: on a
   recorded drive (24 jobs, 82 views), one view of a
   group seeded at a prior of 19° sigma took a correction of 16.7° down to 8.7°, and the views
-  after it lay about 12° off.
+  after it lay about 12° off. Two recorded drives were replayed under both rules with small
+  random changes of the priors sent (2026-12-27, committed positions against the recorded truth).
+  Where the priors sent are good (82 views, 5 replays each) the 90th percentile of the position
+  error went from 0.34 to 0.22 m and that of the rotation from 8.1° to 7.0°, the medians within
+  the spread (0.07 to 0.06 m). Where they are poor (82 views, 10 each) nothing changed beyond
+  the spread between replays (90th percentile 1.22 and 1.38 m, standard deviation 0.4 m).
 * **Robust drift estimate** (map.md §1 "Drift estimate", `AnchoredMap._fit_drift`). After the
   job is registered, the drift is fitted over its drifting-prior frames whose images give a pose
   (registered, rejected `prior_conflict`, or kept `conflict_unsupported` when it can support
@@ -3795,11 +3800,10 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   apart and turning, committed in one update through the backend double (at least 500 kept), with
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
-  their random textures share no feature. Run on
-  2026-12-20 on the serving machine through `uv run --with playwright pytest -m browser` (the
-  package in an ephemeral overlay, the project's venv untouched), before the tests of ui.md §12 and
-  §13 were written: all the tests it then had pass, the first view of that map about
-  0.1 s after the navigation's start on the loopback.
+  their random textures share no feature. Last run on 2026-12-27 on the serving machine (with
+  Playwright in an environment of its own, the project's venv untouched): all 15 tests pass. In
+  the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
+  on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
 
