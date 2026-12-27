@@ -19,7 +19,7 @@ import { UpdateForm } from './update_form.mjs';
 import { LocateForm } from './locate_form.mjs';
 import { locatedOutcome } from './located.mjs';
 
-const LIGHT_POLLS = 5; // the polls kept at once (ui.md §9: light polls in total per 2 s)
+const LIGHT_POLLS = 5; // the polls kept at once: the reference session's light reads (ui.md §9)
 const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, versions: 'O2', service: null };
 
 export class App {
@@ -57,6 +57,7 @@ export class App {
     this.form = null; // the update form, its content kept while the page is open
     this.locateForm = null; // the form that locates an image, its content kept too
     this.located = null; // the input image (ui.md §13, located.mjs LocatedImage), or null
+    this.adds = new Set(); // the images located whose job, which adds them to the map, has not ended
     this.modal = null; // the open dialog, or null
     this.activeBody = null; // every map's jobs, read while a dialog is open
     this.run = null; // the update this page sent last (compose.mjs UpdateRun), until dismissed
@@ -64,6 +65,7 @@ export class App {
     this.note = null; // what the last deletion or locate did, {tone, text, image}, until dismissed
     this.cancelled = new Set(); // the jobs this page asked to cancel
     this.mapsEpoch = 0; // counts the deletions: a map list asked before one is dropped
+    this.madeAt = new Map(); // map name -> its created_at (madeAgain)
   }
 
   // -- reads -------------------------------------------------------------------------------
@@ -327,7 +329,7 @@ export class App {
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
     if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
-    if (this.located && this.located.waiting) watch.add(this.located.waiting);
+    for (const image of this.adds) watch.add(image.waiting);
     this.jobIds = [...watch].filter((id) => !jobEnded(this.watched.get(id), this.jobErrors.get(id)));
     const jobs = this.jobIds.length;
     const free = LIGHT_POLLS - want.size;
@@ -380,6 +382,7 @@ export class App {
     this.maps = b.maps;
     this.mapsBody = b;
     this.mapsError = null;
+    for (const m of b.maps) if (this.madeAgain(m)) this.startAgain(m.name);
     if (!this.state.map && this.maps.length === 1) this.selectMap(this.maps[0].name);
     else this.syncVersion();
     this.changed();
@@ -394,6 +397,12 @@ export class App {
 
   onSummary(b) {
     if (b.map !== this.state.map) return;
+    if (this.madeAgain({ name: b.map, created_at: b.created_at })) {
+      const e = (this.maps || []).find((m) => m.name === b.map);
+      if (e) e.latest_version = b.latest_version; // the list has the earlier map's
+      this.startAgain(b.map);
+      return;
+    }
     const job = this.summary && this.summary.running_job;
     this.summary = b;
     this.summaryError = null;
@@ -507,6 +516,7 @@ export class App {
   showLocated(image) {
     this.clearLocated();
     this.note = { ...locatedOutcome(this.texts, image), image: true };
+    if (image.waiting) this.adds.add(image);
     if (image.job) {
       this.watched.set(image.job.job_id, image.job);
       this.state.job = image.job.job_id; // the one the jobs view opens
@@ -526,12 +536,15 @@ export class App {
     if (this.state.select && this.state.select.kind === 'image') this.state.select = null;
   }
 
-  // What a poll read of the image's job, told when it changes what became of the image.
+  // What a poll read of a job that adds an image, until the job ends: also of an image no longer
+  // drawn, whose form a commit empties. The notice tells only what became of the one drawn.
   followLocated(tell) {
-    const image = this.located;
-    if (!image || !image.waiting) return;
-    tell(image);
-    if (!image.waiting) this.note = { ...locatedOutcome(this.texts, image), image: true };
+    for (const image of this.adds) {
+      tell(image);
+      if (image.waiting) continue;
+      this.adds.delete(image);
+      if (image === this.located) this.note = { ...locatedOutcome(this.texts, image), image: true };
+    }
   }
 
   // Send an update in its parts and follow it: its job in the jobs view, its map once a part has
@@ -594,10 +607,35 @@ export class App {
   // Nothing read from a deleted map is kept: a new map of its name starts at version 1 again.
   forgetMap(name) {
     this.maps = (this.maps || []).filter((m) => m.name !== name);
-    this.mapsEpoch += 1;
+    this.madeAt.delete(name);
     if (this.state.map === name) this.selectMap(null);
+    this.forgetReads(name);
+  }
+
+  forgetReads(name) {
+    this.mapsEpoch += 1;
     this.loader.forget((key) => String(key).startsWith(`${name}|`));
     this.syncPollers();
+  }
+
+  // Whether a map list entry or a summary is of another map than the one its name had so far: a
+  // map keeps its created_at, so another client has deleted that one and made this one.
+  madeAgain({ name, created_at: at }) {
+    const before = this.madeAt.get(name);
+    if (at) this.madeAt.set(name, at);
+    return Boolean(at && before && at !== before);
+  }
+
+  // Nothing read from the earlier map of the name is kept, its input image included. When it was
+  // the one selected, the new one is shown at its latest version and the operator is told.
+  startAgain(name) {
+    if (this.state.map === name) {
+      this.state.map = null;
+      this.selectMap(name);
+      this.note = { tone: 'warn', text: say(this.texts, 'made_again', { map: name }) };
+    }
+    this.forgetReads(name);
+    this.changed();
   }
 
   // -- rendering ---------------------------------------------------------------------------

@@ -783,11 +783,9 @@ def test_a_session_stays_within_the_reference_session(site: Site, page: Page) ->
     for method, url in page.requests:
         if urlsplit(url).scheme not in ("blob", "data"):  # made in the page from an answer
             assert method == "GET", (method, url)
-    # light reads: each at most once every 2 s; outside the jobs view the job list is not
-    # polled, and the watched job takes its place in the reference session's line
-    slot = {kind: kind for kind in LIGHT} | {"job": "jobs"}
-    for kind in LIGHT:
-        starts = [s for u, s, _ in spans if slot.get(_kind(urlsplit(u).path) or "") == kind]
+    # light reads, the job list and the watched job among them: each at most once every 2 s
+    for kind in LIGHT | {"job"}:
+        starts = [s for u, s, _ in spans if _kind(urlsplit(u).path) == kind]
         gaps = np.diff(starts)
         assert (gaps >= 1900).all(), (kind, gaps)
     # heavy reads: one at a time, each answer of a version asked once

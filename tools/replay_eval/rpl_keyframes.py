@@ -36,9 +36,15 @@ def located(locate: Locate, names: list[str], version: int) -> dict[str, dict[st
     return out
 
 
+def keyframes(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every keyframe of a version (``Ledger.commit``); one without a known pose in the map has
+    no ``T_map_cam``."""
+    return [*body["frames"], *body.get("unplaced", [])]
+
+
 def held(body: dict[str, Any]) -> list[str]:
-    """The names of every keyframe of a version (``Ledger.commit``), its pose known or not."""
-    return [r["name"] for r in body["frames"]] + list(body.get("unplaced", []))
+    """The names of every keyframe of a version, its pose known or not."""
+    return [r["name"] for r in keyframes(body)]
 
 
 class Ledger:
@@ -50,12 +56,13 @@ class Ledger:
         self.rows: dict[str, dict[str, Any]] = {}
         self.updates: list[list[str]] = []  # the names each committed job added
         self.moved: set[str] = set()
+        self.placed: set[int] = set()  # the versions whose moved keyframes were located
         self.latest: int | None = None  # the last committed job's version
         self.before: int | None = None  # the version before it
 
     def commit(self, job: dict[str, Any], camera_of: Callable[[str], str]) -> dict[str, Any]:
         """Add a committed job. The keyframes of its version: ``frames``, each with its pose in
-        the map, and ``unplaced``, the names of those that may have moved and were not located."""
+        the map, and ``unplaced``, those that may have moved, without a pose (``place``)."""
         version = int(job["result_version"])
         quality = job.get("quality") or {}
         confirmed = {r["name"] for r in quality.get("reregistered") or []}
@@ -70,12 +77,25 @@ class Ledger:
         self.rows.update(new)
         self.updates.append(list(new))
         self.before, self.latest = self.latest, version
-        again = [n for n in self.rows if n in self.moved]
-        found = located(self.locate, again, version) if self.locate is not None else {}
         return {"map_version": version, "scale_sigma_rel": job.get("scale_sigma_rel"),
-                "frames": [{**r, "T_map_cam": found[n]["T_map_cam"]} if n in found else dict(r)
-                           for n, r in self.rows.items() if n in found or n not in self.moved],
-                "unplaced": [n for n in again if n not in found]}
+                "frames": [dict(r) for n, r in self.rows.items() if n not in self.moved],
+                "unplaced": [{k: v for k, v in r.items() if k != "T_map_cam"}
+                             for n, r in self.rows.items() if n in self.moved]}
+
+    def place(self, body: dict[str, Any]) -> None:
+        """Locate the ``unplaced`` keyframes of a version whose poses a metric measures, once:
+        those located join its ``frames``, in the ledger's order."""
+        if self.locate is None or body["map_version"] in self.placed:
+            return
+        version = body["map_version"]
+        self.placed.add(version)
+        found = located(self.locate, [r["name"] for r in body["unplaced"]], version)
+        order = {n: i for i, n in enumerate(self.rows)}
+        body["frames"] = sorted(
+            body["frames"] + [{**r, "T_map_cam": found[r["name"]]["T_map_cam"]}
+                              for r in body["unplaced"] if r["name"] in found],
+            key=lambda r: order[r["name"]])
+        body["unplaced"] = [r for r in body["unplaced"] if r["name"] not in found]
 
     def shift_images(self, updates: list[list[str]]) -> list[str]:
         """``spread`` over the image-confirmed keyframes of ``updates``, or over all of them

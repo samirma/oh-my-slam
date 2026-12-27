@@ -400,6 +400,12 @@ def test_a_group_names_its_seed_and_its_yaw_sigma(tmp_path: Path) -> None:
     assert m._yaw_sigma(b) == pytest.approx(np.hypot(19.0, 2.0))
     m.keyframes = [b]  # the seed dropped as a duplicate
     assert group_seed(m, pl) == "b"
+    assert m._yaw_sigma(b) == b.sigma_rot_deg  # no tilt sigma left in the group
+    c = Keyframe("k3", "c", "cam", K, P, 0.1, 1.0, "fused",
+                 {"trust": "drifting", "sigma_tilt_deg": 0.5}, "none", seed="k1",
+                 seed_sigma=(0.1, rms))
+    m.keyframes = [b, c]  # the first one there is stands in for the seed's
+    assert m._yaw_sigma(b) == pytest.approx(np.hypot(19.0, 2.0))
 
 
 def test_a_confirmed_frame_without_an_image_only_pose_closes_a_job(tmp_path: Path) -> None:
@@ -413,3 +419,61 @@ def test_a_confirmed_frame_without_an_image_only_pose_closes_a_job(tmp_path: Pat
     assert m.drift.sent == (0.4, 6.0) and m.drift.sigma is not None
     m._close_drift([bare[0]], {0: bare[1]}, m.drift)
     assert m.drift.ref_T is not None and m.drift.sigma is None
+
+
+@pytest.mark.parametrize("measurable", [True, False])
+def test_a_conflicting_view_knows_its_references(tmp_path: Path, measurable: bool,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame its images place against its prior is rejected ``prior_conflict``, or kept
+    ``conflict_unsupported`` when no pair is measurable; as placed and as the drift fit leaves it
+    out, it carries how well the map holds what it was measured against, and whose error that
+    is (map.md §1 "Closing a job")."""
+    from oh_my_slam.mapping import anchored as an
+    from tests.unit.test_match_graph_engine import _drift_map, _rot_z, frame, prior
+
+    if not measurable:
+        monkeypatch.setattr(an, "measurable_pose", lambda *a: False)
+    m = _drift_map(tmp_path)
+    for k in m.keyframes:
+        k.sigma_pos_m, k.sigma_rot_deg = 0.7, 4.0
+        k.seed, k.seed_sigma = "k1", (0.7, 4.0)
+    placed: list[Placement] = []
+    real = AnchoredMap._place_images
+
+    def spy(self: AnchoredMap, *a: Any) -> Placement:
+        placed.append(real(self, *a))
+        return placed[-1]
+
+    monkeypatch.setattr(AnchoredMap, "_place_images", spy)
+    T = base_pose(50)
+    pl = m.update([frame("s", T, p=prior(_rot_z(T, 25.0), "drifting", sr=5.0))])[0]
+    want = ("rejected", "prior_conflict", None) if measurable else (
+        "kept_at_prior", "no_overlap", "conflict_unsupported")
+    for got in (placed[0], pl):
+        assert (got.status, got.reason, got.detail) == want
+        assert got.ref_sigmas == pytest.approx((0.7, 4.0)) and got.ref_group == "k1"
+        assert got.main_ref is None and got.own_sigmas is None  # nothing composed
+    # one that agrees registers: the seed's sigma is its floor, composed once (``_seed_floor``)
+    T = base_pose(20)
+    ok = m.update([frame("t", T, p=prior(T, "drifting"))])[0]
+    assert ok.status == "registered" and ok.main_ref is not None and ok.own_sigmas is None
+    assert ok.ref_sigmas == pytest.approx((0.7, 4.0)) and ok.ref_group == "k1"
+
+
+def test_a_fit_from_conflicting_views_is_no_better_than_their_references(tmp_path: Path) -> None:
+    """Three frames that conflict make a new estimate: its closing sigma counts how loosely the
+    map holds the references they were all measured against."""
+    from tests.unit.test_match_graph_engine import _drift_map, _rot_z, frame, prior
+
+    got = []
+    for name, held in (("tight", 0.1), ("loose", 8.0)):
+        m = _drift_map(tmp_path / name)
+        for k in m.keyframes:
+            k.sigma_rot_deg = held
+        pls = m.update([frame(f"s{y}", base_pose(y), p=prior(_rot_z(base_pose(y), 25.0),
+                                                             "drifting", sr=5.0))
+                        for y in (65, 80, 100)])
+        assert [p.status for p in pls] == ["registered"] * 3
+        assert m.drift.sigma is not None
+        got.append(m.drift.sigma[1])
+    assert got[0] < 2.0 and got[1] >= 5.0  # the priors' sigma: the images say less

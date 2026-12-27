@@ -3,10 +3,11 @@
 
 Each version is drawn once from what it holds (``derived``): its fused cloud, its objects'
 footprints with their ids (the confirmed and moved objects of that version's objects read;
-struck ones are not drawn), never a camera (``mapping.birdseye.render``). The image and its metadata are kept with the version's derived
-data (``derived/<n>/birdseye.png`` and ``birdseye.json``), so both reads answer the same version
-with the same metadata; files kept from an earlier ``DRAWING`` (before 2 the image showed the
-keyframe cameras) or drawn for another version (a revert shares its target's) are drawn again.
+struck ones are not drawn), never a camera (``mapping.birdseye.render``). The image and its
+metadata are kept with the version's derived data (``derived/<n>/birdseye.png`` and
+``birdseye.json``), so both reads answer the same version with the same metadata; files kept from
+an earlier ``DRAWING`` (before 2 the image showed the keyframe cameras) or drawn for another
+version (a revert shares its target's) are drawn again.
 ``pixel_to_map`` maps a pixel's centre, given by its column and row
 indices (u, v), to map x, y: ``[x, y] = A [u, v, 1]``; the PNG's text metadata records it with
 ``map_version``."""

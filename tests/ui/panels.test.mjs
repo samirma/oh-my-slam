@@ -89,10 +89,17 @@ import { readFileSync as readText } from 'node:fs';
 import * as fieldsModule from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { QUALITY_FIELDS, QUALITY_LISTS, committedVersion, qualityReport } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { nested } from '../../src/oh_my_slam/service/ui/js/format.mjs';
+import { INPUT_KNOWN, JOB_KNOWN } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const uiTexts = JSON.parse(readText(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 const schemaDefs = JSON.parse(readText(new URL('../../specs/api.schema.json', import.meta.url))).$defs;
+
+test('the console knows every field the schema gives a job and an input status', () => {
+  const inputs = Object.keys(schemaDefs.InputStatus.properties).filter((k) => !['name', 'T_map_cam'].includes(k));
+  assert.deepEqual([...INPUT_KNOWN].sort(), inputs.sort());
+  assert.deepEqual([...JOB_KNOWN].sort(), Object.keys(schemaDefs.Job.properties).sort());
+});
 
 test('values holding records are written field by field, each with its unit', () => {
   assert.equal(nested('gauge_shift', { translation_m: 0.012, rotation_deg: 0.25, scale_ratio: 1.001 }),

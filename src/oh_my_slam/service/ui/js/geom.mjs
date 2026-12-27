@@ -39,17 +39,6 @@ export function decodeBinary(b) {
 // -- the grid (map.md §6): cell [row, col] covers x from origin + col * cell, y from origin +
 // row * cell, one cell wide
 
-export function cellRect(grid, row, col) {
-  const [ox, oy] = grid.origin_m;
-  const c = grid.cell_m;
-  return { x0: ox + col * c, y0: oy + row * c, x1: ox + (col + 1) * c, y1: oy + (row + 1) * c };
-}
-
-export function cellCentre(grid, row, col) {
-  const r = cellRect(grid, row, col);
-  return [(r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2];
-}
-
 // The cell under map point (x, y), or null outside the grid.
 export function mapToCell(grid, x, y) {
   const [ox, oy] = grid.origin_m;
@@ -89,7 +78,7 @@ export function dropTexel(K, a, b) {
 
 // The canvas transform [a, b, c, d, e, f] (CanvasRenderingContext2D.setTransform's order, in
 // CSS pixels) that draws a grid layer of K texture pixels per cell at (0, 0): the texture's top
-// row is the grid's last row, and cell [row, col] covers its map rectangle (cellRect).
+// row is the grid's last row, and cell [row, col] covers its map rectangle.
 export function gridTransform(view, grid, K) {
   const rows = grid.shape[0];
   const k = (view.scale * grid.cell_m) / K;
@@ -105,29 +94,10 @@ export function imageTransform(view, A) {
   return [s * a, -s * d, s * b, -s * e, view.width / 2 + (c - view.cx) * s, view.height / 2 - (f - view.cy) * s];
 }
 
-// A canvas transform applied to a point.
-export function applyTransform(t, x, y) {
-  return [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]];
-}
-
-// -- the bird's-eye image (map.md §8): [x, y] = A [u, v, 1], A = pixel_to_map
-
-export function pixelToMap(A, u, v) {
-  return [A[0][0] * u + A[0][1] * v + A[0][2], A[1][0] * u + A[1][1] * v + A[1][2]];
-}
-
 // The length one image pixel covers on the map, in metres (the size of pixel_to_map's first
 // column): the bird's-eye legend's scale.
 export function pixelSize(A) {
   return Math.hypot(A[0][0], A[1][0]);
-}
-
-export function mapToPixel(A, x, y) {
-  const [[a, b, c], [d, e, f]] = A;
-  const det = a * e - b * d;
-  if (det === 0) throw new Error('pixel_to_map is singular');
-  const dx = x - c, dy = y - f;
-  return [(e * dx - b * dy) / det, (a * dy - d * dx) / det];
 }
 
 // -- the plan view's screen: map +x right, +y up; view = {cx, cy, scale (px per m), width,

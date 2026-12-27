@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import body as bl
-from oh_my_slam.service import analyse, console, nav, openapi, prior_level, schema
+from oh_my_slam.service import analyse, console, nav, openapi, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
 from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, same_camera
@@ -47,6 +47,7 @@ JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md �
 UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
 ROTATION_TOLERANCE = 1e-3
+GRIDS_KEPT = 2  # the grids prepared for a new version: the robot's and an operator's console's
 
 
 class InferenceState(Protocol):
@@ -402,9 +403,10 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
 class Api:
     def __init__(self, service: Service) -> None:
         self.s = service
-        # each map's last grid request with parameters of its own, computed again for every new
-        # version once it is published (map.md §6 "Prepared answers"); in memory only
-        self.grid_asked: dict[str, nav.GridParams] = {}
+        # each map's last ``GRIDS_KEPT`` distinct grid requests with parameters of their own, the
+        # most recent last, computed again for every new version once it is published (map.md §6
+        # "Prepared answers"); in memory only
+        self.grid_asked: dict[str, tuple[nav.GridParams, ...]] = {}
 
     async def health(self, request: Request) -> Response:
         inference = await run_in_threadpool(self.s.inference.state)
@@ -582,18 +584,8 @@ class Api:
             # the version's label vocabulary (oms/2.3, map.md §5), without the defaults
             "labels": list(v.get("labels") or []),
             "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"],
-            **self._prior_gravity(name, meta)})
-
-    def _prior_gravity(self, name: str, meta: dict[str, Any]) -> dict[str, Any]:
-        """The summary's ``prior_gravity`` (map.md §1, oms/2.24): what the map's first update
-        found; for a map made before the check, the angle that update's job reported while the
-        job is kept. Nothing for a map without priors, or when no angle is known."""
-        level = meta.get("prior_gravity")
-        if level is None:
-            info = meta.get("index", {}).get("1") or {}
-            angle = self.s.jobs.first_gravity(info.get("job_id"))
-            level = None if angle is None else prior_level.recorded(angle)
-        return {} if level is None else {"prior_gravity": level}
+            # what the map's first update found (map.md §1, oms/2.24), when it found any
+            **({"prior_gravity": meta["prior_gravity"]} if meta.get("prior_gravity") else {})})
 
     async def get_versions(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
@@ -632,7 +624,7 @@ class Api:
 
     async def get_grid(self, request: Request) -> Response:
         t0 = time.perf_counter()
-        name, _, v = self._version(request)
+        name, meta, v = self._version(request)
         q = request.query_params
         cell = nav.number(q, "cell_m", nav.DEFAULT_CELL_M, nav.MIN_CELL_M, nav.MAX_CELL_M)
         z_min = nav.number(q, "z_min", nav.DEFAULT_Z_BAND[0])
@@ -652,8 +644,11 @@ class Api:
         t1 = time.perf_counter()
         asked = (cell, z_min, z_max, foot, cap, disc)
         answer = await run_in_threadpool(nav.grid_answer, dv, self._ids(), *asked)
-        if asked != nav.DEFAULT_GRID:  # the default one is computed before every publication
-            self.grid_asked[name] = asked
+        # the default one is computed before every publication; a look at an earlier version asks
+        # for no later one
+        if asked != nav.DEFAULT_GRID and v["version"] == meta["latest_version"]:
+            others = [p for p in self.grid_asked.get(name, ()) if p != asked]
+            self.grid_asked[name] = (*others, asked)[-GRIDS_KEPT:]
         out = body(answer.body)
         _stage(request, "grid", t1)
         # what the client waits for: the whole read, the body serialised, a cold read too
@@ -725,12 +720,16 @@ class Api:
                               "version: omit version, or update_map")
             await run_in_threadpool(self.s.require_inference)
             self._room(data)
+        # which map this is: the job of ``update_map`` starts on no other one of its name
+        made = self.s.store.require(name)["created_at"]
         # the version it answers from, held from now until it ends (map.md §2 Holds)
         # (JSON Schema's integer takes 8.0 too)
         n = self._hold(request, name, int(req["version"]) if "version" in req else None)
         frames = await run_in_threadpool(nav.locate_frames, self.s.store, name, req, parts)
         work = await self._update_work(
             name, {k: v for k, v in req.items() if k != "update_map"}, parts) if adds else None
+        if work is not None:
+            work.map_created_at = made
         v = self.s.store.version(name, n)
         dv = await run_in_threadpool(self._derived().get, name, v["version"])
         _stage(request, "prepare", t0)
@@ -742,7 +741,7 @@ class Api:
         out = {"map": name, "map_version": v["version"], "scale_source": v["scale_source"],
                "scale_sigma_rel": v["scale_sigma_rel"], "frames": results}
         if work is not None:
-            self.s.store.require(name)  # deleted meanwhile: this update never makes a map
+            self.s.store.require(name, made)  # deleted meanwhile: this update makes no map
             out["job"] = self._submit(name, work).queued_view
         return body(out)
 
@@ -843,14 +842,16 @@ def create_app(service: Service) -> ASGIApp:
             nav.grid_answer(dv, api._ids(), *nav.DEFAULT_GRID)
             objects_read.body(service.store, derived, api._ids(), dv, files)
 
-        def asked_grid(dv: DerivedVersion) -> None:
-            """The grid the map's client last asked for, on its new version (map.md §6)."""
-            asked = api.grid_asked.get(dv.name)
-            if asked is not None:
-                nav.grid_answer(dv, api._ids(), *asked)
+        def asked_grids(dv: DerivedVersion) -> None:
+            """The grids last asked for of the map, on its new version, the most recent first
+            (map.md §6)."""
+            for asked in reversed(api.grid_asked.get(dv.name, ())):
+                if derived._is_latest(dv):  # else a newer version's own turn comes
+                    with contextlib.suppress(ApiError):  # this one refused: the other still is
+                        nav.grid_answer(dv, api._ids(), *asked)
 
         derived.prepared.append(reads)
-        derived.published.append(asked_grid)
+        derived.published.append(asked_grids)
     routes = [Route(e.path, _wrap(getattr(api, e.handler)), methods=[e.method])
               for e in ENDPOINTS] + console.routes()
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})

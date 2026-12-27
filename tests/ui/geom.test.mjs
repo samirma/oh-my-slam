@@ -26,31 +26,14 @@ test('a binary array of every dtype decodes little-endian with its shape, NaN in
   assert.throws(() => g.decodeBinary({ dtype: 'uint16', shape: [2], data: b64([1, 2]) }));
 });
 
-test('grid cells and map points convert both ways', () => {
+test('the grid cell under a map point', () => {
   const grid = { origin_m: [-1.0, 2.0], cell_m: 0.05, shape: [40, 60] };
-  assert.deepEqual(g.cellRect(grid, 0, 0), { x0: -1.0, y0: 2.0, x1: -0.95, y1: 2.05 });
   for (const [row, col] of [[0, 0], [3, 7], [39, 59]]) {
-    const [x, y] = g.cellCentre(grid, row, col);
-    assert.deepEqual(g.mapToCell(grid, x, y), [row, col]);
+    assert.deepEqual(g.mapToCell(grid, -1 + (col + 0.5) * 0.05, 2 + (row + 0.5) * 0.05), [row, col]);
   }
   assert.equal(g.mapToCell(grid, -1.01, 2.0), null);
   assert.equal(g.mapToCell(grid, 0, 4.0), null);
   assert.equal(g.mapToCell(grid, 2.0, 2.0), null);
-});
-
-test('pixel_to_map and its inverse', () => {
-  const A = [[0.02, 0, -3], [0, -0.02, 5]];
-  const [x, y] = g.pixelToMap(A, 10, 20);
-  close(x, -2.8);
-  close(y, 4.6);
-  const [u, v] = g.mapToPixel(A, x, y);
-  close(u, 10);
-  close(v, 20);
-  const R = [[0.01, -0.005, 1], [0.004, 0.012, -2]];
-  const back = g.mapToPixel(R, ...g.pixelToMap(R, 123, 45));
-  close(back[0], 123, 1e-9);
-  close(back[1], 45, 1e-9);
-  assert.throws(() => g.mapToPixel([[1, 2, 0], [2, 4, 0]], 0, 0));
 });
 
 test('map to screen and back at several zooms, within a pixel', () => {
@@ -204,45 +187,33 @@ test('the state layer tells every cell kind apart by its texture, at every grid 
 
 test('grid cells and bird\'s-eye pixels are drawn within a pixel of their map place, at every zoom', () => {
   const grid = { origin_m: [-3.2, 1.05], cell_m: 0.05, shape: [40, 60] };
-  const A = [[0.02, 0, -4.01], [0, -0.02, 6.99]]; // +v down the image, as the bird's-eye draws it
+  // +v down the image, as the bird's-eye draws it; and a turned, skewed image
+  const images = [[[0.02, 0, -4.01], [0, -0.02, 6.99]], [[0.01, -0.005, 1], [0.004, 0.012, -2]]];
+  const apply = (t, x, y) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]; // as the canvas does
   for (const scale of [0.7, 12, 333, 4000]) {
     const view = { cx: -1.1, cy: 1.7, scale, width: 1024, height: 700 };
     for (const K of [2, 3, 4]) {
       const t = g.gridTransform(view, grid, K);
       for (const [row, col] of [[0, 0], [39, 59], [17, 3]]) {
         // texture pixel (col K, (rows - 1 - row) K) is the cell's top-left corner: x0, y1
-        const [sx, sy] = g.applyTransform(t, col * K, (grid.shape[0] - 1 - row) * K);
-        const r = g.cellRect(grid, row, col);
-        const [ex, ey] = g.mapToScreen(view, r.x0, r.y1);
+        const [sx, sy] = apply(t, col * K, (grid.shape[0] - 1 - row) * K);
+        const [x0, y0] = [-3.2 + col * 0.05, 1.05 + row * 0.05];
+        const [ex, ey] = g.mapToScreen(view, x0, y0 + 0.05);
         assert.ok(Math.abs(sx - ex) < 1 && Math.abs(sy - ey) < 1, `cell ${row},${col} at scale ${scale}`);
-        const [fx, fy] = g.applyTransform(t, (col + 1) * K, (grid.shape[0] - row) * K);
-        const [gx, gy] = g.mapToScreen(view, r.x1, r.y0);
+        const [fx, fy] = apply(t, (col + 1) * K, (grid.shape[0] - row) * K);
+        const [gx, gy] = g.mapToScreen(view, x0 + 0.05, y0);
         assert.ok(Math.abs(fx - gx) < 1 && Math.abs(fy - gy) < 1);
       }
     }
-    const it = g.imageTransform(view, A);
-    for (const [u, v] of [[0, 0], [399, 0], [123, 456]]) {
-      // the image is drawn at (-0.5, -0.5): pixel (u, v) spans u - 0.5 .. u + 0.5, its centre at u
-      const [sx, sy] = g.applyTransform(it, u, v);
-      const [ex, ey] = g.mapToScreen(view, ...g.pixelToMap(A, u, v));
-      assert.ok(Math.abs(sx - ex) < 1e-6 * Math.max(1, scale) && Math.abs(sy - ey) < 1e-6 * Math.max(1, scale));
-    }
-  }
-});
-
-test("on the image base layer an object's footprint lies where the bird's-eye image draws it (D8)", () => {
-  // the image draws a footprint corner at pixel mapToPixel(A, corner); the overlay draws it at
-  // mapToScreen(corner): through the image's transform both are one screen point, at every zoom
-  const A = [[0.02, 0, -4.01], [0, -0.02, 6.99]];
-  const obj = { centre_m: [1.3, 2.2, 0.4], size_m: [0.8, 0.5, 0.9], yaw_deg: 33 };
-  for (const scale of [0.7, 40, 900]) {
-    const view = { cx: 1, cy: 2, scale, width: 1200, height: 800 };
-    const it = g.imageTransform(view, A);
-    for (const [x, y] of g.footprint(obj)) {
-      const [u, v] = g.mapToPixel(A, x, y);
-      const [sx, sy] = g.applyTransform(it, u, v);
-      const [ex, ey] = g.mapToScreen(view, x, y);
-      assert.ok(Math.abs(sx - ex) < 1 && Math.abs(sy - ey) < 1, `scale ${scale}: ${sx},${sy} != ${ex},${ey}`);
+    // so an overlay on the image base layer lies where the image draws it (D8)
+    for (const A of images) {
+      const it = g.imageTransform(view, A);
+      for (const [u, v] of [[0, 0], [399, 0], [123, 456]]) {
+        // the image is drawn at (-0.5, -0.5): pixel (u, v) spans u - 0.5 .. u + 0.5, its centre at u
+        const [sx, sy] = apply(it, u, v);
+        const [ex, ey] = g.mapToScreen(view, ...A.map((r) => r[0] * u + r[1] * v + r[2]));
+        assert.ok(Math.abs(sx - ex) < 1e-6 * Math.max(1, scale) && Math.abs(sy - ey) < 1e-6 * Math.max(1, scale));
+      }
     }
   }
 });

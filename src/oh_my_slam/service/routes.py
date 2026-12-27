@@ -138,7 +138,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
                            maximum=2000000, default=200000)), groups=("O6",)),
     Endpoint("GET", "/api/maps/{name}/birdseye.png", "get_birdseye_png",
              "Bird's-eye image: the cloud and the objects' footprints with their ids, seen from "
-             "above, no camera drawn; its text metadata records map_version and pixel_to_map", {200: None}, ("map_not_found", "version_gone", "invalid_request"),
+             "above, no camera drawn; its text metadata records map_version and pixel_to_map",
+             {200: None}, ("map_not_found", "version_gone", "invalid_request"),
              params=(MAP, VERSION), media="image/png", groups=("O1",)),
     Endpoint("GET", "/api/maps/{name}/birdseye", "get_birdseye",
              "The bird's-eye image's metadata: size, pixel_to_map and the version's "

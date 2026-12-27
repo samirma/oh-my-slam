@@ -32,7 +32,7 @@ from rpl_floorplan import (
     wall_between,
 )
 from rpl_geometry import Arr, Sim3, angle_deg, inv_T, mat4, optical_yaw_deg, umeyama, wrap_deg
-from rpl_keyframes import held
+from rpl_keyframes import held, keyframes
 from rpl_labels import LabelRule
 from rpl_replay import JobObs, Record
 from rpl_targets import Targets, judge, reduce
@@ -480,9 +480,10 @@ class Measure:
         self.caps = set(rec.capabilities)
         self.al = alignment(rec, self.by_name, params.align_min_spread_m,
                             params.align_full_rotation)
-        latest = max(rec.frames) if rec.frames else None
-        self.keyframes = [r for r in rec.frames[latest]["frames"] if r["name"] in self.by_name] \
-            if latest is not None else []
+        # the latest version's keyframes, and those of them whose pose in the map is known
+        latest = rec.frames[max(rec.frames)] if rec.frames else {"frames": []}
+        self.held = [self.by_name[n] for n in held(latest) if n in self.by_name]
+        self.keyframes = [r for r in latest["frames"] if r["name"] in self.by_name]
         self.truth_objects = truth_objects
 
     @property
@@ -501,8 +502,7 @@ class Measure:
         origin = self.prior_origin_z()
         if origin is not None and planes:
             return min(planes, key=lambda z: abs(z - origin))
-        cams = [float(t[2, 3]) for r in self.keyframes
-                if (t := self.by_name[r["name"]].truth) is not None]
+        cams = [float(f.truth[2, 3]) for f in self.held if f.truth is not None]
         below = [z for z in planes if z < min(cams, default=math.inf)]
         return min(below, default=None)
 
@@ -917,8 +917,7 @@ class Measure:
         if rec.idle_locate_s and rec.busy_locate_s:
             s.add("interactive.latency_under_load#ratio",
                   float(np.median(rec.busy_locate_s)) / float(np.median(rec.idle_locate_s)))
-        kf_frames = [self.by_name[r["name"]] for r in self.keyframes]
-        depth = scene_depth(self.ep, self.plan, kf_frames) if kf_frames else 0.0
+        depth = scene_depth(self.ep, self.plan, self.held) if self.held else 0.0
         tol = max(self.p.locate_abs_m, self.p.locate_depth_share * depth)
         s.info["locate_tolerance_m"] = tol
         for lo in rec.locates:
@@ -1022,7 +1021,7 @@ class Measure:
             s.add("grid.camera_cells_free", bool((state[disc] == 1).all()))
         if drop is not None:
             assert Wd is not None and over is not None
-            self.drops(drop, over, state, floor_obs, Wd, frames["frames"])
+            self.drops(drop, over, state, floor_obs, Wd, keyframes(frames))
         polys = [np.asarray(reg["polygon_m"], dtype=float) for reg in g["regions"]]
         for fr in g["frontiers"]:
             c2 = np.asarray([fr["centre_m"]], dtype=float)
@@ -1057,9 +1056,9 @@ class Measure:
         for ok in st[(cls == WALL) & (ob > 0)] == 2:
             s.add("grid.band_occupied", bool(ok))
         s.add("grid.floor_false_obstacles",
-              self.false_obstacles(W, cls, st == 2, ob > 0, frames["frames"], fz))
+              self.false_obstacles(W, cls, st == 2, ob > 0, keyframes(frames), fz))
         s.add("grid.unconfirmed_occupancy",
-              self.unconfirmed(W, cls, st == 2, frames["frames"], fz))
+              self.unconfirmed(W, cls, st == 2, keyframes(frames), fz))
         passages = [(sim.point([*pg["centre_m"], fz])[:2], sim.s * float(pg["width_m"]))
                     for pg in g["passages"]]
         for door in self.plan.doors:
@@ -1090,10 +1089,9 @@ class Measure:
             open_floor &= ~near
         seen = np.zeros(len(W), dtype=bool)
         for r in frames:
-            cam = self.ep.cameras.get(r["camera_id"])
-            if cam is None:
+            cam, T = self.ep.cameras.get(r["camera_id"]), self.world_pose(r)
+            if cam is None or T is None:
                 continue
-            T = sim.pose(frame_pose(r))
             v = W - T[:2, 3]
             b = np.degrees(np.arctan2(v[:, 1], v[:, 0]))
             d = (b - optical_yaw_deg(T[:3, :3]) + 180.0) % 360.0 - 180.0
@@ -1112,14 +1110,22 @@ class Measure:
                 count += int(bool(open_floor[i] and seen[i]))
         return count
 
+    def world_pose(self, r: dict[str, Any]) -> Arr | None:
+        """The pose of keyframe ``r`` in the world, for what it sees: its map pose through the
+        alignment, else, when that is not known, its truth pose."""
+        if r.get("T_map_cam") is not None:
+            assert self.al is not None
+            return self.al[0].pose(frame_pose(r))
+        f = self.by_name.get(r["name"])
+        return None if f is None else f.truth
+
     def in_view(self, W: Arr, r: dict[str, Any]) -> Arr:
         """The world cells ``W`` (x, y) inside a frame's view: in its horizontal field of view
         and nearer than the floor plan's wall along their bearing (``VIEW_RAYS`` rays)."""
-        assert self.al is not None and self.plan is not None
-        cam = self.ep.cameras.get(r["camera_id"])
-        if cam is None:
+        assert self.plan is not None
+        cam, T = self.ep.cameras.get(r["camera_id"]), self.world_pose(r)
+        if cam is None or T is None:
             return np.zeros(len(W), dtype=bool)
-        T = self.al[0].pose(frame_pose(r))
         yaw, half = optical_yaw_deg(T[:3, :3]), hfov_deg(cam) / 2.0
         v = W - T[:2, 3]
         d = (np.degrees(np.arctan2(v[:, 1], v[:, 0])) - yaw + 180.0) % 360.0 - 180.0

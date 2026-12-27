@@ -112,9 +112,3 @@ def _agreeing(ups: NDArray[np.float64], agree: float) -> NDArray[np.float64]:
 def refuses(level: dict[str, Any] | None) -> bool:
     """Whether the check refuses the update (``priors_not_level``)."""
     return level is not None and level["state"] == "tilted"
-
-
-def recorded(angle_deg: float) -> dict[str, Any]:
-    """The ``PriorGravity`` of a map committed before the check: the angle one photo gave, which
-    its first update reported."""
-    return {"angle_deg": angle_deg, "limit_deg": LIMIT_DEG, "state": "unchecked"}

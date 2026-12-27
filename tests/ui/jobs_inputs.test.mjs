@@ -90,6 +90,15 @@ test("a job's inputs: every field of an input status with its unit; its pose is 
   // the plain words of a frame with a conflicting prior: nothing contributed
   assert.ok(text.includes(texts.contribution.conflict_unsupported));
   assert.ok(!text.includes(texts.contribution.kept_at_prior));
+  // the frame whose prior alone places a group; a null one says that the images tie it to the map
+  assert.ok(!heads.includes('group_seed'));
+  Object.assign(job.inputs[0], { group_seed: 'f0' });
+  Object.assign(job.inputs[1], { status: 'registered', group_seed: null });
+  job.focal_warnings = [{ camera_id: 'c1', stated_fx_px: 500, estimated_fx_px: 612.34, views: 9 }];
+  renderJobs(app, view, side);
+  assert.match(side.textContent, /f0.*— \(tied to the map by its images\)/);
+  assert.match(side.textContent, /check their calibration.*c1500\.0 px612\.3 px9/);
+  assert.ok(!side.byKeyAll().some((e) => e.attrs.title === 'a field this console does not know'));
   // a job no longer kept is told so, any other failed read by its code
   app.watched.set('j1', { error: { code: 'job_not_found', message: 'gone' }, job_id: 'j1' });
   renderJobs(app, view, side);

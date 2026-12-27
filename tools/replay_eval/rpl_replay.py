@@ -145,6 +145,8 @@ class Replayer:
         # analysis.label_match: the truth labels of the objects in a frame's view, sent as
         # labels with the keyframes' analyses (none: no labels)
         self.labels_for: Callable[[Frame], list[str]] | None = None
+        # whether the record fixes the map's alignment: its poses are measured up to that version
+        self.aligned: Callable[[Record], bool] = lambda rec: False
 
     # ---- requests -------------------------------------------------------------------------
     def prior_pose(self, f: Frame) -> Arr:
@@ -397,6 +399,7 @@ class Replayer:
     # ---- the whole replay -----------------------------------------------------------------
     def run(self) -> Record:
         t0 = time.monotonic()
+        aligned = False
         try:
             self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
         except ApiError as e:
@@ -410,6 +413,10 @@ class Replayer:
                 if self.anchor_run is None:
                     self.anchor_run = frames[0].run
                 self.rec.jobs.append(self.update(event, frames))
+                result = self.rec.jobs[-1].job.get("result_version")
+                if result is not None and not aligned:
+                    self.ledger.place(self.rec.frames[int(result)])
+                    aligned = self.aligned(self.rec)
             elif "O5" in self.caps and self.anchor_run is not None:
                 self.plan_locate(frames, "plan")
         self.rec.timings_s["replay_s"] = time.monotonic() - t0
@@ -429,6 +436,7 @@ class Replayer:
         summary, _ = self.api.call("GET", self.path, "GET map", "MapSummary")
         self.rec.summary = summary
         latest = self.rec.frames[max(self.rec.frames)]
+        self.ledger.place(latest)
         keyframes = latest["frames"]
         if "O5" in self.caps and not any(lo.source == "plan" for lo in self.rec.locates):
             kept = set(held(latest))

@@ -42,9 +42,9 @@ def render() -> str:
         "from camera frames with pose priors, per-frame status and the quality gate; the map "
         "summary, objects and support surfaces, navigation grid, points near a place "
         "and bird's-eye image of any kept version; locating frames with uncertainty and "
-        "ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, "
-        "the best match per label, image masks, points, a range scan); health and "
-        'timings."',
+        "ambiguity, and adding them to the map when asked; analysing one frame without changing "
+        "a map (objects, the best match per label, image masks, points, a range scan); health "
+        'and timings."',
         "---",
         "",
         "# oh-my-slam API",
@@ -59,7 +59,9 @@ def render() -> str:
         f"* Implemented groups (`GET /api/health` → `capabilities`): {', '.join(CAPABILITIES)}. "
         "Refuse what is missing instead of calling it.",
         "* Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that "
-        "cannot be used is an input status, never an error.",
+        "cannot be used is an input status, never an error; but locate and frame analysis answer "
+        "`invalid_request` for an image that does not decode or is not its camera's size, and "
+        "locate for a repeated frame name.",
         "* Operator console (O11): a person can look at a map at "
         "`http://HOST:9091/ui/#map=<name>&version=<n>` (`version=latest` follows the newest); "
         "give your user that link to show what the robot acts on. The operator can also create, "
@@ -100,8 +102,9 @@ def render() -> str:
         "```",
         "",
         "`POST /api/maps/{name}/locate` gives each frame's pose in the map (`frames[]`, with its "
-        "sigmas and `ambiguity`) and leaves the map as it is. With `update_map: true` (never with "
-        "`version`) it also queues an ordinary update with the same frames, those it rejected "
+        "sigmas and `ambiguity`) and leaves the map as it is. `update_map` is for you and for the "
+        "operator's console alike; you need not use it. With `update_map: true` (never with "
+        "`version`) locate also queues an ordinary update with the same frames, those it rejected "
         "included: the answer's `job` is that update, to poll as any other; its `inputs[]` give "
         "each frame's status and committed pose.",
         "",

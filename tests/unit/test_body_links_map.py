@@ -191,6 +191,12 @@ def test_link_verdicts_with_a_prior(tmp_path: Path, pans: dict[int, syn.Shot],
         mp.setattr(AnchoredMap, "_linked", measurable)
         pl2 = run("a2", prior(far, "metric", 0.05, 2.0))
     assert {pl.status, pl2.status} == {"rejected", "kept_at_prior"}
+    # ... neither an image-only pose for the drift estimate, even when the one-view rule holds
+    # the frame's name from an earlier pass (map.md §1)
+    m._held_names = {"a", "a2"}
+    f = frame("a", pans[25], body("a", pans[25], "p0"), prior(far, "drifting"))
+    assert all(p.align_T is not None and p.image_sigmas is not None for p in (pl, pl2))
+    assert m._drift_evidence([f, f], {0: pl, 1: pl2}) == []
     with monkeypatch.context() as mp:
         mp.setattr(an, "CONFIRM_SIGMA_ROT_DEG", 0.0)  # a linked pose too loose to confirm
         pl = run("b", prior(pans[25].T))

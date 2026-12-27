@@ -13,7 +13,7 @@ import replay_eval
 from rpl_api import ApiError, Log
 from rpl_episode import Event, load_episode
 from rpl_layout import load_layout
-from rpl_replay import Options, Replayer
+from rpl_replay import JobObs, Options, Replayer
 
 from . import synth
 from .fake_server import Config, Fake, Sim
@@ -161,6 +161,26 @@ def test_final_reads_without_a_second_version(ep: Any) -> None:
     r.rec.frames[1] = {"frames": []}
     r.final_reads()
     assert "POST revert" not in routes and r.rec.revert_s is None
+
+
+def test_moved_keyframes_are_located_up_to_the_version_of_the_alignment(
+        ep: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """evaluation.md "Keyframe poses": located where a metric measures the version; final_reads
+    does so for the latest."""
+    r = replayer(ep, lambda *a: None)
+    placed: list[int] = []
+
+    def update(event: Event, frames: Any) -> JobObs:
+        v = len(r.rec.jobs) + 1
+        r.rec.frames[v] = {"map_version": v, "frames": [], "unplaced": []}
+        return JobObs(event.set_key, [], 0.0, job={"result_version": v})
+
+    monkeypatch.setattr(r, "update", update)
+    monkeypatch.setattr(r, "final_reads", lambda: None)
+    monkeypatch.setattr(r.ledger, "place", lambda body: placed.append(body["map_version"]))
+    r.aligned = lambda rec: len(rec.jobs) >= 2
+    r.run()
+    assert len(r.rec.jobs) > 2 and placed == [1, 2]
 
 
 def test_idle_locate_per_frame_and_first(ep: Any) -> None:

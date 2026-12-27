@@ -74,6 +74,8 @@ export class View3d {
     this.vp = null;
     this.clip = null;
     this.closer = null;
+    this.pointsHold.reset();
+    this.closerHold.reset();
     this.drawn = { points: null, closer: null };
     this.uploaded = { points: null, closer: null };
     for (const m of Object.values(this.buffers || {})) m.count = 0;

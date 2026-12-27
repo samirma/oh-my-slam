@@ -15,7 +15,8 @@ console** (§6, [specs/ui.md](specs/ui.md)), a web page over the same API. The
 operator is not a second client: the console adds no map feature. It changes a map only on an
 explicit action of the operator, never by itself or as a side effect of viewing. It shows what the
 client contract already provides. Of its own it needs two reads (api.md §10: the map list and the
-job list) and locate's `update_map` (api.md §6).
+job list). Locate's `update_map` (api.md §6), which it also uses, is for either: the skill may use
+it, and need not.
 
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
@@ -35,9 +36,10 @@ by the language model:
 
 **Pruning.** A response field that no skill script reads is a candidate for removal. The skill
 publishes the fields its client reads, and the rest are pruned in a later minor version. The
-console is never a reason to keep a field: it shows whatever a body holds (ui.md §3). Only the
-operator reads (api.md §10) and locate's `update_map` with its `job` (api.md §6), which the skill
-does not use, are outside this rule.
+console is never a reason to keep a field: it shows whatever a body holds (ui.md §3). Only two
+things are outside this rule: the operator reads (api.md §10), which the skill does not call, and
+locate's `update_map` with its `job` (api.md §6), which is for the skill and the operator alike
+and which the skill need not use.
 
 This document states requirements. Detailed decisions are recorded in `README.md` and must not
 contradict it. Examples of such decisions: defaults, thresholds, encodings, palette.
@@ -204,7 +206,7 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
 | oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: `GET …/frames`, `GET …/frames/image` and the error `frame_not_found`; `GET …/pose`, locate's `record` and the error `no_pose`; locate's `nearest_view`. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
-| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on | api.md §4 |
+| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version | api.md §4; map.md §1, §6 |
 
 ## 8. Concurrency and latency
 
@@ -268,7 +270,7 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
     separately.
 * **Errors.** Each error carries a typed, machine-readable code that says whether a retry can
   succeed (api.md §9). An input that cannot be used, such as a frame that cannot be located, is
-  a per-input status in a successful response, never an error.
+  a per-input status in a successful response, never an error (exceptions: api.md §9).
 * **Tests.** Every module is covered by offline unit tests: no network, no model weights, no
   running inference server, with models replaced by test doubles. The build fails below 100 %
   line and branch coverage of the whole package, models included. The evaluators are not part

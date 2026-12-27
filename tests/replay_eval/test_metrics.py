@@ -41,6 +41,11 @@ def rows(ep: Episode, names: list[str], sim: Sim = ANCHOR, cam: str = "cam0",
              "added_version": 1} for n in names]
 
 
+def unplaced(ep: Episode, names: list[str], **kw: Any) -> list[dict[str, Any]]:
+    """``rows`` of keyframes whose pose in the map is not known (rpl_keyframes.Ledger)."""
+    return [{k: v for k, v in r.items() if k != "T_map_cam"} for r in rows(ep, names, **kw)]
+
+
 def job(names: list[str], **kw: Any) -> JobObs:
     j = JobObs("r1/start", names, 0.0, t_posted=0.1, t_readable=0.5, t_end=2.0)
     j.job = {"state": "committed", "provisional_version": None, "result_version": 1,
@@ -260,7 +265,7 @@ def test_a_keyframe_without_a_known_pose_still_counts(world: Any) -> None:
     lo = LocateObs([n], {"map_version": 1, "frames": [
         {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
         0.1, "plan")
-    rec = record(["O5"], locates=[lo], frames={1: {"frames": [], "unplaced": [kf]}})
+    rec = record(["O5"], locates=[lo], frames={1: {"frames": [], "unplaced": unplaced(ep, [kf])}})
     assert measure(rec, ep).values["locate.recall"] == [0.0]
 
 
@@ -859,6 +864,34 @@ def test_unconfirmed_occupancy(world: Any) -> None:
     assert measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0] == kept
     rec.mode = "none"
     assert measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0] == kept
+
+
+def test_a_keyframe_without_a_known_pose_still_sees_the_grid(world: Any) -> None:
+    """evaluation.md "Keyframe poses": what a keyframe sees is judged from its truth pose when
+    locate did not find its pose in the map; where that pose is measured it is left out."""
+    ep, syn, plan, raster = world
+    names = syn.names["r1/start"]
+    blind = rows(ep, names[1:], cam="unknown")  # they fix the alignment, and see nothing
+    kept = blind[:-1] + rows(ep, names[-1:], state="kept_at_prior")
+    one = unplaced(ep, names[:1])  # behind the kept one, looking the same way
+    full = grid(np.full((20, 40), 2), (-1.0, -1.45), 0.1)
+    drop = drop_world(ep)
+
+    def values(g: dict[str, Any], e: Episode, *house: Any, **frames: Any) -> dict[str, Any]:
+        rec = record(["O6"], frames={1: frames})
+        rec.jobs, rec.grid = [job(names)], g
+        return measure(rec, e, *house).values
+
+    alone = values(full, ep, plan, raster, frames=kept)
+    assert alone["grid.unconfirmed_occupancy"][0] > 0
+    both = values(full, ep, plan, raster, frames=kept, unplaced=one)
+    assert both["grid.unconfirmed_occupancy"] == [0.0]
+    assert both["grid.camera_cells_free"] == alone["grid.camera_cells_free"]
+    # seen by it alone: false obstacles and drops
+    for key, g, e, house in (("grid.floor_false_obstacles", full, ep, (plan, raster)),
+                             ("grid.drops#marked", drop_grid(), drop, ())):
+        assert not any(values(g, e, *house, frames=blind).get(key, []))
+        assert any(values(g, e, *house, frames=blind, unplaced=one)[key])
 
 
 # A robot on a worktop 0.3 m above the room floor; the top spans world x 0.3..2.3, y 0.95..1.95

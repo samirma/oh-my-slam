@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Cancelled, LIMITS, Loader, PollSet, Poller, Spacer, VersionHold } from '../../src/oh_my_slam/service/ui/js/load.mjs';
-import { ROUTES, VERSIONED, isApiRoute, paths } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
+import { ROUTES, paths } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
 import { ReadError, get } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { lookAt, multiply, orbitEye, perspective, project } from '../../src/oh_my_slam/service/ui/js/mat.mjs';
 import { View3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
@@ -84,20 +84,20 @@ test('a kept answer is never asked twice; retain drops the other versions', asyn
   assert.deepEqual(await b, { n: 1 });
   assert.deepEqual(await loader.heavy('/x?version=1', { version: 1 }), { n: 1 });
   assert.equal(f.calls.length, 1);
-  assert.ok(loader.isKept('/x?version=1'));
+  assert.ok(loader.cache.has('/x?version=1'));
   loader.heavy('/y', { key: 'y-none' });
   await flush();
   f.answer(1, {});
   await flush();
   loader.retain(new Set([2]));
-  assert.ok(!loader.isKept('/x?version=1'));
-  assert.ok(loader.isKept('y-none'));
+  assert.ok(!loader.cache.has('/x?version=1'));
+  assert.ok(loader.cache.has('y-none'));
   // a failed heavy read is not kept
   const c = loader.heavy('/z?version=2', { version: 2 });
   await flush();
   f.fail(2, new ReadError('internal', 'boom', 500));
   await assert.rejects(c, (e) => e.code === 'internal');
-  assert.ok(!loader.isKept('/z?version=2'));
+  assert.ok(!loader.cache.has('/z?version=2'));
 });
 
 test('a changed selection cancels the reads of the previous one', async () => {
@@ -425,7 +425,8 @@ test('a new version whose summary brings new bounds makes one points read, at mo
 test('every path is a GET route of api.md §2, with ?version= on every versioned read', () => {
   const sent = [paths.health(), paths.maps(), paths.jobs(), paths.jobs('a&b', 50), paths.job('j1'),
     paths.versions('m')];
-  for (const kind of VERSIONED) {
+  const isApiRoute = (path) => ROUTES.some((r) => r.test(path.split('?')[0]));
+  for (const kind of Object.keys(paths).slice(sent.length - 1)) { // the versioned reads
     const p = kind === 'points' ? paths.points('m', 7, [0, 0, 0], [1, 1, 1], 0.04, 200000)
       : kind === 'grid' ? paths.grid('m', 7, { cell_m: 0.1, blind_disc: 'none', z_min: null, z_max: '' })
         : paths[kind]('m', 7);
@@ -436,7 +437,6 @@ test('every path is a GET route of api.md §2, with ?version= on every versioned
   for (const gone of ['frames?version=1', 'frames/image?version=1&frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
   assert.ok(!isApiRoute('/api/frames/analyse'));
   assert.ok(!isApiRoute('/api/maps/m/revert'));
-  assert.ok(ROUTES.length >= 6);
   assert.equal(paths.jobs('a&b'), '/api/jobs?map=a%26b&limit=50');
   assert.equal(paths.jobs(), '/api/jobs?limit=50');
   assert.equal(paths.grid('m', 2), '/api/maps/m/grid?version=2');

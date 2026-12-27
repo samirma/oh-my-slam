@@ -3,7 +3,7 @@
 // shows unknown fields by name with their raw value.
 
 import * as fmt from './format.mjs';
-import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
+import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
 import { floorOf, locatedLines, poseRows } from './located.mjs';
@@ -47,8 +47,8 @@ export function unknownFields(body, known) {
   return out.length ? fieldList(out) : null;
 }
 
-function staleNote(r) {
-  return r && r.stale ? h('p', { class: 'stale-mark' }, `Showing version ${r.version} while version loads (stale).`) : null;
+function staleNote(app, r) {
+  return r && r.stale ? h('p', { class: 'stale-mark' }, `Showing version ${r.version} while version ${app.state.shown} loads (stale).`) : null;
 }
 
 // A panel's title with the map_version of its body, and "(stale)" while a newer one loads.
@@ -82,7 +82,7 @@ export function renderSide(app, side) {
   const list = (title, r, what, items, known = null) => {
     const inner = state(r, what) || (items.length ? h('ul', { class: 'list' }, items) : h('p', { class: 'empty' }, `No ${what} in this version.`));
     const summary = versionTitle(`${title}${r && r.body ? ` (${items.length})` : ''}`, r);
-    return keptDetails(`list-${what}`, true, { class: 'panel' }, summary, staleNote(r), inner,
+    return keptDetails(`list-${what}`, true, { class: 'panel' }, summary, staleNote(app, r), inner,
       r && r.body && known ? unknownFields(r.body, known) : null, r && r.body ? rawBody(r.body, { key: `list-${what}` }) : null);
   };
   const listOf = (r, name) => (r && r.body && Array.isArray(r.body[name]) ? r.body[name] : []);
@@ -118,7 +118,7 @@ function source(app, title, key, r, known, skip, over = {}) {
   const body = r && r.body;
   if (!body || body instanceof Blob) return null;
   const when = (v) => fmt.instant(v);
-  return keptDetails(`src-${key}`, false, { class: 'panel' }, versionTitle(title, r), staleNote(r),
+  return keptDetails(`src-${key}`, false, { class: 'panel' }, versionTitle(title, r), staleNote(app, r),
     fieldList(rows(body, known, ['schema', ...skip], { created_at: when, updated_at: when, ...over })),
     rawBody(body, { key: `src-${key}` }));
 }
@@ -175,7 +175,7 @@ function detail(app, objects, grid) {
     const sr = summaryRead(app);
     const s = sr && sr.body;
     const cam = s && s.cameras && s.cameras[id];
-    return cam ? panel(`Camera ${id}`, s.map_version, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'body_mount', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
+    return cam ? panel(`Camera ${id}`, s.map_version, staleNote(app, sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'body_mount', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
       : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this version.'));
   }
   const src = sel.kind === 'surface' ? objects : grid;
@@ -192,7 +192,7 @@ function detail(app, objects, grid) {
   }
   if (sel.kind === 'frontier' && rec.region !== null && rec.region !== undefined) to('region', rec.region);
   if (sel.kind === 'region' && Array.isArray(rec.passages)) for (const x of rec.passages) to('passage', x);
-  return panel(`${sel.kind} ${id}`, src.body.map_version, staleNote(src), out, links.length ? h('p', {}, 'Links: ', links) : null, rawBody(src.body, { key: 'detail', record: rec }));
+  return panel(`${sel.kind} ${id}`, src.body.map_version, staleNote(app, src), out, links.length ? h('p', {}, 'Links: ', links) : null, rawBody(src.body, { key: 'detail', record: rec }));
 }
 
 function missing(sel, r) {
@@ -201,9 +201,13 @@ function missing(sel, r) {
 }
 
 // An input status's fields (api.schema.json InputStatus) but its name.
-const INPUT_KNOWN = ['status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
+export const INPUT_KNOWN = ['status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
   'depth_scale', 'stereo_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m', 'prior_residual_m', 'prior_residual_deg',
-  'prior_residual_sent_m', 'prior_residual_sent_deg', 'body_link'];
+  'prior_residual_sent_m', 'prior_residual_sent_deg', 'body_link', 'group_seed'];
+// A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
+const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'scale_source', 'scale_sigma_rel'];
+const JOB_PARTS = ['schema', 'job_id', 'base_version', 'provisional_version', 'result_version', 'latest_version', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
+export const JOB_KNOWN = [...JOB_HEAD, ...JOB_PARTS];
 
 function objectDetail(app, o, objects) {
   const known = ['id', 'label', 'label_scores', 'detected_as', 'score', 'detection_votes', 'state', 'centre_m', 'size_m', 'yaw_deg',
@@ -217,7 +221,7 @@ function objectDetail(app, o, objects) {
   if (o.supported_by) links.push(link(`supported by ${o.supported_by.kind} ${o.supported_by.id}`, () => app.select(o.supported_by.kind, o.supported_by.id), `l-sup-${o.supported_by.id}`), ' ');
   if (o.inside_of) links.push(link(`inside object ${o.inside_of.id}`, () => app.select('object', o.inside_of.id), `l-in-${o.inside_of.id}`));
   const swatches = [has(o, 'mean_rgb') ? [swatch(o.mean_rgb), 'mean_rgb (observed) '] : null, has(o, 'color') ? [swatch(o.color), 'color (display)'] : null];
-  return panel(joinPresent(`Object #${o.id}`, o.label), objects.body.map_version, staleNote(objects),
+  return panel(joinPresent(`Object #${o.id}`, o.label), objects.body.map_version, staleNote(app, objects),
     swatches.some(Boolean) ? h('p', {}, swatches) : null,
     fieldList(out), links.length ? h('p', {}, 'Links: ', links) : null, rawBody(objects.body, { key: 'detail', record: o }));
 }
@@ -280,10 +284,9 @@ function jobDetail(app) {
   const readError = app.jobErrors ? app.jobErrors.get(id) : null;
   const now = Date.now();
   const when = (v) => fmt.instant(v, now);
-  const head = rows(j, ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'scale_source', 'scale_sigma_rel'],
-    ['schema', 'job_id', 'base_version', 'provisional_version', 'result_version', 'latest_version', 'timings_s', 'error', 'inputs', 'quality'], {
-      state: (v) => `${v} — ${words(app.texts, 'job_state', v)}`, progress: (v) => fmt.percent(v), created_at: when, ended_at: when,
-    });
+  const head = rows(j, JOB_HEAD, JOB_PARTS, {
+    state: (v) => `${v} — ${words(app.texts, 'job_state', v)}`, progress: (v) => fmt.percent(v), created_at: when, ended_at: when,
+  });
   const vlinks = [['base', 'base_version'], ['provisional', 'provisional_version'], ['result', 'result_version'], ['latest', 'latest_version']]
     .filter(([, k]) => has(j, k)).map(([t, k], i) => [i ? ' · ' : '', `${t} `, versionLink(app, j.map, j[k])]);
   const timings = Object.entries(j.timings_s || {});
@@ -295,7 +298,7 @@ function jobDetail(app) {
     parts.push(h('p', { class: 'error' }, `error ${j.error.code} (retryable: ${j.error.retryable}): ${j.error.message}`),
       fieldList(rows(j.error, ['details'], ['code', 'retryable', 'message'], { details: (v) => JSON.stringify(v, null, 2) })));
   }
-  parts.push(quality(app, j.quality), inputs(app, j));
+  parts.push(focalWarnings(app, j), quality(app, j.quality), inputs(app, j));
   return panel(`Job ${id}`, null, parts, rawBody(j, { key: 'job' }));
 }
 
@@ -312,6 +315,15 @@ function jobActions(app, j) {
   const out = jobOutcome(j, app.maps, run ? run.priors : null);
   if (!out) return null;
   return h('div', {}, out.noMap ? h('p', { class: 'error' }, say(app.texts, 'no_map_created', { map: j.map })) : null, adviceList(app.texts, out.advice));
+}
+
+// The cameras whose images suggest another focal length than the one sent (api.md §4).
+function focalWarnings(app, j) {
+  const list = listOf(j, 'focal_warnings');
+  if (!list.length) return null;
+  const pixels = (k) => ({ key: k, head: k, cell: (w) => `${w[k].toFixed(1)} px` });
+  return h('div', {}, h('p', { class: 'warn' }, say(app.texts, 'focal_warnings')),
+    recordTable(list, columns(list, [{ key: 'camera_id', head: 'camera_id' }, pixels('stated_fx_px'), pixels('estimated_fx_px'), { key: 'views', head: 'views' }])));
 }
 
 function quality(app, q) {

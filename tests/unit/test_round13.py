@@ -5,6 +5,7 @@ the client-label choice (oms/2.4, map.md §5)."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import numpy as np
@@ -422,6 +423,16 @@ def test_the_job_caches_key_on_content(tmp_path: Any) -> None:
     k.feats, k.grid, k.K_grid = None, None, None
     am._load_kf = lambda kf: None  # type: ignore[method-assign]
     assert am._kf_state(k)[10] is None
+    for name, value in (("sigma_pos_m", 0.7), ("sigma_rot_deg", 7.0), ("seed", k.id),
+                        ("seed_sigma", (0.5, 5.0))):
+        before = am._kf_state(k)
+        setattr(k, name, value)  # what a view measured against it takes over (map.md §1)
+        assert am._kf_state(k) != before, name
+    member = copy.copy(k)
+    member.id = "member"
+    before = am._kf_state(member)
+    k.prior = {"trust": "drifting", "sigma_tilt_deg": 0.5}  # its seed's: its yaw sigma
+    assert am._kf_state(member) != before
     fr = [frame("b", base_pose(10.0), p=None)]
     first = am._prepared(fr, True)
     assert am._prepared(fr, True) is first and am._prepared(fr, False) is not first

@@ -3,7 +3,7 @@
 // absent. Enum values are told in plain words from the texts file (ui.md §7), an unknown value
 // as that value.
 
-import { byName, degrees, instant, metres, nested } from './format.mjs';
+import { NONE, byName, degrees, instant, metres, nested } from './format.mjs';
 
 // The uncertainty of an estimate in the same body (ui.md §3-§6, high_level_spec.md §9): the
 // console writes it beside the estimate, never the estimate alone.
@@ -200,9 +200,11 @@ export function contribution(input, quality = null) {
 }
 
 // The text of field `key` of an input status (api.md §4) in a panel: a body link in plain
-// words, every other value field by field, each number by its unit.
+// words, a null group seed with what it means, every other value field by field, each number by
+// its unit.
 export function inputText(texts, key, value) {
   if (key === 'body_link' && value && typeof value === 'object') return bodyLinkText(texts, value);
+  if (key === 'group_seed' && value === null) return `${NONE} (tied to the map by its images)`;
   return nested(key, value);
 }
 

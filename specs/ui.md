@@ -219,12 +219,14 @@ The version in three dimensions, z up.
   * `base_version`, `provisional_version`, `result_version` and `latest_version`, each a link
     that shows that version when non-null (`provisional_version` stays null with `O3-jobs`);
   * `scale_source`, `scale_sigma_rel`, and `timings_s` as a table of every stage it holds;
+  * `focal_warnings` (oms/2.23), when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
   (api.md §4): `name`, `status`, `reason`, `detail`, `inliers`, the sigmas, the prior
   residuals (as placed and as sent), `inlier_floor_share`, `depth_scale`, `stereo_scale`,
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
-  `duplicate_of`, `depth_inconsistent_with`). Its `T_map_cam` is left to §13 and the raw body.
+  `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
+  it means. Its `T_map_cam` is left to §13 and the raw body.
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
@@ -276,6 +278,9 @@ The console must never slow the robot's client. These limits hold per open page.
   * They are sent only for the part that is open, one at a time.
   * A version is immutable, so a heavy read's answer is kept in the page for the version shown
     and the one compared, and never asked twice while it is kept.
+  * A map whose `created_at` changed was deleted and made again by another client. Nothing read
+    from the earlier one is kept, its input image (§13) included: the console says so and shows
+    the new one's latest version.
   * When the console follows and the latest version changes, the open part's heavy reads are
     sent again no more often than once every 5 s, and the points read no more often than once
     every 30 s. Until then the part shows the earlier version, marked stale.
@@ -347,13 +352,14 @@ They are tested in three ways.
   the console computes from a body lives in modules that touch no page element, and is tested
   there:
   * decoding a binary array of every `dtype`, with its shape, NaN included;
-  * grid cell to map and back; `pixel_to_map` and its inverse; map to screen and back at
-    several zooms, within the accuracy of §4;
+  * the grid cell under a map point; map to screen and back, and a grid layer and the bird's-eye
+    image placed on the screen, at several zooms, within the accuracy of §4;
   * heading, pitch, roll and height of §6, the near-vertical case included;
   * an object's footprint and box corners, and the input image's frustum corners;
   * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
-    stays when another is selected, their versions and object counts equal;
-  * the comparison of two versions and the measured distance with its sigma (§4);
+    stays when another is selected, their versions and object counts equal, or when it is made
+    again under its name (§9);
+  * the measured distance with its sigma (§4);
   * the `voxel_m` of §5 and the number formats of §10;
   * the fragment of §3, written and read back, with names that hold `&`, `#`, `/`, spaces and
     non-ASCII letters;
@@ -361,7 +367,8 @@ They are tested in three ways.
     back-off, one heavy read at a time, 4 in flight, the 5 s and 30 s spacings, no second
     request for a kept answer, the cancelled selection, every path within api.md §2 and
     `?version=` on every versioned read;
-  * an unknown field and an unknown enum value are shown, not dropped;
+  * an unknown field and an unknown enum value are shown, not dropped, and the console knows every
+    field the schema gives a job and an input status;
   * of §12: the size, focal length and orientation read from JPEG and PNG headers; the cameras
     proposed, one per image size, and a map's own reused; the order of the names; the checks of
     a map name, a priors file, labels and a height; the request built, valid against the
@@ -370,7 +377,8 @@ They are tested in three ways.
   * of §13: the request built with the option off and on, valid against the schema, with
     `version` only when it is off; the pose drawn after each outcome of
     the locate and of the job, a job the gate rejected with a pose in its input included; an error
-    and a missing answer, which draw nothing new; what clears it and what marks it stale.
+    and a missing answer, which draw nothing new; what clears it and what marks it stale; the
+    form emptied by the job's commit whatever is drawn by then, and kept when changed since.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
@@ -486,6 +494,9 @@ of api.md §6.
   * When the job ends without committing a pose for the image (the job rejected, failed or
     cancelled, or the image rejected), the panel says why, and that the image was not added. The
     pose a rejected job would have committed (api.md §4) is not drawn. A located pose stays drawn.
+  * The job is followed to its end, also once the image is cleared or replaced or another map is
+    chosen: its commit empties the form (§12, Errors), unless the operator has changed the form
+    since. The notice and the panel tell only of the image still drawn.
 * **Stale.** The camera is marked stale while the version shown is not the version of its pose.
 * **Cleared** by the operator, by another image, or by choosing another map. It is not part of the
   URL's fragment (§3).

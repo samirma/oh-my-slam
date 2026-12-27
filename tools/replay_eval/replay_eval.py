@@ -27,7 +27,15 @@ from rpl_episode import Episode, dump_layout, load_episode
 from rpl_floorplan import FloorPlan, Raster, find_house, load_house, rasterise, scene_names
 from rpl_labels import LabelRule
 from rpl_layout import LayoutError, load_layout
-from rpl_metrics import Measure, Params, Samples, labels_in_view, overall, run_metrics
+from rpl_metrics import (
+    Measure,
+    Params,
+    Samples,
+    alignment,
+    labels_in_view,
+    overall,
+    run_metrics,
+)
 from rpl_replay import GATE, Options, Record, Replayer
 from rpl_targets import DEFAULT_TARGETS, Targets
 from rpl_validate import DEFAULT_SCHEMA, Validator
@@ -231,6 +239,8 @@ def replay_run(args: argparse.Namespace, validator: Validator, ep: Episode, mode
     replayer = Replayer(api, ep, mode, caps, name, options)
     replayer.labels_for = lambda f: labels_in_view(f, ep.cameras.get(f.camera_id), truth_objects,
                                                    params.labels, plan)
+    replayer.aligned = lambda rec: alignment(rec, replayer.by_name, params.align_min_spread_m,
+                                             params.align_full_rotation) is not None
     try:
         rec = replayer.run()
     except ApiError as e:

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -177,23 +176,6 @@ def test_a_weak_estimate_is_reported_with_the_map(client: Client) -> None:  # no
     assert job["state"] == "committed" and job["quality"]["failed_checks"] == []
     level = client.get("/api/maps/m", "MapSummary")["prior_gravity"]
     assert level["state"] == "weak" and level["angle_deg"] == pytest.approx(45.0, abs=0.1)
-
-
-def test_a_map_made_before_the_check_shows_the_angle_its_first_job_reported(
-        client: Client) -> None:  # noqa: F811
-    fr, files = tilted_frames(client, 0.0, n=1)
-    job = client.update("m", fr, files, cameras={"cam": CAM})
-    store = client.service.store
-    path = store.dir("m") / "map.json"
-    meta = json.loads(path.read_text())
-    del meta["prior_gravity"]
-    path.write_text(json.dumps(meta))
-    kept = client.service.jobs.get(job["job_id"])
-    kept.quality = {**kept.quality, "prior_gravity_deg": 44.981}
-    assert client.get("/api/maps/m", "MapSummary")["prior_gravity"] == {
-        "angle_deg": 44.981, "limit_deg": prior_level.LIMIT_DEG, "state": "unchecked"}
-    kept.quality = None  # no angle known: no field
-    assert "prior_gravity" not in client.get("/api/maps/m", "MapSummary")
 
 
 def test_no_gravity_no_check(client: Client) -> None:  # noqa: F811

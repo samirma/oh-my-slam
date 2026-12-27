@@ -50,6 +50,7 @@ def test_a_pose_is_the_adding_jobs_until_a_later_job_may_have_moved_it() -> None
     m = Map(lost=("c",))
     led = rk.Ledger(m)
     one = led.commit(job(1, ["a", "b", "c", "k"], kept=("k",)), lambda n: "cam-" + n)
+    led.place(one)
     assert one["scale_sigma_rel"] == 0.01 and one["unplaced"] == [] and not m.asked
     assert [(r["name"], r["camera_id"], r["pose_state"]) for r in one["frames"]] == [
         ("a", "cam-a", "fused"), ("b", "cam-b", "fused"), ("c", "cam-c", "fused"),
@@ -58,11 +59,17 @@ def test_a_pose_is_the_adding_jobs_until_a_later_job_may_have_moved_it() -> None
     # "own" is the job's own frame, whose input is its committed pose
     two = led.commit(job(2, ["own"], reregistered=[{"name": "k"}],
                          replaced=[{"name": n} for n in ("b", "c", "own")]), lambda _: "cam")
-    assert xs(two) == {"a": 0.0, "b": 2.0, "k": 2.0, "own": 0.0} and two["unplaced"] == ["c"]
+    # located only once a metric measures the version
+    assert xs(two) == {"a": 0.0, "own": 0.0} and not m.asked
+    led.place(two)
+    led.place(two)
+    assert xs(two) == {"a": 0.0, "b": 2.0, "k": 2.0, "own": 0.0}
+    assert two["unplaced"] == [{"name": "c", "camera_id": "cam-c", "pose_state": "fused"}]
     assert {r["name"]: r["pose_state"] for r in two["frames"]}["k"] == "fused"
     assert m.asked == [(2, ["b", "c", "k"])] and rk.held(two) == ["a", "b", "k", "own", "c"]
     # they stay moved in later versions; a rebuilt map moves every earlier keyframe
     three = led.commit(job(3, ["d"], rebuilt=True), lambda _: "cam")
+    led.place(three)
     assert xs(three) == {"a": 3.0, "b": 3.0, "k": 3.0, "own": 3.0, "d": 0.0}
     assert (led.before, led.latest) == (2, 3)
 
@@ -72,7 +79,8 @@ def test_without_locate_a_moved_keyframe_has_no_pose_and_nothing_is_shifted() ->
     led.commit(job(1, ["a"]), lambda _: "cam")
     two = job(2, ["b"], rebuilt=True)
     body = led.commit(two, lambda _: "cam")
-    assert xs(body) == {"b": 0.0} and body["unplaced"] == ["a"] and led.shifts(two) == []
+    led.place(body)
+    assert xs(body) == {"b": 0.0} and rk.held(body) == ["b", "a"] and led.shifts(two) == []
 
 
 def test_shift_between_consecutive_versions() -> None:

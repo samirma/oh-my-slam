@@ -251,8 +251,8 @@ class Derived:
         # what preparation also computes for each version before it is published (the objects
         # read's answer: ``objects.body``), with the version's committed JSON files
         self.prepared: list[Callable[[DerivedVersion, dict[str, Any]], Any]] = []
-        # what the worker computes for a map's latest version once it is published (the grid as
-        # the map's client last asked for it: ``app``); no job or commit waits for it
+        # what the worker computes for a map's latest version once it is published (the grids
+        # last asked for: ``app``); no job or commit waits for it
         self.published: list[Callable[[DerivedVersion], Any]] = []
         store.listeners.append(self.committed)
         store.pruned.append(self.forget)

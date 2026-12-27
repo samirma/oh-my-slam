@@ -2061,7 +2061,7 @@ class Drift:
     ref_prior: Array | None = None
     odo_scale: float = 1.0
     evidence: list[list[float]] = field(default_factory=list)  # [odometry m, map m]
-    # the fitted estimate's own sigma at its supporting frames (position m, rotation deg;
+    # its fit sigma: the fitted estimate's own at its supporting frames (position m, rotation deg;
     # ``_drift_sigma``): the base its sigma grows from away from them (``predict``)
     fit_sigma: tuple[float, float] = (0.0, 0.0)
     # the prior centres (odometry frame) of the frames that supported it: the fit's inliers and
@@ -2078,8 +2078,8 @@ class Drift:
     # the odometry epoch its drifting priors belong to (map.md §1 "Odometry epochs", oms/2.18):
     # a frame of another epoch restarts it
     epoch: int = 0
-    # the estimate's own sigma in the map at its reference (position m, rotation deg) and the
-    # reference prior's as sent (map.md §1 "Closing a job"); None: a state written before them
+    # its closing sigma (map.md §1 "Closing a job"), in the map at its reference (position m,
+    # rotation deg), and the reference prior's as sent; None: a state written before them
     sigma: tuple[float, float] | None = None
     sent: tuple[float, float] = (0.0, 0.0)
     # the job's frames it was fitted from (``_fit_obs``): closing the job does not count them
@@ -2950,8 +2950,8 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
     against its prior through that estimate: rejected ``prior_conflict`` when its image-only
     pose meets the measurable-pair threshold (``Placement.measurable``), else kept at its prior
     through that estimate, ``conflict_unsupported`` (api.md §4, P16). Each keeps its image-only
-    pose and its overlap (``inlier_share``): it still counts, and can support, in the next fit
-    (``_can_support``)."""
+    pose, its references' sigma and its overlap (``inlier_share``): it still counts, and can
+    support, in the next fit (``_can_support``)."""
     out = {}
     for o in obs:
         if o.index in inliers:
@@ -2963,7 +2963,8 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
                                      align_T=o.T.copy(), image_sigmas=o.sigma_image,
                                      has_prior=True, prior_ref=T,
                                      inlier_share=o.pl.inlier_share, measurable=True,
-                                     inlier_floor_share=o.pl.inlier_floor_share, rival=o.pl.rival)
+                                     inlier_floor_share=o.pl.inlier_floor_share, rival=o.pl.rival,
+                                     ref_sigmas=o.pl.ref_sigmas, ref_group=o.pl.ref_group)
         else:
             out[o.index] = Placement(o.name, "kept_at_prior", "no_overlap", T.copy(),
                                      round(sp, 4),
@@ -2974,7 +2975,8 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
                                      detail="conflict_unsupported",
                                      inlier_share=o.pl.inlier_share,
                                      inlier_floor_share=o.pl.inlier_floor_share,
-                                     rival=o.pl.rival, kept_image_method=o.pl.image_method())
+                                     rival=o.pl.rival, kept_image_method=o.pl.image_method(),
+                                     ref_sigmas=o.pl.ref_sigmas, ref_group=o.pl.ref_group)
     return out
 
 
@@ -3076,7 +3078,7 @@ def _apart(held: float, grown: float, floor: float, seen: list[tuple[float, floa
 
 
 def _first_sigma(obs: list[_DriftObs]) -> tuple[float, float]:
-    """A drift estimate's own sigma (m, deg) when ``obs`` alone made it: the smallest of their
+    """A drift estimate's closing sigma (m, deg) when ``obs`` alone made it: the smallest of their
     sigmas in the map (hypot(image, references)) and of their priors', which they share."""
     return (min(min([o.sigma_prior[0]] + ([] if o.rotation_only else [o.in_map()[0]]))
                 for o in obs),
@@ -4398,14 +4400,17 @@ class AnchoredMap:
                 kept.align_T, kept.image_sigmas, kept.inlier_share = s.T, ci, share
                 kept.kept_image_method = method
                 kept.inlier_floor_share, kept.rival = floor_share, rival
+                self._measured_on(kept, cands, sub[3][s.inliers])
                 return kept
             assert corr is not None
             hyp = None if rot_only else self._near_prior(f, corr, cands, T0, sp0, sr0, n)
             if hyp is None:
-                return Placement(f.name, "rejected", "prior_conflict", None, None, None, n,
-                                 method, (dp, dr), align_T=s.T, image_sigmas=ci, has_prior=True,
-                                 prior_ref=ref, inlier_share=share, measurable=True,
-                                 inlier_floor_share=floor_share, rival=rival)
+                pl = Placement(f.name, "rejected", "prior_conflict", None, None, None, n,
+                               method, (dp, dr), align_T=s.T, image_sigmas=ci, has_prior=True,
+                               prior_ref=ref, inlier_share=share, measurable=True,
+                               inlier_floor_share=floor_share, rival=rival)
+                self._measured_on(pl, cands, sub[3][s.inliers])
+                return pl
             s, n, sub, refs = hyp
             floor_share = self._floor_count(s, sub, refs)[1]
             rival = True  # a hypothesis near the prior: a stronger one lay elsewhere
@@ -4428,26 +4433,38 @@ class AnchoredMap:
         references' inlier-weighted mean variance), position and rotation; its own kept
         (``Placement.own_sigmas``). A pose whose references all lie in a seeded component is
         left to the seed floor (``_seed_floor``). Its main reference is set."""
-        n = np.bincount(ref_of, minlength=len(cands)).astype(np.float64)
-        used = [j for j in range(len(cands)) if n[j] > 0]
-        main = cands[int(np.argmax(n))]
-        pl.main_ref, pl.ref_group = main.id, main.seed or main.id
-        w = n / n.sum()
-        vp = float(sum(w[j] * cands[j].sigma_pos_m ** 2 for j in used))
-        vr = float(sum(w[j] * cands[j].sigma_rot_deg ** 2 for j in used))
-        pl.ref_sigmas = (math.sqrt(vp), math.sqrt(
-            float(sum(w[j] * self._yaw_sigma(cands[j]) ** 2 for j in used))))
-        if all(cands[j].seed is not None and cands[j].seed_sigma is not None for j in used):
+        refs = self._measured_on(pl, cands, ref_of)
+        pl.main_ref = max(refs, key=lambda r: r[1])[0].id
+        if all(k.seed is not None and k.seed_sigma is not None for k, _ in refs):
             return pl
-        return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
+        return _with_refs(pl, math.sqrt(sum(w * k.sigma_pos_m ** 2 for k, w in refs)),
+                          math.sqrt(sum(w * k.sigma_rot_deg ** 2 for k, w in refs)))
+
+    def _measured_on(self, pl: Placement, cands: list[Keyframe], ref_of: NDArray[np.intp]
+                     ) -> list[tuple[Keyframe, float]]:
+        """Records on a placement with an image pose, whatever its status, how well the map holds
+        that pose's references and whose error they share (``Placement.ref_sigmas``,
+        ``ref_group``; map.md §1 "Closing a job"); its own sigmas stay. Returns the references,
+        each with its share of the inliers (``ref_of``: each inlier's candidate)."""
+        n = np.bincount(ref_of, minlength=len(cands)).astype(np.float64)
+        refs = [(k, float(w)) for k, w in zip(cands, n / n.sum(), strict=True) if w > 0]
+        main = max(refs, key=lambda r: r[1])[0]
+        pl.ref_group = main.seed or main.id
+        pl.ref_sigmas = (math.sqrt(sum(w * k.sigma_pos_m ** 2 for k, w in refs)),
+                         math.sqrt(sum(w * self._yaw_sigma(k) ** 2 for k, w in refs)))
+        return refs
 
     def _yaw_sigma(self, k: Keyframe) -> float:
         """A keyframe's yaw sigma in the map (deg). Its committed one is the RMS over the axes
         (``sigmas.axes_rms``): in a component seeded at a prior with a tilt sigma, the seed's
-        share is the yaw sigma that RMS came from."""
-        seed = None if k.seed is None else self.keyframe(k.seed)
-        tilt = None if seed is None or seed.prior is None else seed.prior.get("sigma_tilt_deg")
-        if tilt is None or k.seed_sigma is None:
+        share is the yaw sigma that RMS came from. The first tilt sigma of the component stands
+        in for that of a seed dropped as a duplicate."""
+        if k.seed is None or k.seed_sigma is None:
+            return k.sigma_rot_deg
+        seed = self.keyframe(k.seed)
+        group = [m for m in self.keyframes if m.seed == k.seed] if seed is None else [seed]
+        tilt = next((t for m in group for t in [_tilt_sigma(m.prior)] if t is not None), None)
+        if tilt is None:
             return k.sigma_rot_deg
         rms = k.seed_sigma[1] ** 2
         return math.sqrt(max(rms, 3.0 * rms - 2.0 * tilt ** 2)
@@ -4460,15 +4477,10 @@ class AnchoredMap:
         feature inliers to weigh them by). Unchanged without a known reference, or when they
         all lie in a seeded component (left to the seed floor, ``_seed_floor``)."""
         ks = [k for r in pl.refs for k in [self.keyframe(r)] if k is not None]
-        if not ks:
-            return pl
+        if all(k.seed is not None and k.seed_sigma is not None for k in ks):
+            return pl  # also without a known reference
         vp = float(np.mean([k.sigma_pos_m ** 2 for k in ks]))
         vr = float(np.mean([k.sigma_rot_deg ** 2 for k in ks]))
-        pl.ref_sigmas = (math.sqrt(vp), math.sqrt(
-            float(np.mean([self._yaw_sigma(k) ** 2 for k in ks]))))
-        pl.ref_group = ks[0].seed or ks[0].id
-        if all(k.seed is not None and k.seed_sigma is not None for k in ks):
-            return pl
         return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
 
     def _image_conflict(self, f: FrameIn, img: Any, cands: list[Keyframe], T0: Array,
@@ -4660,6 +4672,7 @@ class AnchoredMap:
             if not ln.measurable:
                 kept = self.kept_at(f, "no_overlap", ln.n, detail=CONFLICT_DETAIL, pred=pred)
                 kept.align_T, kept.image_sigmas = T_L, (spL, srL)
+                kept.kept_image_method = "linked"
                 return kept
             return Placement(f.name, "rejected", "prior_conflict", None, None, None, ln.n,
                              "linked", (dp, dr), align_T=T_L, image_sigmas=(spL, srL),
@@ -6308,7 +6321,8 @@ class AnchoredMap:
     def _kf_state(self, k: Keyframe) -> tuple[Any, ...]:
         """All ``place`` reads of a candidate keyframe (``_place_cached``'s key): its identity,
         pose and state, its depth kind and scale, its features, keypoint depths and depth
-        grid (by content)."""
+        grid (by content), its sigmas and its seeded component (its yaw sigma reads the seed's
+        prior: ``_yaw_sigma``)."""
         self._load_kf(k)
         self._load_grid(k)
         f = k.feats
@@ -6317,7 +6331,8 @@ class AnchoredMap:
                 json.dumps(k.prior, sort_keys=True, default=str),
                 None if f is None else (self._digest(f.kps), self._digest(f.desc)),
                 self._digest(k.kdepth), self._digest(k.grid),
-                None if k.K_grid is None else json.dumps(k.K_grid.to_dict(), sort_keys=True))
+                None if k.K_grid is None else json.dumps(k.K_grid.to_dict(), sort_keys=True),
+                k.sigma_pos_m, k.sigma_rot_deg, k.seed, k.seed_sigma, self._yaw_sigma(k))
 
     def _prepare(self, f: FrameIn) -> _Prep:
         """A frame's features, its scene distance (depth image, else, for a suspicious frame,
@@ -6672,10 +6687,10 @@ class AnchoredMap:
         for i, f in enumerate(frames):
             pl = out.get(i)
             if pl is None or f.prior is None or f.prior["trust"] != "drifting" \
-                    or pl.method == "linked" or prior_epoch(f.prior) != self.drift.epoch:
-                # a linked pose is its partner's plus the link (map.md §1, oms/2.15); a prior
-                # of another odometry epoch than the estimate's is placed as sent and gives no
-                # drift evidence (map.md §1 "Odometry epochs", oms/2.18)
+                    or pl.image_method() == "linked" or prior_epoch(f.prior) != self.drift.epoch:
+                # a linked pose, a kept frame's too, is its partner's plus the link (map.md §1,
+                # oms/2.15); a prior of another odometry epoch than the estimate's is placed as
+                # sent and gives no drift evidence (map.md §1 "Odometry epochs", oms/2.18)
                 continue
             if pl.status == "registered" and pl.method in PRIOR_PLACED:
                 # the origin or a component seed placed at its prior has no independent

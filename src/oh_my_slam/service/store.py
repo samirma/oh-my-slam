@@ -195,12 +195,16 @@ class Store:
         meta = self.meta(name)
         return None if meta is None else meta.get("latest_version")
 
-    def require(self, name: str) -> dict[str, Any]:
-        """The map's metadata; ``map_not_found`` unless a version was committed."""
+    def require(self, name: str, created_at: str | None = None) -> dict[str, Any]:
+        """The map's metadata; ``map_not_found`` unless a version was committed, or when the map
+        is not the one made at ``created_at`` (deleted, then made again under its name)."""
         meta = self.meta(name)
         if meta is None or not meta.get("latest_version"):
             raise ApiError("map_not_found", f"no map named {name!r}: an update creates it "
                            f"(POST /api/maps/{name}/updates)", {"map": name})
+        if created_at is not None and meta["created_at"] != created_at:
+            raise ApiError("map_not_found", f"the map {name!r} made at {created_at} was deleted; "
+                           "another one has its name now", {"map": name})
         return meta
 
     def version(self, name: str, n: int | None = None) -> dict[str, Any]:

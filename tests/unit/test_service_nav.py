@@ -520,6 +520,34 @@ def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
     assert nav.service.store.latest("room") == 1 and nav.service.store.names() == {"room"}
 
 
+def _made_again(nav: Nav, name: str) -> None:
+    """The map as if it was deleted and another one made under its name."""
+    store = nav.service.store
+    store._write_meta(name, {**store.require(name), "created_at": "2020-01-01T00:00:00.000Z"})
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_the_job_of_update_map_starts_on_the_located_map_only(
+        room_map: tuple[Nav, Any, Any], again: bool) -> None:
+    """api.md §6: a map deleted before the job starts is never made again by it, nor does the
+    job write into another map that has its name by then."""
+    nav, room, K = room_map
+    store = nav.service.store
+    img, _ = _q(nav, room, K)
+    req = {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}], "update_map": True}
+    with nav.service.jobs.holding("room"):  # the job waits while the map goes
+        job = nav.locate("room", req, {"q": img})["job"]
+        if again:
+            _made_again(nav, "room")
+        else:
+            assert store.delete("room")
+    done = _ended(nav, job["job_id"])
+    assert done["state"] == "failed" and done["result_version"] is None, done
+    assert done["error"]["code"] == "map_not_found" and not done["error"]["retryable"]
+    assert store.names() == ({"room"} if again else set())
+    assert store.latest("room") == (1 if again else None)
+
+
 def test_no_job_is_queued_when_locate_answers_an_error(
         room_map: tuple[Nav, Any, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.service import nav as nav_mod
@@ -535,6 +563,15 @@ def test_no_job_is_queued_when_locate_answers_an_error(
         m.setattr(nav_mod, "locate", boom)
         assert nav.locate("room", req, {"q": img}, 500)["error"]["code"] == "internal"
     real = nav_mod.locate
+
+    def replaced_meanwhile(*a: Any) -> Any:
+        out = real(*a)
+        _made_again(nav, "room")
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(nav_mod, "locate", replaced_meanwhile)
+        assert nav.locate("room", req, {"q": img}, 404)["error"]["code"] == "map_not_found"
 
     def deleted_meanwhile(*a: Any) -> Any:
         out = real(*a)
@@ -975,15 +1012,17 @@ def test_a_prior_without_a_placer_is_used_as_sent() -> None:
     assert q.prior is not None and np.allclose(q.prior, T)
 
 
-def test_the_last_asked_grid_is_ready_after_each_new_version(rooms_map: Nav) -> None:
-    """map.md §6 "Prepared answers": the grid last asked for with parameters of its own is
-    computed for the next version without a request; the default one never replaces it."""
+def test_the_last_asked_grids_are_ready_after_each_new_version(rooms_map: Nav) -> None:
+    """map.md §6 "Prepared answers": the last two grids asked for with parameters of their own
+    are computed for the next version without a request; the default one replaces neither."""
     from oh_my_slam.service import nav as service_nav
 
     url = "/api/maps/house/grid?z_max=1.2&footprint_radius_m=0.15825"
+    console = "/api/maps/house/grid?cell_m=0.1"
     old = rooms_map.get(url, "Grid")
+    rooms_map.get(console, "Grid")  # an operator's console does not displace the robot's
     rooms_map.get("/api/maps/house/grid", "Grid")
-    key = ("grid", 0.05, 0.05, 1.2, 0.15825, 1.2)
+    key = ("grid", 0.05, 0.05, 1.2, 0.15825, 1.2)  # computed last: the older of the two
 
     frames, files = scene_frames(rooms_map, rooms.two_rooms(), rooms.tour()[:1], start=500)
     frames[0]["prior"]["T_map_cam"][0][3] += 0.4  # a stand of its own, no pose duplicate
@@ -1001,6 +1040,17 @@ def test_the_last_asked_grid_is_ready_after_each_new_version(rooms_map: Nav) -> 
     rooms_map.monkeypatch.setattr(service_nav, "grid", computed)
     new = rooms_map.get(url, "Grid")
     assert new["map_version"] == job["result_version"] > old["map_version"]
+    assert rooms_map.get(console, "Grid")["map_version"] == job["result_version"]
+    rooms_map.monkeypatch.undo()
+    # a look at an earlier version is not prepared for the later ones
+    (prepare,), seen = rooms_map.service.derived.published, []
+    rooms_map.get("/api/maps/house/grid?version=1&z_max=0.9", "Grid")
+    rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
+                                  lambda dv, ids, *asked: seen.append(asked[:3]))
+    prepare(rooms_map.service.derived.get("house", 1))
+    assert seen == []  # nor is an earlier version itself
+    prepare(dv)
+    assert seen == [(0.1, 0.05, 1.8), (0.05, 0.05, 1.2)]
 
 
 def test_an_older_version_is_not_prepared(rooms_map: Nav) -> None:
@@ -1045,6 +1095,17 @@ def test_a_refused_grid_is_not_remembered_and_a_deleted_map_is_forgotten(rooms_m
     assert prepared() == []
     rooms_map.get("/api/maps/house/grid?z_max=1.1", "Grid")
     assert [a[2] for a in prepared()] == [1.1]
+    # the last two distinct ones, the most recent first
+    for z in (1.2, 1.3, 1.2):
+        rooms_map.get(f"/api/maps/house/grid?z_max={z}", "Grid")
+    assert [a[2] for a in prepared()] == [1.2, 1.3]
+    # one that this version refuses does not take the other's turn
+    rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
+                                  lambda dv, ids, *a: seen.append(a[2]) or refuse())
+    seen.clear()
+    prepare(dv)
+    assert seen == [1.2, 1.3]
+    rooms_map.monkeypatch.setattr(service_nav, "grid_answer", real)
     assert rooms_map.http.delete("/api/maps/house").status_code == 204
     assert prepared() == []
     # a computation under way when the map went does not bring its folder back

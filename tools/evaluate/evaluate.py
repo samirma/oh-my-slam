@@ -801,6 +801,7 @@ class Runner:
             self.s.add("reads.latency", sec)
             self.grids[version] = grid
             region_set(grid, objs, self.s)
+            self.ledger.place(self.frames[version])
             camera_cells(grid, self.frames[version], {"cam": self.cam}, self.s)
         if "O1" in self.caps and objs is not None:
             meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye",
@@ -860,6 +861,8 @@ class Runner:
                 self.reads(int(v))
                 self.frame_shift(job)
         versions = sorted(self.frames)
+        if versions:
+            self.ledger.place(self.frames[versions[-1]])
         for a, b in itertools.pairwise(versions):
             if a in self.grids and b in self.grids:
                 for ok in grid_id_matches(self.grids[a], self.grids[b]):

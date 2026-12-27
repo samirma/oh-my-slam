@@ -438,6 +438,98 @@ test('with the option on: latest and no version, the active-job confirmation; th
   assert.match(document.getElementById('notice').textContent, /a\.png was added to the map: it is in version 3/);
 });
 
+test('the job that adds an image empties its form whatever is drawn by then, unless the form was changed since', async () => {
+  const add = async () => {
+    const p = locatePage();
+    delete p.app.syncPollers;
+    p.app.polls = { sync() {} };
+    p.app.maps = [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }];
+    await choose(p, png('a.png'));
+    await tick(p, true);
+    p.jobs();
+    p.click('form-send');
+    await flush();
+    p.sent[0].resolve(answer('a.png', { job: { job_id: 'j7', map: 'room', state: 'queued' } }));
+    await flush();
+    return p;
+  };
+  const commit = (app, id = 'j7') => app.onJob({ job_id: id, map: 'room', state: 'committed', result_version: 3, inputs: [{ name: 'a.png', status: 'registered', T_map_cam: POSE }] });
+  const held = (app) => app.locateForm.items.length;
+  for (const leave of [(app) => app.clearLocated(), (app) => app.selectMap('hall')]) {
+    const { app } = await add();
+    leave(app);
+    app.syncPollers();
+    assert.deepEqual([app.located, app.jobIds, held(app)], [null, ['j7'], 1]);
+    commit(app);
+    assert.deepEqual([app.located, app.note, app.jobIds, held(app)], [null, null, [], 0]); // told of nothing drawn
+  }
+  // the job ends without the image, or can no longer be read: the form keeps it
+  for (const end of [(app) => app.onJob({ job_id: 'j7', map: 'room', state: 'cancelled', inputs: null }),
+    (app) => app.onJobError('j7', new ReadError('job_not_found', 'gone', 404))]) {
+    const { app } = await add();
+    app.clearLocated();
+    end(app);
+    assert.deepEqual([app.adds.size, app.jobIds, held(app)], [0, [], 1]);
+  }
+  // another image chosen since, or the same one's name: not the content committed
+  const changed = await add();
+  changed.app.openLocate();
+  await choose(changed, png('b.png'));
+  commit(changed.app);
+  assert.deepEqual([held(changed.app), changed.app.located.pose.from], [1, 'job']);
+  // sent again before the commit: emptied by the first job, once the second request is answered
+  const again = await add();
+  again.app.openLocate();
+  again.jobs();
+  again.click('form-send');
+  await flush();
+  commit(again.app);
+  assert.equal(held(again.app), 1);
+  again.sent[1].resolve(answer('a.png', { job: { job_id: 'j8', map: 'room', state: 'queued' } }));
+  await flush();
+  assert.deepEqual([held(again.app), again.app.located.waiting, again.app.modal], [0, 'j8', null]);
+});
+
+test('a map made again under its name by another client: nothing of the earlier one is kept', () => {
+  const entry = (at, latest) => ({ name: 'room', latest_version: latest, created_at: `2026-12-2${at}T10:00:00Z` });
+  const image = { name: 'a.png', pose: null, waiting: null };
+  const setup = () => {
+    const { app } = page();
+    app.loader.cancel = () => {};
+    app.onMaps({ maps: [entry(0, 5), { ...entry(0, 1), name: 'hall' }] });
+    app.selectMap('room');
+    app.pin(4);
+    app.onSummary({ map: 'room', map_version: 4, latest_version: 5, created_at: entry(0).created_at });
+    app.loader.cache.set('room|4|objects', { version: null }).set('hall|1|objects', { version: null });
+    app.results.set('room|objects|4|', { state: 'ok' });
+    app.located = image;
+    return app;
+  };
+  const kept = (app) => [app.state.map, app.state.shown, app.state.follow, app.located, [...app.loader.cache.keys()], app.results.size, app.summary];
+  const fresh = (shown) => ['room', shown, true, null, ['hall|1|objects'], 0, null];
+  let app = setup();
+  app.onMaps({ maps: [entry(0, 6), { ...entry(0, 1), name: 'hall' }] }); // a new version is no new map
+  assert.deepEqual([app.state.shown, app.located, app.results.size], [4, image, 1]);
+  app.onMaps({ maps: [entry(1, 1), { ...entry(0, 1), name: 'hall' }] });
+  assert.deepEqual(kept(app), fresh(1));
+  assert.match(app.note.text, /Map room was deleted and made again by another client/);
+  // the summary may tell it first, or the list only after one without the map
+  app = setup();
+  app.onSummary({ map: 'room', map_version: 4, latest_version: 4, created_at: entry(1).created_at });
+  assert.deepEqual(kept(app), fresh(4));
+  app.note = null;
+  app.onMaps({ maps: [entry(1, 4)] }); // told once
+  assert.equal(app.note, null);
+  app = setup();
+  app.onMaps({ maps: [] });
+  app.onMaps({ maps: [entry(1, 2)] });
+  assert.deepEqual(kept(app), ['room', 2, true, null, ['hall|1|objects'], 0, null]);
+  // one that is not selected: its reads alone
+  app = setup();
+  app.onMaps({ maps: [entry(0, 5), { ...entry(1, 1), name: 'hall' }] });
+  assert.deepEqual([app.state.shown, app.located, [...app.loader.cache.keys()], app.note], [4, image, ['room|4|objects'], null]);
+});
+
 test('an error or no answer draws nothing new, keeps the form and is told; with the option on it may have started a job', async () => {
   const p = locatePage();
   const { app, sent, click, jobs } = p;

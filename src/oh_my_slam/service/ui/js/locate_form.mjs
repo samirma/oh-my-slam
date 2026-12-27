@@ -49,7 +49,7 @@ export class LocateForm extends ImageForm {
   async submit() {
     if (this.busy || this.reason()) return;
     const g = this.gather();
-    const { app, map, adding } = this;
+    const { app, map, adding, edits } = this;
     const [item] = this.items;
     const [frame] = g.frames;
     const request = locateRequest(frame, { ...g, update: adding, version: this.version() });
@@ -71,7 +71,8 @@ export class LocateForm extends ImageForm {
       this.busy = null;
       this.step = '';
       const camera = g.cameras[frame.cameraId] ?? g.known[frame.cameraId];
-      app.showLocated(new LocatedImage({ map, name: frame.name, camera, body, added: () => this.committed(item) }));
+      app.showLocated(new LocatedImage({ map, name: frame.name, camera, body, added: () => this.committed(edits) }));
+      if (this.done === this.edits) this.committed(edits); // by an earlier job, meanwhile
       if (this.modal) this.modal.close();
     } catch (exc) {
       this.busy = null;
@@ -88,9 +89,11 @@ export class LocateForm extends ImageForm {
     return this.t('locate_refused', { error: `${exc.code ?? 'error'}: ${exc.message}` });
   }
 
-  // Its job has committed the image: the form that still holds it is emptied.
-  committed(item) {
-    if (this.items[0] !== item || this.busy) return;
+  // A job has committed the content sent as `edits`: the form is emptied, unless the operator
+  // has changed it since; one being sent again is once that is answered.
+  committed(edits) {
+    this.done = edits;
+    if (this.edits !== edits || this.busy) return;
     this.clear();
     if (!this.modal) return;
     this.build();

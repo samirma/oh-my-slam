@@ -84,8 +84,9 @@ The exit status is 0 when at least one replay was measured, and 1 otherwise.
    is read again with `?version=n`, and must have the same content. The result version's
    objects are read (O8). One idle one-frame locate, analyse and dry run follow.
    * **Keyframe poses** (evaluation.md, `rpl_keyframes.py`) come from each job's own `inputs[]`.
-     A keyframe that a later job may have moved is located again, without a prior, in that job's
-     version (O5); without O5, or when it is not located, its pose is unknown there.
+     A keyframe that a later job may have moved is located again (O5), without a prior, in the
+     versions whose poses a metric measures: those up to the one that fixes the alignment, and
+     the latest. Without O5, or when it is not located, its pose is unknown there.
    * **`frame.shift`** (O5): at least 5 stored images, spread over the updates, are located
      without a prior in each pair of consecutive versions.
 4. At the end come the map summary, the grid (`cell_m=0.05&z_min=0.05&z_max=1.8`, O6), the

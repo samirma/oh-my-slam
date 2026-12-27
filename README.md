@@ -381,8 +381,6 @@ the version. A rejected or failed job leaves the map as it was.
   `ainex-captures` 12.1° and 12.9°, 12 `camera` photos with the levelled map's poses 0.9° and 0.9°.
   The same photo asked twice gives an up direction 0–4.5° apart (8 photos, median 0.1°): the floor
   plane found in its depth amplifies the models' own run-to-run spread.
-* **Maps made before.** A map without a recorded `prior_gravity` shows, as `unchecked`, the
-  `prior_gravity_deg` of the job that made version 1, one photo's angle, while that job is kept.
 
 ### Per-input status (O4)
 
@@ -623,8 +621,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     again once per growth of the anchor pool (`_MaRun.more`).
 * **Drifting odometry.** Its sigmas are drift-grown (map.md §1, oms/2.2 P16; `Drift.predict`,
   `anchored.drift_grown`): the
-  root sum of squares of the prior's sigma and the drift estimate's own at that pose, which is
-  the accepted fit's sigma (`Drift.fit_sigma`) and its extrapolation, growing with the distance
+  root sum of squares of the prior's sigma and the drift estimate's at that pose, which is
+  its fit sigma (`Drift.fit_sigma`) and its extrapolation, growing with the distance
   from the frame's prior position to the nearest supporting frame's prior position
   (`Drift.support`, map.md §1 "Supporting frames", oms/2.2 P17: the inliers of the fit that
   produced the estimate and every drifting frame the images confirmed under it since, each
@@ -663,13 +661,18 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
 * **Closing a job** (map.md §1, `_close_drift`, `_closed_drift`, `_apart`). The estimate's
   reference pose, at the last confirmed frame's prior, is the weighted mean of what the job's
   registered drifting frames imply and of what the estimate in force predicts, never a committed
-  pose alone. A view's variance counts its references' (`Placement.ref_sigmas`), the estimate's
-  its own (`Drift.sigma`) and the drift since its reference (`Drift.sigma_since`: the growth of
-  the client's sigmas, `DRIFT_POS_REL` and `DRIFT_ROT_DEG_PER_M` over the distance); the
-  smallest of the references' and the estimate's own variances is common to all and weighs
-  against none, and the views of one group (`Placement.ref_group`) count together as one. The
-  frames a fit accepted in the job was made from (`Drift.made`) are not counted again. Before, a view weighed by its image sigma alone against the priors as sent, and
-  the estimate in force did not count: on a recorded drive (24 jobs, 82 views), one view of a
+  pose alone. A view's variance counts its references' (`Placement.ref_sigmas`, set on every
+  placement the fit can use, a conflicting one too: `_measured_on`), the estimate's its
+  closing sigma (`Drift.sigma`, not the fit sigma) and the drift since its reference
+  (`Drift.sigma_since`: the growth of the client's sigmas, `DRIFT_POS_REL` and
+  `DRIFT_ROT_DEG_PER_M` over the distance); the smallest of the references' variances and the
+  squared closing sigma is common to all and weighs against none, and the views of one group
+  (`Placement.ref_group`) count together as one. A weight's sigma is at least 0.01 m or 0.1°
+  (`MIN_SIGMA_POS_M`, `MIN_SIGMA_ROT_DEG`). Where the seed was dropped as a duplicate, its
+  group's first tilt sigma stands in for its own (`_yaw_sigma`). The frames a fit accepted in
+  the job was made from (`Drift.made`) are not counted again. Before, a view weighed by its
+  image sigma alone against the priors as sent, and the estimate in force did not count: on a
+  recorded drive (24 jobs, 82 views), one view of a
   group seeded at a prior of 19° sigma took a correction of 16.7° down to 8.7°, and the views
   after it lay about 12° off.
 * **Robust drift estimate** (map.md §1 "Drift estimate", `AnchoredMap._fit_drift`). After the
@@ -684,7 +687,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   imply, each at 1/σ_image² (its calibrated sigma; a rotation-only pose's centre not at all),
   and of those their priors as sent imply (the identity correction), each at 1/σ_prior² by the
   prior's own sigma (rotations by the weighted chordal mean): a correction the priors' sigmas
-  do not allow is not made. A change larger than 3 × its own sigma (the RMS of its inliers'
+  do not allow is not made. A change larger than 3 × its fit sigma (the RMS of its inliers'
   combined sigmas over √n), and a first estimate (the map has none yet: the identity, on a map
   its drifting priors created or after an epoch restart too), need robust support (oms/2.2 P12): min(3, n) supporting inliers, n the
   job's drifting-prior frames that *can* support an estimate, whatever their final status, at
@@ -2782,8 +2785,8 @@ update before locate runs and queued as an ordinary update once it has answered 
     and 5° of an earlier counted one, the same pose again). A turn fit (reached only when no
     points fit was made, so nothing was refused) counts none.
   * **Not done in oms/2.17.** Monocular references are not tested and the query depth measures
-    no reference's scale (locate never writes the map; a monocular depth's scale is estimated,
-    and the depth-consistency limit tests sensor pairs only for that reason). The located pose,
+    no reference's scale (a monocular depth's scale is estimated, and the depth-consistency limit
+    tests sensor pairs only for that reason). The located pose,
     its sigmas (still the `none` column, calibrated by `locate.sigma_containment` without query
     depth), the floor-points rule (no per-inlier depth guard: it would change inlier counts and
     the sigmas' calibration) and turn fits (`untested`) are unchanged. Each would need its own
@@ -3613,8 +3616,10 @@ derivations hold only their own version's lock, never one a read of another vers
 map's latest version stays in memory (with its index and answers) beside the 3 most recent
 others (`CACHE_VERSIONS`); a version keeps its read answers per parameters (`ANSWERS`: 16 keys;
 the first read computes, concurrent ones wait for it). Once a version is published, the worker
-computes the last grid asked of that map with parameters of its own (`Derived.published`,
-`Api.grid_asked`; map.md §6, Prepared answers), unless a newer version is out already. A version that preparation could not
+computes the last two distinct grids (`GRIDS_KEPT`) asked of that map's latest version with
+parameters of their own, the most recent first (`Derived.published`, `Api.grid_asked`; map.md §6,
+Prepared answers), unless a newer version is out already: two, so that the operator's console does
+not displace the robot's grid. A version that preparation could not
 derive (an error, or a version committed before this) is derived by its first read, and its
 index by the worker. Under `maps/<name>/derived/<n>/`: `volume.npz` (the previous
 version's volume plus the new or moved image-confirmed frames' rays — a `kept_at_prior` frame
@@ -3791,9 +3796,9 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
   their random textures share no feature. Run on
   2026-12-20 on the serving machine through `uv run --with playwright pytest -m browser` (the
-  package in an ephemeral overlay, the project's venv untouched): all its tests pass, the first
-  view of that map, which then drew the keyframes too, about 0.1 s after the navigation's start
-  on the loopback.
+  package in an ephemeral overlay, the project's venv untouched), before the tests of ui.md §12 and
+  §13 were written: all the tests it then had pass, the first view of that map, which then drew
+  the keyframes too, about 0.1 s after the navigation's start on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
 

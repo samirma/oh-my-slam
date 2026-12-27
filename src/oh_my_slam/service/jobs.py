@@ -243,13 +243,6 @@ class Jobs:
                            "after they end)", {"job_id": job_id})
         return job
 
-    def first_gravity(self, job_id: str | None) -> float | None:
-        """``quality.prior_gravity_deg`` of a kept job, None without one."""
-        with self._cond:
-            job = self._kept(job_id or "")
-            angle = ((job.quality if job else None) or {}).get("prior_gravity_deg")
-        return None if angle is None else float(angle)
-
     def _remaining(self, job: Job, now: float) -> float:
         own = self.predict(job.frames, job.camera_only, job.classes, job.keyframes)
         return max(0.0, own - (now - job.started)) if job.started is not None else own
@@ -348,8 +341,8 @@ class Jobs:
             return [self._entry(j) for j in kept[:limit]], len(kept) > limit
 
     def _entry(self, job: Job) -> dict[str, Any]:
-        """A job's ``JobEntry``: the job without its inputs, quality, focal
-        warnings and timings."""
+        """A job's ``JobEntry``: the job without its inputs, quality, focal warnings, scale and
+        timings."""
         b = self.view(job)
         q = job.quality
         return {**{k: b[k] for k in ENTRY_KEYS},

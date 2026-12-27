@@ -1729,7 +1729,7 @@
             "weak",
             "unchecked"
           ],
-          "description": "level: within the limit. tilted: beyond it, the update is refused (priors_not_level). weak: too few photos agree, so the angle refuses nothing. unchecked: a map made before oms/2.24, the angle one photo gave; map summary only."
+          "description": "level: within the limit. tilted: beyond it, the update is refused (priors_not_level). weak: too few photos agree, so the angle refuses nothing. unchecked: no longer answered (it was the angle one photo gave of a map made before oms/2.24)."
         },
         "tilt_of": {
           "enum": [
@@ -2151,7 +2151,7 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Frames that gave this label over image-confirmed frames whose view frustum contains the box centre, detected or not, plus every confirmed frame that detected the object (kept_at_prior excluded, except frames kept only for too_close with a metric prior and detail null, with neither looseness nor conflict); for older-mapper maps, that mapper's per-label vote counts over its observing frames."
+                "description": "Frames that gave this label over image-confirmed frames whose view frustum contains the box centre, detected or not, plus every confirmed frame that detected the object (kept_at_prior excluded, except frames kept only for too_close with a metric prior and detail null, with neither looseness nor conflict)."
               }
             }
           },
@@ -4231,7 +4231,7 @@
           "description": "The Job's error.code; null without an error."
         }
       },
-      "description": "oms/2.20 (O11). A job of the job list (api.md section 10): the Job without inputs, quality and timings, which GET /api/jobs/{id} gives."
+      "description": "oms/2.20 (O11). A job of the job list (api.md section 10): the Job without inputs, quality, focal_warnings, scale_source, scale_sigma_rel and timings_s, which GET /api/jobs/{id} gives."
     },
     "Jobs": {
       "type": "object",

@@ -79,6 +79,9 @@ class UpdateWork:
     masks: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     # the request's ``labels`` (oms/2.3), added to the map's label vocabulary (map.md §5)
     labels: list[str] = field(default_factory=list)
+    # ``created_at`` of the map the update must find when it starts (locate's ``update_map``,
+    # api.md §6): it never makes a map, nor adds to another one of that name. None: any or none
+    map_created_at: str | None = None
 
 
 def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
@@ -136,6 +139,8 @@ class Updater:
             job.base_version = base
             changed()
             try:
+                if w.map_created_at is not None:
+                    self.store.require(w.map, w.map_created_at)
                 self.backend.require_inference()
                 self._run(job, w, workdir, changed)
             except ApiError as exc:

@@ -82,10 +82,6 @@ export class Loader {
     return p;
   }
 
-  isKept(key) {
-    return this.cache.has(key);
-  }
-
   // Keep only the answers of these versions (the one shown and the one compared); answers kept
   // with no version stay. Heavy reads of another version still queued are dropped (their
   // promises reject with Cancelled): they belong to a selection that changed.

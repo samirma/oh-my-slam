@@ -28,19 +28,11 @@ export const paths = {
     `&voxel_m=${voxel}&max_points=${maxPoints}`,
 };
 
-// The versioned reads, by name (each must carry ?version=).
-export const VERSIONED = ['summary', 'objects', 'grid', 'birdseye', 'birdseyePng', 'points'];
-
 // The GET routes of api.md §2 the console may call, as patterns of the path without its query.
 export const ROUTES = [
   /^\/api\/health$/, /^\/api\/maps$/, /^\/api\/jobs$/, /^\/api\/jobs\/[^/]+$/,
   /^\/api\/maps\/[^/]+$/, /^\/api\/maps\/[^/]+\/(versions|objects|grid|points|birdseye|birdseye\.png)$/,
 ];
-
-export function isApiRoute(path) {
-  const bare = path.split('?')[0];
-  return ROUTES.some((r) => r.test(bare));
-}
 
 // The writes (ui.md §12) and the locate (§13), each as [method, path].
 export const writes = {

@@ -42,7 +42,7 @@ function withDom(fn) {
 // a <details> panel by the start of its summary's text
 const panelOf = (root, title) => root.all('details').find((d) => d.children[0].textContent.startsWith(title));
 
-const STALE = 'Showing version 3 while version loads (stale).';
+const STALE = 'Showing version 3 while version 4 loads (stale).';
 
 function sideApp(view = 'plan') {
   const read = (body) => ({ state: 'loading', body: { schema: 'oms/2.20', map: 'm', map_version: 3, ...body }, version: 3, stale: true });

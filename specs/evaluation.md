@@ -132,7 +132,10 @@ requests:
   `inputs[]` of the job that added the frame. When a metric measures a later version and a job in
   between lists the keyframe in `quality.reregistered` or `quality.replaced`, or reports
   `quality.rebuilt` true, the keyframe may have moved: its pose is then the one locate gives its
-  image in that version, and it is left out when the image is not located.
+  image in that version.
+  * When the image is not located, the keyframe is left out only where its pose in the map is
+    itself measured. It still counts as held by the map and, where a grid metric asks what the
+    keyframes see, it sees from its truth pose.
 * **`frame.shift`** locates images of earlier updates, without a prior, in each version and in the
   one before it (locate's `version`): at least 5 per pair of versions, spread over the updates the
   older version holds, or all when it holds fewer. An image not located in both is left

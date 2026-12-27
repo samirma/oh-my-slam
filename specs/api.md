@@ -555,7 +555,10 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   registers each frame against one version. The map does not change unless `update_map` is true
   (Adding the frames to the map, below). A locate frame takes no `body` (§4, Body
   links, Validation). It may carry a `depth` part (oms/2.17), with the conventions and
-  validation of an update frame's (§3): see Query depth, below.
+  validation of an update frame's (§3): see Query depth, below. Unlike an update, locate answers
+  `invalid_request` for a frame whose image does not decode or is not its camera's size
+  (`details.field` `frames[i].image`), and for a `name` repeated in the request
+  (`frames[i].name`).
 * **Response.** [`Locate`] gives `map_version`, `scale_source`, `scale_sigma_rel`, and one entry
   per frame:
 
@@ -763,12 +766,15 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * The job follows the update's rules alone. It takes every frame, those locate rejected
     included, and never uses a located pose as a prior. The status and the committed pose of each
     frame are in the job's `inputs[]`; the pose may differ from the located one.
-  * The update's validation also applies, before anything runs. A name the map already holds is
-    no error: the job rejects that frame as `duplicate`.
+  * The update's validation and its other refusals (`inference_unavailable`, `payload_too_large`
+    for the free disk) also apply, before anything runs: the request then answers the error and
+    locates nothing. A name the map already holds is no error: the job rejects that frame as
+    `duplicate`.
   * `update_map: true` with `version` is `invalid_request` (`details.field: "update_map"`): an
     update never starts from a chosen version.
-  * The map must exist (`map_not_found`). Making a map, `labels` and `accept_if` belong to the
-    updates endpoint.
+  * The map must exist (`map_not_found`), and the job fails with `map_not_found` when, as it
+    starts, the map the frames were located in was deleted, even if another one has its name.
+    Making a map, `labels` and `accept_if` belong to the updates endpoint.
   * When locate answers an error, no job is queued.
 
 ## 7. Frame analysis (O7)
@@ -959,7 +965,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | `internal` | 500 | no | A bug; `details` names the failing stage |
 
 * **Inputs are not errors.** A frame that cannot be used is never an error: it is an input
-  status.
+  status. Exceptions, all `invalid_request`: an image that does not decode or is not its
+  camera's size, in locate (§6) and frame analysis (§7), and a name repeated in a locate request.
 
 ## 10. Operator reads (O11)
 
@@ -996,9 +1003,10 @@ where to look at the map.
   * `map` keeps one map's jobs. A name that is not a valid map name is `invalid_request`; a
     valid name with no job, or of a map that does not exist, answers an empty list.
   * `limit` (default 50, at most 500) caps the list, and `truncated` says whether it did.
-  * Each [`JobEntry`] is the job without its `inputs`, `quality`, `focal_warnings` and `timings_s`: `job_id`,
-    `map`, `state`, `progress`, `eta_s`, `created_at`, `ended_at`, `base_version`,
-    `provisional_version`, `result_version`, `latest_version`, and:
+  * Each [`JobEntry`] is the job without its `inputs`, `quality`, `focal_warnings`,
+    `scale_source`, `scale_sigma_rel` and `timings_s`: `job_id`, `map`, `state`, `progress`,
+    `eta_s`, `created_at`, `ended_at`, `base_version`, `provisional_version`, `result_version`,
+    `latest_version`, and:
 
     | Field | Meaning |
     | --- | --- |
