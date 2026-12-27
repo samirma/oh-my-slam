@@ -3021,6 +3021,8 @@ update before locate runs and queued as an ordinary update once it has answered 
         floor, until an update shows a nearer one.
       * Among cameras on several levels only planes below the lowest camera count. A robot on a
         worktop that sees the room floor gets the room floor.
+      * A tilted far surface seen alone can read up to 0.5 m nearer than before this rule, and a
+        steep downhill street 0.2–0.3 m off.
     * *Not used:* the camera's height above a plane, whose limit would have to hold a person's
       1.7 m apart from a low camera on a balcony; the planes' extent, a long worktop's being a
       balcony's; the cameras standing over the plane, true of a phone held over a table; the
