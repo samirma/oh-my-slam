@@ -171,8 +171,9 @@ The map in three dimensions, z up.
   the `fx`, `fy`, `cx`, `cy`, `width` and `height` it was sent with (distortion is not drawn), in
   the colour of the plan view.
 * **Last camera.** The camera of the map's last update (§14) from its `T_map_cam`, in the colour
-  of the plan view: its position and direction only, as a line from its centre along its optical
-  axis and a shorter one along its up (−y) axis. It has no frustum.
+  of the plan view: its position and direction only, as the plan's mark with a tick along its
+  optical axis. The mark keeps its size at every distance and is drawn over what hides it. It has
+  no frustum.
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
 * **Layers.** The input image's camera, the object boxes and the object labels are each switched
@@ -539,9 +540,10 @@ update; normally it is the robot's.
   `kept_at_prior` pose is drawn as less certain, in a way that differs from stale.
 * **Both cameras at one place.** This is the normal result of adding the located image to the map
   (§13): its job is then the last update. Both cameras are drawn, each with its legend entry. The
-  last camera's mark is the larger, in 3-D too, and lies under the input image's, so both are
-  seen. If their labels overlap, the input image's is kept (§4, Labels). A click where both lie
-  selects the input image's camera; the line beside the switch opens the last camera's panel.
+  last camera's mark is the larger in the plan and lies under the input image's there; in 3-D it
+  covers only the centre of the input image's frustum; so both are seen. If their labels overlap,
+  the input image's is kept (§4, Labels). A click where both lie selects the input image's camera;
+  the line beside the switch opens the last camera's panel.
 * **Panel.** Opened by selecting the camera in either view, or by the line beside the switch; the
   selection is not part of the URL's fragment. It gives the image's name; its `status`, `reason`
   and `detail` in plain words, and for `kept_at_prior` that the images did not confirm the pose;

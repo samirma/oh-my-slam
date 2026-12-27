@@ -18,7 +18,7 @@ const cam = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 const box = (id, extra = {}) => ({ id, label: 'cup', centre_m: [1, 1, 0.5], size_m: [0.2, 0.2, 0.2], yaw_deg: 0, state: 'confirmed', color: [10, 20, 30], ...extra });
 
 test('3-D lines: a summary without bounds_m has no floor squares, the axes and records are still drawn', () => {
-  const opts = { cameras: [{ kind: 'image', camera: cam, pose: { T: I }, stale: false, uncertain: false }] };
+  const opts = { image: { kind: 'image', camera: cam, pose: { T: I }, stale: false, uncertain: false } };
   const withBounds = lineArrays({ bounds_m: { min: [0, 0, 0], max: [2, 2, 1] }, floor_z_m: 0 }, [box(1)], opts);
   const without = lineArrays({ floor_z_m: 0 }, [box(1)], opts);
   // floor squares: 3 + 3 segments of 6 values
@@ -44,7 +44,7 @@ test('3-D lines: an object without color is drawn in the default colour, one wit
   assert.deepEqual(objectRgb({}), white);
   assert.deepEqual(objectRgb({ color: [255, 0, 0] }), [1, 0, 0]);
   // a camera without its pose is left out, the rest is drawn
-  assert.equal(quiet(() => lineArrays({}, [], { cameras: [{ kind: 'image', camera: cam }] }))[0].length, 3 * 6);
+  assert.equal(quiet(() => lineArrays({}, [], { image: { kind: 'image', camera: cam } }))[0].length, 3 * 6);
   // a struck object hidden, a moved one with its arrow, the closer look's cube, a selected one
   const [all] = lineArrays({}, [box(4, { state: 'struck' }), box(5, { state: 'moved', moved_from_m: [0, 0, 0.5] })],
     { select: { kind: 'object', id: '5' }, closer: { centre: [0, 0, 0] } });

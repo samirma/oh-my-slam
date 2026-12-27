@@ -286,29 +286,22 @@ export function movedArrow3d(from, to, head = 0.1) {
 // The dash of a camera's mark (ui.md §10 "Never by hue alone"): solid; dashed when stale; dotted
 // when its pose is uncertain (`kept_at_prior`); dash-dotted when both. `CAMERA_DASH` in the plan
 // view's pixels, `CAMERA_DASH_3D` in metres.
-export const CAMERA_DASH = Object.freeze({ solid: [], stale: [3, 2], uncertain: [1, 3], both: [6, 2, 1, 2] });
+export const CAMERA_DASH = Object.freeze({ solid: [], stale: [6, 3], uncertain: [2, 2], both: [6, 2, 2, 2] });
 export const CAMERA_DASH_3D = Object.freeze({ solid: null, stale: [0.03, 0.02], uncertain: [0.006, 0.014], both: [0.04, 0.012, 0.006, 0.012] });
+// The opacity, as a colour's last two hex digits, of the fill of a mark that is not solid.
+export const PALE = '99';
 export function cameraDash(mark, dashes = CAMERA_DASH) {
   return dashes[mark.stale && mark.uncertain ? 'both' : mark.stale ? 'stale' : mark.uncertain ? 'uncertain' : 'solid'];
 }
 
-// The corners of the last camera's mark in the plan view, as pixel offsets from its place on the
-// screen: a triangle of radius `r` with a corner along the heading (up when it has none). The
-// input image's diamond lies inside it.
+// The corners of the last camera's mark in both views, as pixel offsets from its place on the
+// screen: a triangle of radius `r` with a corner along the heading (up when it has none). In the
+// plan the input image's diamond lies inside it.
 export function triangle(headingDeg, r) {
   return [0, 120, 240].map((turn) => {
     const a = ((headingDeg ?? 90) + turn) / DEG;
     return [r * Math.cos(a), -r * Math.sin(a)];
   });
-}
-
-// A camera's position and direction in the 3-D view (ui.md §5), as [start, end] pairs: a line of
-// `depth` metres along its optical axis and one half as long along its up (-y) axis.
-export function cameraAxes(T, depth) {
-  const c = position(T);
-  const { d, f } = axes(T);
-  const along = (v, len) => c.map((x, i) => x + v[i] * len);
-  return [[c, along(f, depth)], [c, along(d, -depth / 2)]];
 }
 
 // A camera's frustum (ui.md §5): its centre and the four image corners at depth `depth` metres,

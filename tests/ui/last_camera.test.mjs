@@ -13,7 +13,8 @@ import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
 import { renderSide } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { PALETTE, PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
 import { MapReads } from '../../src/oh_my_slam/service/ui/js/reads.mjs';
-import { cameraLines, legend3d, lineArrays } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
+import { drawLastCamera, legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
+import { lookAt, multiply, perspective } from '../../src/oh_my_slam/service/ui/js/mat.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url), 'utf8'));
 const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api.schema.json', import.meta.url), 'utf8'));
@@ -260,7 +261,6 @@ test('stale, kept at its prior and both are three dashes, in the plan, in 3-D an
   const marks = [{ stale: false, uncertain: false }, { stale: true, uncertain: false }, { stale: false, uncertain: true }, { stale: true, uncertain: true }]
     .map((m) => ({ kind: LAST, id: LAST, name: 'a', pose: { T: pose(0) }, ...m }));
   for (const table of [g.CAMERA_DASH, g.CAMERA_DASH_3D]) assert.equal(new Set(marks.map((m) => JSON.stringify(g.cameraDash(m, table)))).size, 4);
-  assert.equal(new Set(marks.map((m) => cameraLines([m])[0].length)).size, 4);
   assert.deepEqual(marks.map(cameraLabel), ['a', 'a (stale)', 'a (not confirmed)', 'a (not confirmed, stale)']);
   assert.deepEqual(marks.map((m) => cameraWords(m).dash), [null, 'dashed', 'dotted', 'dash-dotted']);
   const app = page();
@@ -268,28 +268,42 @@ test('stale, kept at its prior and both are three dashes, in the plan, in 3-D an
   const plan = (app.plan = new PlanView(app));
   plan.update();
   const strokes = () => plan.canvas.drawn.filter(([k, colour]) => k !== 'text' && colour === PALETTE.last).map(([k, , dash]) => [k, dash]);
-  assert.deepEqual(strokes(), [['stroke', '1 3'], ['stroke', '1 3']]); // tick and mark, hollow
-  assert.match(plan.legend.textContent, /hollow dotted triangle: its pose not confirmed by the images/);
+  assert.deepEqual(strokes(), [['stroke', '2 2'], ['stroke', '2 2']]); // tick and mark
+  assert.ok(plan.canvas.drawn.some(([k, colour]) => k === 'fill' && colour === PALETTE.last + g.PALE)); // pale
+  assert.match(plan.legend.textContent, /pale dotted triangle: its pose not confirmed by the images/);
   app.reads.saw('m', AT(3));
   plan.update();
-  assert.equal(strokes()[1][1], '6 2 1 2');
+  assert.equal(strokes()[1][1], '6 2 2 2');
 }));
 
-test('in 3-D: its position and direction only, reaching further than the input image\'s frustum; each in the legend', () => {
+test('in 3-D: the plan\'s triangle and a tick along its direction as seen, of one size at any distance; in the legend', () => {
   const mark = (kind, more = {}) => ({ kind, id: kind, name: 'a', pose: { T: pose(0) }, stale: false, uncertain: false, ...more });
-  const reach = ([xyz]) => Math.max(...Array.from({ length: xyz.length / 3 }, (_, i) => Math.hypot(xyz[3 * i], xyz[3 * i + 1] - 2, xyz[3 * i + 2] - 1.5)));
-  const image = mark('image', { camera: lens });
-  assert.equal(cameraLines([image])[0].length / 6, 8);
-  // along the optical axis (+y here), and half as far up (-y of the camera: +z here)
-  const [xyz, rgb] = cameraLines([mark(LAST)]);
-  assert.deepEqual(xyz.map((v) => +v.toFixed(3)), [0, 2, 1.5, 0, 2.35, 1.5, 0, 2, 1.5, 0, 2, 1.675]);
-  assert.deepEqual(rgb.slice(0, 3), g.rgbOf(PALETTE.last).map((v) => v / 255));
-  assert.ok(reach([xyz]) > reach(cameraLines([image])));
-  assert.equal(chosen().mark(reads(2)).camera, undefined); // whatever cameras the map has
-  assert.equal(lineArrays({}, [], { cameras: [mark(LAST)] })[0].length / 6 - 3, 2);
-  assert.ok(cameraLines([mark(LAST)], { kind: LAST, id: LAST })[0].length / 6 > 2); // selected
-  const legend = legend3d({ cameras: [mark(LAST), image] }).map(([, t]) => t).join(' | ');
-  assert.match(legend, /last camera: .*viewing direction, 0\.35 m long, and its up axis.* \| input image: .*frustum 0\.25 m deep/);
+  // seen from `eye` towards `to`, on a stage of 400 x 400: each stroke's colour, dash and points, and the fills
+  const drawn = (camera, eye, to = [0, 2, 1.5], selected = false) => {
+    const out = [];
+    let path = [], dash = [];
+    const ctx = { beginPath: () => { path = []; }, moveTo: (x, y) => path.push([x, y]), lineTo: (x, y) => path.push([x, y]), arc: (x, y, radius) => path.push([x, y, radius]), closePath() {},
+      setLineDash: (d) => { dash = d; }, stroke() { out.push([this.strokeStyle, dash.join(' '), path]); }, fill() { out.push(['fill', this.fillStyle, path]); } };
+    drawLastCamera(ctx, multiply(perspective(50, 1, 0.05, 100), lookAt(eye, to, [0, 0, 1])), 400, 400, camera, selected);
+    return out.filter(([style]) => style !== PALETTE.bg);
+  };
+  const near = (a, b) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < 0.6, `${a} ${b}`));
+  for (const far of [2, 20]) { // it looks along +y: from +x that is to the right, from -x to the left
+    for (const side of [1, -1]) {
+      const [tick, triangle, fill, more] = drawn(mark(LAST), [side * far, 2, 1.5]);
+      assert.deepEqual([tick[0], tick[1], triangle[0], fill[0], fill[1], more], [PALETTE.last, '', PALETTE.last, 'fill', PALETTE.last, undefined]);
+      near(tick[2].flat(), [200 + side * 11, 200, 200 + side * 30, 200]);
+      near(triangle[2][0], [200 + side * 11, 200]);
+    }
+  }
+  // looking straight away from the eye: the triangle alone; behind the eye: nothing
+  assert.equal(drawn(mark(LAST), [0, -5, 1.5]).length, 2);
+  assert.deepEqual(drawn(mark(LAST), [5, 2, 1.5], [9, 2, 1.5]), []);
+  // pale and dashed as in the plan; a ring when selected
+  assert.deepEqual(drawn(mark(LAST, { uncertain: true }), [5, 2, 1.5]).map(([colour, dash]) => [colour, dash]), [[PALETTE.last, '2 2'], [PALETTE.last, '2 2'], ['fill', PALETTE.last + g.PALE]]);
+  assert.deepEqual(drawn(mark(LAST), [5, 2, 1.5], undefined, true).at(-1).slice(0, 2), [PALETTE.select, '']);
+  const legend = legend3d({ cameras: [mark(LAST), mark('image', { camera: lens })] }).map(([, t]) => t).join(' | ');
+  assert.match(legend, /last camera: .*a triangle and a tick along its viewing direction.* \| input image: .*frustum 0\.25 m deep/);
 });
 
 test('the switch is one for both views: off, no mark, legend entry, panel or selection; the line beside it says why there is none', () => withDom(() => {

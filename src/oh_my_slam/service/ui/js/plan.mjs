@@ -227,7 +227,7 @@ export class PlanView {
     for (const camera of cameras) {
       const { what, dash, why } = cameraWords(camera);
       const shape = camera.kind === LAST ? 'triangle' : 'diamond';
-      item(swatch((ctx) => this.drawSwatch(ctx, camera)), `${what} (${dash ? `hollow ${dash} ${shape}: ${why}` : `filled ${shape}`}) and its heading`);
+      item(swatch((ctx) => this.drawSwatch(ctx, camera)), `${what} (${dash ? `pale ${dash} ${shape}: ${why}` : `filled ${shape}`}) and its heading`);
     }
     if (cameras.length && this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE[CAMERAS[cameras.at(-1).kind].colour]; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'camera sigma_pos_m, in its colour: circle radius (m)');
     const sides = (dash) => swatch((ctx) => { ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.strokeStyle = PALETTE.mark; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); });
@@ -544,7 +544,7 @@ export class PlanView {
     return this.app.cameras(this.overlays.image);
   }
 
-  // A camera: its mark with a tick along its heading, solid; hollow and dashed when stale, hollow
+  // A camera: its mark with a tick along its heading, solid; pale and dashed when stale, pale
   // and dotted when `kept_at_prior`; with its name and, asked for, the circle of its sigma.
   drawCamera(ctx, camera) {
     const { T, sigmaPos } = camera.pose;
@@ -570,10 +570,8 @@ export class PlanView {
     style.shape(heading).forEach(([x, y], i) => (i ? m.lineTo(sx + x, sy + y) : m.moveTo(sx + x, sy + y)));
     m.closePath();
     this.stroke(ctx, m, colour, 2, dash);
-    if (!dash.length) {
-      ctx.fillStyle = colour;
-      ctx.fill(m);
-    }
+    ctx.fillStyle = dash.length ? `${colour}${g.PALE}` : colour;
+    ctx.fill(m);
     if (this.isSelected(camera.kind, camera.id)) {
       const ring = new Path2D();
       ring.arc(sx, sy, style.ring, 0, 2 * Math.PI);
@@ -597,7 +595,8 @@ export class PlanView {
     points.forEach(([x, y], i) => (i ? ctx.lineTo(9 + k * x, 7 + k * y) : ctx.moveTo(9 + k * x, 7 + k * y)));
     ctx.closePath();
     ctx.stroke();
-    if (!dash.length) ctx.fill();
+    if (dash.length) ctx.fillStyle += g.PALE;
+    ctx.fill();
     ctx.beginPath(); ctx.moveTo(9 + k * points[0][0], 7); ctx.lineTo(26, 7); ctx.stroke();
   }
 

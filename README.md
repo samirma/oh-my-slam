@@ -3728,11 +3728,12 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
   for the console. Points are drawn 3 px wide (1-8 px, a control of the view). The input image's
-  camera is a frustum 0.25 m deep, the last camera, drawn under it, only its position and
-  direction: from its centre, a line of 0.35 m along its optical axis and one of 0.175 m along its
-  up (−y) axis (`geom.mjs` `cameraAxes`). The lines of both are solid, dashed when stale (0.03 m, gap 0.02 m), dotted when
-  `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps 0.012 m;
-  `CAMERA_DASH_3D`). Objects are boxes in their display colour: a
+  camera is a frustum 0.25 m deep, its lines solid, dashed when stale (0.03 m, gap 0.02 m), dotted
+  when `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps
+  0.012 m; `CAMERA_DASH_3D`). The last camera is only its position and direction, drawn on the
+  labels' canvas over what hides it (`drawLastCamera`): the plan's triangle, 11 px, and a tick to
+  30 px along the optical axis as seen, pale and dashed as in the plan (`CAMERA_DASH`, `PALE`), in a
+  16 px ring when selected. Objects are boxes in their display colour: a
   struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
   0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels ending "(struck)" or
   "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`). Both points reads,

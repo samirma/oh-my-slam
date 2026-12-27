@@ -271,11 +271,11 @@ test('the 3-D view tells partial extents and the selection apart by dash and sha
   // the input image selected: a second image rectangle beyond its frustum
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   const image = { kind: 'image', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I }, stale: false, uncertain: false };
-  const imageSegs = (opts) => lineArrays({}, [], { cameras: [image], ...opts })[0].length / 6 - 3;
+  const imageSegs = (opts) => lineArrays({}, [], { image, ...opts })[0].length / 6 - 3;
   assert.equal(imageSegs({}), 8);
   assert.equal(imageSegs({ select: { kind: 'image', id: 'f1' } }), 12);
   // stale: the same frustum, dashed
-  assert.ok(imageSegs({ cameras: [{ ...image, stale: true }] }) > 3 * 8);
+  assert.ok(imageSegs({ image: { ...image, stale: true } }) > 3 * 8);
   const legend = legend3d().map(([, t]) => t).join(' | ');
   assert.ok(legend.includes('selected: a second outline') && legend.includes('extent partial: the end faces of that axis dashed'));
   // a toggle draws again with its legend; before the first update there is nothing to draw

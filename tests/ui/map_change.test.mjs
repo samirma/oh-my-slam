@@ -219,8 +219,8 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, at: AT(1) } };
   const mark = { kind: 'image', id: 'f.jpg', ...image, stale: false, uncertain: false };
-  const segs = (o) => lineArrays({}, [box(1)], { cameras: [mark], ...o })[0].length / 6 - 3;
-  assert.deepEqual([segs({}), segs({ cameras: [] }), segs({ boxes: false }), segs({ cameras: [], boxes: false })], [20, 12, 8, 0]);
+  const segs = (o) => lineArrays({}, [box(1)], { image: mark, ...o })[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ image: null }), segs({ boxes: false }), segs({ image: null, boxes: false })], [20, 12, 8, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
   assert.match(legend({ cameras: [mark] }), /input image: its camera.*objects: box.*object label/);
   assert.match(legend({ cameras: [{ ...mark, stale: true }] }), /input image: .*dashed: stale: the map has changed since/);
