@@ -18,8 +18,8 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
   the update option of §13, each started by the operator; viewing changes nothing. It sends no
   frame analysis or revert.
 * **One camera.** The only camera a view, list or panel shows is that of an image the operator
-  gives (§13). The keyframes are internal to the map (map.md §2) and appear only as counts and by
-  name.
+  gives (§13; high_level_spec.md §5, Camera poses). The map's keyframes appear only as counts and
+  by name.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
   not, within the load bound of §9, until the operator uses an action of §12 or §13.
 * **Units.** Metres, degrees and seconds, with the unit written beside every number. Frames
@@ -96,7 +96,9 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
   ignored.
 * **Raw body.** Every panel can show the JSON body it was drawn from, `schema` included. The
   base64 text of a binary array (`data`, api.schema.json `Binary`) may be cut to its first
-  characters, with its full length stated beside it; no other value is shortened.
+  characters, with its full length stated beside it. The `T_map_cam` of a job's `inputs[]` is left
+  out, and the panel says so, but for the input image's own (§7, §13). No other value is shortened
+  or left out.
 * **Later minors.** A field the console does not know is shown in its panel by name with its
   raw value, and an enum value it does not know as that value; neither is dropped. Removing a
   field from a body never breaks the console: the row that showed it is absent.
@@ -226,7 +228,8 @@ The version in three dimensions, z up.
   residuals (as placed and as sent), `inlier_floor_share`, `depth_scale`, `stereo_scale`,
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
   `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
-  it means. Its `T_map_cam` is left to §13 and the raw body.
+  it means. Its `T_map_cam` is not shown, in the row or in the raw body: the console shows a
+  camera pose only for the input image (§13).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.

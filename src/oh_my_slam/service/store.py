@@ -41,6 +41,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from numpy.typing import NDArray
+
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
 from oh_my_slam.mapping.anchored import ENGINE, recorded_scale_sigma
 from oh_my_slam.service import object_ids
@@ -83,6 +86,19 @@ OWN_SCALE_SIGMA = "depth_scale_sigma_rel"
 def own_scale_sigma(sigma: float | None) -> dict[str, float]:
     """A version frame row's ``OWN_SCALE_SIGMA`` entry: present only on such a frame."""
     return {} if sigma is None else {OWN_SCALE_SIGMA: round(sigma, 5)}
+
+
+# a version record's ``bounds_of``: its ``bounds_m`` is ``cloud_box`` of the map's cloud. An
+# earlier record has no such key and its box covers the keyframe cameras too: it is not served
+# (``app.Api._bounds``)
+BOUNDS_OF_CLOUD = "cloud"
+
+
+def cloud_box(xyz: NDArray[Any]) -> dict[str, list[float]]:
+    """``MapSummary.bounds_m`` of a map whose cloud is ``xyz`` (N, 3); without points, the empty
+    box at the map's origin, as its bird's-eye image is drawn around it (map.md §8)."""
+    pts = np.asarray(xyz, np.float64).reshape(-1, 3) if len(xyz) else np.zeros((1, 3))
+    return {"min": pts.min(0).round(4).tolist(), "max": pts.max(0).round(4).tolist()}
 
 
 def utc(t: float) -> str:

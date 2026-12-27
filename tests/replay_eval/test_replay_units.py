@@ -165,7 +165,7 @@ def test_final_reads_without_a_second_version(ep: Any) -> None:
 
 def test_moved_keyframes_are_located_up_to_the_version_of_the_alignment(
         ep: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """evaluation.md "Keyframe poses": located where a metric measures the version; final_reads
+    """evaluation.md "Camera poses": located where a metric measures the version; final_reads
     does so for the latest."""
     r = replayer(ep, lambda *a: None)
     placed: list[int] = []

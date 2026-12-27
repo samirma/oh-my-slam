@@ -910,7 +910,7 @@
               "type": "null"
             }
           ],
-          "description": "Similarity aligning a re-estimated result back onto the previous version. For an engine that never re-poses stored frames: the median translation and rotation of the previous version's keyframes between their previous pose and the pose that would be committed (scale_ratio 1); about 0 when none moved."
+          "description": "How far the map moved: the median translation and rotation of the previous version's keyframes in the version that would be committed (scale_ratio 1), those of reregistered and replaced left out; about 0 when none moved."
         },
         "max_displacement_m": {
           "type": [
@@ -948,7 +948,7 @@
               "type": "null"
             }
           ],
-          "description": "Earlier keyframes only (count <= the previous version's keyframes) against their previous version's poses; a stored keyframe moving beyond tolerance shows in max_m / max_deg and is gated by max_residual_m."
+          "description": "How far the previous version's keyframes moved (count <= that version's keyframes), those of reregistered and replaced left out; a stored keyframe moving beyond tolerance shows in max_m / max_deg and is gated by max_residual_m."
         },
         "rejected_share": {
           "type": "number",
@@ -1031,7 +1031,7 @@
               }
             }
           },
-          "description": "One entry per stored kept_at_prior frame this job's images confirmed (map.md section 2, Re-registration): how far confirmation moved it from its prior-placed pose. This movement is excluded from previous_residuals and gauge_shift. Empty when none, and on an engine that cannot re-register; a dry run predicts it, approximately."
+          "description": "One entry per stored kept_at_prior frame this job's images confirmed (map.md section 2, Re-registration): how far its confirmation moved it in the map, as a distance and an angle. This movement is excluded from previous_residuals and gauge_shift. Empty when none, and on an engine that cannot re-register; a dry run predicts it, approximately."
         },
         "height_inconsistent": {
           "type": "array",
@@ -1308,7 +1308,7 @@
               }
             }
           },
-          "description": "oms/2.18. One entry per keyframe the job re-placed under a changed prior scale (map.md section 1, Prior scale, Re-placement), stored or the job's own, in canonical order: how far its position moved. A stored keyframe's movement here is excluded from previous_residuals and gauge_shift. Empty when none; a dry run predicts it."
+          "description": "oms/2.18. One entry per keyframe the job re-placed under a changed prior scale (map.md section 1, Prior scale, Re-placement), stored or the job's own, in canonical order: how far it moved in the map. A stored keyframe's movement here is excluded from previous_residuals and gauge_shift. Empty when none; a dry run predicts it."
         }
       }
     },
@@ -1812,6 +1812,7 @@
         },
         "bounds_m": {
           "type": "object",
+          "description": "The box of the map's cloud, in the map frame; both corners at the origin when the map has no points.",
           "required": [
             "min",
             "max"
@@ -2562,7 +2563,7 @@
             },
             "floor_observed": {
               "$ref": "#/$defs/Binary",
-              "description": "uint8: 1 floor observed at floor height; 2 not observed but free by rule (camera stand or its near blind disc; none from a frame kept_at_prior with detail conflict_unsupported, whatever its reason); 3 a drop (oms/2.9): no floor observed and a surface below the floor band, state occupied; 0 not observed. A drop cell, or a cell past one from the camera stand, is never free by rule."
+              "description": "uint8: 1 floor observed at floor height; 2 not observed but free by rule (the robot stood here, or in the near blind disc around such a cell; none from a frame kept_at_prior with detail conflict_unsupported, whatever its reason); 3 a drop (oms/2.9): no floor observed and a surface below the floor band, state occupied; 0 not observed. A drop cell, or a cell past one from where the robot stood, is never free by rule."
             }
           }
         },
@@ -2590,7 +2591,7 @@
             "footprint",
             "none"
           ],
-          "description": "oms/2.9: the near blind disc as requested: full (default), footprint (limited to footprint_radius_m), none (stand cells only); never over or past a drop cell."
+          "description": "oms/2.9: the near blind disc as requested: full (default), footprint (limited to footprint_radius_m), none (only the cells where the robot stood); never over or past a drop cell."
         }
       }
     },

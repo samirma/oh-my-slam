@@ -256,7 +256,7 @@ def test_locate_without_frames_of_its_version(world: Any) -> None:
 
 
 def test_a_keyframe_without_a_known_pose_still_counts(world: Any) -> None:
-    """evaluation.md "Keyframe poses": a keyframe that may have moved and was not located has no
+    """evaluation.md "Camera poses": a keyframe that may have moved and was not located has no
     pose, but the map holds it: locate.recall and the map's size count it."""
     ep, syn, _, _ = world
     n, kf = syn.names["r1/start"][1], syn.names["r1/start"][0]
@@ -867,7 +867,7 @@ def test_unconfirmed_occupancy(world: Any) -> None:
 
 
 def test_a_keyframe_without_a_known_pose_still_sees_the_grid(world: Any) -> None:
-    """evaluation.md "Keyframe poses": what a keyframe sees is judged from its truth pose when
+    """evaluation.md "Camera poses": what a keyframe sees is judged from its truth pose when
     locate did not find its pose in the map; where that pose is measured it is left out."""
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]

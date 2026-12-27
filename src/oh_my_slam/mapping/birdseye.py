@@ -3,9 +3,9 @@ draws each version with ``render``).
 
 An orthographic projection along the map's up axis (+z) onto its horizontal plane, one scale for
 both axes, as one 8-bit RGB PNG: image right is map +x, image up is map +y (seen from above). The
-image always covers the whole map — every map point, every OBB footprint and every keyframe camera
-centre — so one map gives one pixel grid. No camera is drawn: the keyframe cameras count only in
-that extent and in the height the ceiling is sought above. From bottom to top:
+image always covers the whole map — every map point and every OBB footprint — so one map gives one
+pixel grid. No camera is drawn or counts in that extent: the keyframe cameras only give the height
+the ceiling is sought above, which the metadata does not record. From bottom to top:
 
 * ``cloud`` — the map cloud in its photos' colours, each pixel the highest point that falls in it, without the ceiling or roof (``ceiling_cut``).
 * ``obb`` — every object of the map as the footprint of its upright OBB, outlined opaque in its
@@ -15,8 +15,8 @@ that extent and in the height the ceiling is sought above. From bottom to top:
 
 Scale: ``MIN_METRES_PER_PX`` (1 cm) per pixel, or the smallest 1-2-5 step that keeps the drawn
 extent within ``MAX_SIDE_PX``; the grid is aligned to the scale, with ``MARGIN_PX`` around it. The
-PNG's text metadata (``render``) maps pixels to map coordinates and records the ceiling cut and a
-legend of the marks drawn (``MARKS``: shape, meaning)."""
+PNG's text metadata (``render``) maps pixels to map coordinates and records a legend of the marks
+drawn (``MARKS``: shape, meaning)."""
 
 from __future__ import annotations
 
@@ -203,15 +203,16 @@ def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
            keyframe_centres: NDArray[Any], name: str,
            extra_text: Callable[[Grid], dict[str, str]]) -> tuple[bytes, Grid]:
     """The bird's-eye image of a cloud (``xyz``, ``rgb`` in the map frame) and the objects'
-    footprints, and its pixel grid. ``keyframe_centres`` (N, 3) are the map's
-    keyframe camera centres: the image covers them and the ceiling cut starts above them.
+    footprints, and its pixel grid (a map with neither: its origin). ``keyframe_centres`` (N, 3)
+    are the map's keyframe camera centres: the ceiling cut starts above them, and nothing else of
+    the answer comes from them.
     ``extra_text`` gives text metadata (key -> text) of the grid, added to or replacing the
     image's own."""
     from PIL import Image, ImageDraw
 
     xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
     centres = np.asarray(keyframe_centres, np.float64).reshape(-1, 3)
-    shown = np.concatenate([xyz[:, :2], centres[:, :2], *(o.corners for o in objects)])
+    shown = np.concatenate([xyz[:, :2], *(o.corners for o in objects)])
     grid = grid_for(shown if len(shown) else np.zeros((1, 2)))  # an empty map: its origin
     cut = ceiling_cut(xyz, float(centres[:, 2].max()) if len(centres) else None)
     img = np.empty((grid.height, grid.width, 3), np.uint8)
@@ -229,7 +230,6 @@ def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
         "pixel_to_map": _compact(grid.pixel_to_map()),
         "map_to_pixel": _compact(grid.map_to_pixel()),
         "metres_per_pixel": _compact(grid.s),
-        "ceiling_cut_z": _compact(None if cut is None else round(cut, 6)),
         "legend": _compact([{"mark": k, **m} for k, m in MARKS.items()]),
     }
     text.update(extra_text(grid))

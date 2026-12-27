@@ -68,10 +68,12 @@ from oh_my_slam.mapping.quality import (
 from oh_my_slam.service import focal_check, prior_level
 from oh_my_slam.service.backend import MONO_GRID_SIDE, Mono
 from oh_my_slam.service.store import (
+    BOUNDS_OF_CLOUD,
     DEPTH_UNUSED,
     NO_STAND,
     POSE_STATES,
     clone_tree,
+    cloud_box,
     depth_unused,
     no_stand,
     own_scale_sigma,
@@ -1277,7 +1279,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         job.state, job.progress = "rejected", 1.0
         return
     assert am is not None and om is not None
-    floor, floor_sigma, pts = om.floor_z, om.floor_sigma, am.bounds()
+    floor, floor_sigma = om.floor_z, om.floor_sigma
     record = {"kind": "update", "engine": "anchored", "job_id": job.id,
               "sim3": Sim3().to_dict(), "scale_source": source,
               "scale_sigma_rel": round(sigma, 5),
@@ -1287,8 +1289,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
               "frames": rows, "objects": n_objects,
               "floor_z_m": None if floor is None else round(floor, 4),
               "floor_sigma_m": round(floor_sigma, 4), "pose_states": POSE_STATES,
-              "bounds_m": {"min": pts.min(0).round(4).tolist(),
-                           "max": pts.max(0).round(4).tolist()},
+              "bounds_m": cloud_box(am.bounds()), "bounds_of": BOUNDS_OF_CLOUD,
               "points": len(am.cloud.keys), "labels": labels, "prior_gravity": level}
     job.result_version = up.store.commit(w.map, record, mapper,
                                          {"objects.json": om.records()}, w.cameras, w.masks)

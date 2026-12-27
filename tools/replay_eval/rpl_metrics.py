@@ -895,7 +895,7 @@ class Measure:
         self.s.add("scale.error_by_direction#within", max(ratios))
 
     def shift(self) -> None:
-        """frame.shift (evaluation.md "Keyframe poses"): the images located in both versions of
+        """frame.shift (evaluation.md "Camera poses"): the images located in both versions of
         each consecutive pair; ``info``: per pair, how many were tried and left out."""
         scale = self.al[0].s if self.al is not None else 1.0
         for pair in self.rec.shifts:

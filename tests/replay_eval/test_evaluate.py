@@ -148,7 +148,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     # evaluation.md "While an update runs": the update beside the sessions gives its own
     # interactive.latency_under_load ratio, the one-update run none
     assert splits["single"]["update_beside_sessions"] is None
-    # evaluation.md "Keyframe poses": the images each pair of versions located, stated
+    # evaluation.md "Camera poses": the images each pair of versions located, stated
     pairs = splits["per_frame"]["frame_shift"]
     assert [p["images"] for p in pairs] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5]
     assert all(p["left_out"] == 0 and p["to"] == p["from"] + 1 for p in pairs)

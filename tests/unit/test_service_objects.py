@@ -249,15 +249,16 @@ def test_birdseye_of_each_version(client: Client) -> None:
     assert not drawn(meta2, png2, o2["apple"])  # seen gone: not drawn
     assert drawn(meta2, png2, o2["table"])
     assert client.get("/api/maps/t/birdseye?version=1", "Birdseye") == meta
-    # an image kept from before oms/2.25 showed the keyframe cameras: drawn again, once
+    # an image kept from before oms/2.25 showed the keyframe cameras, one from oms/2.25 (drawing
+    # 2) covered them: drawn again, once
     kept = client.service.store.dir("t") / "derived" / "1"
-    old = {k: v for k, v in json.loads((kept / "birdseye.json").read_text()).items()
-           if k != "drawing"}
-    (kept / "birdseye.json").write_text(json.dumps(old))
-    (kept / "birdseye.png").write_bytes(b"with cameras")
-    assert client.http.get("/api/maps/t/birdseye.png?version=1").content == r.content
-    assert (kept / "birdseye.png").read_bytes() == r.content
-    assert client.get("/api/maps/t/birdseye?version=1", "Birdseye") == meta
+    now = json.loads((kept / "birdseye.json").read_text())
+    for old in ({k: v for k, v in now.items() if k != "drawing"}, {**now, "drawing": 2}):
+        (kept / "birdseye.json").write_text(json.dumps({**old, "width": 9999}))
+        (kept / "birdseye.png").write_bytes(b"with cameras")
+        assert client.http.get("/api/maps/t/birdseye.png?version=1").content == r.content
+        assert (kept / "birdseye.png").read_bytes() == r.content
+        assert client.get("/api/maps/t/birdseye?version=1", "Birdseye") == meta
     # a revert shares its target's files: its image names its own version
     assert client.http.post("/api/maps/t/revert", json={"to_version": 1}).status_code == 200
     assert client.get("/api/maps/t/birdseye", "Birdseye") == {**meta, "map_version": 3}

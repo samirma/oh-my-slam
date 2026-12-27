@@ -1,10 +1,13 @@
 // ui.md §6 and §7 in the panels themselves, against a minimal DOM that keeps each element's
 // listeners: a job's version links show that version of the job's own map; its inputs table has
-// every field of an input status but its pose, each with its unit.
+// every field of an input status but its pose, each with its unit; the pose is not in the raw body
+// either, and the input image's panel shows that of its own image alone (§13).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { renderJobs } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { renderJobs, renderSide } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { withoutPoses } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
@@ -69,7 +72,7 @@ test("a job's version links show that version of the job's own map", () => withD
   assert.deepEqual(calls, [['showVersion', 'other', 6], ['showVersion', 'other', 7]]);
 }));
 
-test("a job's inputs: every field of an input status with its unit; its pose is in the raw body alone", () => withDom(() => {
+test("a job's inputs: every field of an input status with its unit; its pose is nowhere in the panel", () => withDom(() => {
   const calls = [];
   const job = { schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [
@@ -84,6 +87,7 @@ test("a job's inputs: every field of an input status with its unit; its pose is 
   const heads = side.all('th').map((t) => t.textContent);
   for (const k of ['name', 'status', 'reason', 'detail', 'stereo_scale', 'body_link']) assert.ok(heads.includes(k), k);
   assert.ok(!heads.includes('T_map_cam'));
+  assert.ok(!rawOf(side, 'raw-job').includes('T_map_cam'));
   const text = side.textContent;
   assert.ok(text.includes('sigma_rel 3.4 %'));
   assert.ok(text.includes('rotation_deg 12.3°') && text.includes('rotation_residual_deg 0.2°'));
@@ -106,6 +110,49 @@ test("a job's inputs: every field of an input status with its unit; its pose is 
   app.watched.set('j1', { error: { code: 'internal', message: 'boom' }, job_id: 'j1' });
   renderJobs(app, view, side);
   assert.match(side.textContent, /internal: boom/);
+}));
+
+// The text of the raw body with key `key`, opened as a click on its summary does.
+function rawOf(root, key) {
+  const d = root.byKeyAll().find((e) => e.tag === 'details' && e.children[0].attrs['data-key'] === key);
+  assert.ok(d, key);
+  d.open = true;
+  d.on.toggle();
+  return d.textContent;
+}
+const at = (x) => [[1, 0, 0, x], ...T.slice(1)];
+
+test('the raw body of a job, whoever sent it, holds no camera pose, and the panel says so (ui.md §7)', () => withDom(() => {
+  const job = { schema: 'oms/2.26', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
+    inputs: [{ name: 'f1', status: 'registered', inliers: 41, T_map_cam: at(7.125) }, { name: 'f2', status: 'rejected', reason: 'blur', T_map_cam: null }] };
+  const app = jobsApp(job, []);
+  const view = new FakeElement('section');
+  const side = new FakeElement('aside');
+  renderJobs(app, view, side);
+  const raw = rawOf(side, 'raw-job');
+  assert.ok(!raw.includes('T_map_cam') && !raw.includes('7.125'), raw);
+  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/2.26')); // the rest is as sent
+  assert.ok(side.textContent.includes(texts.write.job_poses_left_out));
+  assert.deepEqual(job.inputs[0].T_map_cam, at(7.125)); // the body itself is untouched
+  // a job that holds none is shown as it is, without the line
+  app.watched.set('j2', { ...job, inputs: [{ name: 'f1', status: 'rejected' }] });
+  renderJobs(app, view, side);
+  assert.ok(!side.textContent.includes(texts.write.job_poses_left_out));
+}));
+
+test("the input image's panel shows, of its job's poses, that of its own image alone (ui.md §13)", () => withDom(() => {
+  const inputs = [{ name: 'a.png', status: 'registered', T_map_cam: at(7.125) }, { name: 'b.png', status: 'registered', T_map_cam: at(8.375) }];
+  const job = { schema: 'oms/2.26', job_id: 'j3', map: 'm', state: 'committed', result_version: 4, inputs };
+  const located = new LocatedImage({ map: 'm', name: 'a.png', camera: {}, body: { map: 'm', map_version: 3, frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
+  const app = { ...jobsApp(job, []), located, planOptions: {}, staleText: () => null, summary: null, shown: () => ({ state: 'none' }), compared: () => null };
+  Object.assign(app.state, { view: 'plan', select: { kind: 'image', id: 'a.png' } });
+  const side = new FakeElement('aside');
+  renderSide(app, side);
+  const raw = rawOf(side, 'raw-image-job');
+  assert.ok(raw.includes('7.125') && raw.includes('"b.png"') && !raw.includes('8.375'), raw);
+  assert.ok(side.textContent.includes(texts.write.job_other_poses_left_out));
+  assert.equal(withoutPoses({ ...job, inputs: [inputs[0]] }, 'a.png').inputs[0], inputs[0]);
+  assert.equal(withoutPoses(null), null);
 }));
 
 test("the map picker writes each map's last commit in local time with its age (ui.md §10)", () => withDom(() => {

@@ -156,7 +156,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **Without priors, with a camera height** (`height_above_floor_m`): z = 0 is the floor plane,
   the same convention as with priors. The origin is straight below the first registered
   frame's optical centre; +z is up, gravity-aligned; +x is from the first camera, as above.
-* **Stored poses.** No update re-estimates the pose of a stored frame (`quality.rebuilt` is
+* **What is placed stays.** No update places a stored frame anew (`quality.rebuilt` is
   always false), and nothing re-gauges the map. A stored keyframe moves in two cases only, each
   reported in its own field: a later job's images confirm a `kept_at_prior` one
   (Re-registration, §2; `quality.reregistered`), or a changed prior scale re-places it
@@ -677,23 +677,21 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 
 * **Versions.** Every commit creates version *n + 1*: integers from 1, never reused, immutable
   once written. A version holds:
-  * the frames and their poses, each pose marked `provisional` (registered, not yet fused;
-    only once `O3` itself is claimed, §3),
-    `fused`, or `kept_at_prior` (the prior, unconfirmed by the images). They are the mapper's
-    internal state: no request returns them. An answer gives a camera pose only for an image of
-    its own request (api.md §4, §6);
+  * the frames as registered, each marked `provisional` (registered, not yet fused; only once
+    `O3` itself is claimed, §3), `fused`, or `kept_at_prior` (at its prior, unconfirmed by the
+    images). Their camera poses are internal (high_level_spec.md §5, Camera poses);
   * the cloud and its free-space fusion;
   * **What a frame contributes.** Occupancy, heights (the `height_m` layer and object
     heights), the cloud, object records and all scale evidence (depth, camera height) come only
     from image-confirmed frames, with these rules for the other frames:
     * **Kept frames.** A `kept_at_prior` frame counts only for free-by-rule cells (§6: its
-      camera stand and near blind disc) until a later job's images confirm it
+      stand and near blind disc) until a later job's images confirm it
       (Re-registration, below); from then on it counts normally.
     * **Conflicting prior.** A `kept_at_prior` frame whose images show a conflict with its
       prior beyond the conflict bound (api.md §4, Choosing a status; `detail`
       `conflict_unsupported`) counts for nothing until a later job's images confirm it: no
       detections, no depth (no cloud points, no occupancy, no `height_m`, no free space from
-      its depth), no objects, and no free-by-rule cells either (no camera stand, no near blind
+      its depth), no objects, and no free-by-rule cells either (no stand, no near blind
       disc, so no `floor_observed` 2 from it). The prior is exactly what is in doubt: content
       never enters the map at a pose the images contradict. This holds whatever the frame's
       `reason`: `no_overlap`, or a failed check (`plain`, `blur`, `few_features`, `too_close`)
@@ -1091,7 +1089,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 
 ## 3. Update jobs (O3)
 
-The two phases, provisional poses and commit, `fusing` state and intermediate commits,
+The two phases, the provisional frames and their commit, `fusing` state and intermediate commits,
 and cancellation during phase 2 apply only once `O3` itself is claimed (high_level_spec.md
 §12). With `O3-jobs`, `registering` includes fusion and a successful job commits once,
 at the end. The order and later-observation rules apply to every engine in either case.
@@ -1102,8 +1100,8 @@ becomes a job with a `job_id`. A job goes through these states:
 | State | Meaning |
 | --- | --- |
 | `queued` | Waiting for the map's earlier jobs. |
-| `registering` | Phase 1: registers every new frame against the version current when the phase starts, and computes the quality report. If the gate (§4) passes, it commits a version with the new frames at provisional poses, and the new frames are readable from then on. |
-| `fusing` | Phase 2: fuses depth into the cloud and the free space, then updates the objects, refined poses and the scale. While it lasts longer than the interval in `README.md` (default 10 s), it commits an intermediate version (`kind: fusing`) at that interval, so the grid and objects grow during fusion. It commits the final version. |
+| `registering` | Phase 1: registers every new frame against the version current when the phase starts, and computes the quality report. If the gate (§4) passes, it commits a version that holds the new frames provisionally, and the reads answer with them from then on. |
+| `fusing` | Phase 2: fuses depth into the cloud and the free space, then updates the objects, the registration and the scale. While it lasts longer than the interval in `README.md` (default 10 s), it commits an intermediate version (`kind: fusing`) at that interval, so the grid and objects grow during fusion. It commits the final version. |
 | `committed` | Done. `result_version` is the final version. |
 | `rejected` | The gate failed, or every prior-carrying frame of a map's first update was rejected (§1). No version was committed, and `quality` states why. |
 | `cancelled` | Cancelled by `DELETE /api/jobs/{id}`, see below. |
@@ -1147,10 +1145,9 @@ becomes a job with a `job_id`. A job goes through these states:
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
   gives the same objects within the evaluator's targets: the objects of each split run are
   judged against the one-job run's (`objects.centre_error` and `objects.label_agreement`,
-  after the similarity the evaluator fits on the shared keyframes' centres, so the shared
-  keyframes' poses may differ only by what that alignment absorbs), and each run's own
-  map frame stays within `frame.shift` between its consecutive versions. There is no separate
-  cross-run pose metric.
+  after the similarity the evaluator fits on the camera centres the two runs answered for the
+  same images), and each run's own map frame stays within `frame.shift` between its consecutive
+  versions.
 
 ## 4. Quality report and gate (O9)
 
@@ -1218,9 +1215,9 @@ becomes a job with a `job_id`. A job goes through these states:
     a mark decided by a round that was not applied (the update is then rejected). Empty when
     none; a dry run predicts it;
   * `reregistered`: one `{name, displacement_m, displacement_deg}` per stored `kept_at_prior`
-    frame this job's images confirmed (§2): how far confirmation moved the frame from its
-    prior-placed pose. Empty when there are none; a dry run predicts it. This movement is not
-    in `previous_residuals` or `gauge_shift`;
+    frame this job's images confirmed (§2): how far its confirmation moved the frame in the
+    map, as a distance and an angle. Empty when there are none; a dry run predicts it. This
+    movement is not in `previous_residuals` or `gauge_shift`;
   * `prior_scale` (oms/2.18): `{value, sigma, applied, evidence_count}`, the map's prior scale
     after the job (§1, Prior scale): `value` the scale in force when `applied`, else the latest
     estimate, 1 without one; `sigma` its relative sigma, null without an estimate; `applied`
@@ -1228,14 +1225,14 @@ becomes a job with a `job_id`. A job goes through these states:
     the minimum prior distance). On a dry run, what the job would leave;
   * `replaced` (oms/2.18): one `{name, displacement_m}` per keyframe the job re-placed under a
     changed prior scale (§1, Prior scale, Re-placement), stored or the job's own, in canonical
-    order: how far its position moved. Empty when none; a dry run predicts it. A stored
+    order: how far it moved in the map. Empty when none; a dry run predicts it. A stored
     keyframe's movement here is not in `previous_residuals` or `gauge_shift`;
   * the anchor residuals (median and max, in m and deg, against metric priors and, over earlier
     keyframes only, against the previous version);
   * `rejected_share`: inputs rejected over inputs sent;
   * `low_confidence_share`: registered inputs whose pose sigma exceeds the threshold in
     `README.md`;
-  * `rebuilt`: always false, no update re-estimates stored poses (§1);
+  * `rebuilt`: always false, no update places the stored frames anew (§1);
   * `prior_gravity_deg` and `prior_gravity`, on a map's first update (§1, Level priors).
 * **The gate.** The request option `accept_if {max_residual_m, max_gauge_shift_m,
   max_displacement_m, max_displacement_deg, max_prior_disagreement_deg, max_rejected_share}` is
@@ -1540,10 +1537,10 @@ these heights.
 
 **Ignored pixels** (§2) give no occupancy, free-space or floor evidence.
 
-**Where cameras stood is free.** The cells under each keyframe's camera position are free,
-whatever the camera saw, because the robot stood there. So is the ring around that position
-that the camera could not see: its near blind zone on the floor, from the camera's height and
-its lower field-of-view edge.
+**Where the robot stood is free.** The cell the robot stood on at each image (the image's
+**stand**: the cell below its camera) is free, whatever the image saw. So is the ring around it
+that the image could not see: the near blind zone on the floor, from the camera's height and its
+lower field-of-view edge.
 * **Blind disc extent** (oms/2.9). The request's `blind_disc` chooses the disc: `full` (default)
   as above; `footprint`, the disc limited to `footprint_radius_m` around the stand (a request
   with `footprint` and no `footprint_radius_m` is `invalid_request`); `none`, the stand's own
@@ -1551,7 +1548,7 @@ its lower field-of-view edge.
   from the stand to it crosses no drop cell (Drops, below), and a drop cell is never free by
   rule.
 
-**Unconfirmed frames.** Whose cameras make these free-by-rule cells (camera stand and near
+**Unconfirmed frames.** Which frames make these free-by-rule cells (stand and near
 blind disc), and whose content makes occupancy, the `height_m` layer and the cloud, is defined
 in §2 (What a frame contributes): a `kept_at_prior` keyframe counts only for these cells, one
 kept with `detail` `conflict_unsupported` for nothing (no `floor_observed` = 2 from it), and a
@@ -1658,8 +1655,8 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
   above the cap, such as a ceiling, are left out;
 * `floor_observed`: uint8:
   * 1 — a floor surface was observed in the cell at the floor height;
-  * 2 — not observed, but free by rule: a camera stood here, or the cell lies inside a camera's
-    near blind disc (Unconfirmed frames, above, says whose cameras count);
+  * 2 — not observed, but free by rule: the robot stood here, or the cell lies in the near blind
+    disc around a stand (Unconfirmed frames, above, says which frames count);
   * 3 — a drop (oms/2.9, Drops above): no floor observed, a surface below the floor band;
     `state` is occupied;
   * 0 — not observed.
@@ -1741,8 +1738,8 @@ There is no whole-map cloud read.
 `GET /api/maps/{name}/birdseye.png` draws the version seen from above:
 * the cloud, and the footprints of the present objects (`confirmed` or `moved`) with their ids.
   `struck` objects are not drawn;
-* no camera. The keyframe cameras' positions only count in the extent the image covers and in the
-  height above which a ceiling is left out (`README.md`);
+* no camera. The image covers the cloud and those footprints, nothing else (the origin when there
+  are none), and a ceiling is left out (`README.md`);
 * the PNG's text metadata records `map_version` and `pixel_to_map`, an affine map from pixel to
   map x, y: (u, v) are integer column and row indices, and `pixel_to_map` maps them to the
   centre of pixel (u, v).

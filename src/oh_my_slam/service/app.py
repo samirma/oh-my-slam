@@ -35,7 +35,7 @@ from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.prior_first import camera_only, classes
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
-from oh_my_slam.service.store import NAME, Store, check_name
+from oh_my_slam.service.store import BOUNDS_OF_CLOUD, NAME, Store, check_name, cloud_box
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import FrameWork, UpdateWork
 
@@ -569,17 +569,28 @@ class Api:
 
     async def get_map(self, request: Request) -> Response:
         name, meta, v = self._version(request)
-        return body(self._summary(name, meta, v))
+        return body(await self._summary(name, meta, v))
 
-    def _summary(self, name: str, meta: dict[str, Any], v: dict[str, Any]) -> dict[str, Any]:
+    async def _bounds(self, name: str, v: dict[str, Any]) -> dict[str, Any]:
+        """A version's ``bounds_m``: the box of its cloud. A record from before ``bounds_of``
+        holds a box that covers the keyframe cameras too: its version's is taken from its derived
+        cloud instead."""
+        if v.get("bounds_of") == BOUNDS_OF_CLOUD:
+            return dict(v["bounds_m"])
+        dv = await run_in_threadpool(self._derived().get, name, v["version"])
+        return cloud_box((await run_in_threadpool(dv.cloud))["xyz"])
+
+    async def _summary(self, name: str, meta: dict[str, Any], v: dict[str, Any]
+                       ) -> dict[str, Any]:
         """A version's ``MapSummary`` (without ``schema``)."""
+        bounds = await self._bounds(name, v)
         job = self.s.jobs.active_for(name)
         return ({
             "map": name, "map_version": v["version"], "latest_version": meta["latest_version"],
             "created_at": meta["created_at"], "frames": len(v["frames"]),
             "provisional_frames": sum(f["pose_state"] == "provisional" for f in v["frames"]),
             "objects": v["objects"], "cameras": v.get("cameras", meta["cameras"]),
-            "bounds_m": v["bounds_m"],
+            "bounds_m": bounds,
             "floor_z_m": v["floor_z_m"], "running_job": None if job is None else job.id,
             # the version's label vocabulary (oms/2.3, map.md §5), without the defaults
             "labels": list(v.get("labels") or []),
@@ -610,8 +621,8 @@ class Api:
         with self.s.jobs.holding(name):  # map_busy while a job registers or fuses
             n = await run_in_threadpool(self.s.store.revert, name, int(req["to_version"]))
         self._hold(request, name, n)
-        return body(self._summary(name, self.s.store.require(name),
-                                  self.s.store.version(name, n)))
+        return body(await self._summary(name, self.s.store.require(name),
+                                        self.s.store.version(name, n)))
 
     def _derived(self) -> Derived:
         assert self.s.derived is not None, "the service derives versions (main.serve)"

@@ -145,8 +145,9 @@ def test_the_image_draws_the_cloud_and_objects() -> None:
     assert "showing its point cloud and its objects' OBBs." in text["Description"]
     assert "pixel_to_map" not in text["Description"] and ";" not in text["Description"]
     assert text["map"] == "room" and "cameras" not in text
-    cut = json.loads(text["ceiling_cut_z"])
-    assert 0.6 < cut < 1.0
+    # the height the ceiling was cut at comes from the cameras': the image does not tell it
+    assert set(text) == {"map", "Description", "pixel_to_map", "map_to_pixel", "metres_per_pixel",
+                         "legend"}
     # the floor plan, no ceiling; every outline in its exact colour; no other mark
     assert colours(rgb) == {be.BACKGROUND, FLOOR, WALL, *(color_for_id(o.id) for o in OBJECTS)}
     # the legend: every mark drawn, in the order it is drawn, with its shape
@@ -155,14 +156,16 @@ def test_the_image_draws_the_cloud_and_objects() -> None:
     assert all(m["text"] for m in legend)
 
 
-def test_no_camera_is_drawn_but_the_keyframes_count_in_the_extent() -> None:
-    """map.md §8: the image of a map with keyframes is the one of its cloud and objects; the
-    keyframe cameras only widen the pixel grid."""
-    lone = np.array([[3.0, -2.0, 0.0], [4.0, -2.0, 0.5]])
-    rgb, text = rgb_of(draw([], lone, points=False))
-    assert json.loads(text["ceiling_cut_z"]) is None
-    assert rgb.shape[:2] == (1 + 2 * be.MARGIN_PX, 101 + 2 * be.MARGIN_PX)  # they are covered
-    assert colours(rgb) == {be.BACKGROUND}  # and nothing marks them
+def test_nothing_of_the_image_says_where_a_camera_stood() -> None:
+    """map.md §8: the image covers the cloud and the objects alone; cameras outside them change
+    neither its extent nor its text, and none is drawn."""
+    out = np.array([[30.0, -20.0, 0.0], [-40.0, 20.0, 0.03]])  # under the same ceiling
+    assert draw(centres=out) == draw()
+    # a map without points or objects: its origin, wherever its cameras stood
+    assert draw([], out, points=False) == draw([], CENTRES, points=False)
+    rgb, text = rgb_of(draw([], out, points=False))
+    assert rgb.shape[:2] == (1 + 2 * be.MARGIN_PX,) * 2 and colours(rgb) == {be.BACKGROUND}
+    assert pixel(text, 0.0, 0.0)[1] == be.MARGIN_PX  # the origin in its middle
 
 
 def test_a_tag_stays_inside_the_image() -> None:

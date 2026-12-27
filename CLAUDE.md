@@ -52,11 +52,12 @@ torch lives only in the inference server process: never import it in the service
 - **Map frame and versions.** The map frame is fixed by a map's first update (the metric priors'
   frame when given — the main path: every robot starts with metric priors — else the drifting
   priors', else the first-camera rule) and never re-gauged: the mapper's frame is the map frame,
-  each update places its frames in it, and a stored pose moves only when a job re-registers a
+  each update places its frames in it, and what is placed moves only when a job re-registers a
   frame kept at its prior or re-places frames under a changed prior scale (map.md §1, §2). Every
-  commit is an immutable integer version; reads name the version they answer from. An answer gives a
-  camera pose only for an image of its own request; keyframe poses are internal (map.md §2). Every metric
+  commit is an immutable integer version; reads name the version they answer from. Every metric
   output carries `scale_source` and `scale_sigma_rel`.
+- **Camera poses.** A request carries and an answer gives a camera pose only for an image of the
+  request itself (high_level_spec.md §5).
 - **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O2 + O3
   a job commits one version and fusion blocks it.
 - **Ownership** (import-linter in `pyproject.toml`, `tests/unit/test_ownership.py`): `service`

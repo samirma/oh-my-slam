@@ -452,8 +452,8 @@ class Volume:
         over its voxel (one cut by a surface's edge stands); a surface it measures
         (``ends``, at ranges ``ends_r``) where earlier rays passed on beyond the tolerance and no
         earlier surface lies within it stands there now (that voxel's free evidence), but where a
-        camera stood (``stood``: x, y, radius per camera; map.md §6 "Where cameras stood is
-        free"): the robot was there, so one frame's surface never clears what was seen free
+        camera stood (``stood``: x, y, radius per camera; map.md §6 "Where the robot stood
+        is free"): the robot was there, so one frame's surface never clears what was seen free
         there, only outvotes it by count (``OCC_RATIO``). Evidence that agrees within the
         tolerance stays and accumulates."""
         Z, Y, X = self.shape
@@ -878,7 +878,7 @@ def blind_radius(stand: Stand, floor_z: float) -> float:
 
 
 def stood_places(stands: Sequence[Stand], floor_z: float, voxel: float = VOXEL_M) -> Array:
-    """Where cameras stood (map.md §6 "Where cameras stood is free"): per camera its x, y and the
+    """The stands (map.md §6 "Where the robot stood is free"): per camera its x, y and the
     radius of its blind disc (``blind_radius``), a voxel at least (its own cell)."""
     return np.array([[*np.asarray(st.T_map_cam, np.float64)[:2, 3],
                       max(blind_radius(st, floor_z), voxel)] for st in stands]).reshape(-1, 3)

@@ -219,7 +219,7 @@ class Replayer:
 
     def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
         """Images of earlier updates located in ``version``, without a prior (evaluation.md
-        "Keyframe poses")."""
+        "Camera poses")."""
         body, parts = self.body_and_parts([self.by_name[n] for n in names])
         for entry in body["frames"]:
             entry["prior"] = {"trust": "none"}

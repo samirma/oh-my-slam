@@ -610,7 +610,7 @@ class Runner:
         return dict(res), sec / len(paths)
 
     def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
-        """Images of earlier updates located in ``version`` (evaluation.md "Keyframe poses")."""
+        """Images of earlier updates located in ``version`` (evaluation.md "Camera poses")."""
         body, parts = self.body([self.c.folder / n for n in names])
         res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
                                body={**body, "version": version}, parts=parts)

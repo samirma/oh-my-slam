@@ -217,7 +217,7 @@ export function inputColumns(inputs) {
 // The inputs table's columns (ui.md §7): the fields of inputColumns with status, reason and
 // detail together after the name, followed by INPUT_LINE, the column of the plain-words line
 // (frameLine) saying what happened to the frame and what it contributes. A pose is left to the
-// input image's panel (ui.md §13) and the raw body.
+// input image's panel (ui.md §13).
 export const INPUT_LINE = 'what happened';
 const INPUT_HEAD = ['status', 'reason', 'detail'];
 export function inputTableColumns(keys) {
@@ -225,6 +225,14 @@ export function inputTableColumns(keys) {
   const rest = keys.filter((k) => !INPUT_HEAD.includes(k) && k !== 'T_map_cam');
   const at = rest.includes('name') ? rest.indexOf('name') + 1 : 0;
   return [...rest.slice(0, at), ...head, INPUT_LINE, ...rest.slice(at)];
+}
+
+// A job as its raw body shows it (ui.md §7): without the T_map_cam of its inputs, but for the
+// input named `keep` (the input image's, ui.md §13); the job itself when there is none to leave out.
+export function withoutPoses(job, keep = null) {
+  const posed = (i) => has(i, 'T_map_cam') && i.name !== keep;
+  if (!listOf(job, 'inputs').some(posed)) return job;
+  return { ...job, inputs: job.inputs.map((i) => (posed(i) ? Object.fromEntries(Object.entries(i).filter(([k]) => k !== 'T_map_cam')) : i)) };
 }
 
 export function inputsWith(inputs, filter) {

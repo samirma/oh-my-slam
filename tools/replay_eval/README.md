@@ -83,14 +83,15 @@ The exit status is 0 when at least one replay was measured, and 1 otherwise.
    analyse (O7) and dry run (O10) on a keyframe of the previous version. After the job, every version a probe saw
    is read again with `?version=n`, and must have the same content. The result version's
    objects are read (O8). One idle one-frame locate, analyse and dry run follow.
-   * **Keyframe poses** (evaluation.md, `rpl_keyframes.py`) come from each job's own `inputs[]`.
-     A keyframe that a later job may have moved is located again (O5), without a prior, in the
-     versions whose poses a metric measures: those up to the one that fixes the alignment, and
-     the latest. Without O5, or when it is not located, its pose is unknown there.
-   * **`frame.shift`** (O5): at least 5 stored images, spread over the updates, are located
+   * **Camera poses** (evaluation.md, `rpl_keyframes.py`) are those each job answered for its own
+     images, in `inputs[]`. An image that a later job may have moved is located again (O5), without
+     a prior, in the versions where a metric needs its pose: those up to the one that fixes the
+     alignment, and the latest. Without O5, or when it is not located, its pose is unknown there.
+   * **`frame.shift`** (O5): at least 5 images of earlier updates, spread over them, are located
      without a prior in each pair of consecutive versions.
 4. At the end come the map summary, the grid (`cell_m=0.05&z_min=0.05&z_max=1.8`, O6), the
-   objects (O8), range scans on `--range-scans` keyframes with their `T_map_cam` (O7), the
+   objects (O8), range scans on `--range-scans` of the images the map holds, each sent
+   with its `T_map_cam` (O7), the
    versions list, and a revert to `latest - 1` (O2). The map is then deleted.
    * If nothing was located during the replay, every sent frame that is not a keyframe is
      located, in batches of 8.

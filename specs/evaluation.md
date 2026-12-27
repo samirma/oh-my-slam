@@ -91,7 +91,7 @@ up to 500 keyframes.
 | `scale.error_metric` | C2 | Scale error with `metric` priors |
 | `scale.error_camera_height` | C2 | Scale error with camera height only |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, without priors and with a camera height (`height_above_floor_m`), \|`floor_z_m`\| ≤ 0.02 m |
-| `frame.shift` | C1 | Map-frame shift between consecutive versions: the same image located in both, median position and rotation change, beyond the stated `gauge_shift` (Keyframe poses, below) |
+| `frame.shift` | C1 | Map-frame shift between consecutive versions: the same image located in both, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
 | `update.readable_latency` | C3 | Upload to first version containing the frame (`provisional_version` with `O3`, final commit with `O3-jobs` or other single-commit updates) |
 | `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads during an update answered from one version |
@@ -125,17 +125,18 @@ up to 500 keyframes.
 | `operator.lists_latency` | U1, U4 | `GET /api/maps` on a data folder of 50 maps, one of them house-sized, and `GET /api/jobs` with 100 kept jobs, each |
 | `operator.console_load` | U6, C12 | Locate latency (as `locate.latency_idle`) and read latency (as `reads.latency`) while two console sessions run against the same house-sized map: ratio to the same measurement without them, and absolute. Measured again while an update runs, where `interactive.latency_under_load` must still hold |
 
-**Keyframe poses.** No read returns them (map.md §2), so the evaluators take them from their own
-requests:
-* **In the map frame**, where a metric needs a keyframe's pose (the alignment to the truth, the
-  sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` in the
-  `inputs[]` of the job that added the frame. When a metric measures a later version and a job in
-  between lists the keyframe in `quality.reregistered` or `quality.replaced`, or reports
-  `quality.rebuilt` true, the keyframe may have moved: its pose is then the one locate gives its
-  image in that version.
-  * When the image is not located, the keyframe is left out only where its pose in the map is
-    itself measured. It still counts as held by the map and, where a grid metric asks what the
-    keyframes see, it sees from its truth pose.
+**Camera poses.** An answer gives a camera pose only for an image of its own request
+(high_level_spec.md §5), so every pose a metric uses is one the service gave for an image the
+evaluator sent:
+* **In the map frame**, where a metric needs an image's pose (the alignment to the truth, the
+  sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` the
+  update answered for that image in its `inputs[]`. When a metric measures a later version and a
+  job in between lists the image in `quality.reregistered` or `quality.replaced`, or reports
+  `quality.rebuilt` true, the evaluator sends the image again, to locate in that version, and
+  uses that answer.
+  * When the image is not located, it is left out only where its pose in the map is itself
+    measured. It still counts as held by the map and, where a grid metric asks what the map's
+    images see, it sees from its truth pose.
 * **`frame.shift`** locates images of earlier updates, without a prior, in each version and in the
   one before it (locate's `version`): at least 5 per pair of versions, spread over the updates the
   older version holds, or all when it holds fewer. An image not located in both is left

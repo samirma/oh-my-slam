@@ -187,7 +187,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
     passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
     answers at once, whatever `wait_s`.
-  * Jobs are kept for 24 hours after they end. The `job_id` of a kept version
+  * Jobs are kept for 24 hours after they end, so that the client that sent one can read its
+    answer; the poses in its `inputs[]` are given only there. The `job_id` of a kept version
     ([`VersionInfo`], §5) may therefore name a job no longer kept (`job_not_found`).
 * **Cancelling a job.** `DELETE /api/jobs/{id}` answers `200` with the [`Job`] as it is at
   that moment, at once: it never waits for the job to end (map.md §3, Cancel).
@@ -747,7 +748,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     constant recorded in `README.md` (currently 15).
   * `no_overlap`: the frame has enough keypoints but gets no pose.
 * **Provisional frames (required once `O3` is claimed).** Locate works against a version
-  whose newest frames are still provisional, using their provisional poses.
+  whose newest frames are still provisional, and uses them as references.
 * **Frames kept at prior.** Locate never uses a `kept_at_prior` frame as a reference.
 * **Suspect keyframes** (oms/2.16). Locate never uses a keyframe the depth-consistency limit
   marked suspect (map.md §4) as a reference.

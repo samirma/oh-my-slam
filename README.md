@@ -148,13 +148,13 @@ they need. New maps take the *prior-first registration* (below).
   `details.field` `version`).
 * **Revert.** `POST /api/maps/{name}/revert {to_version}` (a JSON body, [`RevertRequest`])
   commits version *latest + 1* whose content equals `to_version` (`store.Store.revert`): its
-  record (frames and poses with their states and sigmas, the similarity from the mapper's frame,
+  record (the frames as registered, with their states and sigmas, the similarity from the
+  mapper's frame,
   scale and its source, floor, bounds, object count, label vocabulary), its own files (the
   anchored map's objects; a kept frame's depth stays the version's that added it), and a clone
   of the mapper map it was committed with. The new version is `kind` `revert`, `job_id` null,
   `reverted_to` the target; each read names it in `map_version`. The map frame is never
-  re-gauged: the next update starts from that mapper map and fits onto the reverted version's
-  poses (map.md §1).
+  re-gauged: the next update starts from that mapper map (map.md §1).
   * *Derived reads reused.* The revert's derived reads are its target's, never derived again
     (`derived.Derived._reuse`): `derived/<n>/` holds hard links to the target's `volume.npz`,
     `cloud.npz`, `locate.npz` (one inode each), its `meta.json` and objects answer renamed to
@@ -726,7 +726,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   depth, reason: `Keyframe.reason`) but is never a registration reference for later frames
   (`Keyframe.usable`: image-confirmed keyframes only), never scale evidence (camera heights,
   depth alignment, prior spans: `AnchoredMap.confirmed`) and never a locate reference. It is
-  not fused into the cloud and gives no occupancy, `height_m` or objects: only its camera stand
+  not fused into the cloud and gives no occupancy, `height_m` or objects: only its stand
   and near blind disc count, as free-by-rule cells (map.md §2, §6). It is never
   `prior_conflict`: no image confirms another pose.
 * **Kept at a contradicted prior** (map.md §2, §6, api.md §4, P30b, P30c). A kept frame whose
@@ -736,7 +736,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   `too_close`; `AnchoredMap._image_conflict`, the conflict test on its image pose without the
   measurable-pair threshold, a loose image pose keeping precedence: no detail; `_too_close`
   keeps the conflict of the placement it demotes). Such a frame contributes nothing until a later job's images confirm
-  it: no detections or depth (`Keyframe.conflict`: no too-close exception), and no camera stand or near blind disc (the version row's
+  it: no detections or depth (`Keyframe.conflict`: no too-close exception), and no stand or near blind disc (the version row's
   `no_stand: true`, which `service.derived` leaves out of its stands and grid extent; a
   re-registered row drops it). Every other kept frame, and every frame whose content is
   withheld but whose pose is trusted (floor check, height gate, `floor_not_judged`), keeps its
@@ -1509,7 +1509,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     sees the detail and can retake the view. Its depth is no scale evidence either (the evidence
     it recorded is taken back: `AnchoredMap.refine_scale`, judged against the scale its own
     evidence refined, so a first frame defines it), which follows the content exclusion. It
-    still counts for the free-by-rule cells (camera stand, near blind disc): its pose is
+    still counts for the free-by-rule cells (stand, near blind disc): its pose is
     trusted. On the 0.15-0.22 m raised-floor frames of the client's `task_map` (synthetic copy,
     `test_monocular_keyframes_with_a_raised_floor_lose_their_phantom_floor`) the occupied cells
     within 1 m of the cameras went from 158 (P29a: kept at k) to 0. Only depth images are
@@ -2976,8 +2976,8 @@ update before locate runs and queued as an ordinary update once it has answered 
   lowest camera (by 5 cm) holding ≥ 50 % of the highest, the one within 0.10 m of the version's
   floor, else the lowest, its height the mean of the points within 3 cm; else the version's
   floor, else the cameras' heights, else 1 m below the lowest camera; and `floor_sigma_m` 0.02 m.
-* **Camera stands.** The cell under every keyframe camera (and the disc of `footprint_radius_m`)
-  is free whatever was seen; so is its blind disc: radius `h / tan(depression)` of the bottom
+* **Stands** (map.md §6, Where the robot stood is free). The cell under every keyframe camera
+  (and the disc of `footprint_radius_m`) is free whatever was seen; so is its blind disc: radius `h / tan(depression)` of the bottom
   row's centre ray at camera height `h` — its pose above the floor, or the frame's (camera's)
   `height_above_floor_m` when larger — (0 when that ray looks < 2° below the horizon; at most
   2 m). A disc cell stays occupied only when its highest surface in the band lies more than
@@ -3653,13 +3653,12 @@ It uses two interfaces only: the version record (`frames[]` with `name`, `camera
 24 px margin; the version's fused cloud (each pixel the highest point, the ceiling or roof above
 the keyframe cameras left out), every confirmed or moved object of its objects read (not the
 struck ones) as its footprint outlined in its display `color` with its id. No camera is drawn
-(oms/2.25): the keyframe cameras count only in the extent the image covers and in the height above
-which the ceiling is left out.
+(oms/2.25), and the extent is that of the cloud and the footprints (oms/2.26).
 `GET /api/maps/{name}/birdseye` [`Birdseye`] gives `width`, `height` and `pixel_to_map`, which
 maps a pixel's centre, by its column and row indices `(u, v)`, to map `(x, y) = A (u, v, 1)`. The
 PNG's text metadata records the same `map`, `map_version`, `pixel_to_map` and its inverse
 `map_to_pixel`, the version's `scale_source` and `scale_sigma_rel` (a JSON number or `null`; C2:
-every metric output carries its scale), plus `Description`, `metres_per_pixel`, `ceiling_cut_z`
+every metric output carries its scale), plus `Description`, `metres_per_pixel`
 and a `legend`. Both are drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`);
 files kept from an earlier drawing (`service.birdseye.DRAWING`) are drawn again.
 
@@ -3727,8 +3726,10 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 * **Raw body and later minors** (ui.md §3). Every panel has a *Raw body*: the JSON it was drawn
   from, `schema` included (a detail panel: its record, then the whole body), written only when
   opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400
-  characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`); no
-  other value (a message, a name, a label) is ever shortened. The plan and 3-D
+  characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`), and only
+  the `T_map_cam` of a job's `inputs[]` is left out, with a line saying so, but for the input
+  image's own (`withoutPoses`); no other value (a message, a name, a label) is ever shortened.
+  The plan and 3-D
   views list their other bodies (map summary, grid header, bird's-eye metadata, points reads), each with every field, its `map_version` in its title and,
   while it is a previous version's body (the summary until the version shown's answers, a
   grid, image or points read until the new one's), "(stale)" there and a stale note inside; the
@@ -3797,8 +3798,8 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   their random textures share no feature. Run on
   2026-12-20 on the serving machine through `uv run --with playwright pytest -m browser` (the
   package in an ephemeral overlay, the project's venv untouched), before the tests of ui.md §12 and
-  §13 were written: all the tests it then had pass, the first view of that map, which then drew
-  the keyframes too, about 0.1 s after the navigation's start on the loopback.
+  §13 were written: all the tests it then had pass, the first view of that map about
+  0.1 s after the navigation's start on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
 
@@ -3808,7 +3809,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only; no revert. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and version numbers, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. Revert is the skill's own decision (C5), with its gate. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
   | D4 | A job list. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. |
-  | D5 | The only camera shown is that of an image the operator gives (oms/2.25). | The keyframe poses are the mapper's internal state: no request returns them. The operator's question is where one image stands, and whether to add it to the map. |
+  | D5 | The only camera shown is that of an image the operator gives (oms/2.25). | An answer gives a camera pose only for an image of its own request (high_level_spec.md §5). The operator's question is where one image stands, and whether to add it to the map. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
@@ -4203,7 +4204,7 @@ never imports them, and the package's coverage rule does not cover them (their o
 `tests/replay_eval/`). Both read their thresholds from `examples/targets.json`, keyed by the
 metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, timing),
 `rpl_validate.py` (schema), `rpl_targets.py` (thresholds, baseline comparison) and
-`rpl_keyframes.py` (keyframe poses, evaluation.md *Keyframe poses*: from each job's own `inputs[]`,
+`rpl_keyframes.py` (evaluation.md *Camera poses*: of the images sent, from each job's own `inputs[]`,
 or by locating the image again once a later job may have moved it; `frame.shift`, from at least 5
 images per pair of consecutive versions, located in both without a prior). `reads.atomic` compares
 whole answers of the objects read (without O8, of the bird's-eye metadata).

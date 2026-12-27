@@ -3,7 +3,7 @@
 // shows unknown fields by name with their raw value.
 
 import * as fmt from './format.mjs';
-import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, words } from './fields.mjs';
+import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, withoutPoses, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
 import { floorOf, locatedLines, poseRows } from './located.mjs';
@@ -159,7 +159,7 @@ function imagePanel(app, image) {
     result ? keptDetails('image-result', false, {}, t('located_answer', { version }), fieldList(rows(result, RESULT_KNOWN, RESULT_ABOVE, { rivals }))) : null,
     h('p', {}, button(t('located_clear'), () => { app.clearLocated(); app.syncPollers(); app.changed(); }, { 'data-key': 'image-clear' })),
     rawBody(image.body, { key: 'image', ...(result ? { record: result } : {}) }),
-    job ? rawBody(job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }) : null);
+    job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, image.name) : null);
 }
 
 function detail(app, objects, grid) {
@@ -299,7 +299,14 @@ function jobDetail(app) {
       fieldList(rows(j.error, ['details'], ['code', 'retryable', 'message'], { details: (v) => JSON.stringify(v, null, 2) })));
   }
   parts.push(focalWarnings(app, j), quality(app, j.quality), inputs(app, j));
-  return panel(`Job ${id}`, null, parts, rawBody(j, { key: 'job' }));
+  return panel(`Job ${id}`, null, parts, jobBody(app, j, { key: 'job' }));
+}
+
+// A job's raw body without the camera poses of its inputs, but for the input image's (`keep`, its
+// name), and the line that says so when any is left out (ui.md §7).
+function jobBody(app, j, opts, keep = null) {
+  const shown = withoutPoses(j, keep);
+  return [shown === j ? null : h('p', { class: 'muted' }, say(app.texts, keep === null ? 'job_poses_left_out' : 'job_other_poses_left_out')), rawBody(shown, opts)];
 }
 
 // A job's cancel while it is active, and what one that ended without a commit left: whether a

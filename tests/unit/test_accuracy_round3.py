@@ -1,5 +1,5 @@
-"""The third accuracy round: free space where a camera stood (map.md §6 "Where cameras stood is
-free"), one thing seen from one place at two distances (map.md §5) and a measured depth scale's
+"""The third accuracy round: free space where the robot stood (map.md §6 "Where the robot
+stood is free"), one thing seen from one place at two distances (map.md §5) and a measured depth scale's
 content only where its points vouch for it (map.md §1 "Keyframe depth scale")."""
 
 from __future__ import annotations

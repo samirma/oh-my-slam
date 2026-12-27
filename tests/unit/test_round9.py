@@ -76,6 +76,8 @@ def test_the_job_s_close_is_canonical_and_confirms_each_frame_once(tmp_path: Pat
     fs["k"] = frame("k", base_pose(0), p=prior(_moved(base_pose(0), 5.0), "drifting"))
     pl = {n: an.Placement(n, "registered", None, T, 0.01, 0.1, 500, "pnp")
           for n, T in Ts.items()}
+    for n, T in Ts.items():  # views; only the reference's is sharp, so the fit is its pose
+        pl[n].align_T, pl[n].image_sigmas = T, (0.01, 0.1) if n == "d10" else (1e4, 1e4)
     pl["m"] = an.Placement("m", "registered", None, base_pose(0), 0.01, 0.1, 500, "pnp")
     pl["k"] = an.Placement("k", "kept_at_prior", "no_overlap", base_pose(0), 0.02, 1.0, 0)
     states = []

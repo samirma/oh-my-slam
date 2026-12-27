@@ -1,4 +1,4 @@
-"""Keyframe poses as a client knows them (specs/evaluation.md "Keyframe poses"). No read returns
+"""Keyframe poses as a client knows them (specs/evaluation.md "Camera poses"). No read returns
 them, so the evaluators keep each job's own ``inputs[]``, locate a keyframe's image where a later
 job may have moved it, and measure ``frame.shift`` by locating images in consecutive versions."""
 

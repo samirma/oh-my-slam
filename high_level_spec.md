@@ -82,7 +82,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | --- | --- | --- |
 | U1 | To choose a map and one of its versions without knowing their names. | Map list (api.md §10), versions; pickers (ui.md §3) |
 | U2 | To see the map as the robot uses it: where it may drive, which objects it holds and where. | Plan view and 3-D view (ui.md §4–§5) |
-| U3 | To see how far each number can be trusted: the scale's source and sigma, pose, object, support-surface and passage sigmas, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
+| U3 | To see how far each number can be trusted: the scale's source and sigma, the sigmas of the input image's pose, of objects, support surfaces and passages, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
 | U4 | To see what became of each frame of an update, and why. | Job list (api.md §10); jobs view (ui.md §7) |
 | U5 | To see whether the service is healthy and what it is busy with. | Service view (ui.md §8) |
 | U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
@@ -145,11 +145,15 @@ integer **version**.
   past version that is still kept.
 * `O3-jobs` runs an asynchronous **job** with one commit after fusion. The two phases
   and their separate commits are required once `O3` itself is claimed (§12):
-  * **registration** publishes the new frames with provisional poses within seconds;
+  * **registration** adds the new frames to the map, provisionally, within seconds;
   * **fusion** then fuses their depth and objects.
 
   Each phase that succeeds commits a version.
 * An update can be checked first (dry run), gated (`accept_if`) and undone (revert).
+* **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
+  of the request itself (for a job, of the update that made it). The camera poses of earlier
+  requests are the mapper's internal working data: no request asks for them, and no answer, image,
+  list or page gives them.
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -205,8 +209,8 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.22 | Reject the union of tied minimum depth covers. Add `rotation_inconsistent` as a frame rejection reason for rotation repair without priors, and `prediction_uncertain` on dry-run frames | map.md §2, §4; api.md §4; ui.md §12 |
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
-| oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: `GET …/frames`, `GET …/frames/image` and the error `frame_not_found`; `GET …/pose`, locate's `record` and the error `no_pose`; locate's `nearest_view`. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
-| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version | api.md §4; map.md §1, §6 |
+| oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: every read and field that gave a camera pose or an image of an earlier request, with their errors. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
+| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the extents cover no camera, the summary's `bounds_m` the cloud alone and the bird's-eye image the cloud and the object footprints | api.md §4; map.md §1, §6, §8 |
 
 ## 8. Concurrency and latency
 
@@ -227,13 +231,13 @@ behaviour of each entry is specified in the sections named, and only there.
   own: it takes its turn with the robot's. Before an update the console shows the active jobs and
   warns (ui.md §12).
 * **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
-  * upload to frame readable in a map version: `update.readable_latency`;
+  * upload to a map version that holds the frame: `update.readable_latency`;
   * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
 
 ## 9. Uncertainty
 
 Every estimate the skill acts on carries its uncertainty in the same response:
-* camera poses: position and rotation sigmas;
+* the camera pose of an image of the request: position and rotation sigmas;
 * a located camera: also its ambiguity, the distance to the second-best hypothesis;
 * object centres: a sigma, and whether each extent was seen in full or partially;
 * the map scale: its source and relative sigma;

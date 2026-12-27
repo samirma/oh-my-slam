@@ -111,12 +111,12 @@ ENDPOINTS: tuple[Endpoint, ...] = (
                            "the floor estimate (default 1.8), above z_min: the robot's height "
                            "plus a margin marks everything it could hit.", default=1.8),
                      Param("footprint_radius_m", "query", "number", "The robot's radius: its "
-                           "footprint is free where cameras stood, and a passage narrower than "
+                           "footprint is free where it stood, and a passage narrower than "
                            "twice it has narrow: true (null without it).", minimum=0),
                      Param("blind_disc", "query", "string", "The near blind disc that is free "
-                           "by rule around each camera stand (oms/2.9): full (default), "
+                           "by rule around each cell the robot stood on (oms/2.9): full (default), "
                            "footprint (limited to footprint_radius_m, which it then needs) or "
-                           "none (the stand's own cell only); never over or past a drop cell; "
+                           "none (only the cells it stood on); never over or past a drop cell; "
                            "echoed in the header.", enum=("full", "footprint", "none"),
                            default="full"),
                      Param("height_cap_m", "query", "number", "Ceiling of the height_m layer, "

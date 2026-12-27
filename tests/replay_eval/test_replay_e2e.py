@@ -89,7 +89,7 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert res["label_rule"]["examples"]["Apple_1"] == "apple"
     assert ov["objects.label_agreement"]["value"] == 1.0
     runs = res["episodes"]["e041"]["runs"]
-    # evaluation.md "Keyframe poses": frame.shift locates images without a prior in each version
+    # evaluation.md "Camera poses": frame.shift locates images without a prior in each version
     # and the one before it, and the result states how many were left out
     pairs = runs["metric"]["info"]["frame_shift"]
     assert pairs and all(p["to"] == p["from"] + 1 and p["images"] >= 1 for p in pairs)

@@ -1,5 +1,5 @@
 """Keyframe poses without a read of them (tools/replay_eval/rpl_keyframes.py; specs/evaluation.md
-"Keyframe poses")."""
+"Camera poses")."""
 
 from __future__ import annotations
 

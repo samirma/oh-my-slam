@@ -6854,8 +6854,9 @@ class AnchoredMap:
         estimate in force (``_closed_drift``, map.md §1 "Closing a job"), not its committed
         pose. A job without views leaves the estimate as it is."""
         self.drift = copy.deepcopy(used)
-        obs = [o for o in self._drift_evidence(frames, out) if o.pl.status == "registered"]
-        for o in sorted(obs, key=lambda o: _order(frames, o.index)):
+        obs = sorted((o for o in self._drift_evidence(frames, out)
+                      if o.pl.status == "registered"), key=lambda o: _order(frames, o.index))
+        for o in obs:
             assert o.pl.T is not None
             self.drift.confirm(o.pl.T, o.P, self.fixed_odo())
             self.drift.sent = o.sigma_prior
@@ -7391,10 +7392,8 @@ class AnchoredMap:
         return pts[_near_standpoints(pts, centres)]
 
     def bounds(self) -> NDArray[np.float64]:
-        """The points bounding the map: the cloud's and the cameras'."""
-        pts = self.cloud.points()
-        centres = np.array([k.centre for k in self.keyframes]).reshape(-1, 3)
-        return np.vstack([pts, centres]) if len(pts) else centres
+        """The points bounding the map: its cloud's (never a camera's: map.md §2)."""
+        return self.cloud.points()
 
     def floor_and_bounds(self) -> tuple[float | None, NDArray[np.float64]]:
         """The floor height (``floor``) and the points bounding the map (``bounds``)."""

@@ -6,9 +6,9 @@ footprints with their ids (the confirmed and moved objects of that version's obj
 struck ones are not drawn), never a camera (``mapping.birdseye.render``). The image and its
 metadata are kept with the version's derived data (``derived/<n>/birdseye.png`` and
 ``birdseye.json``), so both reads answer the same version with the same metadata; files kept from
-an earlier ``DRAWING`` (before 2 the image showed the keyframe cameras) or drawn for another
-version (a revert shares its target's) are drawn again.
-``pixel_to_map`` maps a pixel's centre, given by its column and row
+an earlier ``DRAWING`` (before 2 the image showed the keyframe cameras, before 3 its extent and
+its text metadata came from them too) or drawn for another version (a revert shares its
+target's) are drawn again. ``pixel_to_map`` maps a pixel's centre, given by its column and row
 indices (u, v), to map x, y: ``[x, y] = A [u, v, 1]``; the PNG's text metadata records it with
 ``map_version``."""
 
@@ -26,7 +26,7 @@ from oh_my_slam.service.derived import DerivedVersion
 
 PNG = "birdseye.png"
 META = "birdseye.json"
-DRAWING = 2  # what the image shows, kept in ``META``: raised when that changes
+DRAWING = 3  # what the image shows, kept in ``META``: raised when that changes
 
 
 def _affine(g: birdseye.Grid) -> tuple[list[list[float]], list[list[float]]]:
