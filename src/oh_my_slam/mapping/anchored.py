@@ -352,6 +352,7 @@ MAP_FLOOR_SHARE = 0.5  # a camera-only map's planes hold this share of the best 
 # plane (``standing_floor``): between furniture, at most about 0.95 m above its floor, and a
 # storey, at least about 2.7 m, for the monocular scale's error either way (README "The floor")
 FURNITURE_STEP_M = 1.6
+FLOOR_STAND_OUT = 1.5  # a plane above a found one is this many times denser than its neighbours
 # the up direction the gravity model gives of one image (deg, 1 sigma): medians of 0.9-2.1 deg
 # around the walls' vertical over 200 images of a street and two rooms
 GRAVITY_SIGMA_DEG = 2.0
@@ -599,7 +600,7 @@ def floor_planes(p: Array, share: float = 0.25, level: bool = False, min_share: 
     """The strong horizontal planes below the camera, in its own points ``p`` (camera-centred, z
     up along gravity, unscaled), best supported first, as (distance to the camera, unit normal
     with z up): the peaks of the points' log heights, each tried as a plane
-    (``_horizontal_plane``), kept when it holds ``share`` of the best one's points and
+    (``horizontal_plane``), kept when it holds ``share`` of the best one's points and
     ``min_share`` of all the points ``p``, a plane's points being all those that lie on it
     (``horizontal_plane``: never a sample's count, under which every plane with more points
     than the sample counted the same and a sliver passed for the floor). Which one is
@@ -613,10 +614,16 @@ def floor_planes(p: Array, share: float = 0.25, level: bool = False, min_share: 
     before the support was counted: the floor of a camera-only map (``_floor_estimate``); its
     ``min_share`` is still counted on all its points (map.md §2: one definition of a large
     plane, at map level too)."""
-    out: list[tuple[float, Array]] = []
+    return [(lv if level else d, nrm)
+            for nrm, d, _, lv, _ in _large_planes(p, share, min_share, sampled)]
+
+
+def _large_planes(p: Array, share: float, min_share: float, sampled: bool
+                  ) -> list[tuple[Array, float, int, float, int]]:
+    """``floor_planes``, each as ``horizontal_plane`` gives it."""
     q = p[np.isfinite(p).all(axis=1) & (p[:, 2] < -MIN_CAMERA_HEIGHT)]
     if len(q) < FLOOR_MIN_POINTS:
-        return out
+        return []
     z = np.log(-q[:, 2])
     hist, edges = np.histogram(z, bins=max(3, int((z.max() - z.min()) / 0.01) + 1))
     smooth = np.convolve(hist, np.ones(3) / 3.0, mode="same")
@@ -624,12 +631,11 @@ def floor_planes(p: Array, share: float = 0.25, level: bool = False, min_share: 
              if smooth[i] >= FLOOR_PEAK_MIN and smooth[i] == smooth[max(i - 2, 0):i + 3].max()]
     centres = (edges[:-1] + edges[1:]) / 2.0
     planes = [got for i in sorted(peaks, key=lambda j: -smooth[j])[:FLOOR_CANDIDATES]
-              if (got := _horizontal_plane(q, math.exp(centres[i]), level, sampled)) is not None]
-    if planes:
-        least = share * max(n for _, n, _, _ in planes)
-        out = [(h, nrm) for h, n, nrm, support in sorted(planes, key=lambda hn: -hn[1])
-               if n >= least and support >= min_share * len(p)]
-    return out
+              if (got := horizontal_plane(q, math.exp(centres[i]))) is not None]
+    count = 4 if sampled else 2  # of the fit's sample, or of all the points
+    least = share * max((g[count] for g in planes), default=0)
+    return [g for g in sorted(planes, key=lambda g: -g[count])
+            if g[count] >= least and g[2] >= min_share * len(p)]
 
 
 def standing_floor(q: Array) -> float | None:
@@ -637,30 +643,35 @@ def standing_floor(q: Array) -> float | None:
     cameras' carrier stands on lies, on a map with neither priors nor a camera height (map.md
     §6): the lowest large horizontal plane at most ``FURNITURE_STEP_M`` below the nearest one (the
     room floor under a table, never a river below a square). The planes are looked for again
-    among the points more than that step above the nearest one found, so that a far surface
-    never hides a nearer one by its number of points. None without a plane."""
-    planes: list[float] = []
-    while found := floor_candidates(q, MAP_FLOOR_SHARE, min_share=FLOOR_MIN_SHARE, sampled=True):
-        planes += found
-        q = q[q[:, 2] > FURNITURE_STEP_M - min(found)]
-    return max((h for h in planes if h <= min(planes) + FURNITURE_STEP_M), default=None)
+    among the points above the nearest one found, so that a far surface never hides a nearer one
+    by its number of points; what is left there is mostly walls, so such a plane counts only when
+    it stands out (``_stands_out``). A plane's level says how it lies to the others and its points
+    are at it, so each pass takes points away; its distance is the answer, as before. None
+    without a plane."""
+    found: list[tuple[float, float]] = []  # level, distance
+    rest = q
+    while planes := _large_planes(rest, MAP_FLOOR_SHARE, FLOOR_MIN_SHARE, sampled=True):
+        found += [(lv, d) for nrm, d, _, lv, _ in planes
+                  if rest is q or _stands_out(q, nrm, d, lv)]
+        rest = rest[rest[:, 2] > -(1.0 - FLOOR_BAND_REL) * min(g[3] for g in planes)]
+    nearest = min((lv for lv, _ in found), default=0.0)
+    return max((d for lv, d in found if lv <= nearest + FURNITURE_STEP_M), default=None)
 
 
-def _horizontal_plane(q: Array, h0: float, level: bool = False, sampled: bool = False
-                      ) -> tuple[float, int, Array, int] | None:
-    """The plane (RANSAC, normal within ``FLOOR_TILT_DEG`` of vertical) among the points near
-    height ``-h0``: its distance to the camera (with ``level``, its level below z 0), the
-    number of points on it its share is compared on (with ``sampled``, of the fit's sample),
-    its unit normal and its support (all the points on it, whatever ``sampled``: the minimum
-    share is always counted on them), or None."""
-    got = horizontal_plane(q, h0)
-    return None if got is None else (got[3] if level else got[1],
-                                     got[4] if sampled else got[2], got[0], got[2])
+def _stands_out(q: Array, normal: Array, distance: float, level: float) -> bool:
+    """Whether a plane is a surface and not a slice of walls: the layer of the points ``q`` about
+    it, twice as thick as its fit's tolerance (an uneven ground's), holds at least
+    ``FLOOR_STAND_OUT`` times the points of the layer as thick just above it, and of the one just
+    below. A wall goes on above or below any slice of it."""
+    r = (q @ normal + distance) / (2.0 * FLOOR_PLANE_TOL_REL * level)
+    on, above, below = (int(((r >= lo) & (r < lo + 2.0)).sum()) for lo in (-1.0, 1.0, -3.0))
+    return on >= FLOOR_STAND_OUT * max(above, below)
 
 
 def horizontal_plane(q: Array, h0: float, band: float = FLOOR_BAND_REL, seed: int = 0
                      ) -> tuple[Array, float, int, float, int] | None:
-    """``_horizontal_plane`` with the plane's unit normal (z up) first, fitted among the points
+    """The plane (RANSAC, normal within ``FLOOR_TILT_DEG`` of vertical) among the points near
+    height ``-h0``, or None: its unit normal (z up), fitted among the points
     within ``band`` of ``h0`` (relative; a sample of ``FLOOR_SAMPLE`` of them, by ``seed``), then its
     distance to the origin, its support (all the points of ``q`` within the fit's tolerance of
     the plane, wherever they lie along it: the slice near ``h0`` of a plane that tilts counts

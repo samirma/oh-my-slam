@@ -1592,12 +1592,14 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
     below every camera that lies at most the **furniture step** (a constant in `README.md`) below
     the nearest of them. So under a table or a worktop that the cameras look at, the room floor
     is the floor when it is seen; a river below a square, a street below a balcony or a lower
-    storey is not, while a large plane is seen nearer the cameras. A far lower surface never
-    hides a nearer one, however many images show it: planes are looked for again among the
-    points more than the furniture step above the nearest plane found, until there is none (the
-    share that makes a plane large is then of those points). The estimate reads the version's
-    content alone, so the order of the updates does not matter: a far surface that was the only
-    one seen gives way in the version that first shows a nearer one.
+    storey is not, while a large plane is seen nearer the cameras. So that a lower surface does
+    not hide a nearer one by the number of its points, planes are looked for again among the
+    points above the nearest one found, until there is none: the share that makes a plane large
+    is then of those points, and the plane must stand out, its layer denser by a factor
+    (`README.md`) than the layers just above and below it, as a slice of a wall is not. Without
+    a large plane, it is the lowest dense layer below the cameras. This estimate reads the
+    version's content alone, whatever the order of the updates; the version's floor also depends
+    on the previous one (Floor across versions, below).
 
   **Floor across versions** (oms/2.5). On every map, whatever fixed its frame, a version keeps
   the previous version's `floor_z_m` unless the new estimate (by whichever of the rules above

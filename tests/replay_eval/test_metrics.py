@@ -586,6 +586,9 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     assert base.values["grid.floor_height"] == [pytest.approx(0.2)]
     arm = dataclasses.replace(ep, kind="arm", worktop_z=0.2)
     assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]  # still lowest
+    from oh_my_slam.mapping import anchored
+
+    assert rm.FURNITURE_STEP_M == anchored.FURNITURE_STEP_M  # the evaluator imports no package
     over = dataclasses.replace(arm, floor_z=-2.0)  # a level far below the surface stood on
     assert measure(rec, over).values["grid.floor_height"] == [pytest.approx(0.0)]
     high = dataclasses.replace(ep, floor_z=5.0)  # no plane below the cameras: not measured

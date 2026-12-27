@@ -557,8 +557,10 @@ class Volume:
 
     def estimate_floor(self, below: float | None = None, near: float | None = None
                        ) -> float | None:
-        """The floor's height (map.md §6): the lowest large horizontal plane below the cameras
-        (``below``: their lowest height, less ``MIN_CAMERA_HEIGHT_M``). The flat surface
+        """The floor's height for a version whose record holds no ``floor_sigma_m`` (before
+        oms/2.2, ``service.derived``); every later one takes its record's (map.md §6,
+        ``AnchoredMap.floor``). The lowest large horizontal plane below the cameras (``below``:
+        their lowest height, less ``MIN_CAMERA_HEIGHT_M``), the rule of those records. The flat surface
         points' heights, in ``FLOOR_BIN_M`` bins smoothed over ``FLOOR_SMOOTH_BINS``, are
         searched for peaks holding at least ``FLOOR_PEAK_SHARE`` of the highest one; the floor is
         the mean height of the points within ``FLOOR_REFINE_M`` of the lowest such peak, or of

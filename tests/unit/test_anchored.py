@@ -740,7 +740,7 @@ def test_floor_candidates_and_the_vote() -> None:
     c = an.floor_candidates(pts)
     assert c[0] == pytest.approx(0.5, abs=0.01) and any(abs(h - 0.2) < 0.01 for h in c)
     assert an.floor_candidates(wall[:100]) == []
-    assert an._horizontal_plane(plane(0.5, 50), 0.5) is None
+    assert an.horizontal_plane(plane(0.5, 50), 0.5) is None
     assert an.floor_candidates(np.column_stack([wall[:, :2], -np.abs(wall[:, 2]) - 0.1])) == []
     s = ScaleState(heights=[[0.04, 1.0, 2.5], [0.04, 1.02], [0.04, 0.98, 0.4], [0.04, 3.0]])
     s.estimate(0.0)
