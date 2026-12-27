@@ -92,28 +92,28 @@ def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
     assert ao.one_place(a, _side(5, "door", "rs", 0.01)) == 0.0
 
 
-def _piece(oid: int, label: str, x0: float, x1: float, version: int, z: float = 0.9
-           ) -> MapObject:
+def _piece(oid: int, label: str, x0: float, x1: float, z: float = 0.9) -> MapObject:
     o = _side(oid, label, "ab", 0.0)
     x, y = np.meshgrid(np.linspace(x0, x1, 20), np.linspace(0.1, 0.5, 20))
     o.points = np.tile(np.stack([x.ravel(), y.ravel(), np.full(400, z)], 1), (2, 1)
                        ).astype(np.float32)
     o.box = ao.fitted_box(o.points, label, None)
-    o.first_seen_version, o.published = version, True
+    o.published = True
     return o
 
 
 def test_pieces_of_one_worktop_are_one_object(tmp_path: Path) -> None:
     """The views of a long worktop name its ends a desk and a bed: they lie on one measured
-    surface. A published id of an earlier version stays, as does what lies elsewhere."""
+    surface. A published id of an earlier update stays, as does what lies elsewhere."""
     om = ObjectMap(tmp_path)
     om.surfaces = [ao.Surface(0.9, [[0, 0], [2, 0], [2, 0.6], [0, 0.6]], 1.2, [1, 0.3],
                               [0, 0, 2, 0.6])]
-    om.objects = [_piece(1, "desk", 0.0, 0.6, 1), _piece(2, "bed", 1.4, 2.0, 2),
-                  _piece(3, "table", 1.0, 1.3, 1), _piece(4, "bed", 1.4, 2.0, 2, z=0.5),
-                  _piece(5, "desk", 3.0, 3.6, 2), _piece(6, "toaster", 0.0, 0.6, 2),
-                  _piece(7, "carpet", 0.0, 0.6, 2)]
-    om._join_surfaces(2, None)
+    om.objects = [_piece(1, "desk", 0.0, 0.6), _piece(2, "bed", 1.4, 2.0),
+                  _piece(3, "table", 1.0, 1.3), _piece(4, "bed", 1.4, 2.0, z=0.5),
+                  _piece(5, "desk", 3.0, 3.6), _piece(6, "toaster", 0.0, 0.6),
+                  _piece(7, "carpet", 0.0, 0.6)]
+    om.created = {2, 4, 5, 6, 7}
+    om._join_surfaces(None)
     assert [o.id for o in om.objects] == [1, 3, 4, 5, 6, 7]
     assert om.by_id()[1].box is not None and len(om.by_id()[1].sightings) == 4
     assert set(om.by_id()[1].votes) == {"desk", "bed"}
@@ -260,6 +260,6 @@ def test_the_objects_judge_as_far_as_the_cloud_is_fused(
         return real(self, views, *a, **k)  # type: ignore[arg-type]
 
     monkeypatch.setattr(ObjectMap, "update", update)
-    ao.fuse_objects(m, [(p, None, tmp_path, done) for p in pls], 1, lambda path, r, d, size: d)
+    ao.fuse_objects(m, [(p, None, tmp_path, done) for p in pls], lambda path, r, d, size: d)
     assert [v.range_m for v in got] == [ao.JUDGE_MAX_DEPTH_M, fusion_range_m(got[1].depth)]
     assert got[1].range_m > ao.JUDGE_MAX_DEPTH_M

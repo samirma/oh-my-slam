@@ -1,4 +1,4 @@
-"""Locate with uncertainty (api.md §6, O5): one frame's pose in a map version, its sigmas from the
+"""Locate with uncertainty (api.md §6, O5): one frame's pose in a map, its sigmas from the
 fit, and the rival hypothesis that makes it ambiguous.
 
 The map side is a ``Index`` of keyframes: their SIFT keypoints and descriptors (``extract``), the
@@ -283,11 +283,11 @@ class Keyframe:
 @dataclass
 class Index:
     keyframes: list[Keyframe]
-    # the version's map floor (its height and sigma; api.md §6 "Floor points", oms/2.13): its
+    # the map's floor (its height and sigma; api.md §6 "Floor points", oms/2.13): its
     # floor points never place a frame alone; None without a map floor
     floor: tuple[float, float] | None = None
-    # the relative sigma of the version's measured depth scale that widens a floor point's band
-    # (0 for a monocular version, whose scale places no floor)
+    # the relative sigma of the map's measured depth scale that widens a floor point's band
+    # (0 for a monocular map, whose scale places no floor)
     floor_scale: float = 0.0
     _flann: Any = None
     _owner: NDArray[np.int64] | None = None

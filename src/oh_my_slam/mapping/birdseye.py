@@ -1,5 +1,5 @@
-"""The bird's-eye image of a map (map.md §8; the service's versioned read ``GET birdseye.png``
-draws each version with ``render``).
+"""The bird's-eye image of a map (map.md §8; the service's read ``GET birdseye.png``
+draws each state with ``render``).
 
 An orthographic projection along the map's up axis (+z) onto its horizontal plane, one scale for
 both axes, as one 8-bit RGB PNG: image right is map +x, image up is map +y (seen from above). The

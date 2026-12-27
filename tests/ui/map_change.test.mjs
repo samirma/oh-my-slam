@@ -1,11 +1,11 @@
 // ui.md §4 "Labels", §5 "Layers" and "Another map": nothing of a map stays when
-// another is selected, even one of equal version and object count; the view is fitted anew then,
-// not at a new version; the 3-D layers and point size; labels that would overlap.
+// another is selected, even one of equal updated_at and object count; the view is fitted anew
+// then, not at a commit; the 3-D layers and point size; labels that would overlap.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
-import { VersionHold } from '../../src/oh_my_slam/service/ui/js/load.mjs';
+import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
 import { View3d, legend3d, lineArrays } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
@@ -40,20 +40,22 @@ function withDom(fn) {
 }
 
 const bin = (dtype, shape, array) => ({ dtype, shape, order: 'C', encoding: 'base64', data: Buffer.from(array.buffer).toString('base64') });
-const points = (map, x) => ({ map, map_version: 1, voxel_m: 0.04, truncated: false, xyz: bin('float32', [1, 3], new Float32Array([x, 0, 0])),
+const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
+const points = (map, x) => ({ map, updated_at: AT(1), voxel_m: 0.04, truncated: false, xyz: bin('float32', [1, 3], new Float32Array([x, 0, 0])),
   rgb: bin('uint8', [1, 3], new Uint8Array([255, 0, 0])), object_id: bin('uint32', [1], new Uint32Array([1])) });
 const box = (id, extra = {}) => ({ id, label: 'cup', centre_m: [0, 0, 0.5], size_m: [0.2, 0.2, 0.2], yaw_deg: 0, state: 'confirmed', color: [10, 20, 30], ...extra });
-const summary = (map, hi, version = 1) => ({ map, map_version: version, latest_version: version, floor_z_m: 0, cameras: {}, bounds_m: { min: [0, 0, 0], max: [hi, hi, 1] } });
+const summary = (map, hi, n = 1) => ({ map, updated_at: AT(n), floor_z_m: 0, cameras: {}, bounds_m: { min: [0, 0, 0], max: [hi, hi, 1] } });
 
-// an app of maps a and b, both at version 1 with one object, whose reads answer from `bodies`
+// an app of maps a and b, both committed at the same instant with one object, whose reads answer
+// from `bodies`
 function setup() {
   const app = new App();
   app.syncPollers = () => {};
-  app.maps = [{ name: 'a', latest_version: 1 }, { name: 'b', latest_version: 1 }];
-  const bodies = { 'a|points|1': points('a', 1), 'b|points|1': points('b', 2), 'a|objects|1': { objects: [box(1)] }, 'b|objects|1': { objects: [box(1, { color: [200, 0, 0] })] } };
-  app.want = (kind, version = app.state.shown) => {
-    const body = bodies[`${app.state.map}|${kind}|${version}`];
-    return body ? { state: 'ok', body } : { state: 'loading' };
+  app.maps = ['a', 'b'].map((name) => ({ name, updated_at: AT(1) }));
+  const bodies = { 'a|points': points('a', 1), 'b|points': points('b', 2), 'a|objects': { objects: [box(1)] }, 'b|objects': { objects: [box(1, { color: [200, 0, 0] })] } };
+  app.read = (kind) => {
+    const body = bodies[`${app.state.map}|${kind}`];
+    return body ? { state: 'ok', body, at: AT(1), stale: app.reads.stale(AT(1)) } : { state: 'loading', body: null, at: null, stale: false };
   };
   app.selectMap('a');
   app.summary = summary('a', 4);
@@ -62,7 +64,6 @@ function setup() {
 
 function view3dOf(app) {
   const view = (app.view3d = new View3d(app));
-  view.pointsHold = new VersionHold(0);
   view.fills = [];
   const real = view.fillMesh;
   view.fillMesh = function (m, xyz, rgb) { if (m === this.buffers.points) this.fills.push([xyz[0], ...rgb]); real.call(this, m, xyz, rgb); };
@@ -70,7 +71,7 @@ function view3dOf(app) {
 }
 const drew = (view) => { view.canvas.drawn = []; view.draw(); return view.canvas.drawn.filter((c) => c[0] === 'drawArrays').map((c) => c[1]); };
 
-test('two maps of equal version and object count: the second map\'s points replace the first\'s', () => withDom(() => {
+test('two maps of equal updated_at and object count: the second map\'s points replace the first\'s', () => withDom(() => {
   const { app } = setup();
   const view = view3dOf(app);
   view.update();
@@ -83,7 +84,7 @@ test('two maps of equal version and object count: the second map\'s points repla
   assert.equal(view.buffers.points.count, 1);
 }));
 
-test('while another map loads nothing of the previous one is drawn; a new version keeps the earlier points, stale', () => withDom(() => {
+test('while another map loads nothing of the previous one is drawn; a commit keeps the earlier points, stale', () => withDom(() => {
   const { app, bodies } = setup();
   const view = view3dOf(app);
   view.update();
@@ -91,15 +92,14 @@ test('while another map loads nothing of the previous one is drawn; a new versio
   assert.deepEqual(view.labels.drawn, ['cup #1']);
   view.clip = 0.5;
   view.closer = { centre: [0, 0, 0] };
-  // version 2 of the same map, its points not read yet
-  app.maps[0].latest_version = 2;
-  app.state.shown = 2;
+  // a commit of the same map, its points not read yet
+  app.reads.saw('a', AT(2));
   app.summary = summary('a', 4, 2);
   view.update();
   assert.equal(view.buffers.points.count, 1);
-  assert.deepEqual([view.d.points.state, view.d.points.version, view.d.points.stale], ['loading', 1, true]);
-  delete bodies['b|points|1'];
-  delete bodies['b|objects|1'];
+  assert.deepEqual([view.d.points.at, view.d.points.stale], [AT(1), true]);
+  delete bodies['b|points'];
+  delete bodies['b|objects'];
   app.selectMap('b');
   assert.deepEqual(drew(view), []);
   view.update(); // no summary yet
@@ -136,10 +136,10 @@ test('the 3-D view shows the full height until the slider hides points, and agai
   // Fit changes the camera only
   view.root.all((e) => e.attrs['data-key'] === '3d-fit')[0].on.click();
   assert.equal(view.clip, 2);
-  // fully raised: nothing hidden, not at a taller new version either
+  // fully raised: nothing hidden, nor once the map is taller
   view.clipInput.on.input({ target: { value: '9.5', max: '9.5' } });
   assert.equal(view.clip, null);
-  app.maps[0].latest_version = app.state.shown = 2;
+  app.reads.saw('a', AT(2));
   app.summary = { ...summary('a', 4, 2), bounds_m: { min: [0, 0, 0], max: [4, 4, 12] } };
   view.update();
   assert.ok(cutAt(view).every((z) => z > 1e6));
@@ -151,9 +151,10 @@ test('the closer look and the points coloured by object follow the bodies they a
   const view = view3dOf(app);
   view.colourMode = 'object';
   view.update();
-  bodies['a|objects|1'] = { objects: [box(1, { color: [0, 255, 0] })] }; // as many objects, other colours
+  bodies['a|objects'] = { objects: [box(1, { color: [0, 255, 0] })] }; // as many objects, other colours
   view.update();
   assert.deepEqual(view.fills.at(-1).slice(1), [0, 1, 0]);
+  bodies['a|closer'] = points('a', 1);
   view.closer = { centre: [0, 0, 0] };
   view.update();
   assert.equal(view.buffers.closer.count, 1);
@@ -162,7 +163,7 @@ test('the closer look and the points coloured by object follow the bodies they a
   assert.equal(view.buffers.closer.count, 0);
 }));
 
-test('both views are fitted when the map changes and kept at a new version of it', () => withDom(() => {
+test('both views are fitted when the map changes and kept at a commit of it', () => withDom(() => {
   const { app } = setup();
   const view = view3dOf(app);
   const plan = (app.plan = new PlanView(app));
@@ -172,7 +173,7 @@ test('both views are fitted when the map changes and kept at a new version of it
   view.orbit = { ...view.orbit, yaw: 10 };
   plan.view = { ...plan.view, cx: 9 };
   plan.marks = [[0, 0]];
-  app.setShown(2);
+  app.reads.saw('a', AT(2));
   app.summary = summary('a', 8, 2);
   view.update();
   plan.update();
@@ -188,7 +189,7 @@ test('both views are fitted when the map changes and kept at a new version of it
 
 test('grid layers and bird\'s-eye bitmaps are kept per body: a map made again under its name has its own', () => withDom(() => {
   const plan = new PlanView(setup().app);
-  const grid = (v) => ({ map: 'a', map_version: 1, cell_m: 0.05, z_band_m: [0, 1], height_cap_m: 2, blind_disc: 'full', shape: [1, 1], layers: {
+  const grid = (v) => ({ map: 'a', updated_at: AT(1), cell_m: 0.05, z_band_m: [0, 1], height_cap_m: 2, blind_disc: 'full', shape: [1, 1], layers: {
     state: bin('uint8', [1, 1], new Uint8Array([v])), observations: bin('uint16', [1, 1], new Uint16Array([v])),
     height_m: bin('float32', [1, 1], new Float32Array([v])), floor_observed: bin('uint8', [1, 1], new Uint8Array([1])) } });
   const [a, b] = [grid(1), grid(2)];
@@ -216,13 +217,14 @@ test('the job list of the previous map is dropped when only the selected map\'s 
 
 test('the input image, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-  const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, version: 1 }, staleAt: (v) => v !== 1 };
-  const segs = (o) => lineArrays({}, [box(1)], { image, shown: 1, ...o })[0].length / 6 - 3;
-  assert.deepEqual([segs({}), segs({ image: null }), segs({ boxes: false }), segs({ image: null, boxes: false })], [20, 12, 8, 0]);
+  const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, at: AT(1) } };
+  const mark = { kind: 'image', id: 'f.jpg', ...image, stale: false, uncertain: false };
+  const segs = (o) => lineArrays({}, [box(1)], { cameras: [mark], ...o })[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ cameras: [] }), segs({ boxes: false }), segs({ cameras: [], boxes: false })], [20, 12, 8, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
-  assert.match(legend({ image: 'current' }), /input image: its camera.*objects: box.*object label/);
-  assert.match(legend({ image: 'stale' }), /input image: .*dashed: its pose is of another version/);
-  assert.doesNotMatch(legend({}), /input image|keyframe/);
+  assert.match(legend({ cameras: [mark] }), /input image: its camera.*objects: box.*object label/);
+  assert.match(legend({ cameras: [{ ...mark, stale: true }] }), /input image: .*dashed: stale: the map has changed since/);
+  assert.doesNotMatch(legend({}), /input image|last camera|keyframe/);
   assert.doesNotMatch(legend({ boxes: false }), /objects: box|extent partial/);
   assert.doesNotMatch(legend({ labels: false }), /object label/);
   const { app } = setup();
@@ -239,14 +241,14 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   assert.deepEqual(view.labels.drawn, []);
   assert.equal(view.pick(...at()), null);
   // the input image where the object was: drawn, named and picked, until its own toggle is off
-  app.located = { ...image, pose: { T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.5], [0, 0, 0, 1]], version: 1 } };
+  app.located = new LocatedImage({ map: 'a', name: 'f.jpg', camera: image.camera, body: { map: 'a', updated_at: AT(1),
+    frames: [{ name: 'f.jpg', status: 'located', T_map_cam: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.5], [0, 0, 0, 1]] }] } });
   view.update();
   assert.deepEqual(view.labels.drawn, ['f.jpg']);
   assert.deepEqual(view.pick(...at()), ['image', 'f.jpg']);
-  app.state.shown = 2;
+  app.reads.saw('a', AT(2));
   view.draw();
-  assert.deepEqual(view.labels.drawn, ['f.jpg (version 1, stale)']);
-  app.state.shown = 1;
+  assert.deepEqual(view.labels.drawn, ['f.jpg (stale)']);
   control('3d-show-image').on.change({ target: { checked: false } });
   assert.deepEqual([view.labels.drawn, view.pick(...at())], [[], null]);
   control('3d-point-size').on.input({ target: { value: '6' } });
@@ -260,7 +262,7 @@ test('plan labels that would overlap are left out; the selected and the pointed 
   assert.deepEqual(g.placeLabels([b(0, 3), b(10, 3), b(50, 3)]), [0, 2]);
   assert.deepEqual(g.placeLabels([b(0, 0), b(10, 0), b(20, 3)]), [0, 1]);
   const { app, bodies } = setup();
-  bodies['a|objects|1'] = { objects: [box(1, { centre_m: [2, 2, 0] }), box(2, { centre_m: [2.05, 2, 0] })] };
+  bodies['a|objects'] = { objects: [box(1, { centre_m: [2, 2, 0] }), box(2, { centre_m: [2.05, 2, 0] })] };
   const plan = new PlanView(app);
   plan.update();
   const shown = () => plan.canvas.drawn.filter((t) => t.startsWith('cup'));

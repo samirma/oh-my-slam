@@ -62,7 +62,7 @@ def test_height_sigma_is_the_frame_s_else_the_references_else_the_default() -> N
 
 def test_locate_reports_with_the_references_height_sigma(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """The version's frames record the camera height sigma they carried (the index's
+    """The map's frames record the camera height sigma they carried (the index's
     keyframes take it), and a locate frame without its own sigma is tested with the one its
     answer's references give."""
     from tests.fakes.service import multipart

@@ -10,6 +10,7 @@ import { renderJobs, renderSide } from '../../src/oh_my_slam/service/ui/js/panel
 import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
+const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
 const flush = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => { setImmediate(r); }); };
 
 class FakeNode {
@@ -35,7 +36,7 @@ class FakeElement extends FakeNode {
   close() { this.open = false; }
 }
 
-function page({ maps = [{ name: 'room', latest_version: 2, kept_versions: 2, frames: 7, objects: 1, updated_at: '2026-12-20T10:00:00Z' }] } = {}) {
+function page({ maps = [{ name: 'room', frames: 7, objects: 1, updated_at: AT(2) }] } = {}) {
   globalThis.Node = FakeNode;
   const body = new FakeElement('body');
   const byId = {};
@@ -51,7 +52,7 @@ function page({ maps = [{ name: 'room', latest_version: 2, kept_versions: 2, fra
   Object.assign(app, { texts, maps, health: { capabilities: ['O1', 'O2', 'O3-jobs', 'O5', 'O10'], inference: { state: 'ready' } }, downSince: null });
   app.changed = () => { if (app.modal) app.modal.refresh(); };
   app.syncPollers = () => {};
-  app.want = () => assert.fail('a form reads nothing of the map');
+  app.read = () => assert.fail('a form reads nothing of the map');
   const sent = [];
   app.send = (method, path, o = {}) => new Promise((resolve, reject) => sent.push({ method, path, o, resolve: (b) => resolve({ body: b }), reject }));
   const key = (k) => body.querySelector(`[data-key="${k}"]`);
@@ -97,11 +98,11 @@ test('a new map: nothing is sent until asked, once, in the order of the names, t
   assert.equal(shown, 'j1');
   assert.equal(body.walk().some((e) => e.tag === 'dialog'), false);
   assert.equal(document.activeElement, opener); // the focus went back
-  app.onJob({ job_id: 'j1', map: 'kitchen', state: 'committed', result_version: 1, base_version: null, inputs: [{ status: 'registered' }] });
+  app.onJob({ job_id: 'j1', map: 'kitchen', state: 'committed', updated_at: AT(1), inputs: [{ status: 'registered' }] });
   assert.equal(app.state.map, 'kitchen');
   assert.equal(app.form.items.length, 0); // committed: the form is empty
   app.renderNotice();
-  assert.match(document.getElementById('notice').textContent, /Map kitchen created: version 1/);
+  assert.match(document.getElementById('notice').textContent, /Map kitchen created\. Images: /);
 });
 
 test('after a create that committed, New map starts empty; after a rejected one it keeps its content', async () => {
@@ -123,14 +124,14 @@ test('after a create that committed, New map starts empty; after a rejected one 
   };
   const content = () => [...['name', 'labels', 'height'].map((k) => key(`form-${k}`).value), app.form.items.length];
   await create('one');
-  app.onJob({ job_id: 'one', map: 'one', state: 'rejected', base_version: null, inputs: [{ name: 'a.png', status: 'rejected', reason: 'no_overlap' }], quality: { accepted: false, failed_checks: ['hard_limit'] } });
+  app.onJob({ job_id: 'one', map: 'one', state: 'rejected', inputs: [{ name: 'a.png', status: 'rejected', reason: 'no_overlap' }], quality: { accepted: false, failed_checks: ['hard_limit'] } });
   app.openForm(true);
   assert.deepEqual(content(), ['one', 'mug', '1.2', 1]);
   assert.match(app.form.el.status.textContent, /No map one was created/);
   click('form-close');
   app.form.clear();
   await create('two');
-  app.onJob({ job_id: 'two', map: 'two', state: 'committed', result_version: 1, base_version: null, inputs: [{ status: 'registered' }] });
+  app.onJob({ job_id: 'two', map: 'two', state: 'committed', updated_at: AT(1), inputs: [{ status: 'registered' }] });
   app.openForm(true);
   assert.deepEqual(content(), ['', '', '', 0]);
   assert.doesNotMatch(app.form.el.status.textContent, /two/);
@@ -139,7 +140,7 @@ test('after a create that committed, New map starts empty; after a rejected one 
 test('with no map, or none chosen, a view of a map says so and offers New map', () => {
   const { app } = page({ maps: [] });
   document.getElementById('new-map').textContent = 'New map';
-  for (const v of ['plan', '3d', 'versions']) assert.equal(app.nothingToShow(v), true, v);
+  for (const v of ['plan', '3d']) assert.equal(app.nothingToShow(v), true, v);
   assert.equal(app.nothingToShow('jobs'), false);
   const pane = new FakeElement('div');
   document.body.append(pane);
@@ -210,7 +211,7 @@ test('a taken name offers the map; adding warns of its active job; a name can be
 });
 
 test('a name that differs only by case offers the map by its own name, whose camera is typed still', async () => {
-  const { app, key, type, click, jobs } = page({ maps: [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }] });
+  const { app, key, type, click, jobs } = page({ maps: [{ name: 'room', updated_at: AT(2) }, { name: 'hall', updated_at: AT(1) }] });
   app.selectMap = (m) => {
     app.state.map = m;
     app.summary = { map: m, cameras: { [`${m}-cam`]: { width: 320, height: 240, fx: 200, fy: 200, cx: 160, cy: 120 } } };
@@ -318,11 +319,10 @@ test('a map is deleted once its name is typed and no job of it is active; nothin
   const { app, body, sent, key, type, click, jobs } = page();
   app.state.map = 'room';
   app.selectMap = (m) => { app.state.map = m; };
-  app.loader.cache.set('room|2|objects', { state: 'ok' });
   app.run = { active: false, phase: 'done', map: 'room', parts: [{}], at: 0, sent: 1, jobs: [{ inputs: [] }], isNew: true };
   app.openDelete();
   assert.match(body.textContent, /cannot be undone/);
-  assert.match(body.textContent, /kept versions: 2 .*keyframes: 7/);
+  assert.match(body.textContent, /room · keyframes: 7 · objects: 1 · last changed /);
   await type('delete-name', 'room');
   assert.equal(key('delete-go').disabled, true); // the jobs are not read yet
   jobs({ job_id: 'r1', map: 'room', state: 'queued', progress: 0 });
@@ -341,7 +341,7 @@ test('a map is deleted once its name is typed and no job of it is active; nothin
   click('delete-go');
   sent[1].resolve(null);
   await flush();
-  assert.deepEqual([app.state.map, app.maps.length, app.loader.cache.size, app.modal], [null, 0, 0, null]);
+  assert.deepEqual([app.state.map, app.maps.length, app.modal], [null, 0, null]);
   app.renderNotice(); // told even though an update ended before
   assert.match(document.getElementById('notice').textContent, /^Map room was deleted/);
 });
@@ -369,7 +369,7 @@ test('a job is cancelled after its confirmation, once', async () => {
 
 test('a rejected first job says in the jobs view that no map was created, and what to try', () => {
   const { app } = page({ maps: [] });
-  const job = { job_id: 'j8', map: 'attic', state: 'rejected', base_version: null, inputs: [{ name: 'a', status: 'rejected', reason: 'no_overlap' }], quality: { accepted: false, failed_checks: ['hard_limit'] } };
+  const job = { job_id: 'j8', map: 'attic', state: 'rejected', inputs: [{ name: 'a', status: 'rejected', reason: 'no_overlap' }], quality: { accepted: false, failed_checks: ['hard_limit'] } };
   app.watched.set('j8', job);
   Object.assign(app.state, { view: 'jobs', job: 'j8' });
   app.jobs = { jobs: [job] };
@@ -382,18 +382,20 @@ test('a rejected first job says in the jobs view that no map was created, and wh
 // -- ui.md §13 -----------------------------------------------------------------------------------
 
 const POSE = [[1, 0, 0, 1], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
-const answer = (name, extra = {}, result = {}) => ({ map: 'room', map_version: 2, frames: [{ name, status: 'located', reason: null, T_map_cam: POSE, sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [], ...result }], ...extra });
+const answer = (name, extra = {}, result = {}) => ({ map: 'room', updated_at: AT(2), frames: [{ name, status: 'located', reason: null, T_map_cam: POSE, sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [], ...result }], ...extra });
 
 function locatePage() {
   const p = page();
-  Object.assign(p.app.state, { map: 'room', shown: 1, view: 'jobs' });
+  Object.assign(p.app.state, { map: 'room', view: 'jobs' });
+  p.app.reads.reset('room');
+  p.app.reads.saw('room', AT(1));
   p.app.openLocate();
   return p;
 }
 const choose = async (p, ...files) => { await p.key('form-images').fire('change', { target: { files } }); await flush(); };
 const tick = (p, on) => p.key('form-adding').fire('change', { target: { checked: on } });
 
-test('an image is located in the version shown, once and only when asked; its camera is drawn, the map not changed', async () => {
+test('an image is located in the map, once and only when asked; its camera is drawn, the map not changed', async () => {
   const p = locatePage();
   const { app, sent, key, type, click } = p;
   assert.equal(key('form-send').disabled, true); // no image yet
@@ -410,7 +412,7 @@ test('an image is located in the version shown, once and only when asked; its ca
   await flush();
   assert.deepEqual(sent.map((c) => [c.method, c.path]), [['POST', '/api/maps/room/locate']]);
   const doc = requestOf(sent[0]);
-  assert.deepEqual([doc.version, 'update_map' in doc, doc.frames.length, doc.frames[0].name, doc.frames[0].height_above_floor_m], [1, false, 1, 'hall', 1.2]);
+  assert.deepEqual([Object.keys(doc).sort(), doc.frames.length, doc.frames[0].name, doc.frames[0].height_above_floor_m], [['cameras', 'frames'], 1, 'hall', 1.2]);
   assert.equal(key('form-close').disabled, true); // held while it runs
   sent[0].resolve(answer('hall'));
   await flush();
@@ -419,10 +421,10 @@ test('an image is located in the version shown, once and only when asked; its ca
   assert.equal(app.located.camera.width, 320);
   assert.equal(app.locateForm.items.length, 1); // kept until cleared
   app.renderNotice();
-  assert.match(document.getElementById('notice').textContent, /hall was located in version 2/);
+  assert.match(document.getElementById('notice').textContent, /hall was located in the map/);
 });
 
-test('with the option on: latest and no version, the active-job confirmation; the job\'s commit moves the camera and empties the form', async () => {
+test('with the option on: update_map, the active-job confirmation; the job\'s commit moves the camera and empties the form', async () => {
   const p = locatePage();
   const { app, sent, key, click, jobs } = p;
   await choose(p, png('a.png'));
@@ -435,16 +437,16 @@ test('with the option on: latest and no version, the active-job confirmation; th
   click('form-send');
   await flush();
   const doc = requestOf(sent[0]);
-  assert.deepEqual([doc.update_map, 'version' in doc], [true, false]);
+  assert.equal(doc.update_map, true);
   sent[0].resolve(answer('a.png', { job: { job_id: 'j7', map: 'room', state: 'queued' } }));
   await flush();
   assert.deepEqual([app.located.waiting, app.state.job, app.watched.get('j7').state], ['j7', 'j7', 'queued']);
   assert.equal(app.locateForm.items.length, 1);
   const moved = [[1, 0, 0, 9], ...POSE.slice(1)];
-  app.onJob({ job_id: 'j7', map: 'room', state: 'committed', result_version: 3, inputs: [{ name: 'a.png', status: 'registered', T_map_cam: moved, sigma_pos_m: 0.01, sigma_rot_deg: 0.1 }] });
-  assert.deepEqual([app.located.pose.T[0][3], app.located.pose.version, app.locateForm.items.length, app.locateForm.adding], [9, 3, 0, false]);
+  app.onJob({ job_id: 'j7', map: 'room', state: 'committed', updated_at: AT(3), inputs: [{ name: 'a.png', status: 'registered', T_map_cam: moved, sigma_pos_m: 0.01, sigma_rot_deg: 0.1 }] });
+  assert.deepEqual([app.located.pose.T[0][3], app.located.pose.at, app.locateForm.items.length, app.locateForm.adding], [9, AT(3), 0, false]);
   app.renderNotice();
-  assert.match(document.getElementById('notice').textContent, /a\.png was added to the map: it is in version 3/);
+  assert.match(document.getElementById('notice').textContent, /a\.png was added to the map\./);
 });
 
 test('the job that adds an image empties its form whatever is drawn by then, unless the form was changed since', async () => {
@@ -452,7 +454,7 @@ test('the job that adds an image empties its form whatever is drawn by then, unl
     const p = locatePage();
     delete p.app.syncPollers;
     p.app.polls = { sync() {} };
-    p.app.maps = [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }];
+    p.app.maps = [{ name: 'room', updated_at: AT(2) }, { name: 'hall', updated_at: AT(1) }];
     await choose(p, png('a.png'));
     await tick(p, true);
     p.jobs();
@@ -462,7 +464,7 @@ test('the job that adds an image empties its form whatever is drawn by then, unl
     await flush();
     return p;
   };
-  const commit = (app, id = 'j7') => app.onJob({ job_id: id, map: 'room', state: 'committed', result_version: 3, inputs: [{ name: 'a.png', status: 'registered', T_map_cam: POSE }] });
+  const commit = (app, id = 'j7') => app.onJob({ job_id: id, map: 'room', state: 'committed', updated_at: AT(3), inputs: [{ name: 'a.png', status: 'registered', T_map_cam: POSE }] });
   const held = (app) => app.locateForm.items.length;
   for (const leave of [(app) => app.clearLocated(), (app) => app.selectMap('hall')]) {
     const { app } = await add();
@@ -500,31 +502,36 @@ test('the job that adds an image empties its form whatever is drawn by then, unl
 });
 
 test('a map made again under its name by another client: nothing of the earlier one is kept', () => {
-  const entry = (at, latest) => ({ name: 'room', latest_version: latest, created_at: `2026-12-2${at}T10:00:00Z` });
+  const entry = (made, n) => ({ name: 'room', updated_at: `2026-12-2${made}T10:00:0${n}.000Z`, created_at: `2026-12-2${made}T10:00:00.000Z` });
   const image = { name: 'a.png', pose: null, waiting: null };
+  const hall = { ...entry(0, 1), name: 'hall' };
   const setup = () => {
     const { app } = page();
     app.loader.cancel = () => {};
-    app.onMaps({ maps: [entry(0, 5), { ...entry(0, 1), name: 'hall' }] });
+    app.onMaps({ maps: [entry(0, 5), hall] });
     app.selectMap('room');
-    app.pin(4);
-    app.onSummary({ map: 'room', map_version: 4, latest_version: 5, created_at: entry(0).created_at });
-    app.loader.cache.set('room|4|objects', { version: null }).set('hall|1|objects', { version: null });
-    app.results.set('room|objects|4|', { state: 'ok' });
+    app.onSummary({ map: 'room', ...entry(0, 5) });
+    app.reads.slots.set('objects', { state: 'ok', body: {}, at: entry(0, 5).updated_at });
+    app.onJobs({ jobs: [{ job_id: 'old', map: 'room', state: 'committed', updated_at: entry(0, 5).updated_at, statuses: { registered: 1 } }] }, 'room');
+    app.last.onJob({ job_id: 'old', state: 'committed', updated_at: entry(0, 5).updated_at, inputs: [{ name: 'f', status: 'registered', T_map_cam: POSE }] });
     app.located = image;
+    assert.equal(app.lastCamera.name, 'f');
     return app;
   };
-  const kept = (app) => [app.state.map, app.state.shown, app.state.follow, app.located, [...app.loader.cache.keys()], app.results.size, app.summary];
-  const fresh = (shown) => ['room', shown, true, null, ['hall|1|objects'], 0, null];
+  const kept = (app) => [app.state.map, app.reads.current, app.located, app.reads.slots.size, app.summary, app.lastCamera];
+  const fresh = (n) => ['room', entry(1, n).updated_at, null, 0, null, null];
   let app = setup();
-  app.onMaps({ maps: [entry(0, 6), { ...entry(0, 1), name: 'hall' }] }); // a new version is no new map
-  assert.deepEqual([app.state.shown, app.located, app.results.size], [4, image, 1]);
-  app.onMaps({ maps: [entry(1, 1), { ...entry(0, 1), name: 'hall' }] });
+  app.onMaps({ maps: [entry(0, 6), hall] }); // a commit makes no new map
+  assert.deepEqual([app.reads.current, app.located, app.reads.slots.size, app.lastCamera.stale], [entry(0, 6).updated_at, image, 1, true]);
+  app.onMaps({ maps: [entry(1, 1), hall] });
   assert.deepEqual(kept(app), fresh(1));
   assert.match(app.note.text, /Map room was deleted and made again by another client/);
+  // the earlier map's job is still in the list: it is not the new map's last update
+  app.onJobs({ jobs: [{ job_id: 'old', map: 'room', state: 'committed', updated_at: entry(0, 5).updated_at, statuses: { registered: 1 } }] }, 'room');
+  assert.deepEqual([app.last.wanted, app.last.none.key], [null, 'last_none_recent']);
   // the summary may tell it first, or the list only after one without the map
   app = setup();
-  app.onSummary({ map: 'room', map_version: 4, latest_version: 4, created_at: entry(1).created_at });
+  app.onSummary({ map: 'room', ...entry(1, 4) });
   assert.deepEqual(kept(app), fresh(4));
   app.note = null;
   app.onMaps({ maps: [entry(1, 4)] }); // told once
@@ -532,11 +539,11 @@ test('a map made again under its name by another client: nothing of the earlier 
   app = setup();
   app.onMaps({ maps: [] });
   app.onMaps({ maps: [entry(1, 2)] });
-  assert.deepEqual(kept(app), ['room', 2, true, null, ['hall|1|objects'], 0, null]);
-  // one that is not selected: its reads alone
+  assert.deepEqual(kept(app), fresh(2));
+  // one that is not selected: the selected one keeps its own
   app = setup();
   app.onMaps({ maps: [entry(0, 5), { ...entry(1, 1), name: 'hall' }] });
-  assert.deepEqual([app.state.shown, app.located, [...app.loader.cache.keys()], app.note], [4, image, ['room|4|objects'], null]);
+  assert.deepEqual([app.located, app.reads.slots.size, app.lastCamera.name, app.note], [image, 1, 'f', null]);
 });
 
 test('an error or no answer draws nothing new, keeps the form and is told; with the option on it may have started a job', async () => {
@@ -547,8 +554,8 @@ test('an error or no answer draws nothing new, keeps the form and is told; with 
   await choose(p, png('a.png'));
   const status = () => app.locateForm.el.status.textContent;
   const fail = async (exc) => { click('form-send'); await flush(); sent.at(-1).reject(exc); await flush(); };
-  await fail(new ReadError('version_gone', 'no such version', 404));
-  assert.match(status(), /not located\. version_gone: no such version/);
+  await fail(new ReadError('map_not_found', 'no such map', 404));
+  assert.match(status(), /not located\. map_not_found: no such map/);
   await fail(new ReadError('unreachable', 'no answer'));
   assert.match(status(), /No answer.*map was not changed/);
   await tick(p, true);
@@ -595,14 +602,13 @@ test('locating needs O5 alone; its option needs an update\'s groups, and is disa
 test('the input image\'s panel: its pose with sigmas, its warning and its job; cleared by the operator and with its map', async () => {
   const { app } = locatePage();
   app.locateForm.modal.close();
-  Object.assign(app, { shown: () => ({ state: 'none' }), summary: { map: 'room', map_version: 2, floor_z_m: 0.5 } });
-  app.state.shown = 2;
+  Object.assign(app, { read: () => ({ state: 'none' }), summary: { map: 'room', updated_at: AT(2), floor_z_m: 0.5 } });
   app.state.view = 'plan';
   const image = (extra, result) => new LocatedImage({ map: 'room', name: 'a.png', camera: {}, body: answer('a.png', extra, result) });
   app.showLocated(image({}, { ambiguity: { pos_m: 2, rot_deg: 90 }, rivals: [{ pos_m: 2, rot_deg: 90, support: 0.5 }] }));
   const side = new FakeElement('aside');
   const text = () => { renderSide(app, side); return side.textContent; };
-  assert.match(text(), /Input image: a\.pngmap_version 2/);
+  assert.match(text(), /Input image: a\.pngupdated_at 2026-12-/);
   assert.match(text(), /1\.00 m ± 0\.020 m/);
   assert.match(text(), /another place in the map also fits this image, 2\.00 m and 90\.0° away/);
   assert.match(text(), /support 50\.0 %/);
@@ -613,9 +619,9 @@ test('the input image\'s panel: its pose with sigmas, its warning and its job; c
   // another image takes its place; another map keeps nothing of it
   app.showLocated(image({ job: { job_id: 'j8', map: 'room', state: 'queued' } }));
   app.showLocated(image({}, { status: 'rejected', reason: 'plain', T_map_cam: null }));
-  assert.match(text(), /could not be located in version 2\. The image is too plain/);
+  assert.match(text(), /could not be located in the map\. The image is too plain/);
   assert.doesNotMatch(text(), /j8|Camera pose, located/);
-  app.maps = [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }];
+  app.maps = [{ name: 'room', updated_at: AT(2) }, { name: 'hall', updated_at: AT(1) }];
   app.selectMap('hall');
   assert.deepEqual([app.located, app.note], [null, null]);
   // answered after its map was left: told, not drawn

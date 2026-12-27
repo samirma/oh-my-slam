@@ -9,7 +9,6 @@ import { UPLOAD_CAP_BYTES, UpdateRun, activeJobs, adviceKeys, checkSummary, choo
 import { levelWarning } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { send } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { isWrite, writes } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
-import { Loader } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 const flush = async () => { for (let i = 0; i < 20; i++) await null; };
@@ -101,7 +100,7 @@ function run(parts, over = {}) {
     committed: (part) => log.push(part.items[0]), ...over });
   return { r, calls, log };
 }
-const job = (id, state, more = {}) => ({ job_id: id, map: 'm', state, base_version: null, inputs: [], ...more });
+const job = (id, state, more = {}) => ({ job_id: id, map: 'm', state, inputs: [], ...more });
 
 test('the parts are sent one after another, each once the job before it committed', async () => {
   const { r, calls, log } = run(['p1', 'p2']);
@@ -119,10 +118,10 @@ test('the parts are sent one after another, each once the job before it committe
   r.onJob(job('j1', 'committed'));
   await flush();
   assert.deepEqual([calls.length, calls[1].body, log], [2, 'p2', ['p1']]);
-  calls[1].resolve(job('j2', 'committed', { result_version: 2 })); // ended already when answered
+  calls[1].resolve(job('j2', 'committed')); // ended already when answered
   await flush();
   assert.deepEqual([r.phase, r.active, r.unsent, log], ['done', false, false, ['p1', 'p2']]);
-  assert.match(runLine(texts, r, []).text, /created: version 2/);
+  assert.match(runLine(texts, r, []).text, /Map m created\. Images: /);
 });
 
 test('a run stops at the first failure, and by the operator', async () => {
@@ -197,7 +196,6 @@ test('what to try comes from the reasons, the turning camera first unless poses 
 test('a job that made no map says so; one of a map that exists does not', () => {
   assert.equal(jobOutcome(job('j', 'rejected'), [{ name: 'other' }]).noMap, true);
   assert.equal(jobOutcome(job('j', 'cancelled'), [{ name: 'm' }]).noMap, false);
-  assert.equal(jobOutcome(job('j', 'rejected', { base_version: 3 }), []).noMap, false); // a map deleted since
   assert.equal(jobOutcome(job('j', 'rejected'), null).noMap, false); // the maps are not read yet
   assert.equal(jobOutcome(job('j', 'committed'), []), null);
   assert.equal(jobOutcome(job('j', 'queued'), []), null);
@@ -276,11 +274,4 @@ test('the write function sends the writes of §12 and the locate of §13 alone a
     assert.equal(isWrite(m, p), false, p);
     await assert.rejects(send(m, p, { request: () => assert.fail('sent') }), /never sends/);
   }
-});
-
-test('the reads kept of a deleted map are forgotten, the others stay', async () => {
-  const loader = new Loader(async (path) => ({ body: path }));
-  for (const key of ['m|1|objects', 'n|1|objects']) loader.cache.set(key, { state: 'ok', body: key });
-  loader.forget((key) => key.startsWith('m|'));
-  assert.deepEqual([...loader.cache.keys()], ['n|1|objects']);
 });

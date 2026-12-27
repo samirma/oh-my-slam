@@ -6,14 +6,17 @@ import { PollSet } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 
 const active = (id) => ({ job_id: id, map: 'm', state: 'registering' });
 
-function page(state, { running = null, run = null, modal = null } = {}) {
+function page(state, { running = null, run = null, modal = null, last = true } = {}) {
   globalThis.requestAnimationFrame = () => {};
   const app = new App();
   app.polls = { sync: (want) => { app.want = want; }, wake() {} };
   const sent = [];
   app.loader = { light: (path) => { sent.push(path); return path; } };
-  app.health = { capabilities: ['O5', 'O11'] };
-  Object.assign(app.state, { map: 'm', shown: 3 }, state);
+  app.health = { capabilities: ['O3-jobs', 'O5', 'O11'] };
+  Object.assign(app.state, { map: 'm' }, state);
+  app.reads.reset('m');
+  app.reads.saw('m', '2026-12-27T10:00:00.000Z');
+  app.last.on = last;
   app.summary = { map: 'm', running_job: running };
   app.run = run && { phase: 'waiting', job: active(run), onJob() {}, onGone() {} };
   app.modal = modal;
@@ -22,7 +25,7 @@ function page(state, { running = null, run = null, modal = null } = {}) {
 }
 
 test('the light polls are never more than five, and every watched job is among them', () => {
-  for (const view of ['plan', '3d', 'jobs', 'versions', 'service']) {
+  for (const view of ['plan', '3d', 'jobs', 'service']) {
     for (const modal of [null, {}]) {
       for (const running of [null, 'j1']) {
         for (const job of [null, 'j2']) {
@@ -48,10 +51,26 @@ test('the light polls are never more than five, and every watched job is among t
   }
 });
 
-test('a dialog has the job list polled beside a watched job; no view polls anything else', () => {
-  assert.deepEqual(page({ view: 'plan' }, { running: 'j1' }).names, ['health', 'maps', 'summary', 'job:0']);
-  assert.deepEqual(page({ view: 'plan' }, { running: 'j1', modal: {} }).names, ['health', 'maps', 'summary', 'jobs', 'job:0']);
-  assert.deepEqual(page({ view: 'plan' }, { modal: {} }).names, ['health', 'maps', 'summary', 'jobs']);
+test('one job list is polled: that of the last camera in a view of the map, and first that of a dialog or of the jobs view', () => {
+  const watched = { running: 'j1' };
+  for (const [view, opts, names, list] of [
+    ['plan', {}, ['health', 'maps', 'summary', 'jobs'], '/api/jobs?map=m&limit=50'],
+    ['3d', watched, ['health', 'maps', 'summary', 'jobs', 'job:0'], '/api/jobs?map=m&limit=50'],
+    ['plan', { ...watched, last: false }, ['health', 'maps', 'summary', 'job:0'], null],
+    ['plan', { ...watched, modal: {} }, ['health', 'maps', 'summary', 'jobs', 'job:0'], '/api/jobs?limit=50'],
+    ['plan', { modal: {}, last: false }, ['health', 'maps', 'summary', 'jobs'], '/api/jobs?limit=50'],
+    ['jobs', {}, ['health', 'maps', 'summary', 'jobs'], '/api/jobs?limit=50'],
+    ['service', {}, ['health', 'maps', 'summary'], null],
+  ]) {
+    const got = page({ view }, opts);
+    assert.deepEqual(got.names, names, view);
+    if (list) assert.equal(got.app.want.get('jobs').read(), list);
+  }
+  // without the jobs of api.md no list is asked for the last camera
+  const { app } = page({ view: 'plan' });
+  app.health = { capabilities: ['O1', 'O5'] };
+  app.syncPollers();
+  assert.deepEqual([...app.want.keys()], ['health', 'maps', 'summary']);
 });
 
 test('watched jobs that share a poll take turns, each answer its own job', () => {
@@ -141,7 +160,7 @@ test('no job is read twice within 2 s, whatever is selected meanwhile', async ()
 test('a job whose reads fail backs off on its own, whichever poll reads it, and slows no other', async () => {
   for (const [view, job, run] of [['3d', null, 'j3'], ['jobs', 'j3', null]]) { // two polls, and one shared
     const clock = new Clock();
-    const { app } = page({ view, job }, { running: 'j1', run });
+    const { app } = page({ view, job }, { running: 'j1', run, last: false });
     const at = { j1: [], j3: [] };
     let failing = true;
     app.polls = new PollSet({ clock });

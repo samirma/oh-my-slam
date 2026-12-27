@@ -19,6 +19,7 @@ import pytest
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import standpoint as sp
+from tests.fakes.service import state
 from tests.synth.room import Room, base_pose, jpeg, png_depth, render
 from tests.unit.test_service_api import client as old  # noqa: F401
 from tests.unit.test_service_prior_first import client  # noqa: F401
@@ -441,7 +442,7 @@ def test_a_lattice_locked_turn_is_depth_inconsistent(
     assert {n for n, i in st.items() if i["reason"] == "depth_inconsistent"} == {
         f"f{i}" for i in range(7)}
     assert set(st["f3"]["depth_inconsistent_with"]) == {"f0"}
-    names = [f["name"] for f in client.version("m")["frames"]]
+    names = [f["name"] for f in client.record("m")["frames"]]
     assert names == ["f7"]
 
 
@@ -545,7 +546,7 @@ def test_too_close_keeps_the_conflict_of_the_placement_it_demotes(tmp_path: Any)
 
 def _stands(c: Any) -> list[np.ndarray]:
     assert c.service.derived is not None
-    return [s.T_map_cam for s in c.service.derived.get("m", c.service.store.latest("m")).stands]
+    return [s.T_map_cam for s in c.service.derived.get(state(c.service.store)).stands]
 
 
 def test_a_contradicted_prior_makes_no_camera_stand(
@@ -570,7 +571,7 @@ def test_a_contradicted_prior_makes_no_camera_stand(
     assert job["state"] == "committed"
     assert (job["inputs"][0]["status"], job["inputs"][0]["detail"]) == (
         "kept_at_prior", "conflict_unsupported")
-    rows = {r["name"]: r for r in c.service.store.version("m")["frames"]}
+    rows = {r["name"]: r for r in c.record("m")["frames"]}
     assert rows["b0"].get("no_stand") is True and "no_stand" not in rows["a0"]
     stands = _stands(c)
     assert len(stands) == 2 and all(not np.allclose(s, off) for s in stands)

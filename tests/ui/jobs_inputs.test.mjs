@@ -1,5 +1,5 @@
 // ui.md §6 and §7 in the panels themselves, against a minimal DOM that keeps each element's
-// listeners: a job's version links show that version of the job's own map; its inputs table has
+// listeners: a job's inputs table has
 // every field of an input status but its pose, each with its unit; the pose is not in the raw body
 // either, and the input image's panel shows that of its own image alone (§13).
 import test from 'node:test';
@@ -26,7 +26,6 @@ class FakeElement extends FakeNode {
   all(tag) { return [this.tag === tag ? [this] : [], ...this.children.filter((c) => c instanceof FakeElement).map((c) => c.all(tag))].flat(); }
   byKeyAll() { return [this, ...this.children.filter((c) => c instanceof FakeElement).flatMap((c) => c.byKeyAll())]; }
 }
-const click = (el) => el.on.click({ preventDefault() {} });
 
 function withDom(fn) {
   globalThis.Node = FakeNode;
@@ -45,42 +44,25 @@ function withDom(fn) {
 
 const T = [[1, 0, 0, 1.5], [0, 1, 0, 0.05], [0, 0, 1, -2], [0, 0, 0, 1]];
 
-function jobsApp(job, calls) {
+function jobsApp(job) {
   return {
-    state: { map: 'm', shown: 4, view: 'jobs', job: job.job_id, select: null }, texts, has: () => true,
-    jobs: { schema: 'oms/2.20', jobs: [job], truncated: false }, jobsAll: true,
+    state: { map: 'm', view: 'jobs', job: job.job_id, select: null }, texts, has: () => true,
+    jobs: { schema: 'oms/3.0', jobs: [job], truncated: false }, jobsAll: true,
     watched: new Map([[job.job_id, job]]), jobErrors: new Map(),
-    want: () => assert.fail('the jobs view reads nothing of the map'),
-    showVersion: (map, n) => calls.push(['showVersion', map, n]),
+    read: () => assert.fail('the jobs view reads nothing of the map'),
+    reads: { stale: () => false }, summaryRead: () => null,
     syncPollers() {}, changed() {},
   };
 }
 
-test("a job's version links show that version of the job's own map", () => withDom(() => {
-  const calls = [];
-  const job = { schema: 'oms/2.20', job_id: 'j9', map: 'other', state: 'committed', created_at: '2026-12-20T10:00:00Z',
-    base_version: 6, provisional_version: null, result_version: 7, latest_version: 7 };
-  const app = jobsApp(job, calls);
-  const view = new FakeElement('section');
-  const side = new FakeElement('aside');
-  renderJobs(app, view, side);
-  const links = side.byKeyAll().filter((e) => e.tag === 'a' && /^v-\d+$/.test(e.attrs['data-key'] || ''));
-  assert.deepEqual(links.map((a) => a.textContent), ['v6', 'v7', 'v7']); // provisional null: a dash
-  assert.ok(side.textContent.includes('provisional —'));
-  click(links[0]);
-  click(links[1]);
-  assert.deepEqual(calls, [['showVersion', 'other', 6], ['showVersion', 'other', 7]]);
-}));
-
 test("a job's inputs: every field of an input status with its unit; its pose is nowhere in the panel", () => withDom(() => {
-  const calls = [];
-  const job = { schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
+  const job = { schema: 'oms/3.0', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [
       { name: 'f1', status: 'registered', reason: null, detail: null, T_map_cam: T, stereo_scale: { scale: 1.01, sigma_rel: 0.034 },
         body_link: { from: 'f0', state: 'used', reason: null, rotation_deg: 12.345, rotation_residual_deg: 0.24 } },
       { name: 'f2', status: 'kept_at_prior', reason: 'too_close', detail: 'conflict_unsupported', T_map_cam: T },
     ] };
-  const app = jobsApp(job, calls);
+  const app = jobsApp(job);
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
   renderJobs(app, view, side);
@@ -123,15 +105,15 @@ function rawOf(root, key) {
 const at = (x) => [[1, 0, 0, x], ...T.slice(1)];
 
 test('the raw body of a job, whoever sent it, holds no camera pose, and the panel says so (ui.md §7)', () => withDom(() => {
-  const job = { schema: 'oms/2.26', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
+  const job = { schema: 'oms/3.0', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [{ name: 'f1', status: 'registered', inliers: 41, T_map_cam: at(7.125) }, { name: 'f2', status: 'rejected', reason: 'blur', T_map_cam: null }] };
-  const app = jobsApp(job, []);
+  const app = jobsApp(job);
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
   renderJobs(app, view, side);
   const raw = rawOf(side, 'raw-job');
   assert.ok(!raw.includes('T_map_cam') && !raw.includes('7.125'), raw);
-  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/2.26')); // the rest is as sent
+  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/3.0')); // the rest is as sent
   assert.ok(side.textContent.includes(texts.write.job_poses_left_out));
   assert.deepEqual(job.inputs[0].T_map_cam, at(7.125)); // the body itself is untouched
   // a job that holds none is shown as it is, without the line
@@ -142,9 +124,9 @@ test('the raw body of a job, whoever sent it, holds no camera pose, and the pane
 
 test("the input image's panel shows, of its job's poses, that of its own image alone (ui.md §13)", () => withDom(() => {
   const inputs = [{ name: 'a.png', status: 'registered', T_map_cam: at(7.125) }, { name: 'b.png', status: 'registered', T_map_cam: at(8.375) }];
-  const job = { schema: 'oms/2.26', job_id: 'j3', map: 'm', state: 'committed', result_version: 4, inputs };
-  const located = new LocatedImage({ map: 'm', name: 'a.png', camera: {}, body: { map: 'm', map_version: 3, frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
-  const app = { ...jobsApp(job, []), located, planOptions: {}, staleText: () => null, summary: null, shown: () => ({ state: 'none' }), compared: () => null };
+  const job = { schema: 'oms/3.0', job_id: 'j3', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:04.000Z', inputs };
+  const located = new LocatedImage({ map: 'm', name: 'a.png', camera: {}, body: { map: 'm', updated_at: '2026-12-27T10:00:03.000Z', frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
+  const app = { ...jobsApp(job), located, planOptions: {}, summary: null, read: () => ({ state: 'none' }) };
   Object.assign(app.state, { view: 'plan', select: { kind: 'image', id: 'a.png' } });
   const side = new FakeElement('aside');
   renderSide(app, side);
@@ -157,10 +139,10 @@ test("the input image's panel shows, of its job's poses, that of its own image a
 
 test("the map picker writes each map's last commit in local time with its age (ui.md §10)", () => withDom(() => {
   const els = {};
-  globalThis.document.getElementById = (id) => (els[id] ||= new FakeElement(id === 'map-picker' || id === 'version-picker' ? 'select' : 'div'));
+  globalThis.document.getElementById = (id) => (els[id] ||= new FakeElement(id === 'map-picker' ? 'select' : 'div'));
   globalThis.requestAnimationFrame = () => {};
   const app = new App();
-  app.maps = [{ name: 'm', latest_version: 2, frames: 5, objects: 1, updated_at: new Date(Date.now() - 120000).toISOString() }];
+  app.maps = [{ name: 'm', frames: 5, objects: 1, updated_at: new Date(Date.now() - 120000).toISOString() }];
   app.renderPickers();
   assert.match(els['map-picker'].textContent, /last commit \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \(2 min ago\)/);
   app.polls.sync(new Map());

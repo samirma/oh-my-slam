@@ -1,14 +1,15 @@
 // The 3-D view (ui.md §5): the fused points of one points read over the summary's bounds, the
-// input image's camera as a frustum, the objects as boxes, the floor and the map axes, in hand-written
+// input image's and the last camera as frustums, the objects as boxes, the floor and the map axes, in hand-written
 // WebGL 2 (README "Operator console"). z is kept up.
 
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, orbitKey, perspective, project } from './mat.mjs';
 import { button, fill, h } from './dom.mjs';
-import { boundsOf, colourOf, has, listOf, textColour } from './fields.mjs';
+import { boundsOf, colourOf, listOf, textColour } from './fields.mjs';
+import { LAST, cameraLabel, cameraWords } from './last_camera.mjs';
+import { LastSwitch } from './last_switch.mjs';
 import { PALETTE } from './plan.mjs';
-import { LIMITS, VersionHold } from './load.mjs';
 
 const VS = `#version 300 es
 uniform mat4 uViewProj;
@@ -34,8 +35,10 @@ void main() {
   colour = vec4(vColour, 1.0);
 }`;
 const GREY = [0.55, 0.55, 0.55];
-const FRUSTUM_M = 0.25; // the input image's frustum depth
-const STALE_DASH_M = [0.03, 0.02]; // its dash and gap when its pose is of another version
+const CAMERAS = { // each camera's colour and its frustum's depth: the last one's is the larger (ui.md §14)
+  image: { colour: PALETTE.image, depth: 0.25 },
+  [LAST]: { colour: PALETTE.last, depth: 0.35 },
+};
 const HEIGHT_SPAN_M = 2.0; // the height colouring runs over 0-2 m above floor_z_m
 const SELECT_MARGIN_M = 0.05; // the selected box's second outline, this far outside it
 const POINT_PX = { min: 1, max: 8, start: 3 }; // the points' size on the screen, in CSS pixels
@@ -57,26 +60,19 @@ export class View3d {
     this.clip = null; // metres; null: the map's full height, the default
     this.orbit = null;
     this.closer = null; // {centre}
-    // the overview and the closer look each read points of a new version at most every 30 s
-    this.pointsHold = new VersionHold(LIMITS.pointsSpacingMs);
-    this.closerHold = new VersionHold(LIMITS.pointsSpacingMs);
-    this.drawn = { points: null, closer: null }; // {map, version, body}: the points read drawn
     this.build();
     this.gl = this.canvas.getContext('webgl2', { antialias: true });
     if (this.gl) this.initGl();
   }
 
   // Another map is selected: nothing of the previous one stays, and the view is fitted to the new
-  // one's bounds once they are read. A new version of the same map keeps the view (ui.md §5).
+  // one's bounds once they are read. A commit of the same map keeps the view (ui.md §5).
   reset() {
     this.d = null;
     this.orbit = null;
     this.vp = null;
     this.clip = null;
     this.closer = null;
-    this.pointsHold.reset();
-    this.closerHold.reset();
-    this.drawn = { points: null, closer: null };
     this.uploaded = { points: null, closer: null };
     for (const m of Object.values(this.buffers || {})) m.count = 0;
   }
@@ -90,6 +86,7 @@ export class View3d {
     this.sizeText = h('span', { class: 'muted' }, ` ${this.pointPx} px`);
     this.sizeInput = h('input', { type: 'range', min: String(POINT_PX.min), max: String(POINT_PX.max), step: '1', value: String(this.pointPx), 'data-key': '3d-point-size', 'aria-label': 'Point size in pixels', oninput: (e) => this.setPointSize(Number(e.target.value)) });
     const layer = (k, text) => h('label', {}, h('input', { type: 'checkbox', checked: this.show[k], 'data-key': `3d-show-${k}`, onchange: (e) => this.setShown(k, e.target.checked) }), ` ${text}`);
+    this.last = new LastSwitch(this.app, '3d');
     this.info = h('div', { class: 'readout' });
     this.note = h('div', { class: 'readout' });
     this.root = h('div', { class: 'view3d' },
@@ -97,7 +94,7 @@ export class View3d {
         h('label', {}, 'Points colour ', this.colourSelect),
         h('label', {}, 'Point size ', this.sizeInput, this.sizeText),
         h('label', {}, 'Clip above ', this.clipInput),
-        layer('image', 'input image'), layer('boxes', 'object boxes'), layer('labels', 'object labels'),
+        layer('image', 'input image'), layer('boxes', 'object boxes'), layer('labels', 'object labels'), this.last.root,
         h('label', {}, h('input', { type: 'checkbox', 'data-key': '3d-struck', onchange: (e) => { this.showStruck = e.target.checked; this.uploadLines(); this.refresh(); } }), ' struck objects'),
         button('Top view', () => { if (this.orbit) { this.orbit.pitch = 89.9; this.orbit.yaw = -90; this.draw(); } }, { 'data-key': '3d-top' }),
         button('Fit', () => { this.orbit = null; this.draw(); }, { 'data-key': '3d-fit' }),
@@ -142,7 +139,7 @@ export class View3d {
     gl.linkProgram(p);
     this.prog = p;
     this.loc = { vp: gl.getUniformLocation(p, 'uViewProj'), size: gl.getUniformLocation(p, 'uSize'), clip: gl.getUniformLocation(p, 'uClip'), pos: gl.getAttribLocation(p, 'aPos'), col: gl.getAttribLocation(p, 'aColour') };
-    this.buffers = { points: this.mesh(), closer: this.mesh(), lines: this.mesh() };
+    this.buffers = { points: this.mesh(), closer: this.mesh(), lines: this.mesh(), top: this.mesh() };
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -180,17 +177,20 @@ export class View3d {
   }
 
   summary() {
-    const a = this.app;
-    return a.summary && a.summary.map === a.state.map ? a.summary : null;
+    const s = this.app.summaryRead();
+    return s && s.body;
   }
 
   update() {
     const a = this.app;
     const params = this.pointsParams();
+    this.last.update();
     this.d = {
-      objects: a.has('O8') ? a.shown('objects') : { state: 'off' },
-      points: params && a.has('O6') ? this.pointsRead('points', this.pointsHold, params, this.boxReady()) : { state: params ? 'off' : 'none' },
-      closer: this.closer ? this.pointsRead('closer', this.closerHold, this.closerParams()) : null,
+      objects: a.has('O8') ? a.read('objects') : { state: 'off' },
+      // the overview's box is the summary's bounds: after a commit it waits for the new summary, so
+      // that the new state and its new bounds make one read (ui.md §9)
+      points: params && a.has('O6') ? a.read('points', params, !a.summaryRead().stale) : { state: params ? 'off' : 'none' },
+      closer: this.closer ? a.read('closer', this.closerParams()) : null,
     };
     if (!this.gl) {
       fill(this.note, h('span', { class: 'error' }, 'This browser has no WebGL 2: the 3-D view cannot be drawn. The other views work.'));
@@ -200,44 +200,6 @@ export class View3d {
     this.uploadLines();
     this.draw();
     this.renderInfo();
-  }
-
-  // Whether the overview's box (the summary's bounds_m) is the version shown's: after the views
-  // move to a new version, the summary polled until then is the previous version's, whose
-  // bounds would make a read the new version's own bounds repeat (ui.md §9: points at most
-  // every 30 s). A summary without map_version is taken as the version shown's.
-  boxReady() {
-    const s = this.summary();
-    return !s || !has(s, 'map_version') || s.map_version === this.app.state.shown;
-  }
-
-  // A points read (`slot`: the overview or the closer look); a new version's again at most
-  // every 30 s (ui.md §9, `hold`): until then the earlier version's, marked stale. While its box
-  // is not yet the version shown's (`ready` false) nothing is read and the hold is not moved, so
-  // a new version and its new box make one read.
-  pointsRead(slot, hold, params, ready = true) {
-    const a = this.app;
-    if (!ready) return this.drawnPoints(slot);
-    const { wait } = hold.pick(a.state.map, a.state.shown);
-    if (wait > 0) {
-      if (!this.retry) this.retry = setTimeout(() => { this.retry = null; a.changed(); }, wait);
-      return this.drawnPoints(slot);
-    }
-    const r = a.want('points', a.state.shown, params);
-    if (r.state === 'ok') this.drawn[slot] = { map: a.state.map, version: a.state.shown, body: r.body };
-    const drawn = this.drawn[slot];
-    // while a new version of this map loads, or when its read failed: the earlier points, stale
-    if (r.state !== 'ok' && drawn && drawn.map === a.state.map) return { ...r, body: drawn.body, stale: drawn.version !== a.state.shown, version: drawn.version };
-    return { ...r, stale: false, version: a.state.shown };
-  }
-
-  // The points already drawn, marked stale when of another version: never a second read of the
-  // earlier version (whose answer may no longer be kept) nor a read of the new one.
-  drawnPoints(slot) {
-    const a = this.app;
-    const drawn = this.drawn[slot];
-    if (drawn && drawn.map === a.state.map) return { state: 'ok', body: drawn.body, stale: drawn.version !== a.state.shown, version: drawn.version };
-    return { state: 'loading', stale: false, version: a.state.shown };
   }
 
   closerParams() {
@@ -256,24 +218,18 @@ export class View3d {
     // one such box at a time: the previous one is dropped
     this.dropCloser();
     this.closer = { centre: centre.map((v) => Math.round(v * 1000) / 1000) };
-    // a new box is a new region: read at the version shown at once
-    this.closerHold.reset();
-    this.drawn.closer = null;
     this.app.changed();
   }
 
   // The closer look's box is no longer open (cleared or replaced, ui.md §5, §9): its answers are
   // dropped and its reads still queued never sent.
   dropCloser() {
-    const closer = (k) => typeof k === 'string' && k.includes('|points|') && k.includes('"voxel":0.01');
-    for (const k of [...this.app.results.keys()]) if (closer(k)) this.app.results.delete(k);
-    this.app.loader.drop((j) => closer(j.key));
+    this.app.reads.close(['closer'], { forget: true });
   }
 
-  // The input image to draw (ui.md §13): one with a pose, while its layer is on.
-  inputImage() {
-    const image = this.app.located;
-    return image && image.pose && this.show.image ? image : null;
+  // The cameras to draw (ui.md §13, §14), the last one under the input image's.
+  cameras() {
+    return this.app.cameras(this.show.image);
   }
 
   objects() {
@@ -307,7 +263,7 @@ export class View3d {
         this.uploaded[slot] = null;
         continue;
       }
-      // filled from these very bodies: two maps can have equal versions and object counts
+      // filled from these very bodies: two maps can have equal instants and object counts
       const from = [body, this.colourMode, this.colourMode === 'object' ? this.d.objects && this.d.objects.body : null,
         this.colourMode === 'height' ? this.summary() && this.summary().floor_z_m : null];
       const was = this.uploaded[slot];
@@ -318,9 +274,14 @@ export class View3d {
   }
 
   uploadLines() {
-    const [xyz, rgb] = lineArrays(this.summary(), this.objects(), {
-      select: this.app.state.select, showStruck: this.showStruck, closer: this.closer, image: this.inputImage(), shown: this.app.state.shown, boxes: this.show.boxes });
-    if (this.gl) this.fillMesh(this.buffers.lines, new Float32Array(xyz), new Float32Array(rgb));
+    if (!this.gl) return;
+    const fillLines = (mesh, [xyz, rgb]) => this.fillMesh(mesh, new Float32Array(xyz), new Float32Array(rgb));
+    const { select } = this.app.state;
+    const cameras = this.cameras();
+    fillLines(this.buffers.lines, lineArrays(this.summary(), this.objects(), {
+      select, showStruck: this.showStruck, closer: this.closer, cameras: cameras.filter((c) => c.kind === LAST), boxes: this.show.boxes }));
+    // drawn after the rest and over what is as far: two cameras at one place share their lines
+    fillLines(this.buffers.top, cameraLines(cameras.filter((c) => c.kind !== LAST), select));
   }
 
   // -- drawing ------------------------------------------------------------------------------
@@ -368,9 +329,10 @@ export class View3d {
     // the clip hides points only (ui.md §5): the camera, boxes and references stay
     const clip = this.clip === null ? NO_CLIP : this.clip;
     for (const [name, mode, size, top] of [['points', gl.POINTS, this.pointPx * dpr, clip],
-      ['closer', gl.POINTS, (this.pointPx + 0.5) * dpr, clip], ['lines', gl.LINES, 1, NO_CLIP]]) {
+      ['closer', gl.POINTS, (this.pointPx + 0.5) * dpr, clip], ['lines', gl.LINES, 1, NO_CLIP], ['top', gl.LINES, 1, NO_CLIP]]) {
       const m = this.buffers[name];
       if (!m.count) continue;
+      gl.depthRange(0, name === 'top' ? 0.9999 : 1);
       gl.uniform1f(this.loc.size, size);
       gl.uniform1f(this.loc.clip, top);
       gl.bindVertexArray(m.vao);
@@ -379,8 +341,15 @@ export class View3d {
     gl.bindVertexArray(null);
     ctx.font = '12px system-ui, sans-serif';
     if (this.show.labels) this.drawLabels(ctx, w, hgt);
-    const image = this.inputImage();
-    if (image) this.drawLabel(ctx, w, hgt, g.position(image.pose.T), `${image.name}${image.staleAt(this.app.state.shown) ? ` (version ${image.pose.version}, stale)` : ''}`, PALETTE.image);
+    this.drawCameraLabels(ctx, w, hgt);
+  }
+
+  // The cameras' names; where they would overlap, the input image's is the one kept (ui.md §14).
+  drawCameraLabels(ctx, w, hgt) {
+    const labels = this.cameras().reverse().map((c, i) => ({ text: cameraLabel(c), at: g.position(c.pose.T), colour: CAMERAS[c.kind].colour, rank: i }))
+      .map((l) => ({ ...l, p: project(this.vp, l.at, w, hgt) })).filter((l) => l.p && l.p[2] <= 1);
+    const boxes = labels.map((l) => ({ x: l.p[0], y: l.p[1], w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
+    for (const i of g.placeLabels(boxes)) this.drawLabel(ctx, w, hgt, labels[i].at, labels[i].text, labels[i].colour);
   }
 
   // A text beside a point of the map, on an edge of the background's colour.
@@ -412,10 +381,8 @@ export class View3d {
       if (r.state === 'loading') notes.push(h('span', { class: 'loading' }, `${name}: loading… `));
       if (r.state === 'error') notes.push(h('span', { class: 'error' }, `${name}: ${r.error.code}: ${r.error.message} `));
       if (r.state === 'off') notes.push(h('span', { class: 'muted' }, `${name}: not served by this service (capabilities) `));
-      if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: showing version ${r.version} (stale) `));
+      if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: as of ${fmt.instant(r.at)} (stale) `));
     }
-    const behind = this.app.staleText();
-    if (behind) notes.push(h('span', { class: 'stale-mark' }, `${behind} `));
     fill(this.note, notes);
     const p = d.points && d.points.body;
     const b = boundsOf(this.summary());
@@ -425,7 +392,7 @@ export class View3d {
       this.clipInput.max = String(range.max);
       this.clipInput.value = String(this.clip === null ? range.max : this.clip);
     }
-    fill(this.info, p ? `map_version ${p.map_version} · ${p.xyz.shape[0]} points · voxel_m ${fmt.metres(p.voxel_m)} · truncated ${p.truncated} · ` +
+    fill(this.info, p ? `${p.xyz.shape[0]} points · voxel_m ${fmt.metres(p.voxel_m)} · truncated ${p.truncated} · ` +
       clipText(this.clip) +
       (d.closer && d.closer.body ? ` · closer look: ${d.closer.body.xyz.shape[0]} points at ${fmt.metres(d.closer.body.voxel_m)}` : '') +
       ` · ${COLOUR_WORDS[this.colourMode]}` : '');
@@ -434,12 +401,11 @@ export class View3d {
 
   // Every layer that is on, with its units (ui.md §10).
   renderLegend() {
-    const image = this.inputImage();
     const items = legend3d({
       colourMode: this.colourMode,
       floor: this.summary() ? this.summary().floor_z_m : null, clip: this.clip,
       struck: this.showStruck, closer: Boolean(this.closer), ...this.show,
-      image: image ? (image.staleAt(this.app.state.shown) ? 'stale' : 'current') : null,
+      cameras: this.cameras(),
     });
     fill(this.legend, items.map(([colour, text]) => {
       const mark = h('span', { class: 'swatch', 'aria-hidden': 'true' });
@@ -455,10 +421,10 @@ export class View3d {
     const w = this.canvas.clientWidth, hgt = this.canvas.clientHeight;
     let best = null, bestD = 12;
     // what is hidden is not picked
-    const image = this.inputImage();
-    if (image) {
-      const p = project(this.vp, g.position(image.pose.T), w, hgt);
-      if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) return ['image', image.name];
+    // where both cameras are, the input image's is the one selected (ui.md §14)
+    for (const c of this.cameras().reverse()) {
+      const p = project(this.vp, g.position(c.pose.T), w, hgt);
+      if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) return [c.kind, c.id];
     }
     for (const o of this.show.boxes || this.show.labels ? this.objects() : []) {
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
@@ -518,12 +484,10 @@ export class View3d {
   }
 }
 
-// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the
-// input image's frustum (`image`, dashed when its pose is not of the version `shown`), object
-// boxes and the closer-look cube. A record that lacks a field it needs (a later
-// minor removed it) is left out and the rest drawn; a summary without bounds_m has no floor
-// squares (ui.md §3 "Later minors").
-export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, image = null, shown = null, boxes = true } = {}) {
+// Line vertices [xyz, rgb] drawn record by record: one that lacks a field it needs (a later minor
+// removed it) is left out and the rest drawn (ui.md §3 "Later minors"). `record(draw)`: `draw(seg)`
+// adds segments by `seg(from, to, colour)`.
+function lineList() {
   const xyz = [], rgb = [];
   const record = (draw) => {
     const px = [], pc = [];
@@ -535,6 +499,43 @@ export function lineArrays(s, objects, { select = null, showStruck = false, clos
     }
     for (let i = 0; i < px.length; i++) { xyz.push(px[i]); rgb.push(pc[i]); }
   };
+  return { lines: [xyz, rgb], record };
+}
+
+// Each camera of `cameras` (LocatedImage.mark, LastCamera.mark): a frustum from its intrinsics, or
+// its axes when they are not known; dashed when stale, dotted when `kept_at_prior`. A selected one
+// has a second rectangle beyond.
+function drawCameras(record, cameras, select) {
+  for (const camera of cameras) record((seg) => {
+    const { colour, depth } = CAMERAS[camera.kind];
+    const { T } = camera.pose;
+    const c = g.rgbOf(colour).map((v) => v / 255);
+    const dash = g.cameraDash(camera, g.CAMERA_DASH_3D);
+    const line = (a, b) => (dash ? g.dashes3d(a, b, ...dash) : [[a, b]]).forEach(([p, q]) => seg(p, q, c));
+    const rectangle = (corners) => corners.forEach((k, i) => line(k, corners[(i + 1) % 4]));
+    // the square of unknown intrinsics stands in for the image only where the camera is selected
+    const at = (d) => g.frustum(camera.camera || { width: 1, height: 1, cx: 0.5, cy: 0.5, fx: 2, fy: 2 }, T, d);
+    if (camera.camera) {
+      const { centre, corners } = at(depth);
+      for (const k of corners) line(centre, k);
+      rectangle(corners);
+    } else {
+      for (const [a, b] of g.cameraAxes(T, depth)) line(a, b);
+    }
+    if (select && select.kind === camera.kind) rectangle(at(depth * 1.3).corners);
+  });
+}
+
+export function cameraLines(cameras, select = null) {
+  const { lines, record } = lineList();
+  drawCameras(record, cameras, select);
+  return lines;
+}
+
+// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the cameras,
+// object boxes and the closer-look cube; a summary without bounds_m has no floor squares.
+export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, cameras = [], boxes = true } = {}) {
+  const { lines, record } = lineList();
   const floor = s && typeof s.floor_z_m === 'number' ? s.floor_z_m : 0;
   // the floor at floor_z_m as 1 m squares, and the axes at the origin
   const bounds = boundsOf(s);
@@ -550,17 +551,7 @@ export function lineArrays(s, objects, { select = null, showStruck = false, clos
     seg([0, 0, 0], [0, 1, 0], [0.3, 0.85, 0.4]);
     seg([0, 0, 0], [0, 0, 1], [0.35, 0.55, 1]);
   });
-  // drawn with the camera the image was sent with: the map may not hold it
-  if (image && image.camera) record((seg) => {
-    const c = g.rgbOf(PALETTE.image).map((v) => v / 255);
-    const line = image.staleAt(shown) ? (a, b) => { for (const [p, q] of g.dashes3d(a, b, ...STALE_DASH_M)) seg(p, q, c); } : (a, b) => seg(a, b, c);
-    const rectangle = (corners) => corners.forEach((k, i) => line(k, corners[(i + 1) % 4]));
-    const fr = g.frustum(image.camera, image.pose.T, FRUSTUM_M);
-    for (const k of fr.corners) line(fr.centre, k);
-    rectangle(fr.corners);
-    // selected: a second image rectangle beyond its frustum (ui.md §10)
-    if (select && select.kind === 'image') rectangle(g.frustum(image.camera, image.pose.T, FRUSTUM_M * 1.3).corners);
-  });
+  drawCameras(record, cameras, select);
   for (const o of boxes ? objects : []) record((seg) => {
     if (o.state === 'struck' && !showStruck) return;
     const selected = select && select.kind === 'object' && select.id === String(o.id);
@@ -586,7 +577,7 @@ export function lineArrays(s, objects, { select = null, showStruck = false, clos
     const k = g.boxCorners({ centre_m: closer.centre, size_m: [1, 1, 1], yaw_deg: 0 });
     for (const [i, j] of g.BOX_EDGES) seg(k[i], k[j], [0.35, 0.82, 1]);
   });
-  return [xyz, rgb];
+  return lines;
 }
 
 // An object's display color as 0-1 [r, g, b]; a record without `color` is drawn
@@ -602,10 +593,15 @@ function clipText(clip) {
 
 // The 3-D view's legend entries [colour or null, text] (ui.md §10: every layer that is on, with
 // its units).
-export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck = false, closer = false, image = null, boxes = true, labels = true } = {}) {
+export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck = false, closer = false, cameras = [], boxes = true, labels = true } = {}) {
   const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; ${clipText(clip)}`]];
-  if (image) out.push([PALETTE.image, `input image: its camera, a frustum ${fmt.metres(FRUSTUM_M)} deep${image === 'stale' ? ', dashed: its pose is of another version than the one shown' : ''}`]);
-  if (image || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, frustum rectangle beyond)`]);
+  for (const c of cameras) {
+    const { colour, depth } = CAMERAS[c.kind];
+    const { what, dash, why } = cameraWords(c);
+    const drawn = c.camera ? `a frustum ${fmt.metres(depth)} deep` : `its viewing direction, ${fmt.metres(depth)} long, and its up axis (its intrinsics are not known)`;
+    out.push([colour, `${what}, ${drawn}${dash ? `, ${dash}: ${why}` : ''}`]);
+  }
+  if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's second rectangle beyond)`]);
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],
     [null, 'moved object: dashed arrow from moved_from_m to centre_m, label "(moved)"']);

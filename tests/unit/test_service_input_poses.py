@@ -1,6 +1,6 @@
 """The only camera pose an answer gives is that of an image of its own request (map.md §2): every
-read, a dry run, a locate, an analysis, a later job and a revert of a map of two updates are
-walked for the poses and the camera centres of the other requests' images; the extents a version
+read, a dry run, a locate, an analysis and a later job of a map of two updates are
+walked for the poses and the camera centres of the other requests' images; the extents a map
 answers (``MapSummary.bounds_m``, the bird's-eye image) come from its cloud and objects alone; the
 schema gives a pose to an image's own status only."""
 
@@ -28,7 +28,7 @@ from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.store import Store, cloud_box
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, multipart, plain
+from tests.fakes.service import FakeBackend, FakeInference, multipart, plain, record, rewrite, state
 from tests.synth.table import K_TABLE
 from tests.unit.test_anchored_objects import EYES
 from tests.unit.test_service_analyse import ALL, An
@@ -180,7 +180,7 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
 
     def cameras(but: frozenset[str] = frozenset()) -> dict[str, np.ndarray]:
         held = {r["name"]: np.asarray(r["T_map_cam"])[:3, 3]
-                for r in app.service.store.version("t")["frames"]}
+                for r in record(app.service.store, "t")["frames"]}
         return {**{f"{n} as sent": c for n, c in sent.items() if n not in but},
                 **{f"{n} as held": c for n, c in held.items() if n not in but}}
 
@@ -212,12 +212,11 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
     box = "min=-9,-9,-9&max=9,9,9&voxel_m=0.02"
     reads: dict[str, list[str]] = {
         "/api/health": [""], "/api/openapi.json": [""], "/api/maps": [""],
-        "/api/jobs": ["", "?map=t"], "/api/jobs/{id}": [""], "/api/maps/{name}": ["", "?version=1"],
-        "/api/maps/{name}/versions": [""], "/api/maps/{name}/objects": ["", "?version=1"],
-        "/api/maps/{name}/grid": ["", "?version=1", "?cell_m=0.02&footprint_radius_m=0.2"],
-        "/api/maps/{name}/points": [f"?{box}", f"?{box}&version=1"],
-        "/api/maps/{name}/birdseye": ["", "?version=1"],
-        "/api/maps/{name}/birdseye.png": ["", "?version=1"]}
+        "/api/jobs": ["", "?map=t"], "/api/jobs/{id}": [""], "/api/maps/{name}": [""],
+        "/api/maps/{name}/objects": [""],
+        "/api/maps/{name}/grid": ["", "?cell_m=0.02&footprint_radius_m=0.2"],
+        "/api/maps/{name}/points": [f"?{box}"],
+        "/api/maps/{name}/birdseye": [""], "/api/maps/{name}/birdseye.png": [""]}
     gets = {e.path: e for e in ENDPOINTS if e.method == "GET"}
     assert set(reads) == set(gets)
     for path, queries in reads.items():
@@ -227,21 +226,9 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
             doc = _png_text(app, url) if path.endswith(".png") \
                 else app.get(url, gets[path].responses[200])
             assert leaks(doc, cameras(own), own) == [], url
-    r = app.http.post("/api/maps/t/revert", json={"to_version": 1})
-    assert leaks(app.check(r, "MapSummary"), cameras()) == []
 
 
 # -- extents ---------------------------------------------------------------------------------------
-
-
-def _forget(app: An) -> None:
-    """The derived versions read again from disk, as after a restart."""
-    d = app.service.derived
-    assert d is not None
-    with d._lock:
-        d._cache.clear()
-        d._latest.clear()
-        d._prepared.clear()
 
 
 def test_the_bounds_are_the_cloud_s_whatever_the_cameras_and_the_record(app: An) -> None:
@@ -253,7 +240,7 @@ def test_the_bounds_are_the_cloud_s_whatever_the_cameras_and_the_record(app: An)
     centre = np.asarray(fr[0]["prior"]["T_map_cam"])[:3, 3]
     d = app.service.derived
     assert d is not None
-    xyz = d.get("t", 1).cloud()["xyz"]
+    xyz = d.get(state(app.service.store, "t")).cloud()["xyz"]
     assert xyz[:, 1].min() > centre[1] + 0.05  # the camera stands behind everything it sees
     summary = app.get("/api/maps/t", "MapSummary")
     assert summary["bounds_m"] == cloud_box(xyz)
@@ -261,21 +248,19 @@ def test_the_bounds_are_the_cloud_s_whatever_the_cameras_and_the_record(app: An)
     bottom = np.asarray(meta["pixel_to_map"]) @ [0, meta["height"] - 1, 1]
     assert bottom[1] > centre[1]  # the image ends before the camera's place, margin included
     text = _png_text(app, "/api/maps/t/birdseye.png")
-    assert set(text) == {"map", "map_version", "Description", "pixel_to_map", "map_to_pixel",
+    assert set(text) == {"map", "updated_at", "Description", "pixel_to_map", "map_to_pixel",
                          "metres_per_pixel", "legend", "scale_source", "scale_sigma_rel"}
 
-    path = app.service.store.dir("t") / "versions" / "1.json"
-    record = json.loads(path.read_text())
-    del record["bounds_of"]
-    record["bounds_m"] = cloud_box(np.vstack([xyz, centre]))
-    assert record["bounds_m"] != summary["bounds_m"]
-    path.write_text(json.dumps(record))
-    _forget(app)
-    assert app.get("/api/maps/t", "MapSummary") == summary
-    reverted = app.http.post("/api/maps/t/revert", json={"to_version": 1}).json()
-    assert reverted["map_version"] == 2 and reverted["bounds_m"] == summary["bounds_m"]
-    assert app.get("/api/maps/t", "MapSummary")["bounds_m"] == summary["bounds_m"]
-    assert json.loads(path.read_text()) == record
+    def earlier(rec: dict[str, Any]) -> None:
+        del rec["bounds_of"]
+        rec["bounds_m"] = cloud_box(np.vstack([xyz, centre]))
+
+    path = rewrite(app.service, "t", earlier)
+    stored = path.read_text()
+    assert json.loads(stored)["bounds_m"] != summary["bounds_m"]
+    for _ in range(2):  # computed once, then kept
+        assert app.get("/api/maps/t", "MapSummary") == summary
+    assert path.read_text() == stored
 
 
 def test_a_map_without_points_answers_its_origin(app: An) -> None:
@@ -285,7 +270,7 @@ def test_a_map_without_points_answers_its_origin(app: An) -> None:
     job = app.update("t", [{"name": "w", "image": "w", "camera_id": "cam", "prior": prior}],
                      {"w": plain(K_TABLE.width, K_TABLE.height)}, cameras={"cam": CAM})
     assert job["state"] == "committed" and job["inputs"][0]["status"] == "kept_at_prior", job
-    assert app.service.store.version("t")["points"] == 0
+    assert record(app.service.store, "t")["points"] == 0
     zero = {"min": [0.0] * 3, "max": [0.0] * 3}
     assert app.get("/api/maps/t", "MapSummary")["bounds_m"] == zero
     meta = app.get("/api/maps/t/birdseye", "Birdseye")

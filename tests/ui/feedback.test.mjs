@@ -46,8 +46,10 @@ class FakeSend {
 
 function appWith(send) {
   const app = new App();
-  app.loader = new Loader((p, o) => send.send(p, o));
-  Object.assign(app.state, { map: 'm', shown: 3 });
+  app.loader = app.reads.loader = new Loader((p, o) => send.send(p, o));
+  app.syncPollers = () => {}; // the polls are not under test here
+  app.maps = [{ name: 'm', updated_at: '2026-12-27T10:00:00.000Z' }];
+  app.selectMap('m');
   return app;
 }
 
@@ -60,25 +62,25 @@ test('a read is shown in progress in the task that sends it, drawn at the next f
   try {
     const send = new FakeSend();
     const app = appWith(send);
-    app.changed(); // a render is asked: the panel is drawn at the next animation frame
-    const r = app.want('grid');
+    // choosing the map asked a render: the panel is drawn at the next animation frame
+    const r = app.read('grid');
     // in progress at once, before the fetch answers: the request is already sent
     assert.equal(r.state, 'loading');
-    assert.equal(app.shown('grid').state, 'loading');
+    assert.equal(app.reads.held('grid').state, 'loading');
     assert.equal(send.calls.length, 1);
-    assert.equal(send.calls[0].path, '/api/maps/m/grid?version=3');
+    assert.equal(send.calls[0].path, '/api/maps/m/grid');
     assert.equal(app.loader.inFlight, 1);
     assert.equal(frames.length, 1);
     assert.deepEqual(timers.filter((ms) => ms >= 100), []);
-    send.calls[0].resolve({ schema: 'oms/2.20', map_version: 3 });
+    send.calls[0].resolve({ schema: 'oms/3.0', updated_at: '2026-12-27T10:00:00.000Z' });
     await flush();
-    assert.equal(app.want('grid').state, 'ok');
+    assert.equal(app.read('grid').state, 'ok');
     // a failed read: its code and message are kept for its panel
-    const o = app.want('objects');
+    const o = app.read('objects');
     assert.equal(o.state, 'loading');
     send.calls[1].reject(new ReadError('internal', 'the objects could not be read'));
     await flush();
-    const failed = app.want('objects');
+    const failed = app.read('objects');
     assert.equal(failed.state, 'error');
     assert.equal(failed.error.code, 'internal');
     assert.equal(failed.error.message, 'the objects could not be read');
@@ -115,7 +117,7 @@ test('a failed read shows its code and message in its panel: map list, health, j
   renderService(app, view, side);
   assert.ok(view.textContent.includes('health: internal: boom'));
   assert.ok(!view.textContent.includes('loading'));
-  app.onHealth({ schema: 'oms/2.20', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
+  app.onHealth({ schema: 'oms/3.0', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
   assert.equal(app.healthError, null);
   app.onHealthError(err);
   renderService(app, view, side);
@@ -127,7 +129,7 @@ test('a failed read shows its code and message in its panel: map list, health, j
   app.jobsError = err;
   renderJobs(app, view, side);
   assert.ok(view.textContent.includes('job list: internal: boom'));
-  app.jobs = { schema: 'oms/2.20', jobs: [], truncated: false };
+  app.jobs = { schema: 'oms/3.0', jobs: [], truncated: false };
   renderJobs(app, view, side);
   assert.ok(view.textContent.includes('job list: internal: boom (the list below is the last one read)'));
   assert.ok(view.textContent.includes('No kept job.'));
@@ -137,7 +139,7 @@ test('a failed read shows its code and message in its panel: map list, health, j
   // the bird's-eye metadata: in the plan view's notes, as the image
   const note = new FakeElement('div');
   const plan = { d: { objects: null, grid: null, png: null, birdseye: { state: 'loading' } }, app, overlays: {}, note,
-    echo: new FakeElement('div'), renderMeasure() {}, renderCompare() {}, renderLegend() {} };
+    echo: new FakeElement('div'), renderMeasure() {}, renderLegend() {} };
   PlanView.prototype.renderTexts.call(plan);
   assert.ok(note.textContent.includes("bird's-eye metadata: loading…"));
   plan.d.birdseye = { state: 'error', error: new ReadError('internal', 'no metadata') };
@@ -154,7 +156,7 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   const app = new App();
   const syncs = [];
   app.polls = { sync: (want) => syncs.push(want), wake() {} };
-  Object.assign(app.state, { map: 'm', shown: 3, view: 'jobs', job: 'j1' });
+  Object.assign(app.state, { map: 'm', view: 'jobs', job: 'j1' });
   app.summary = { map: 'm', running_job: 'j1' };
   const last = () => syncs[syncs.length - 1];
   const paths = [];
@@ -169,23 +171,23 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   assert.ok(last().has('job:0'));
   assert.equal(app.watched.get('j1').error.code, 'unreachable');
   // an answer: the error is gone, the body kept
-  asked().ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
+  asked().ok({ schema: 'oms/3.0', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
   assert.equal(app.jobErrors.has('j1'), false);
   // a transient failure: the last body stays, the error beside it, and the job is polled again
   asked().err(new ReadError('internal', 'boom'));
   assert.equal(app.watched.get('j1').state, 'registering');
   assert.equal(app.jobErrors.get('j1').code, 'internal');
-  app.syncPollers(); // a new version shown, a view change, an overlay toggle
+  app.syncPollers(); // a view change, a dialog opened
   assert.ok(last().has('job:0'));
   fakeDom();
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
-  app.jobs = { schema: 'oms/2.20', jobs: [], truncated: false };
+  app.jobs = { schema: 'oms/3.0', jobs: [], truncated: false };
   renderJobs(app, view, side);
   assert.ok(side.textContent.includes('job read: internal: boom (below: the last answer)'));
   assert.ok(side.textContent.includes('registering'));
   // a terminal state ends the poll
-  asked().ok({ schema: 'oms/2.20', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
+  asked().ok({ schema: 'oms/3.0', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
   assert.ok(!last().has('job:0'));
   renderJobs(app, view, side);
   assert.ok(!side.textContent.includes('job read:'));

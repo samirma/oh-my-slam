@@ -1,8 +1,10 @@
 """The navigation and locate reads (O5, O6): ``POST locate`` (api.md §6),
-``GET grid`` and ``GET points`` (map.md §6-7), from the versions ``derived`` keeps.
+``GET grid`` and ``GET points`` (map.md §6-7), from what ``derived`` keeps of a map's
+state. The answers leave out what every answer about a map says of its state
+(``store.State.header``: ``app`` adds it).
 
-Region, passage and frontier ids are stable across versions and requests: each map keeps a
-registry (``derived/ids.json``) of the features it has answered, and a new feature takes the id of
+Region, passage and frontier ids are stable across updates and requests: each map keeps a
+registry (``ids.json``) of the features it has answered, and a new feature takes the id of
 the registered one of its kind that it matches (centre within ``ID_MATCH_M``, and for a region an
 area within a factor ``ID_AREA_RATIO``), else the next free id."""
 
@@ -31,9 +33,9 @@ from oh_my_slam.service.cameras import (
     mapper_depth,
     same_camera,
 )
-from oh_my_slam.service.derived import Derived, DerivedVersion
+from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.store import IDS, State, Store
 
 log = get_logger("oh_my_slam.service.nav")
 
@@ -108,7 +110,7 @@ class Ids:
     def assign(self, name: str, kind: str, items: list[tuple[NDArray[np.float64], float]]
                ) -> list[int]:
         """Ids of the features ``items`` (centre, area or 0) of one kind."""
-        path = self.store.dir(name) / "derived" / "ids.json"
+        path = self.store.dir(name) / IDS
         with self._lock:
             try:
                 reg = json.loads(path.read_text())
@@ -142,7 +144,7 @@ class Ids:
                     if e["id"] == out[i]:
                         e["c"], e["a"] = [_r(c[0]), _r(c[1])], _r(area)
             reg[f"next_{kind}"] = nxt
-            if path.parent.parent.is_dir():  # not a map deleted meanwhile, which it would recreate
+            if path.parent.is_dir():  # not a map deleted meanwhile, which it would recreate
                 atomic_write_json(path, reg)
         return out
 
@@ -174,10 +176,10 @@ def blind_disc(params: Any, footprint: float | None) -> str:
     return str(raw)
 
 
-def grid_answer(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
+def grid_answer(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
                 footprint: float | None, height_cap: float = HEIGHT_CAP_M,
                 disc: str = DEFAULT_BLIND_DISC) -> GridAnswer:
-    """``grid``, computed once per version and parameters (``DerivedVersion.answer``; the
+    """``grid``, computed once per state and parameters (``DerivedState.answer``; the
     default blind disc's key is the one of before oms/2.9)."""
     key = ("grid", cell, z_min, z_max, footprint, height_cap)
     out: GridAnswer = dv.answer(
@@ -186,10 +188,10 @@ def grid_answer(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: 
     return out
 
 
-def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
+def grid(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
          footprint: float | None, height_cap: float = HEIGHT_CAP_M,
          disc: str = DEFAULT_BLIND_DISC) -> GridAnswer:
-    """The ``Grid`` answer (map.md §6) on the version's floor estimate (``floor_z_m``,
+    """The ``Grid`` answer (map.md §6) on the state's floor estimate (``floor_z_m``,
     ``floor_sigma_m``), ``height_m`` capped at ``height_cap`` (relative to the floor), the
     near blind disc as ``disc`` asks (the request's ``blind_disc``)."""
     vol = dv.volume()
@@ -214,7 +216,7 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
     fid = ids.assign(dv.name, "frontiers", [(f.centre, 0.0) for f in feat.frontiers])
     regions = [{"id": i, "area_m2": r.area_m2, "coverage_share": r.coverage_share,
                 "polygon_m": r.polygon} for i, r in zip(rid, feat.regions, strict=True)]
-    # oms/2.20: each passage's sigmas (map.md §6), from the version's frames with depth and its
+    # oms/2.20: each passage's sigmas (map.md §6), from the state's frames with depth and its
     # scale sigma about the map origin
     seen = observers(dv.record["frames"])
     srel = float(dv.record["scale_sigma_rel"] or 0.0)
@@ -235,12 +237,9 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
                  for i, f in zip(fid, feat.frontiers, strict=True)]
     rows, cols = lay.shape
     body = {
-        "map": dv.name, "map_version": dv.version,
         "origin_m": [_r(lay.origin[0]), _r(lay.origin[1])], "cell_m": cell,
         "shape": [rows, cols], "z_band_m": [z_min, z_max], "floor_z_m": _r(floor),
         "floor_sigma_m": _r(sigma), "height_cap_m": height_cap, "blind_disc": disc,
-        "scale_source": dv.record["scale_source"],
-        "scale_sigma_rel": dv.record["scale_sigma_rel"],
         "layers": {"state": binary(lay.state.astype(np.uint8)),
                    "observations": binary(lay.observations.astype(np.uint16)),
                    "height_m": binary(lay.height.astype(np.float32)),
@@ -250,7 +249,7 @@ def grid(dv: DerivedVersion, ids: Ids, cell: float, z_min: float, z_max: float,
 
 
 def observers(frames: list[dict[str, Any]]) -> list[navgrid.Observer]:
-    """The frames of a version record as the passages' sigmas see them (``passage_sigmas``):
+    """The frames of a state as the passages' sigmas see them (``passage_sigmas``):
     those with depth, every
     frame when none has; a depth image's noise for ``sensor``, monocular depth's otherwise."""
     def one(f: dict[str, Any]) -> navgrid.Observer:
@@ -279,15 +278,13 @@ def object_regions(answer: GridAnswer, objects: list[dict[str, Any]],
 # -- points --------------------------------------------------------------------------------------
 
 
-def points(dv: DerivedVersion, lo: NDArray[np.float64], hi: NDArray[np.float64], voxel: float,
+def points(dv: DerivedState, lo: NDArray[np.float64], hi: NDArray[np.float64], voxel: float,
            max_points: int) -> dict[str, Any]:
     c = dv.cloud()
     xyz = c["xyz"]
     sel, truncated = navgrid.thin_points(xyz, lo, hi, voxel, max_points)
-    return {"map": dv.name, "map_version": dv.version, "box_min_m": lo.tolist(),
-            "box_max_m": hi.tolist(), "voxel_m": voxel, "truncated": truncated,
-            "scale_source": dv.record["scale_source"],
-            "scale_sigma_rel": dv.record["scale_sigma_rel"],
+    return {"box_min_m": lo.tolist(), "box_max_m": hi.tolist(), "voxel_m": voxel,
+            "truncated": truncated,
             "xyz": binary(xyz[sel].astype(np.float32)),
             "object_id": binary(c["object_id"][sel].astype(np.uint32)),
             "rgb": binary(c["rgb"][sel].astype(np.uint8))}
@@ -309,12 +306,13 @@ class LocateFrame:
     depth: NDArray[np.uint16] | None = None
 
 
-def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str, bytes]
+def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
                   ) -> list[LocateFrame]:
-    """The frames of a valid ``LocateRequest``; ``invalid_request`` or ``camera_conflict``."""
+    """The frames of a valid ``LocateRequest`` of the map ``state`` is of;
+    ``invalid_request`` or ``camera_conflict``."""
     from oh_my_slam.service.app import FileParts, _rotation_ok
 
-    known = store.cameras(name)
+    known = state.cameras
     cams = dict(known)
     part = FileParts(parts)
 
@@ -332,8 +330,8 @@ def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str,
             cam_masks[cid] = m
         # its mask is one of its values, as in an update (api.md §3)
         if cid in known and (not same_camera(known[cid], cam) or (
-                digest is not None and digest != store.mask_digest(name, cid))):
-            raise ApiError("camera_conflict", f"camera {cid!r} of map {name!r} is already "
+                digest is not None and digest != state.mask_digest(cid))):
+            raise ApiError("camera_conflict", f"camera {cid!r} of map {state.map!r} is already "
                            "defined with other values: omit it, or use a new camera id",
                            {"field": f"cameras.{cid}", "camera_id": cid, "known": known[cid]})
         cams[cid] = cam
@@ -360,9 +358,9 @@ def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str,
                               f"{depth.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
         mask = cam_masks.get(f["camera_id"])
-        if mask is None and f["camera_id"] in known and store.mask_digest(name, f["camera_id"]):
-            mask = decode_mask(store.mask_path(name, f["camera_id"]).read_bytes(),
-                               f"cameras.{f['camera_id']}.ignore_mask")
+        stored = state.mask(f["camera_id"]) if mask is None else None
+        if stored is not None:
+            mask = decode_mask(stored, f"cameras.{f['camera_id']}.ignore_mask")
         if "ignore_mask" in f:
             own = decode_mask(part(f"{field}.ignore_mask", f["ignore_mask"]),
                               f"{field}.ignore_mask")
@@ -379,9 +377,6 @@ def locate_frames(store: Store, name: str, req: dict[str, Any], parts: dict[str,
                                f.get("height_above_floor_m"), f.get("height_sigma_m"), depth))
     part.unreferenced()  # last (api.md §1)
     return out
-
-
-PLACERS_KEPT = 16  # versions whose prior placement locate keeps read (``placer``)
 
 
 def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False,
@@ -424,13 +419,13 @@ def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False,
     return q, measures
 
 
-def locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
+def locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
            ) -> list[dict[str, Any]]:
     """One ``LocateResult`` per frame (api.md §6): ``plain`` and ``blur`` from the image checks,
     ``few_features`` below ``relocalize.MIN_INLIERS`` keypoints (fewer than a pose needs
     inliers), else the pose, ``prior_conflict``, ``depth_inconsistent`` or ``no_overlap``.
     Each answer's sigmas and prior residual go to the service log (``locate_summary``)."""
-    with log_context(f"locate {dv.name} v{dv.version}"):
+    with log_context(f"locate {dv.name}"):
         out = _locate(derived, dv, frames)
         for fr, res in zip(frames, out, strict=True):
             log.info("locate summary %s", json.dumps(locate_summary(fr, res),
@@ -473,37 +468,15 @@ def prior_residual(fr: LocateFrame, T: Any, placed: Any = None
             round(math.degrees(math.acos(max(-1.0, min(1.0, c)))), 3))
 
 
-_PLACERS: dict[tuple[str, int], AnchoredMap | None] = {}
-_PLACERS_LOCK = threading.Lock()
-
-
-def placer(derived: Derived, dv: DerivedVersion) -> AnchoredMap | None:
-    """What places a locate frame's prior in a version (api.md §6, oms/2.18): its mapper
-    map's drift estimate and prior scale (``AnchoredMap.priors_only``), read once per version;
-    None for a version without an anchored mapper map (priors used as sent)."""
-    key = (str(derived.store.dir(dv.name)), dv.version)
-    with _PLACERS_LOCK:
-        if key not in _PLACERS:
-            try:
-                path = derived.store.mapper_for(dv.name, dv.version)
-            except ApiError:
-                path = None
-            _PLACERS[key] = None if path is None else AnchoredMap.priors_only(path)
-            while len(_PLACERS) > PLACERS_KEPT:
-                del _PLACERS[next(iter(_PLACERS))]
-        return _PLACERS[key]
-
-
-def _locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
+def _locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
             ) -> list[dict[str, Any]]:
     """``locate``'s answers."""
     index = derived.index(dv)
-    place = placer(derived, dv)
     out = []
     for fr in frames:
         # with a camera-height scale, the camera height sent is the map's expected one there
         q, measures = _query(fr, dv.floor_z, dv.record["scale_source"] == "camera_height",
-                             place)
+                             dv.placer)
         res: dict[str, Any] = {"name": fr.name, "status": "rejected", "reason": None,
                                "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
                                "inlier_ratio": None, "ambiguity": None, "rivals": [],

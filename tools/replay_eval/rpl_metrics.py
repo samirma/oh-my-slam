@@ -100,21 +100,20 @@ DEFS: list[Def] = [
         "and its verification (within): that error over 3 x the stated scale_sigma_rel, and "
         "with a camera height and no priors |floor_z_m| over 0.02 m (<= 1 passes)", "max",
         "ratio", parts=(("error", "max", "ratio"), ("within", "max", "ratio"))),
-    Def("frame.shift", "C1", "Pose change of the same image located in consecutive versions, "
-        "beyond gauge_shift (medians)", "median", "", ("O5",),
+    Def("frame.shift", "C1", "Pose change of the same image located before and after an "
+        "update, beyond gauge_shift (medians)", "median", "", ("O5",),
         parts=(("pos_m", "median", "m"), ("rot_deg", "median", "deg"))),
-    Def("update.readable_latency", "C3", "Upload to frame readable in a version (p90 over jobs)",
+    Def("update.readable_latency", "C3", "Upload to the first commit that holds the frame (p90 over jobs)",
         "p90", "s"),
     Def("fusion.time_per_frame", "C3", "Fusion time per new frame (p90 over jobs)", "p90", "s"),
-    Def("reads.atomic", "C3", "Reads during an update answered from one version", "share",
+    Def("reads.atomic", "C3", "Reads during an update answered from one state", "share",
         "share"),
     Def("jobs.eta_accuracy", "C3", "eta_s of a queued job, and predicted_s of a dry run, within "
         "time_tolerance_rel of the measured time", "share", "share", ("O3|O3-jobs",)),
-    Def("fusion.intermediate_interval", "C3", "Longest gap between versions while fusion lasts "
+    Def("fusion.intermediate_interval", "C3", "Longest gap between commits while fusion lasts "
         "longer than the interval", "max", "s", ("O3",)),
     Def("inputs.reason_agreement", "C4", "Rejected inputs whose reason agrees with the truth "
         "(bare wall, too close, no overlap)", "share", "share"),
-    Def("revert.latency", "C5", "Revert latency", "max", "s", ("O2",)),
     Def("gate.warping_rejected", "C6", "Warping updates (priors, or the images' geometry, "
         "slipping >= 0.3 m against the truth after their first frame) rejected at the gate "
         "parameters", "share", "share", ("O9",)),
@@ -141,16 +140,15 @@ DEFS: list[Def] = [
         "occupied with floor_observed 3 (marked), and the free-by-rule cells over any truth drop "
         "in the blind_disc footprint grid (free_by_rule)", "share", "", ("O6",),
         parts=(("marked", "share", "ratio"), ("free_by_rule", "sum", "cells"))),
-    Def("grid.id_stability", "C9", "Regions and passages keeping their id between consecutive "
-        "versions where their geometry did not change", "share", "share", ("O6",)),
+    Def("grid.id_stability", "C9", "Regions and passages keeping their id over an update "
+        "where their geometry did not change", "share", "share", ("O6",)),
     Def("features.region_set", "C9", "Frontiers bordering a region, and objects in or on one, "
         "with region set", "share", "share", ("O6",)),
     Def("grid.band_occupied", "C9", "Observed wall cells (obstacles across the band) marked "
         "occupied", "share", "share", ("O6",), True),
     Def("grid.floor_height", "C9", "Floor height error against the surface the robot stands on",
         "max", "m", ("O6",)),
-    Def("reads.latency", "C9, C10", "GET grid (5 cm cells) and GET objects on a committed "
-        "version, each", "max", "s", ("O6|O8",)),
+    Def("reads.latency", "C9, C10", "GET grid (5 cm cells) and GET objects, each", "max", "s", ("O6|O8",)),
     Def("objects.support_height", "C10", "Support height error of objects on a surface (median)",
         "median", "m", ("O8",)),
     Def("objects.relations", "C10", "supported_by / inside_of agreeing with the truth's "
@@ -160,8 +158,7 @@ DEFS: list[Def] = [
         ("O8",)),
     Def("objects.label_agreement", "C10", "Objects whose label agrees with the nearest truth "
         "object", "share", "share", ("O8",)),
-    Def("objects.id_stability", "C10", "Truth objects keeping their id between consecutive "
-        "versions", "share", "share", ("O8",)),
+    Def("objects.id_stability", "C10", "Truth objects keeping their id over an update", "share", "share", ("O8",)),
     Def("analysis.range_scan_error", "C11", "Range-scan error against the floor-plan walls "
         "(median, relative)", "median", "ratio", ("O7",), True),
     Def("analysis.label_match", "C14", "Keyframes analysed with the truth labels of the objects "
@@ -196,8 +193,11 @@ DEFS: list[Def] = [
          ("O6",)),
     Def("contract.inputs", "contracts", "Jobs whose inputs[] has one entry per frame, in request "
         "order", "share", "share", kind="contract"),
-    Def("contract.revert", "contracts", "Revert commits a new version", "share", "share",
-        ("O2",), kind="contract"),
+    Def("contract.updated_at_increases", "contracts", "Commits whose updated_at is the map's and "
+        "later than the one before", "share", "share", kind="contract"),
+    Def("contract.unchanged_without_commit", "contracts", "Dry runs and jobs without a commit "
+        "that leave the map's updated_at and objects read as they were", "share", "share",
+        kind="contract"),
     Def("contract.band_as_asked", "contracts", "Grid z_band_m equal to the requested band",
         "share", "share", ("O6",), kind="contract"),
     Def("contract.schema_valid", "contracts", "Responses valid against api.schema.json", "share",
@@ -226,7 +226,7 @@ def fusion_per_frame(job: dict[str, Any], t_start: float, t_fusing: float | None
     """fusion.time_per_frame of one committed job: its fusion seconds per kept input, on a map of
     up to HOUSE_KEYFRAMES keyframes after it (None beyond; an unknown size counts). The fusion
     seconds are the wall time from the first ``fusing`` state seen (O3), else the job's own
-    ``timings_s.fusion`` stage (a job that commits one version shows no ``fusing`` state), else the
+    ``timings_s.fusion`` stage (a job that commits once shows no ``fusing`` state), else the
     whole upload-to-commit time, an upper bound."""
     if keyframes is not None and keyframes > HOUSE_KEYFRAMES:
         return None
@@ -336,20 +336,20 @@ def frame_pose(r: dict[str, Any]) -> Arr:
 
 
 def alignment(rec: Record, by_name: dict[str, Frame], min_spread: float,
-              full_rotation: bool = False) -> tuple[Sim3, int, float] | None:
-    """The map -> world similarity fitted on the keyframes of the first version whose truth
+              full_rotation: bool = False) -> tuple[Sim3, str, float] | None:
+    """The map -> world similarity fitted on the keyframes after the first commit whose truth
     camera positions span ``min_spread`` (the map frame is fixed by the first update, map.md §1,
-    so every later version is in that frame).
+    so the map stays in that frame).
 
     Both frames are gravity-aligned with z up, so the rotation is a yaw (scale, yaw and
     translation: z' = s z + t_z). A full 3-D rotation (``full_rotation``) is ill-posed for camera
     positions at one height along a line: its roll about that line is free, which moves every
     point below the cameras, such as the floor, by up to twice their height."""
     for job in rec.jobs:
-        v = job.job.get("result_version")
-        if v is None or int(v) not in rec.frames:
+        at = job.job.get("updated_at")
+        if at is None or at not in rec.frames:
             continue
-        rows = [r for r in rec.frames[int(v)]["frames"] if r["name"] in by_name
+        rows = [r for r in rec.frames[at]["frames"] if r["name"] in by_name
                 and by_name[r["name"]].truth is not None]
         if len(rows) < 2:
             continue
@@ -361,7 +361,7 @@ def alignment(rec: Record, by_name: dict[str, Frame], min_spread: float,
             sim, rms = umeyama(src, dst, min_ratio=1e-3 if full_rotation else math.inf)
         except ValueError:
             continue
-        return sim, int(v), rms
+        return sim, at, rms
     return None
 
 
@@ -481,7 +481,7 @@ class Measure:
         self.caps = set(rec.capabilities)
         self.al = alignment(rec, self.by_name, params.align_min_spread_m,
                             params.align_full_rotation)
-        # the latest version's keyframes, and those of them whose pose in the map is known
+        # the map's keyframes at the end, and those of them whose pose in the map is known
         latest = rec.frames[max(rec.frames)] if rec.frames else {"frames": []}
         self.held = [self.by_name[n] for n in held(latest) if n in self.by_name]
         self.keyframes = [r for r in latest["frames"] if r["name"] in self.by_name]
@@ -579,7 +579,7 @@ class Measure:
     def drops(self, drop: tuple[Arr, float, float], over: Arr, state: Arr, floor_obs: Arr,
               W: Arr, frames: list[dict[str, Any]]) -> None:
         """grid.drops (evaluation.md): the drop cells some keyframe observes marked occupied
-        with floor_observed 3; and, on the blind_disc footprint grid of the same version, the
+        with floor_observed 3; and, on the blind_disc footprint grid of the same state, the
         number of free-by-rule cells (floor_observed 2) over the truth drop."""
         assert self.al is not None
         sim = self.al[0]
@@ -610,8 +610,8 @@ class Measure:
     def run(self) -> Samples:
         s = self.s
         if self.al is not None:
-            sim, v, rms = self.al
-            s.info["alignment"] = {"version": v, "scale": sim.s, "yaw_deg": sim.yaw_deg,
+            sim, at, rms = self.al
+            s.info["alignment"] = {"updated_at": at, "scale": sim.s, "yaw_deg": sim.yaw_deg,
                                    "translation": sim.t.tolist(), "rms_m": rms}
         else:
             s.info["alignment"] = None
@@ -635,11 +635,8 @@ class Measure:
             self.dry_runs()
         if "O9" in self.caps:
             self.gate()
-        if "O2" in self.caps:
-            if self.rec.revert_s is not None:
-                s.add("revert.latency", self.rec.revert_s)
-            if self.rec.revert_ok is not None:
-                s.add("contract.revert", self.rec.revert_ok)
+        for name, ok in self.rec.contracts:
+            s.add(name, ok)
         for c in self.log.calls:
             if c.schema is not None:
                 s.add("contract.schema_valid", not c.schema_errors)
@@ -656,8 +653,7 @@ class Measure:
                 s.add("update.readable_latency", j.t_readable - j.t_start)
             if j.job.get("state") != "committed" or j.t_end is None:
                 continue
-            result = j.job.get("result_version")
-            after = None if result is None else self.rec.frames.get(int(result))
+            after = self.rec.frames.get(str(j.job.get("updated_at")))
             per = fusion_per_frame(j.job, j.t_start, j.t_fusing, j.t_end,
                                    None if after is None else len(held(after)))
             if per is not None:
@@ -673,13 +669,13 @@ class Measure:
                     m = j.t_end - j.t_start
                     s.add("jobs.eta_accuracy", abs(total - m) <= self.p.eta_tolerance * m)
             if "O3" in self.caps and j.t_fusing is not None and j.t_end - j.t_fusing > self.p.intermediate_interval_s:
-                seen_at = sorted(self.rec.probe_versions + j.versions_seen)
-                v0 = max([v for t, v in seen_at if t <= j.t_fusing], default=-1)
-                times, seen = [], v0
-                for t, v in seen_at:
-                    if j.t_fusing < t <= j.t_end and v > seen:
+                seen_at = sorted(self.rec.probe_commits + j.commits_seen)
+                seen = max([at for t, at in seen_at if t <= j.t_fusing], default="")
+                times = []
+                for t, at in seen_at:
+                    if j.t_fusing < t <= j.t_end and at > seen:
                         times.append(t)
-                        seen = v
+                        seen = at
                 gaps = np.diff([j.t_fusing, *times, j.t_end])
                 s.add("fusion.intermediate_interval",
                       max(0.0, float(gaps.max()) - self.p.probe_interval_s))
@@ -897,15 +893,15 @@ class Measure:
         self.s.add("scale.error_by_direction#within", max(ratios))
 
     def shift(self) -> None:
-        """frame.shift (evaluation.md "Camera poses"): the images located in both versions of
-        each consecutive pair; ``info``: per pair, how many were tried and left out."""
+        """frame.shift (evaluation.md "Camera poses"): the images located before each
+        update and after its commit; ``info``: per update, how many were tried and left out."""
         scale = self.al[0].s if self.al is not None else 1.0
-        for pair in self.rec.shifts:
-            for pos, rot in pair["samples"]:
+        for shift in self.rec.shifts:
+            for pos, rot in shift["samples"]:
                 self.s.add("frame.shift#pos_m", pos * scale)
                 self.s.add("frame.shift#rot_deg", rot)
-        self.s.info["frame_shift"] = [{k: v for k, v in pair.items() if k != "samples"}
-                                      for pair in self.rec.shifts]
+        self.s.info["frame_shift"] = [{k: v for k, v in shift.items() if k != "samples"}
+                                      for shift in self.rec.shifts]
 
     # ---- O5 ---------------------------------------------------------------------------------
     def locate(self) -> None:
@@ -926,7 +922,7 @@ class Measure:
             if lo.response.get("scale_source") == "monocular":
                 s.info["locate_monocular"] = True
             kfs = [self.by_name[n] for n in
-                   held(rec.frames.get(int(lo.response["map_version"]), {"frames": []}))
+                   held(rec.frames.get(lo.response["updated_at"], {"frames": []}))
                    if n in self.by_name]
             for r in lo.response["frames"]:
                 f = self.by_name[r["name"]]
@@ -979,7 +975,7 @@ class Measure:
         cell = float(g["cell_m"])
         ox, oy = (float(v) for v in g["origin_m"])
         fz = float(g["floor_z_m"])
-        frames = self.rec.frames.get(int(g["map_version"])) or self.rec.frames[max(self.rec.frames)]
+        frames = self.rec.frames.get(g["updated_at"]) or self.rec.frames[max(self.rec.frames)]
         cx = ox + (np.arange(cols) + 0.5) * cell
         cy = oy + (np.arange(rows) + 0.5) * cell
         gx, gy = np.meshgrid(cx, cy)
@@ -1178,7 +1174,7 @@ class Measure:
         return count
 
     def grid_ids(self) -> None:
-        """grid.id_stability over consecutive versions' grids (``grid_id_matches``)."""
+        """grid.id_stability over the grids read after consecutive updates (``grid_id_matches``)."""
         for a, b in itertools.pairwise(sorted(self.rec.grids)):
             for ok in grid_id_matches(self.rec.grids[a], self.rec.grids[b]):
                 self.s.add("grid.id_stability", ok)
@@ -1251,8 +1247,7 @@ class Measure:
                 s.add("objects.relations",
                       bool(sup) and sup["kind"] == "surface" and not ins)
         s.info["objects"] = self.object_report(live, nearest, matched, surfaces)
-        versions = sorted(self.rec.objects)
-        for a, b in itertools.pairwise(versions):
+        for a, b in itertools.pairwise(sorted(self.rec.objects)):
             ma = {t.id: oid for oid, t in self.match(self.rec.objects[a]["objects"], True).items()}
             mb = {t.id: oid for oid, t in self.match(self.rec.objects[b]["objects"], True).items()}
             for tid in sorted(set(ma) & set(mb)):

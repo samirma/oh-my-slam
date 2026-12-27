@@ -58,8 +58,8 @@ def _first() -> tuple[dict[str, Any], Any]:
     sc = TableScene()
     om = ObjectMap(root)
     views = [view(f"k{i}", e, sc, cloud) for i, e in enumerate(EYES)]
-    assert om.update(views, 1, 0.0) == []
-    om.finish(cloud.points(), 1.5, 1)
+    assert om.update(views, 0.0) == []
+    om.finish(cloud.points(), 1.5)
     om.save()
     return om.records(), (root, cloud)
 
@@ -84,14 +84,12 @@ def test_objects_and_relations() -> None:
     o = by_label(rec)
     assert set(o) == {"table", "box", "basket", "apple"}
     floor, top = rec["surfaces"]
-    assert o["table"]["supported_by"] == {"kind": "surface", "id": floor["id"],
-                                          "verified_version": 1}
+    assert o["table"]["supported_by"] == {"kind": "surface", "id": floor["id"]}
     assert o["box"]["supported_by"]["kind"] == "surface"
     assert o["box"]["supported_by"]["id"] == top["id"]
     assert o["basket"]["supported_by"]["id"] == top["id"]
-    assert o["apple"]["inside_of"] == {"id": o["basket"]["id"], "verified_version": 1}
-    assert o["apple"]["supported_by"] == {"kind": "object", "id": o["basket"]["id"],
-                                          "verified_version": 1}
+    assert o["apple"]["inside_of"] == {"id": o["basket"]["id"]}
+    assert o["apple"]["supported_by"] == {"kind": "object", "id": o["basket"]["id"]}
     # boxes rest on their support: the box's bottom is the table top
     box = o["box"]
     assert box["centre_m"][2] - box["size_m"][2] / 2 == pytest.approx(TOP, abs=0.01)
@@ -99,7 +97,6 @@ def test_objects_and_relations() -> None:
     assert box["centre_m"][:2] == pytest.approx([0.25, 0.225], abs=0.02)
     for x in o.values():
         assert x["state"] == "confirmed" and x["moved_from_m"] is None
-        assert x["first_seen_version"] == x["last_seen_version"] == 1
         assert x["extent_seen"] == {"x": "full", "y": "full", "z": "full"}
         assert 0.005 <= x["sigma_centre_m"] < 0.05
         assert x["seen_from"]
@@ -124,48 +121,48 @@ def test_struck_moved_carved_and_kept_ids(tmp_path: Path) -> None:
     sc = TableScene(items=items)
     om = ObjectMap.load(tmp_path / "m")
     c2 = Cloud(cloud.keys.copy(), cloud.xyz.copy(), cloud.rgb.copy(), cloud.count.copy())
-    struck = om.update([view(f"n{i}", e, sc, c2) for i, e in enumerate(EYES[:3])], 2, 0.0)
+    struck = om.update([view(f"n{i}", e, sc, c2) for i, e in enumerate(EYES[:3])], 0.0)
     assert len(struck) == 1
     drop = om.carve(struck, c2.points())
     assert drop.sum() > 0
     apple1 = by_label(rec1)["apple"]
     assert struck[0].box.contains(c2.points()[drop], ao.CARVE_GROW_M + 1e-6).all()
     c2.drop(drop)
-    om.finish(c2.points(), 1.5, 2)
+    om.finish(c2.points(), 1.5)
     rec2 = om.records()
     o1, o2 = by_label(rec1), by_label(rec2)
     assert {k: v["id"] for k, v in o1.items()} == {k: v["id"] for k, v in o2.items()}
-    assert o2["apple"]["state"] == "struck" and o2["apple"]["last_seen_version"] == 1
+    assert o2["apple"]["state"] == "struck"
     assert o2["apple"]["centre_m"] == apple1["centre_m"]
     assert o2["box"]["state"] == "moved"
     assert o2["box"]["moved_from_m"] == pytest.approx(o1["box"]["centre_m"], abs=1e-3)
     assert o2["box"]["centre_m"][:2] == pytest.approx([0.3, 0.575], abs=0.02)
-    assert o2["table"]["state"] == "confirmed" and o2["table"]["last_seen_version"] == 2
+    assert o2["table"]["state"] == "confirmed"
     assert [s["id"] for s in rec2["surfaces"]] == [s["id"] for s in rec1["surfaces"]]
     om.save()
     # the next update removes the struck object; a moved object seen again is confirmed
     om3 = ObjectMap.load(tmp_path / "m")
-    om3.update([view("q0", EYES[3], sc)], 3, 0.0)
-    om3.finish(c2.points(), 1.5, 3)
+    om3.update([view("q0", EYES[3], sc)], 0.0)
+    om3.finish(c2.points(), 1.5)
     o3 = by_label(om3.records())
     assert "apple" not in o3
     assert o3["box"]["state"] == "confirmed" and o3["box"]["moved_from_m"] is None
 
 
-def test_relations_keep_their_verified_version(tmp_path: Path) -> None:
+def test_relations_hold_while_nothing_is_observed(tmp_path: Path) -> None:
     rec1, (root, cloud) = _first()
     import shutil
 
     shutil.copytree(root, tmp_path / "m")
     om = ObjectMap.load(tmp_path / "m")
-    # a keyframe looking away: nothing observed, the relations hold as verified in version 1
-    om.update([view("away", (0.6, 0.4, 1.5), TableScene(), target=(-3.0, 0.4, 1.2))], 2, 0.0)
-    om.finish(cloud.points(), 1.5, 2)
+    # a keyframe looking away: nothing observed, the relations hold
+    om.update([view("away", (0.6, 0.4, 1.5), TableScene(), target=(-3.0, 0.4, 1.2))], 0.0)
+    om.finish(cloud.points(), 1.5)
     o = by_label(om.records())
-    assert o["apple"]["inside_of"]["verified_version"] == 1
-    assert o["apple"]["supported_by"]["verified_version"] == 1
-    assert o["box"]["supported_by"]["verified_version"] == 2  # surfaces are measured again
-    assert o["apple"]["last_seen_version"] == 1
+    before = by_label(rec1)
+    for name in ("apple", "box", "basket", "table"):
+        assert o[name]["inside_of"] == before[name]["inside_of"]
+        assert o[name]["supported_by"] == before[name]["supported_by"]
 
 
 def test_a_candidate_seen_gone_is_dropped(tmp_path: Path) -> None:
@@ -174,19 +171,19 @@ def test_a_candidate_seen_gone_is_dropped(tmp_path: Path) -> None:
     v1 = view("a", EYES[0], sc)
     empty = TableScene(items=[])
     later = [view("b", EYES[1], empty), view("c", EYES[2], empty)]
-    om.update([v1, *later], 1, 0.0)
+    om.update([v1, *later], 0.0)
     assert om.objects == [] and om.records()["objects"] == []
 
 
 def test_a_miss_keeps_a_single_detection_unlisted(tmp_path: Path) -> None:
     sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
     om = ObjectMap(tmp_path)
-    om.update([view("a", EYES[0], sc), view("b", EYES[1], sc, detect=False)], 1, 0.0)
+    om.update([view("a", EYES[0], sc), view("b", EYES[1], sc, detect=False)], 0.0)
     assert len(om.objects) == 1 and not om.objects[0].published
     assert om.objects[0].misses == 1 and om.records()["objects"] == []
     # a second detection lists it
-    om.update([view("c", EYES[2], sc)], 2, 0.0)
-    assert om.objects[0].published and om.records()["objects"][0]["first_seen_version"] == 1
+    om.update([view("c", EYES[2], sc)], 0.0)
+    assert om.objects[0].published and len(om.records()["objects"]) == 1
 
 
 def test_a_masked_view_does_not_count_toward_listing(tmp_path: Path) -> None:
@@ -201,16 +198,16 @@ def test_a_masked_view_does_not_count_toward_listing(tmp_path: Path) -> None:
         v.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in v.dets]
         return v
 
-    om.update([low("a", EYES[0])], 1, 0.0)
+    om.update([low("a", EYES[0])], 0.0)
     assert len(om.objects) == 1 and not om.objects[0].published  # one untrusted detection
     om.objects[0].masked = {"a"}  # its view is no view of it
     om.save()  # and stays none after a reload (a later job's map)
     om = ObjectMap.load(tmp_path)
     assert om.objects[0].masked == {"a"}
-    om.update([low("c", EYES[2])], 2, 0.0, asked=["box"])
+    om.update([low("c", EYES[2])], 0.0, asked=["box"])
     assert len(om.objects[0].sightings) == 2 and not om.objects[0].published
     om.objects[0].masked = []
-    om.update([low("d", EYES[1])], 3, 0.0, asked=["box"])
+    om.update([low("d", EYES[1])], 0.0, asked=["box"])
     assert om.objects[0].published
 
 
@@ -222,12 +219,12 @@ def test_the_update_masks_the_box_as_it_is_against_every_camera(tmp_path: Path) 
     om = ObjectMap(tmp_path)
     a = view("a", EYES[0], sc)
     a.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in a.dets]
-    om.update([a], 1, 0.0)
+    om.update([a], 0.0)
     assert not om.objects[0].published
     om.objects[0].masked = {"a"}  # stale: "a" is a view of the box as it is
     c = view("c", EYES[2], sc)
     c.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in c.dets]
-    om.update([c], 2, 0.0, cameras=[("a", a.T, a.K, None)], asked=["box"])
+    om.update([c], 0.0, cameras=[("a", a.T, a.K, None)], asked=["box"])
     assert om.objects[0].published
 
 
@@ -254,7 +251,7 @@ def test_a_masked_view_s_absence_strikes_nothing(tmp_path: Path,
 
     monkeypatch.setattr(ao, "masked_by", masked)
     stored = [("k0", views[0].T, K_TABLE, None), ("n0", np.eye(4), K_TABLE, None)]
-    assert om.update(views, 2, 0.0, cameras=stored) == []
+    assert om.update(views, 0.0, cameras=stored) == []
     assert seen and seen[0] == ["k0", "n0", "n1", "n2"]
     apple = next(o for o in om.objects if o.label == "apple")
     assert apple.state != "struck" and apple.misses == 0
@@ -272,17 +269,17 @@ def test_the_floor_named_as_an_object_is_dropped(tmp_path: Path) -> None:
     r, c = np.nonzero(m)
     det = Detection("bed", 0.8, "test", m, (c.min(), r.min(), c.max(), r.max()))
     v = View("a", T, 0.01, K_TABLE, z, rgb, [det])
-    assert ao.observe(v, 1, 0.0) == []
-    assert len(ao.observe(v, 1, None)) == 1
+    assert ao.observe(v, 0.0) == []
+    assert len(ao.observe(v, None)) == 1
     # the floor band is max(0.06 m, 3 floor sigmas) of the floor estimate (map.md §5): the floor
     # still, with the estimate 4.5 cm off; not floor 8 cm off on a well-known floor; floor again
     # when the floor's height is known to 3 cm only
-    assert ao.observe(v, 1, 0.045) == []
-    assert len(ao.observe(v, 1, 0.08)) == 1
-    assert ao.observe(v, 1, 0.08, floor_sigma=0.03) == []
+    assert ao.observe(v, 0.045) == []
+    assert len(ao.observe(v, 0.08)) == 1
+    assert ao.observe(v, 0.08, floor_sigma=0.03) == []
     # a detection naming an opening is no object (map.md §5)
     v.dets = [Detection("doorway", 0.8, "test", m, det.box)]
-    assert ao.observe(v, 1, None) == []
+    assert ao.observe(v, None) == []
 
 
 def test_flickering_labels_and_ignore_masks(tmp_path: Path) -> None:
@@ -295,7 +292,7 @@ def test_flickering_labels_and_ignore_masks(tmp_path: Path) -> None:
     v3.dets = [Detection("plant", d.score, d.source, d.mask, d.box) for d in v3.dets]
     v3.ignore = np.zeros(v3.depth.shape, bool)
     v3.ignore[:5] = True
-    om.update([v1, v2, v3], 1, 0.0)
+    om.update([v1, v2, v3], 0.0)
     assert len(om.objects) == 1
     o = om.records()["objects"][0]
     assert o["label"] in ("cabinet", "wardrobe", "plant")
@@ -305,7 +302,7 @@ def test_flickering_labels_and_ignore_masks(tmp_path: Path) -> None:
 def test_cut_masks_leave_extents_partial(tmp_path: Path) -> None:
     sc = TableScene(items=[Item("shelf", [((-1.0, 2.3, 0.8), (1.0, 2.5, 1.2))])])
     om = ObjectMap(tmp_path)
-    om.update([view("a", (0.0, 1.2, 1.0), sc, target=(0.0, 3.0, 1.0))], 1, 0.0)
+    om.update([view("a", (0.0, 1.2, 1.0), sc, target=(0.0, 3.0, 1.0))], 0.0)
     assert om.records()["objects"] == []  # one sighting cut by the border: not listed yet
     o = om.objects[0]
     # cut by the left and right borders: its width is partial, its height seen whole (the top
@@ -442,25 +439,26 @@ def test_summaries_without_sightings() -> None:
     assert ao.mean_rgb(o) == [128.0, 128.0, 128.0]
     assert ao.sigma_centre(o) == 0.0
     assert ao.extent_seen(o) == {"x": "partial", "y": "partial", "z": "partial"}
-    s = Sighting("k", 1, [0, 0, 0], 1.0, 100, [False, False, False, True], [0.0, 1.0, 0.0],
+    s = Sighting("k", [0, 0, 0], 1.0, 100, [False, False, False, True], [0.0, 1.0, 0.0],
                  [0, -1, 0], 0.01, [1.0, 2.0, 3.0], "x", 0.5)
     o.box = Box(np.zeros(3), np.ones(3), 0.0)
     o.sightings = [s]
-    o.supported_by = {"kind": "surface", "id": 1, "verified_version": 1}
+    o.supported_by = {"kind": "surface", "id": 1}
     assert ao.extent_seen(o)["z"] == "partial"  # its bottom cut: the height not seen
-    from_above = Sighting("k3", 1, [0, 0, 0], 1.0, 100, [False] * 4, [0.0, 0.0, -1.0],
+    from_above = Sighting("k3", [0, 0, 0], 1.0, 100, [False] * 4, [0.0, 0.0, -1.0],
                           [0, 0, 1], 0.01, [1.0, 2.0, 3.0], "x", 0.5)
     o.sightings = [s, from_above]
     # seen from above uncut, a support measured under it: the support bounds the bottom (P21)
     assert ao.extent_seen(o)["z"] == "full"
     assert ao.extent_seen(o, support=False)["z"] == "partial"  # the top alone
-    side = Sighting("k4", 1, [0, 0, 0], 1.0, 100, [False] * 4, [0.0, 1.0, 0.0],
+    side = Sighting("k4", [0, 0, 0], 1.0, 100, [False] * 4, [0.0, 1.0, 0.0],
                     [0, -1, 0], 0.01, [1.0, 2.0, 3.0], "x", 0.5)
     o.sightings = [s, side]
     assert ao.extent_seen(o)["z"] == "full"
     o.sightings = [s]
     assert Sighting.from_json(s.to_json()) == s
-    back = Sighting("k2", 1, [0, 0, 0], 1.0, 100, [True, False, False, False], [0.0, -1.0, 0.0],
+    assert Sighting.from_json({**s.to_json(), "version": 3}) == s  # stored before oms/3.0
+    back = Sighting("k2", [0, 0, 0], 1.0, 100, [True, False, False, False], [0.0, -1.0, 0.0],
                     [0, 1, 0], 0.01, [1.0, 2.0, 3.0], "x", 0.5)
     o.sightings = [s, back]
     o.supported_by = None
@@ -476,7 +474,7 @@ def test_moves_need_a_like_object(tmp_path: Path) -> None:
 
     def obj(oid: int, label: str, c: list[float], size: list[float], rgb: list[float]) -> MapObject:
         o = MapObject(oid, {label: 1.0}, box=Box(np.array(c), np.array(size), 0.0), published=True)
-        o.sightings = [Sighting("k", 1, c, 1.0, 100, [False] * 4, [1.0, 0, 0], [0, 0, 0], 0.01,
+        o.sightings = [Sighting("k", c, 1.0, 100, [False] * 4, [1.0, 0, 0], [0, 0, 0], 0.01,
                                 rgb, label, 0.9)]
         return o
 
@@ -490,11 +488,11 @@ def test_moves_need_a_like_object(tmp_path: Path) -> None:
              obj(7, "cup", [2, 1, 0.8], [0.08, 0.08, 0.1], [200, 0, 0]),  # the closest colour
              obj(8, "cup", [3, 1, 0.8], [0.08, 0.08, 0.1], [180, 0, 0])]
     om.objects = [old, nobox, *cands]
-    om._moves([nobox, old], {2, 3, 4, 5, 6, 7, 8}, 2)
+    om._moves([nobox, old], {2, 3, 4, 5, 6, 7, 8})
     assert old.state == "moved" and old.box.centre.tolist() == [2, 1, 0.8]  # type: ignore[union-attr]
     assert 7 not in {o.id for o in om.objects}
     lone = obj(10, "lamp", [5, 5, 1], [0.2, 0.2, 0.5], [9, 9, 9])
-    om._moves([lone], set(), 2)
+    om._moves([lone], set())
     assert lone.state == "confirmed"
 
 
@@ -503,7 +501,7 @@ def test_relations_prefer_object_tops_and_containers(tmp_path: Path) -> None:
 
     def obj(oid: int, label: str, c: list[float], size: list[float]) -> MapObject:
         return MapObject(oid, {label: 1.0}, box=Box(np.array(c), np.array(size), 0.0),
-                         published=True, last_seen_version=1)
+                         published=True)
 
     book = obj(1, "book", [0, 0, 0.765], [0.3, 0.2, 0.03])
     cup = obj(2, "cup", [0, 0, 0.83], [0.08, 0.08, 0.1])  # on the book, above the table top
@@ -513,30 +511,23 @@ def test_relations_prefer_object_tops_and_containers(tmp_path: Path) -> None:
     om.surfaces = [ao.Surface(0.75, [[-1, -1], [3, -1], [3, 1], [-1, 1]], 8.0, [1, 0],
                               [-1, -1, 3, 1], 7)]
     om.objects = [book, cup, tray, big, pen]
-    om.finish(np.zeros((0, 3)), None, 1)  # no cloud: no surfaces measured
+    om.finish(np.zeros((0, 3)), None)  # no cloud: no surfaces measured
     assert om.surfaces == []
     om.surfaces = [ao.Surface(0.75, [[-1, -1], [3, -1], [3, 1], [-1, 1]], 8.0, [1, 0],
                               [-1, -1, 3, 1], 7)]
     for o in om.live():
-        om._relate(o, om.live(), 1)
-    assert cup.supported_by == {"kind": "object", "id": 1, "verified_version": 1}
-    assert book.supported_by == {"kind": "surface", "id": 7, "verified_version": 1}
-    assert pen.inside_of == {"id": 3, "verified_version": 1}  # the smaller container
-    assert tray.inside_of == {"id": 4, "verified_version": 1}
-    # seen again later without change: the relation keeps its version; changed: the new one
-    for o in om.objects:
-        o.last_seen_version = 1
-    for o in om.live():
-        om._relate(o, om.live(), 2)
-    assert cup.supported_by["verified_version"] == 1  # type: ignore[index]
-    assert pen.inside_of["verified_version"] == 1  # type: ignore[index]
+        om._relate(o, om.live())
+    assert cup.supported_by == {"kind": "object", "id": 1}
+    assert book.supported_by == {"kind": "surface", "id": 7}
+    assert pen.inside_of == {"id": 3}  # the smaller container
+    assert tray.inside_of == {"id": 4}
     tray.box = Box(np.array([5.0, 0, 0.8]), np.array([0.4, 0.4, 0.1]), 0.0)
     for o in om.live():
-        om._relate(o, om.live(), 3)
-    assert pen.inside_of == {"id": 4, "verified_version": 3}
+        om._relate(o, om.live())
+    assert pen.inside_of == {"id": 4}
     om.surfaces = []
     book.box = Box(np.array([0.0, 0, 1.765]), np.array([0.3, 0.2, 0.03]), 0.0)
-    om._relate(cup, om.live(), 4)
+    om._relate(cup, om.live())
     assert cup.supported_by is None
 
 
@@ -589,8 +580,8 @@ def test_containers_interior(tmp_path: Path) -> None:
                            Item("egg", [((0.57, 0.37, TOP + 0.01), (0.63, 0.43, TOP + 0.06))])])
     om = ObjectMap(tmp_path)
     cloud = Cloud()
-    om.update([view(f"k{i}", e, sc, cloud) for i, e in enumerate(EYES[:3])], 1, 0.0)
-    om.finish(cloud.points(), 1.5, 1)
+    om.update([view(f"k{i}", e, sc, cloud) for i, e in enumerate(EYES[:3])], 0.0)
+    om.finish(cloud.points(), 1.5)
     o = by_label(om.records())
     assert o["egg"]["inside_of"]["id"] == o["bowl"]["id"]
     assert o["bowl"]["supported_by"]["kind"] == "surface"
@@ -599,7 +590,7 @@ def test_containers_interior(tmp_path: Path) -> None:
 def test_observations_trimmed_to_nothing_are_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
     v = view("a", EYES[0], sc)
-    assert len(ao.observe(v, 1, None)) == 1
+    assert len(ao.observe(v, None)) == 1
 
     def bare(inst: Any, *a: Any) -> Any:
         from oh_my_slam.segmentation.api import LiftedInstance
@@ -609,7 +600,7 @@ def test_observations_trimmed_to_nothing_are_skipped(monkeypatch: pytest.MonkeyP
         return LiftedInstance(inst.detection, inst.mask, lifted)
 
     monkeypatch.setattr(ao, "trim_support", bare)
-    assert ao.observe(v, 1, None) == []
+    assert ao.observe(v, None) == []
 
 
 def test_carving_skips_boxes_without_points() -> None:
@@ -622,9 +613,9 @@ def test_carving_skips_boxes_without_points() -> None:
 def test_spread_counts_while_an_axis_is_partial() -> None:
     o = MapObject(1, {"shelf": 1.0}, box=Box(np.zeros(3), np.array([2.0, 0.3, 1.0]), 0.0))
     cut = [True, True, False, False]
-    o.sightings = [Sighting("a", 1, [0.0, 0, 0], 2.0, 100, cut, [0.0, 1.0, 0.0], [0, -2, 0],
+    o.sightings = [Sighting("a", [0.0, 0, 0], 2.0, 100, cut, [0.0, 1.0, 0.0], [0, -2, 0],
                             0.01, [1.0, 1, 1], "shelf", 0.9),
-                   Sighting("b", 1, [0.4, 0, 0], 2.0, 100, cut, [0.0, 1.0, 0.0], [0, -2, 0],
+                   Sighting("b", [0.4, 0, 0], 2.0, 100, cut, [0.0, 1.0, 0.0], [0, -2, 0],
                             0.01, [1.0, 1, 1], "shelf", 0.9)]
     assert ao.sigma_centre(o) > 0.1
     # a masked view (map.md §5 "Ignored pixels") counts in no view count: one view left, no
@@ -683,24 +674,24 @@ def test_a_contradicted_object_is_judged_by_its_detection_only(tmp_path: Path) -
     o = om.objects[0]
     assert o.contradicted == 1 and ao.see_through(o) and o.state == "confirmed"
     # one keyframe that does not detect it never strikes it
-    assert om.update([view("e", EYES[0], empty)], 2, 0.0) == []
+    assert om.update([view("e", EYES[0], empty)], 0.0) == []
     assert om.objects[0].state == "confirmed"
     assert ao.judge(o, view("f", EYES[1], empty)) == ("gone", ao.ABSENT_SHARE)
     # hidden behind a nearer surface, or too small to be detected: no verdict
     wall = TableScene(items=[Item("wall", [((0.0, -0.4, 0.0), (1.2, -0.38, 2.0))])])
     assert ao.judge(o, view("g", EYES[0], wall)) is None
     tiny = MapObject(9, {"box": 1.0}, box=o.box, sightings=[
-        Sighting("k", 1, [0, 0, 0], 0.1, 1, [False] * 4, [1.0, 0, 0], [0, 0, 0], 0.01,
+        Sighting("k", [0, 0, 0], 0.1, 1, [False] * 4, [1.0, 0, 0], [0, 0, 0], 0.01,
                  [1.0, 1, 1], "box", 0.9)], points=o.points, contradicted=1)
     assert ao.judge(tiny, view("h", EYES[1], empty)) is None
     # two keyframes that do not detect it strike it
-    assert len(om.update([view("i", EYES[1], empty), view("j", EYES[2], empty)], 3, 0.0)) == 1
+    assert len(om.update([view("i", EYES[1], empty), view("j", EYES[2], empty)], 0.0)) == 1
 
 
 def test_a_place_detected_as_something_else_is_not_judged() -> None:
     sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
     v = view("a", EYES[0], sc)
-    obs = ao.observe(v, 1, None)
+    obs = ao.observe(v, None)
     o = MapObject(1, {"box": 1.0}, sightings=[obs[0].sighting],
                   points=obs[0].points.astype(np.float32))
     o.box = Box.of(__import__("oh_my_slam.segmentation.api", fromlist=["x"]).fit_object_obb(
@@ -717,7 +708,7 @@ def test_a_place_detected_as_something_else_is_not_judged() -> None:
 
 def test_see_through_evidence_inside_the_masks() -> None:
     def sighting(behind: float, mask_range: float) -> Sighting:
-        return Sighting("k", 1, [0, 0, 0], 1.0, 100, [False] * 4, [1.0, 0, 0], [-1, 0, 0],
+        return Sighting("k", [0, 0, 0], 1.0, 100, [False] * 4, [1.0, 0, 0], [-1, 0, 0],
                         0.01, [1.0, 1, 1], "globe", 0.9, behind=behind, mask_range=mask_range)
 
     o = MapObject(1, {"globe": 1.0}, box=Box(np.zeros(3), np.full(3, 0.2), 0.0))
@@ -740,10 +731,10 @@ def test_one_keyframe_strikes_only_with_a_depth_image(tmp_path: Path, rel: float
                                                       struck: bool) -> None:
     sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
     om = ObjectMap(tmp_path)
-    om.update([view("a", EYES[0], sc), view("b", EYES[1], sc)], 1, 0.0)
+    om.update([view("a", EYES[0], sc), view("b", EYES[1], sc)], 0.0)
     gone = view("c", EYES[2], TableScene(items=[]))
     gone.depth_rel = rel
-    assert bool(om.update([gone], 2, 0.0)) is struck
+    assert bool(om.update([gone], 0.0)) is struck
 
 
 def test_specific_labels_win_over_generic_ones() -> None:
@@ -798,8 +789,8 @@ def test_worktop_support_heights_with_noisy_depth(tmp_path: Path,
         views.append(View(f"k{i}", T, 0.005, K, z, rgb, detections(sc, idx), None,
                           ao.SENSOR_DEPTH_REL))
     om = ObjectMap(tmp_path)
-    om.update(views, 1, w)
-    om.finish(cloud.points(), 1.6, 1, np.array([v.centre for v in views]))
+    om.update(views, w)
+    om.finish(cloud.points(), 1.6, np.array([v.centre for v in views]))
     rec = om.records()
     top = next(s for s in rec["surfaces"] if abs(s["height_m"] - w) < 0.05)
     assert top["height_m"] == pytest.approx(w, abs=0.01)
@@ -811,8 +802,7 @@ def test_worktop_support_heights_with_noisy_depth(tmp_path: Path,
         bottom = o[name]["centre_m"][2] - o[name]["size_m"][2] / 2
         assert bottom == pytest.approx(w, abs=0.01), name
         assert o[name]["size_m"][2] == pytest.approx(h, abs=0.02), name
-    assert o["tomato"]["supported_by"] == {"kind": "object", "id": o["plate"]["id"],
-                                           "verified_version": 1}
+    assert o["tomato"]["supported_by"] == {"kind": "object", "id": o["plate"]["id"]}
     if eyes is ABOVE:
         # its top seen uncut from above, the worktop measured under it: the support bounds
         # the bottom (map.md §5 extent_seen, P21)
@@ -839,14 +829,14 @@ def test_a_fragment_at_the_border_is_the_object(tmp_path: Path) -> None:
     edge.dets = [Detection("orange" if d.label == "apple" else d.label, 0.95, d.source, d.mask,
                            d.box) for d in edge.dets]
     om = ObjectMap(tmp_path)
-    om.update([whole, edge], 1, 0.0)
+    om.update([whole, edge], 0.0)
     labels = [o["label"] for o in om.records()["objects"]]
     assert labels.count("apple") == 1 and "orange" not in labels
     apple = next(o for o in om.objects if o.label == "apple")
     assert len(apple.sightings) == 2 and apple.sightings[1].truncated
     # a fragment alone is not listed until another view confirms it
     om2 = ObjectMap(tmp_path / "two")
-    om2.update([_edge_view(sc, "c")], 1, 0.0)
+    om2.update([_edge_view(sc, "c")], 0.0)
     assert not [o for o in om2.records()["objects"] if o["label"] == "apple"]
 
 
@@ -879,11 +869,11 @@ def test_background_and_robot_masks_are_dropped() -> None:
     v = view("a", EYES[0], sc)
     whole = np.ones(v.depth.shape, bool)
     v.dets = [Detection("tree", 0.4, "test", whole, (0.0, 0.0, 640.0, 480.0))]
-    assert ao.observe(v, 1, None) == []
+    assert ao.observe(v, None) == []
     near = view("b", (0.25, 0.225, TOP + 0.6), sc, target=(0.25, 0.225, TOP))
     near.depth = np.full_like(near.depth, 0.08)
     near.dets = [Detection("box", 0.9, "test", near.dets[0].mask, near.dets[0].box)]
-    assert ao.observe(near, 1, None) == []
+    assert ao.observe(near, None) == []
 
 
 def test_a_low_score_detection_needs_a_second_view(tmp_path: Path) -> None:
@@ -891,11 +881,11 @@ def test_a_low_score_detection_needs_a_second_view(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
     v = view("a", EYES[0], sc)
     v.dets = [Detection(d.label, 0.3, d.source, d.mask, d.box) for d in v.dets]
-    om.update([v], 1, 0.0)
+    om.update([v], 0.0)
     assert om.records()["objects"] == []
     w = view("b", EYES[1], sc)
     w.dets = [Detection(d.label, 0.25, d.source, d.mask, d.box) for d in w.dets]
-    om.update([w], 2, 0.0, asked=["plate"])
+    om.update([w], 0.0, asked=["plate"])
     assert [o["label"] for o in om.records()["objects"]] == ["plate"]
 
 
@@ -905,7 +895,7 @@ def test_detection_votes_over_the_frames_that_see_the_centre() -> None:
     o = MapObject(3, {"cup": 1.0, "mug": 0.5})
 
     def sight(kid: str, label: str) -> Sighting:
-        return Sighting(kid, 1, [0, 0, 0], 1.0, 100, [False] * 4, [1.0, 0.0, 0.0], [-1, 0, 0],
+        return Sighting(kid, [0, 0, 0], 1.0, 100, [False] * 4, [1.0, 0.0, 0.0], [-1, 0, 0],
                         0.01, [1.0, 2.0, 3.0], label, 0.5)
 
     o.sightings = [sight("a", "cup"), sight("b", "cup"), sight("b", "cup"), sight("c", "mug")]
@@ -935,7 +925,7 @@ def test_records_carry_detection_votes() -> None:
 
 def _side(oid: int, label: str, kids: str, x: float, rgb: float = 90.0) -> MapObject:
     """An object seen by ``kids`` as a face of 0.4 x 0.4 m at ``x``."""
-    s = [ao.Sighting(k, 1, [x, 0.2, 0.2], 1.5, 100, [False] * 4, [1.0, 0.0, 0.0], [0.0] * 3, 0.01,
+    s = [ao.Sighting(k, [x, 0.2, 0.2], 1.5, 100, [False] * 4, [1.0, 0.0, 0.0], [0.0] * 3, 0.01,
                      [rgb] * 3, label, 0.8) for k in kids]
     y, z = np.meshgrid(np.linspace(0, 0.4, 20), np.linspace(0, 0.4, 20))
     pts = np.stack([np.full(y.size, x), y.ravel(), z.ravel()], 1).astype(np.float32)
@@ -970,7 +960,7 @@ def test_one_thing_named_differently_from_two_sides_is_one_object(tmp_path: Path
     v["u"].T = look_at((-1.5, 0.2, 0.2), (-3.0, 0.2, 0.2))
     v["u"].depth = v["t"].depth
     om = ObjectMap(tmp_path)
-    om.version, om.objects = 2, [a, b, _side(7, "lamp", "p", 3.0)]
+    om.objects = [a, b, _side(7, "lamp", "p", 3.0)]
     b.others = {"stool": 0.2}
     events = {3: [("seen", 1.0, v["p"]), ("seen", 1.0, v["q"]), ("gone", 0.9, v["r"]),
                   ("gone", 0.9, v["t"])],
@@ -984,4 +974,4 @@ def test_one_thing_named_differently_from_two_sides_is_one_object(tmp_path: Path
     assert a.votes == {"stool": 1.6, "box": 1.6} and a.others == {"stool": 0.2}
     assert [(e[0], e[2].kid) for e in events[3]] == [
         *(("seen", k) for k in "pqrs"), ("in_place", "t")]
-    assert 5 not in events and a.last_verdict == "in_place" and a.last_seen_version == 2
+    assert 5 not in events and a.last_verdict == "in_place"

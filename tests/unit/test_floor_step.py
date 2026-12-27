@@ -57,8 +57,8 @@ def _map(root: Path, floor_prev: float | None = None) -> AnchoredMap:
     return m
 
 
-def _versions(root: Path, *updates: Points) -> list[float]:
-    """The floor of each version of a map whose updates add these points in turn."""
+def _floors(root: Path, *updates: Points) -> list[float]:
+    """The floor after each update of a map whose updates add these points in turn."""
     m, floors = _map(root), []
     for i, p in enumerate(updates):
         m.cloud.add(p, np.zeros((len(p), 3)))
@@ -73,12 +73,12 @@ def _versions(root: Path, *updates: Points) -> list[float]:
 
 def test_a_river_below_a_square_is_not_the_floor(tmp_path: Path) -> None:
     """Seen in the first update or in a later one, and when only the river was seen first: from
-    the version that shows the square, the square is the floor."""
+    the update that shows the square, the square is the floor."""
     land = np.vstack([SQUARE, FACADE])
-    assert _versions(tmp_path / "first", np.vstack([land, RIVER])) == [
+    assert _floors(tmp_path / "first", np.vstack([land, RIVER])) == [
         pytest.approx(-1.1, abs=0.01)]
-    assert _versions(tmp_path / "later", land, RIVER) == [pytest.approx(-1.1, abs=0.01)] * 2
-    assert _versions(tmp_path / "before", RIVER, land) == [
+    assert _floors(tmp_path / "later", land, RIVER) == [pytest.approx(-1.1, abs=0.01)] * 2
+    assert _floors(tmp_path / "before", RIVER, land) == [
         pytest.approx(-10.9, abs=0.05), pytest.approx(-1.1, abs=0.01)]
 
 
@@ -95,15 +95,15 @@ def test_a_far_surface_never_hides_a_nearer_one_by_its_points(tmp_path: Path) ->
         pts + [0.0, 0.0, 0.05], an.MAP_FLOOR_SHARE, min_share=an.FLOOR_MIN_SHARE,
         sampled=True)] == [11]
     assert m._floor_estimate()[0] == pytest.approx(-1.1, abs=0.01)
-    assert _versions(tmp_path / "later", SQUARE, many) == [pytest.approx(-1.1, abs=0.01)] * 2
+    assert _floors(tmp_path / "later", SQUARE, many) == [pytest.approx(-1.1, abs=0.01)] * 2
 
 
 def test_the_room_floor_under_a_table_is_the_floor(tmp_path: Path) -> None:
     """Cameras that look at a table have it nearest and best seen: the room floor below it is
     the floor when it is seen, at once or later, and the table while nothing else is."""
-    assert _versions(tmp_path / "both", np.vstack([TABLE, ROOM])) == [
+    assert _floors(tmp_path / "both", np.vstack([TABLE, ROOM])) == [
         pytest.approx(-1.2, abs=0.01)]
-    assert _versions(tmp_path / "later", TABLE, ROOM) == [
+    assert _floors(tmp_path / "later", TABLE, ROOM) == [
         pytest.approx(-0.45, abs=0.01), pytest.approx(-1.2, abs=0.01)]
 
 
@@ -111,14 +111,14 @@ def test_a_table_and_a_room_floor_above_a_street(tmp_path: Path) -> None:
     """A table in a room whose window shows the street: the room floor, neither of the two
     others."""
     street = _plane(-4.4, (6.0, 30.0), (-10.0, 10.0), 60_000, 6, 0.02)
-    assert _versions(tmp_path / "m", np.vstack([TABLE, ROOM, street])) == [
+    assert _floors(tmp_path / "m", np.vstack([TABLE, ROOM, street])) == [
         pytest.approx(-1.2, abs=0.01)]
 
 
 @pytest.mark.parametrize("wrong", [-10.9, -0.45, 0.4])
 def test_a_wrong_floor_is_corrected(tmp_path: Path, wrong: float) -> None:
-    """The floor an earlier version recorded, too low or too high, does not hold: the next
-    version takes the surface under the cameras (map.md §6 "Floor across versions")."""
+    """The floor an earlier update left, too low or too high, does not hold: the next
+    update takes the surface under the cameras (map.md §6 "Floor across updates")."""
     m = _map(tmp_path, floor_prev=wrong)
     p = np.vstack([TABLE, ROOM, RIVER])
     m.cloud.add(p, np.zeros((len(p), 3)))
@@ -141,7 +141,7 @@ def test_a_tilted_far_plane_ends_the_search(tmp_path: Path, x: tuple[float, floa
     alone = an.standing_floor(q)
     assert alone is not None and alone > 9.0
     square = _plane(-1.1, (-3.0, 4.0), (-3.0, 3.0), 3_500, 1)
-    assert _versions(tmp_path / "m", np.vstack([square, river])) == [
+    assert _floors(tmp_path / "m", np.vstack([square, river])) == [
         pytest.approx(-1.1, abs=0.01)]
 
 
@@ -218,8 +218,8 @@ def test_a_square_above_a_quay_above_a_river() -> None:
 
 
 def test_the_previous_floor_holds_within_its_band(tmp_path: Path) -> None:
-    """The estimate reads the content alone; the floor of a version also depends on the one
-    before (map.md §6 "Floor across versions"): kept within the band, else the estimate."""
+    """The estimate reads the content alone; the floor of a state also depends on the one
+    before (map.md §6 "Floor across updates"): kept within the band, else the estimate."""
     floors = []
     for prev in (None, -1.13, -10.9):
         m = _map(tmp_path / str(prev), prev)

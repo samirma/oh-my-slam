@@ -149,7 +149,7 @@ class Joint:
 
 @dataclass
 class Stored:
-    """A keyframe of the current version, as an anchor and a reference."""
+    """A keyframe of the current state, as an anchor and a reference."""
 
     name: str
     image: Path

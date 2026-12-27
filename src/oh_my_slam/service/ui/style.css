@@ -97,7 +97,7 @@ header#top {
 
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
 .panel h2 { font-size: 1em; margin: 0 0 6px; display: flex; justify-content: space-between; gap: 8px; }
-.panel h2 .version { color: var(--muted); font-weight: normal; }
+.panel h2 .at { color: var(--muted); font-weight: normal; }
 .panel .error { color: var(--bad); }
 .panel .loading { color: var(--muted); }
 .empty { color: var(--muted); font-style: italic; }
@@ -120,6 +120,8 @@ table.grid tr.flag td { background: #3a2a1f; }
 .swatch { display: inline-block; width: 1em; height: 1em; vertical-align: middle; border: 1px solid var(--text); margin-right: 4px; }
 .panel h3 { font-size: 1em; margin: 8px 0 4px; }
 .image-panel { border-left: 4px solid #00ff00; } /* the colour of its mark, plan.mjs PALETTE.image */
+.last-panel { border-left: 4px solid #22d3ee; } /* PALETTE.last */
+.last-switch { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 
 details.raw summary { cursor: pointer; color: var(--muted); margin-top: 6px; }
 details.raw pre { max-height: 30vh; overflow: auto; font-size: 12px; background: var(--bg); padding: 6px; }

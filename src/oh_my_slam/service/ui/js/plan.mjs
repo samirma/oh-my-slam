@@ -1,25 +1,34 @@
-// The plan view (ui.md §4): the version seen from above, map +x right and +y up, on a base
+// The plan view (ui.md §4): the map seen from above, map +x right and +y up, on a base
 // layer (the bird's-eye image or a grid layer) with the overlays drawn at their map positions.
 
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
+import { LAST, cameraLabel, cameraWords } from './last_camera.mjs';
+import { LastSwitch } from './last_switch.mjs';
 import { boundsOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
 
 export const PALETTE = {
   bg: '#1d2027',
   unknown: '#2b2f3a', free: '#f1f3f6', occupied: '#e5484d', drop: '#845ef7', pattern: '#7a8291',
-  mark: '#ffffff', measure: '#5ad1ff', image: '#00ff00',
-  select: '#5ad1ff', ghost: '#a9b0bb', axisX: '#ff5c5c', axisY: '#4cd964',
+  mark: '#ffffff', measure: '#5ad1ff', image: '#00ff00', last: '#22d3ee',
+  select: '#5ad1ff', metre: '#a9b0bb', axisX: '#ff5c5c', axisY: '#4cd964',
   region: '#7ee787', passage: '#ffcf5c', narrow: '#ff9d6b', leaf: '#d2a8ff', intrudes: '#ff5c5c',
   frontier: '#79c0ff', surface: '#e3b341',
 };
 const BASES = [['image', "bird's-eye image"], ['state', 'grid: state'], ['height', 'grid: height_m'], ['observations', 'grid: observations']];
-const OVERLAYS = [['image', 'input image'], ['sigma', 'input image sigma circle'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
+const OVERLAYS = [['image', 'input image'], ['sigma', 'camera sigma circles'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
   ['regions', 'regions'], ['passages', 'passages'], ['frontiers', 'frontiers'], ['origin', 'origin and axes'],
   ['scalebar', 'scale bar'], ['metre', '1 m lines']];
 // the capability group each overlay needs; without it the overlay is disabled, with the reason
-const OVERLAY_GROUPS = { image: 'O5', sigma: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
+const OVERLAY_GROUPS = { image: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
+// The two cameras' marks, in pixels from the camera's place on the screen: where the tick along the
+// heading starts and ends, the ring of a selected one, how near a click selects it, and its label's
+// rank (the last camera's gives way to the input image's, ui.md §14).
+const CAMERAS = {
+  image: { colour: 'image', tick: [7, 20], ring: 13, near: 10, rank: 0, shape: () => [[7, 0], [0, 7], [-7, 0], [0, -7]] },
+  [LAST]: { colour: 'last', tick: [15, 30], ring: 20, near: 16, rank: 0.5, shape: (heading) => g.triangle(heading, 15) },
+};
 const GRID_FORM = [['cell_m', 'cell_m (m)'], ['z_min', 'z_min (m)'], ['z_max', 'z_max (m)'],
   ['footprint_radius_m', 'footprint_radius_m (m)'], ['height_cap_m', 'height_cap_m (m)']];
 
@@ -36,7 +45,7 @@ export class PlanView {
     this.pointer = null;
     this.hover = null; // {kind, id}: the item under the pointer, its label always drawn
     this.labels = []; // the labels of the drawing under way, placed at its end
-    // kept per body, never by a map's name and version: a map deleted and made again has both equal
+    // kept per body, never by a map's name: a map deleted and made again has the same
     this.layers = new WeakMap(); // grid body -> its layers' canvases by kind
     this.decoded = new WeakMap(); // grid body -> its decoded layers
     this.images = new WeakMap(); // bird's-eye PNG (Blob) -> its bitmap, null while it is decoded
@@ -60,7 +69,7 @@ export class PlanView {
     this.canvas = h('canvas', { tabindex: '0', 'aria-label': 'Plan view: arrows pan, + and - zoom, 0 fits the map, Enter or Space selects or measures at the centre', 'data-key': 'plan-canvas' });
     this.baseSelect = h('select', { 'data-key': 'plan-base', 'aria-label': 'Base layer', onchange: (e) => this.setBase(e.target.value) },
       BASES.map(([v, t]) => h('option', { value: v }, t)));
-    this.compareSelect = h('select', { 'data-key': 'plan-compare', 'aria-label': 'Compare with version', onchange: (e) => a.compare(Number(e.target.value) || null) });
+    this.last = new LastSwitch(a, 'plan');
     this.measureButton = button('Measure', () => { this.measuring = !this.measuring; this.marks = []; a.changed(); }, { 'data-key': 'plan-measure', 'aria-pressed': 'false' });
     this.overlayInputs = {};
     this.overlayReasons = {};
@@ -74,18 +83,17 @@ export class PlanView {
     this.echo = h('span', { class: 'muted' });
     this.readout = h('div', { class: 'readout', 'aria-live': 'off' });
     this.measureOut = h('div', { class: 'readout' });
-    this.compareOut = h('div', { class: 'readout' });
     this.legend = h('div', { class: 'legend' });
     this.note = h('div', { class: 'readout' });
     this.root = h('div', { class: 'plan' },
       h('div', { class: 'toolbar' },
         h('label', {}, 'Base ', this.baseSelect),
-        h('label', {}, 'Compare with ', this.compareSelect),
         this.measureButton,
-        button('Fit', () => { this.view = null; a.changed(); }, { 'data-key': 'plan-fit' })),
+        button('Fit', () => { this.view = null; a.changed(); }, { 'data-key': 'plan-fit' }),
+        this.last.root),
       h('fieldset', { class: 'toolbar' }, h('legend', {}, 'Overlays'), checks),
       h('div', { class: 'stage' }, this.canvas),
-      this.note, this.readout, this.measureOut, this.compareOut, this.legend,
+      this.note, this.readout, this.measureOut, this.legend,
       h('fieldset', { class: 'toolbar' }, h('legend', {}, 'Grid parameters (one read when applied)'),
         GRID_FORM.map(([k, t]) => h('label', {}, `${t} `, this.gridInputs[k])), this.discSelect,
         button('Apply', () => this.applyGrid(), { 'data-key': 'grid-apply' }),
@@ -98,7 +106,7 @@ export class PlanView {
   // The base layer changes (ui.md §4). The bird's-eye reads are heavy reads of the image layer:
   // once it is closed, those still queued are never sent (ui.md §9); it asks again when reopened.
   setBase(base) {
-    if (this.base === 'image' && base !== 'image') this.app.loader.drop((j) => isBirdseyeKey(j.key));
+    if (this.base === 'image' && base !== 'image') this.app.reads.close(['birdseye', 'birdseyePng']);
     this.base = base;
     this.app.changed();
   }
@@ -110,13 +118,9 @@ export class PlanView {
       if (v !== '') params[k] = Number(v);
     }
     if (this.discSelect.value) params.blind_disc = this.discSelect.value;
-    // at most one custom set at a time (ui.md §9): the previous one is dropped
-    const old = this.app.planOptions.gridParams;
-    if (old) {
-      const custom = (k) => typeof k === 'string' && k.includes('|grid|') && k.endsWith(JSON.stringify(old));
-      for (const k of [...this.app.results.keys()]) if (custom(k)) this.app.results.delete(k);
-      this.app.loader.drop((j) => custom(j.key)); // its read still queued is never sent
-    }
+    // at most one custom set at a time (ui.md §9): the previous one is dropped, its read still
+    // queued never sent
+    this.app.reads.close(['custom grid'], { forget: true });
     this.app.planOptions.gridParams = Object.keys(params).length ? params : null;
     this.app.changed();
   }
@@ -125,16 +129,14 @@ export class PlanView {
 
   data() {
     const a = this.app;
-    const out = { summary: a.summary && a.summary.map === a.state.map ? a.summary : null };
-    out.objects = a.has('O8') ? a.shown('objects') : { state: 'off' };
-    out.grid = a.has('O6') ? a.shown('grid', a.planOptions.gridParams) : { state: 'off' };
+    const summary = a.summaryRead();
+    const out = { summary: summary && summary.body };
+    out.objects = a.has('O8') ? a.read('objects') : { state: 'off' };
+    out.grid = a.has('O6') ? a.read('grid', a.planOptions.gridParams) : { state: 'off' };
     if (this.base === 'image') {
-      out.birdseye = a.shown('birdseye');
-      out.png = a.shown('birdseyePng');
+      out.birdseye = a.read('birdseye');
+      out.png = a.read('birdseyePng');
     }
-    // the versions read the compare picker lists (that of the version picker, kept per version)
-    if (a.state.map && a.has('O2')) out.versions = a.want('versions', a.versionsVersion());
-    if (a.state.compare) out.cobjects = a.has('O8') ? a.want('objects', a.state.compare) : { state: 'off' };
     return out;
   }
 
@@ -151,15 +153,7 @@ export class PlanView {
       this.overlayReasons[k].textContent = off ? ` (not served: ${group} is not in capabilities)` : '';
     }
     this.d = this.data();
-    const versions = this.d.versions;
-    const list = versions && versions.state === 'ok' ? listOf(versions.body, 'versions').map((v) => v.version).filter((v) => v !== a.state.shown) : [];
-    const sig = JSON.stringify(list);
-    if (this.compareSelect.dataset.sig !== sig) {
-      this.compareSelect.dataset.sig = sig;
-      fill(this.compareSelect, h('option', { value: '' }, 'no comparison'), [...list].reverse().map((v) => h('option', { value: String(v) }, `v${v}`)));
-    }
-    this.compareSelect.value = a.state.compare ? String(a.state.compare) : '';
-    this.compareSelect.disabled = !a.has('O2');
+    this.last.update();
     this.measureButton.setAttribute('aria-pressed', String(this.measuring));
     this.draw();
     this.renderTexts();
@@ -169,22 +163,17 @@ export class PlanView {
     const d = this.d;
     const notes = [];
     // every read the view shows, each told while in progress (ui.md §10 "Feedback")
-    for (const [name, r] of [['objects', d.objects], ['grid', d.grid], ["bird's-eye metadata", d.birdseye], ["bird's-eye", d.png], ['versions (compare)', d.versions]]) {
+    for (const [name, r] of [['objects', d.objects], ['grid', d.grid], ["bird's-eye metadata", d.birdseye], ["bird's-eye", d.png]]) {
       if (!r) continue;
       if (r.state === 'loading') notes.push(h('span', { class: 'loading' }, `${name}: loading… `));
       if (r.state === 'error') notes.push(h('span', { class: 'error' }, `${name}: ${r.error.code}: ${r.error.message} `));
       if (r.state === 'off') notes.push(h('span', { class: 'muted' }, `${name}: not served by this service (capabilities) `));
-      if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: showing version ${r.version} (stale) `));
+      if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: as of ${fmt.instant(r.at)} (stale) `));
     }
-    const behind = this.app.staleText();
-    if (behind) notes.push(h('span', { class: 'stale-mark' }, `${behind} `));
-    const versions = [d.objects, d.grid].filter((r) => r && r.body).map((r) => r.body.map_version);
-    if (versions.length) notes.push(h('span', { class: 'muted' }, `map_version ${[...new Set(versions)].join(', ')}`));
     fill(this.note, notes);
     const grid = d.grid && d.grid.body;
     fill(this.echo, grid ? `Grid shown: ${gridEcho(grid)}` : '');
     this.renderMeasure();
-    this.renderCompare();
     this.renderLegend();
   }
 
@@ -194,16 +183,6 @@ export class PlanView {
     const s = this.d.summary;
     const m = g.measure(this.marks[0], this.marks[1], s ? s.scale_sigma_rel : null);
     fill(this.measureOut, `distance ${fmt.metres(m.distance)} ± ${fmt.metres(m.sigma)} (scale), bearing ${fmt.degrees(m.bearing)} counter-clockwise from +x`);
-  }
-
-  // The version compared (ui.md §4): its objects are drawn as ghosts.
-  renderCompare() {
-    const v = this.app.state.compare;
-    const r = v ? this.d.cobjects : null;
-    fill(this.compareOut, !r ? '' : r.state === 'ok' ? `Against version ${v}: its objects are drawn as grey ghosts.`
-      : r.state === 'error' ? h('span', { class: 'error' }, `version ${v}: ${r.error.code}: ${r.error.message}`)
-        : r.state === 'off' ? h('span', { class: 'muted' }, `version ${v}: its objects are not served by this service (capabilities)`)
-          : h('span', { class: 'loading' }, `version ${v}: loading…`));
   }
 
   renderLegend() {
@@ -241,24 +220,16 @@ export class PlanView {
         item(bar, `observations 0 to ${grid ? this.maxObs(grid) : 'max'} frames`);
       }
     } else {
-      const meta = this.d.birdseye && this.d.birdseye.body;
-      const A = meta && Array.isArray(meta.pixel_to_map) ? meta.pixel_to_map : null;
+      const A = this.d.png && this.d.png.body && this.d.png.body.pixel_to_map;
       item(rect(PALETTE.bg), `bird's-eye image (as the service draws it)${A ? `, ${fmt.metres(g.pixelSize(A))} per image pixel` : ''}`);
     }
-    const image = this.inputImage();
-    if (image) {
-      const stale = image.staleAt(this.app.state.shown);
-      item(swatch((ctx) => {
-        ctx.fillStyle = ctx.strokeStyle = PALETTE.image;
-        ctx.lineWidth = 2;
-        ctx.setLineDash(stale ? [3, 2] : []);
-        ctx.beginPath(); ctx.moveTo(5, 7); ctx.lineTo(10, 2); ctx.lineTo(15, 7); ctx.lineTo(10, 12); ctx.closePath();
-        ctx.stroke();
-        if (!stale) ctx.fill();
-        ctx.beginPath(); ctx.moveTo(15, 7); ctx.lineTo(26, 7); ctx.stroke();
-      }), stale ? `input image: its camera in version ${image.pose.version}, not the version shown (hollow, dashed), and its heading` : 'input image: its camera (filled diamond) and its heading');
-      if (this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE.image; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'input image sigma_pos_m: circle radius (m)');
+    const cameras = this.cameras();
+    for (const camera of cameras) {
+      const { what, dash, why } = cameraWords(camera);
+      const shape = camera.kind === LAST ? 'triangle' : 'diamond';
+      item(swatch((ctx) => this.drawSwatch(ctx, camera)), `${what} (${dash ? `hollow ${dash} ${shape}: ${why}` : `filled ${shape}`}) and its heading`);
     }
+    if (cameras.length && this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE[CAMERAS[cameras.at(-1).kind].colour]; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'camera sigma_pos_m, in its colour: circle radius (m)');
     const sides = (dash) => swatch((ctx) => { ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.strokeStyle = PALETTE.mark; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); });
     if (this.overlays.objects) {
       item(sides(g.PLAN_DASH.solid), 'object footprint (size_m about centre_m, yaw_deg) in its colour; arrow: moved from moved_from_m');
@@ -272,10 +243,9 @@ export class PlanView {
     if (this.overlays.regions) item(rect(PALETTE.region), 'region polygon_m (dashed): id, area_m2 (m²), coverage_share (%)');
     if (this.overlays.passages) item(rect(PALETTE.passage), 'passage between jambs_m: door solid, opening dashed, narrow thick and orange; dot: centre_m; arrow: normal_deg; label: width_m; ?: to an unobserved side; leaf polygon_m (red: intrudes)');
     if (this.overlays.frontiers) item(rect(PALETTE.frontier), 'frontier at centre_m: length_m (m)');
-    if (this.app.state.compare && this.overlays.objects) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); }), `object of version ${this.app.state.compare} (ghost): its footprint thinner and grey, with the same dashes`);
     if (this.overlays.origin) item(swatch((ctx) => { ctx.lineWidth = 2; ctx.strokeStyle = PALETTE.axisX; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(24, 11); ctx.stroke(); ctx.strokeStyle = PALETTE.axisY; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(4, 1); ctx.stroke(); }), 'map origin: x red, y green, each 1 m long');
     if (this.overlays.scalebar) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.mark; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(25, 10); ctx.moveTo(3, 6); ctx.lineTo(3, 13); ctx.moveTo(25, 6); ctx.lineTo(25, 13); ctx.stroke(); }), 'scale bar, its length in metres');
-    if (this.overlays.metre) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(14, 14); ctx.moveTo(0, 7); ctx.lineTo(28, 7); ctx.stroke(); }), '1 m lines, 1 m apart (from 8 px per metre)');
+    if (this.overlays.metre) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.metre; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(14, 14); ctx.moveTo(0, 7); ctx.lineTo(28, 7); ctx.stroke(); }), '1 m lines, 1 m apart (from 8 px per metre)');
     if (['objects', 'surfaces', 'regions', 'passages', 'frontiers'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
     if (this.measuring) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.measure; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(4, 7); ctx.lineTo(24, 7); ctx.stroke(); }), 'measured line; the cross at the centre is where Enter or Space places a point');
     fill(this.legend, items);
@@ -388,10 +358,8 @@ export class PlanView {
     if (o.surfaces && list(d.objects, 'surfaces')) this.drawSurfaces(ctx, d.objects.body.surfaces);
     if (o.frontiers && list(d.grid, 'frontiers')) this.drawFrontiers(ctx, grid);
     if (o.passages && list(d.grid, 'passages')) this.drawPassages(ctx, grid);
-    if (o.objects && list(d.cobjects, 'objects')) this.drawObjects(ctx, d.cobjects.body.objects, true);
-    if (o.objects && list(d.objects, 'objects')) this.drawObjects(ctx, d.objects.body.objects, false);
-    const image = this.inputImage();
-    if (image) safely(() => this.drawImageCamera(ctx, image));
+    if (o.objects && list(d.objects, 'objects')) this.drawObjects(ctx, d.objects.body.objects);
+    for (const camera of this.cameras()) safely(() => this.drawCamera(ctx, camera));
     if (o.origin) this.drawOrigin(ctx);
     if (o.scalebar) this.drawScaleBar(ctx);
     this.drawLabels(ctx);
@@ -402,11 +370,12 @@ export class PlanView {
     const d = this.d, v = this.view;
     const dpr = window.devicePixelRatio || 1;
     if (this.base === 'image') {
-      if (!d.birdseye || !d.birdseye.body || !d.png || !d.png.body) return;
-      const bmp = this.bitmap(d.png.body);
+      // placed by its own metadata: the metadata read may be of another commit (ui.md §4)
+      const image = d.png && d.png.body;
+      const bmp = image && this.bitmap(image.png);
       if (!bmp) return;
       // screen = S(A [u v 1]): the pixel (u, v) centre lands on its map point
-      ctx.setTransform(...g.imageTransform(v, d.birdseye.body.pixel_to_map).map((x) => x * dpr));
+      ctx.setTransform(...g.imageTransform(v, image.pixel_to_map).map((x) => x * dpr));
       ctx.drawImage(bmp, -0.5, -0.5);
       return;
     }
@@ -549,19 +518,18 @@ export class PlanView {
     });
   }
 
-  drawObjects(ctx, objects, ghost) {
+  drawObjects(ctx, objects) {
     for (const o of objects) safely(() => {
       if (o.state === 'struck' && !this.overlays.struck) return;
-      const sel = !ghost && this.isSelected('object', o.id);
-      const colour = ghost ? PALETTE.ghost : sel ? PALETTE.select : Array.isArray(o.color) ? `rgb(${o.color.join(',')})` : PALETTE.mark;
+      const sel = this.isSelected('object', o.id);
+      const colour = sel ? PALETTE.select : Array.isArray(o.color) ? `rgb(${o.color.join(',')})` : PALETTE.mark;
       // told apart by dash (ui.md §10): partial sides dashed, struck sides dotted, a struck
-      // record's partial sides dash-dotted; a ghost thinner and grey with the same dashes
+      // record's partial sides dash-dotted
       const struck = o.state === 'struck';
       for (const [p0, p1, axis] of g.footprintSides(o)) {
         const partial = Boolean(o.extent_seen && o.extent_seen[axis] === 'partial');
-        this.stroke(ctx, this.poly([p0, p1], false), colour, sel ? 3 : ghost ? 1 : 2, g.sideDash(struck, partial));
+        this.stroke(ctx, this.poly([p0, p1], false), colour, sel ? 3 : 2, g.sideDash(struck, partial));
       }
-      if (ghost) return;
       if (o.state === 'moved' && Array.isArray(o.moved_from_m)) {
         // an arrow from where it was to where it is
         this.stroke(ctx, this.arrow(o.moved_from_m.slice(0, 2), o.centre_m.slice(0, 2)), colour, 1.5, [4, 2]);
@@ -571,46 +539,66 @@ export class PlanView {
     });
   }
 
-  // The input image to draw (ui.md §13): one with a pose, while its overlay is on.
-  inputImage() {
-    const image = this.app.located;
-    return image && image.pose && this.overlays.image ? image : null;
+  // The cameras to draw (ui.md §13, §14), the last one under the input image's.
+  cameras() {
+    return this.app.cameras(this.overlays.image);
   }
 
-  // A diamond with a tick along its heading; hollow and dashed when its pose is of another version.
-  drawImageCamera(ctx, image) {
-    const { T, sigmaPos, version } = image.pose;
+  // A camera: its mark with a tick along its heading, solid; hollow and dashed when stale, hollow
+  // and dotted when `kept_at_prior`; with its name and, asked for, the circle of its sigma.
+  drawCamera(ctx, camera) {
+    const { T, sigmaPos } = camera.pose;
+    const style = CAMERAS[camera.kind];
+    const colour = PALETTE[style.colour];
     const [sx, sy] = this.S(...g.position(T).slice(0, 2));
-    const stale = image.staleAt(this.app.state.shown);
-    const dash = stale ? [3, 2] : [];
+    const dash = g.cameraDash(camera);
     if (this.overlays.sigma && typeof sigmaPos === 'number') {
       const c = new Path2D();
       c.arc(sx, sy, Math.max(sigmaPos * this.view.scale, 1), 0, 2 * Math.PI);
-      this.stroke(ctx, c, PALETTE.image, 1, [3, 3]);
+      this.stroke(ctx, c, colour, 1, [3, 3]);
     }
     const { heading } = g.poseAngles(T);
     if (heading !== null) {
       const a = heading * Math.PI / 180;
       const tick = new Path2D();
-      tick.moveTo(sx + 7 * Math.cos(a), sy - 7 * Math.sin(a));
-      tick.lineTo(sx + 20 * Math.cos(a), sy - 20 * Math.sin(a));
-      this.stroke(ctx, tick, PALETTE.image, 2.5, dash);
+      const [from, to] = style.tick;
+      tick.moveTo(sx + from * Math.cos(a), sy - from * Math.sin(a));
+      tick.lineTo(sx + to * Math.cos(a), sy - to * Math.sin(a));
+      this.stroke(ctx, tick, colour, 2.5, dash);
     }
     const m = new Path2D();
-    [[7, 0], [0, 7], [-7, 0], [0, -7]].forEach(([x, y], i) => (i ? m.lineTo(sx + x, sy + y) : m.moveTo(sx + x, sy + y)));
+    style.shape(heading).forEach(([x, y], i) => (i ? m.lineTo(sx + x, sy + y) : m.moveTo(sx + x, sy + y)));
     m.closePath();
-    this.stroke(ctx, m, PALETTE.image, 2, dash);
-    if (!stale) {
-      ctx.fillStyle = PALETTE.image;
+    this.stroke(ctx, m, colour, 2, dash);
+    if (!dash.length) {
+      ctx.fillStyle = colour;
       ctx.fill(m);
     }
-    if (this.isSelected('image', image.name)) {
+    if (this.isSelected(camera.kind, camera.id)) {
       const ring = new Path2D();
-      ring.arc(sx, sy, 13, 0, 2 * Math.PI);
+      ring.arc(sx, sy, style.ring, 0, 2 * Math.PI);
       this.stroke(ctx, ring, PALETTE.select, 2);
     }
-    // on the side the tick does not point to
-    this.label(`${image.name}${stale ? ` (version ${version}, stale)` : ''}`, sx + 12, heading > 0 ? sy + 20 : sy - 12, PALETTE.image);
+    // on the side the tick does not point to; selected or pointed at, never over the other camera's
+    const rank = this.cameras().length === 1 ? this.rank(camera.kind, camera.id, style.rank) : style.rank;
+    this.label(cameraLabel(camera), sx + 12, heading > 0 ? sy + 20 : sy - 12, colour, rank);
+  }
+
+  // The same mark in the legend's swatch, 28 x 14 pixels, its heading to the right.
+  drawSwatch(ctx, camera) {
+    const style = CAMERAS[camera.kind];
+    const dash = g.cameraDash(camera);
+    ctx.fillStyle = ctx.strokeStyle = PALETTE[style.colour];
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash(dash);
+    const points = style.shape(0);
+    const k = 6 / Math.max(...points.map(([, y]) => Math.abs(y)));
+    ctx.beginPath();
+    points.forEach(([x, y], i) => (i ? ctx.lineTo(9 + k * x, 7 + k * y) : ctx.moveTo(9 + k * x, 7 + k * y)));
+    ctx.closePath();
+    ctx.stroke();
+    if (!dash.length) ctx.fill();
+    ctx.beginPath(); ctx.moveTo(9 + k * points[0][0], 7); ctx.lineTo(26, 7); ctx.stroke();
   }
 
   drawOrigin(ctx) {
@@ -665,8 +653,8 @@ export class PlanView {
       const [px, py] = this.S(...p.centre_m);
       return Math.hypot(px - sx, py - sy) < radius;
     };
-    const image = this.inputImage();
-    if (image && near({ centre_m: g.position(image.pose.T).slice(0, 2) }, 10)) return ['image', image.name];
+    // where both cameras are, the input image's is the one selected (ui.md §14)
+    for (const c of this.cameras().reverse()) if (near({ centre_m: g.position(c.pose.T).slice(0, 2) }, CAMERAS[c.kind].near)) return [c.kind, c.id];
     const objects = d.objects && d.objects.body;
     const grid = d.grid && d.grid.body;
     const tests = [
@@ -796,11 +784,6 @@ function safely(draw) {
   } catch (exc) {
     console.warn('not drawn:', exc && exc.message);
   }
-}
-
-// The key of a bird's-eye read (metadata or image) of App.want: `${map}|birdseye|...`.
-export function isBirdseyeKey(key) {
-  return typeof key === 'string' && /\|birdseye(Png)?\|/.test(key);
 }
 
 function inside(poly, x, y) {

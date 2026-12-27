@@ -56,11 +56,14 @@ test('text has 4.5:1 on every background it is written on; controls and legend m
   assert.match(rule('.legend canvas'), /border:\s*1px solid var\(--control\)/);
   const marks = Object.entries(PALETTE).filter(([k]) => !['bg', 'unknown'].includes(k));
   for (const [k, c] of marks) atLeast(c, vars.bg, 3, `legend mark ${k}`);
-  // the input image's mark: its name is text, its colour no other mark's and no object's (§13)
-  atLeast(PALETTE.image, vars.bg, 4.5, 'input image name');
-  assert.ok(!Object.entries(PALETTE).some(([k, c]) => k !== 'image' && c === PALETTE.image));
-  assert.ok(!readFileSync(new URL('../../src/oh_my_slam/segmentation/colors.py', import.meta.url), 'utf8').includes(PALETTE.image));
-  assert.ok(rule('.image-panel').includes(PALETTE.image));
+  // the two cameras' marks: their names are text, their colours no other mark's and no object's (§13, §14)
+  const objects = readFileSync(new URL('../../src/oh_my_slam/segmentation/colors.py', import.meta.url), 'utf8');
+  for (const mark of ['image', 'last']) {
+    atLeast(PALETTE[mark], vars.bg, 4.5, `${mark} camera's name`);
+    assert.ok(!Object.entries(PALETTE).some(([k, c]) => k !== mark && c === PALETTE[mark]), mark);
+    assert.ok(!objects.includes(PALETTE[mark]), mark);
+    assert.ok(rule(`.${mark}-panel`).includes(PALETTE[mark]), mark);
+  }
   // the 3-D legend's swatches are edged in the text colour
   assert.match(rule('.swatch'), /border:\s*1px solid var\(--text\)/);
   assert.ok(legend3d().every(([c, text]) => (c === null || /^#[0-9a-f]{6}$/i.test(c)) && typeof text === 'string'));

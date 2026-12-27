@@ -7,7 +7,7 @@ cannot say where a camera saw through. The grid keeps its own occupancy volume i
 frames whose rays passed through it (``free``), ended in it (``hit``), and ended in it on a
 horizontal surface (``flat``, normal within ``FLAT_DEG`` of vertical), plus per column the number of
 frames that observed it (``obs``). A frame adds its depth's rays — every ``ray_stride`` pixel, off
-depth edges, up to ``MAX_RANGE_M`` — once per voxel, so the counts are frame counts and a version's
+depth edges, up to ``MAX_RANGE_M`` — once per voxel, so the counts are frame counts and a state's
 volume is the previous one plus its new frames (``Volume.integrate``). Before a frame's evidence is
 added, the earlier evidence it contradicts beyond the depth and pose tolerance is removed
 (``Volume._change``, map.md §3 "What a later observation does": the later observation wins): the
@@ -237,7 +237,7 @@ class Volume:
     flat_z: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0, np.float64))
     # per voxel, the sum of its hits' heights about the voxel's centre, each frame's mean
     # weighted as its ``hit`` count: the surface's height (``surface_z``, map.md §6 floor band);
-    # None for a volume of a version derived before it (its voxel centres stand in)
+    # None for a volume of a state derived before it (its voxel centres stand in)
     hit_dz: NDArray[np.float32] | None = field(
         default_factory=lambda: np.zeros((0, 0, 0), np.float32))
 
@@ -538,7 +538,7 @@ class Volume:
                    z["free"], z["hit"], z["flat"], z["obs"],
                    json.loads(bytes(z["frames"]).decode()))
         v.flat_z = np.asarray(z["flat_z"], np.float64) if "flat_z" in z.files else \
-            np.zeros(v.shape[0] * v.bins_per_voxel, np.float64)  # a volume of an older version
+            np.zeros(v.shape[0] * v.bins_per_voxel, np.float64)  # a volume of an older format
         v.hit_dz = np.asarray(z["hit_dz"], np.float32) if "hit_dz" in z.files else None
         return v
 
@@ -557,7 +557,7 @@ class Volume:
 
     def estimate_floor(self, below: float | None = None, near: float | None = None
                        ) -> float | None:
-        """The floor's height for a version whose record holds no ``floor_sigma_m`` (before
+        """The floor's height for a state whose record holds no ``floor_sigma_m`` (before
         oms/2.2, ``service.derived``); every later one takes its record's (map.md §6,
         ``AnchoredMap.floor``). The lowest large horizontal plane below the cameras (``below``:
         their lowest height, less ``MIN_CAMERA_HEIGHT_M``), the rule of those records. The flat surface
@@ -1759,7 +1759,7 @@ def _door_leaves(state: NDArray[np.uint8], lay: Layers, j1: Array, j2: Array,
 
 @dataclass
 class Observer:
-    """A frame of the version as a passage's sigmas see it: its camera's map x, y, its committed
+    """A frame of the state as a passage's sigmas see it: its camera's map x, y, its committed
     position sigma (3-D RMS) and its depth's relative noise."""
 
     xy: Array
@@ -1772,7 +1772,7 @@ def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Obs
                    ) -> tuple[float, float, float]:
     """(``sigma_centre_m``, ``sigma_width_m``, ``sigma_jambs_m``) of a passage found on ``lay``
     (map.md §6, oms/2.20; see the module docstring): ``cell`` the answer's cell size (at least
-    the layers'), ``observers`` the version's frames with depth (those within ``MAX_RANGE_M`` of
+    the layers'), ``observers`` the state's frames with depth (those within ``MAX_RANGE_M`` of
     a jamb see it; every one when none is that near), the scale's sigma about ``origin``."""
     jambs = [np.asarray(j, np.float64)[:2] for j in p.jambs]
     c = max(float(cell), float(lay.cell))

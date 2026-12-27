@@ -3,11 +3,11 @@ worker, never cancelled by a client disconnect.
 
 States: ``queued`` → ``registering`` → ``committed``, or ``rejected`` (the quality gate or a
 hard limit), ``cancelled`` (``DELETE /api/jobs/{id}``) or ``failed`` (an error). A job commits
-one version. A cancel ends a queued job at once; a running one ends at its next checkpoint
+once. A cancel ends a queued job at once; a running one ends at its next checkpoint
 (each ``changed()``, and just before its commit), committing nothing; once the job commits, a
 cancel changes nothing (map.md §3 Cancel: there is no fusion phase to stop). Each job is kept as
-``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends,
-whatever versions are kept (api.md §4); one that was running when the service stopped is
+``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends
+(api.md §4); one that was running when the service stopped is
 ``failed`` when it starts again."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -38,7 +38,7 @@ ACTIVE = ("queued", "registering", "fusing")
 STATUSES = ("registered", "provisional", "kept_at_prior", "rejected")  # an input's (api.md §4)
 # the fields a ``JobEntry`` (api.md §10) takes from the ``Job`` body as they are
 ENTRY_KEYS = ("job_id", "map", "state", "progress", "eta_s", "created_at", "ended_at",
-              "base_version", "provisional_version", "result_version", "latest_version")
+              "updated_at")
 
 
 _CANCEL = threading.Lock()  # a cancel request against a job's commit (``Job.checkpoint``)
@@ -56,8 +56,7 @@ class Job:
     state: str = "queued"
     progress: float = 0.0
     eta_s: float | None = None
-    base_version: int | None = None
-    result_version: int | None = None
+    updated_at: str | None = None  # the map's, which its commit made (map.md §2)
     inputs: list[dict[str, Any]] | None = None
     quality: dict[str, Any] | None = None
     scale_source: str | None = None
@@ -103,8 +102,7 @@ class Job:
         return {
             "schema": SCHEMA_VERSION, "job_id": self.id, "map": self.map, "state": self.state,
             "progress": self.progress, "eta_s": self.eta_s, "created_at": utc(self.created),
-            "base_version": self.base_version, "provisional_version": None,
-            "result_version": self.result_version, "latest_version": self.result_version,
+            "updated_at": self.updated_at,
             "ended_at": None if self.ended is None else utc(self.ended), "inputs": self.inputs,
             "quality": self.quality, "scale_source": self.scale_source,
             "scale_sigma_rel": self.scale_sigma_rel, "timings_s": self.timings_s,
@@ -120,7 +118,7 @@ class Job:
     def from_record(d: dict[str, Any]) -> Job:
         d = read_scale(dict(d))
         return Job(d["job_id"], d["map"], float(d["created"]), d["state"], float(d["progress"]),
-                   d["eta_s"], d.get("base_version"), d["result_version"], d["inputs"],
+                   d["eta_s"], d.get("updated_at"), d["inputs"],
                    d["quality"], d.get("scale_source"), d.get("scale_sigma_rel"),
                    d.get("timings_s", {}), d["error"], d.get("ended"), int(d.get("frames", 0)),
                    focal_warnings=d.get("focal_warnings", []))
@@ -131,8 +129,8 @@ Runner = Callable[[Job, Callable[[], None]], None]
 
 def job_summary(job: Job) -> dict[str, Any] | None:
     """The service log's one line of an ended update job (README "Service log"): its id, map,
-    state and versions, ``quality.drift_correction``, and per input its name, status, committed
-    ``sigma_pos_m`` / ``sigma_rot_deg``, its prior's kind and sigmas (as used: the trust's
+    state and ``updated_at``, ``quality.drift_correction``, and per input its name, status,
+    committed ``sigma_pos_m`` / ``sigma_rot_deg``, its prior's kind and sigmas (as used: the trust's
     defaults for one sent without) and its ``prior_residual_*``; a client joins it with its own
     truth on the job id and the input names to measure sigma containment. None for a job
     without inputs."""
@@ -157,8 +155,8 @@ def job_summary(job: Job) -> dict[str, Any] | None:
                      "prior_residual_sent_deg": r.get("prior_residual_sent_deg")})
     q = job.quality or {}
     return {"job_id": job.id, "map": job.map, "state": job.state,
-            "base_version": job.base_version, "result_version": job.result_version,
-            "drift_correction": q.get("drift_correction"), "inputs": rows}
+            "updated_at": job.updated_at, "drift_correction": q.get("drift_correction"),
+            "inputs": rows}
 
 
 class Jobs:
@@ -172,19 +170,18 @@ class Jobs:
         self.runner = runner
         self.predict = predict  # seconds an update of so many frames (camera-only) takes
         self._jobs: dict[str, Job] = {}
-        self._cond = threading.Condition()
+        self._lock = threading.RLock()
         # the long polls waiting now (``wait``): each one's event loop and wake-up
         self._polls: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self.running: str | None = None
-        # maps whose jobs do not start now: the reverts holding each (``holding``)
-        self._paused: dict[str, int] = {}
 
     # -- persistence -----------------------------------------------------------------------------
 
-    def load(self) -> None:
-        """The kept jobs of an earlier run: those it left running are failed."""
+    def load(self, commits: dict[str, str] | None = None) -> None:
+        """The kept jobs of an earlier run: those it left running are failed, one stopped after
+        its commit with that commit's ``updated_at`` (``commits``: ``Store.commits``)."""
         now = time.time()
         for p in sorted(self.folder.glob("*.json")):
             try:
@@ -194,8 +191,11 @@ class Jobs:
                 continue
             if job.active:
                 job.state, job.ended = "failed", now
-                job.error = ApiError("internal", "the service stopped while this job ran; "
-                                     "send the update again", {"stage": "service_stop"}).body()
+                job.updated_at = (commits or {}).get(job.id)
+                then = "send the update again" if job.updated_at is None else (
+                    "its commit was made: do not send the update again")
+                job.error = ApiError("internal", f"the service stopped while this job ran; {then}",
+                                     {"stage": "service_stop"}).body()
                 self._save(job)
             self._jobs[job.id] = job
         self._expire()
@@ -226,7 +226,7 @@ class Jobs:
                classes: dict[str, int] | None = None, keyframes: int = 0) -> Job:
         job = Job(uuid.uuid4().hex[:16], map_name, time.time(), work=work, frames=frames,
                   camera_only=camera_only, classes=dict(classes or {}), keyframes=keyframes)
-        with self._cond:
+        with self._lock:
             self._expire()
             self._jobs[job.id] = job
             job.eta_s = self._eta(job)
@@ -236,7 +236,7 @@ class Jobs:
         return job
 
     def get(self, job_id: str) -> Job:
-        with self._cond:
+        with self._lock:
             job = self._kept(job_id)
         if job is None:
             raise ApiError("job_not_found", f"no job {job_id!r} (jobs are kept for 24 hours "
@@ -260,7 +260,7 @@ class Jobs:
 
     def view(self, job: Job) -> dict[str, Any]:
         """The ``Job`` body with its current ``eta_s``."""
-        with self._cond:
+        with self._lock:
             job.eta_s = self._eta(job)
             return job.body()
 
@@ -269,7 +269,7 @@ class Jobs:
         at once; a running one at its next checkpoint (``Job.checkpoint``), committing nothing;
         an ended one, or one past its last checkpoint, is left as it is."""
         job = self.get(job_id)
-        with self._cond:
+        with self._lock:
             if job.state == "queued" and self.running != job.id:
                 job.state = "cancelled"
                 job.ended = time.time()
@@ -286,7 +286,7 @@ class Jobs:
     def changed(self, job: Job) -> None:
         if job.active:  # a checkpoint of a running job (``cancel``)
             job.checkpoint()
-        with self._cond:
+        with self._lock:
             if not job.active and job.ended is None:
                 job.ended = time.time()
             job.eta_s = self._eta(job)
@@ -294,8 +294,7 @@ class Jobs:
             self._notify()
 
     def _notify(self) -> None:
-        """A job's state changed (called under ``_cond``): wake the worker and the polls."""
-        self._cond.notify_all()
+        """A job's state changed (called under ``_lock``): wake the polls."""
         for loop, woken in self._polls:
             with contextlib.suppress(RuntimeError):  # a loop closed under its poll
                 loop.call_soon_threadsafe(woken.set)
@@ -310,7 +309,7 @@ class Jobs:
         woken = asyncio.Event()
         poll = (loop, woken)
         deadline = loop.time() + min(max(wait_s, 0.0), MAX_WAIT_S)
-        with self._cond:
+        with self._lock:
             state = job.state
             self._polls.add(poll)
         try:
@@ -319,20 +318,20 @@ class Jobs:
                     await asyncio.wait_for(woken.wait(), left)
                 woken.clear()
         finally:
-            with self._cond:
+            with self._lock:
                 self._polls.discard(poll)
         return job
 
     def map_names(self) -> set[str]:
         """The maps that have a queued or running job."""
-        with self._cond:
+        with self._lock:
             return {j.map for j in self._jobs.values() if j.active}
 
     def entries(self, map_name: str | None, limit: int) -> tuple[list[dict[str, Any]], bool]:
         """The job list (api.md §10): the kept jobs (of ``map_name`` only, when given) as
         ``JobEntry`` bodies, newest ``created_at`` first, at most ``limit``; and whether the
         limit cut the list. Reading it deletes nothing."""
-        with self._cond:
+        with self._lock:
             now = time.time()
             kept = sorted((j for j in self._jobs.values()
                            if (map_name is None or j.map == map_name)
@@ -355,40 +354,19 @@ class Jobs:
 
     def active_for(self, map_name: str) -> Job | None:
         """The map's running job, else its oldest queued one."""
-        with self._cond:
+        with self._lock:
             mine = sorted((j for j in self._jobs.values() if j.map == map_name and j.active),
                           key=lambda j: (j.state == "queued", j.created))
         return mine[0] if mine else None
 
     def active_jobs(self, map_name: str) -> list[Job]:
         """The map's queued and running jobs, oldest first."""
-        with self._cond:
+        with self._lock:
             return sorted((j for j in self._jobs.values() if j.map == map_name and j.active),
                           key=lambda j: j.created)
 
-    @contextlib.contextmanager
-    def holding(self, map_name: str) -> Iterator[None]:
-        """No job of the map starts while held (a revert, api.md §5); ``map_busy`` while one is
-        registering or fusing, never for queued ones: they wait, then start from what was
-        committed. Holds nest (two reverts of a map): jobs start once the last ends."""
-        with self._cond:
-            job = self._jobs.get(self.running) if self.running else None
-            if job is not None and job.map == map_name and job.active:
-                raise ApiError("map_busy", f"job {job.id} of map {map_name!r} is {job.state}; "
-                               "revert once it has ended", {"job_id": job.id,
-                                                            "state": job.state})
-            self._paused[map_name] = self._paused.get(map_name, 0) + 1
-        try:
-            yield
-        finally:
-            with self._cond:
-                left = self._paused.pop(map_name) - 1
-                if left:
-                    self._paused[map_name] = left
-                self._cond.notify_all()
-
     def queued(self) -> list[Job]:
-        with self._cond:
+        with self._lock:
             return sorted((j for j in self._jobs.values() if j.state == "queued"),
                           key=lambda j: j.created)
 
@@ -407,13 +385,9 @@ class Jobs:
 
     def _work(self) -> None:
         while (jid := self._queue.get()) is not None:
-            job = self._jobs.get(jid)
-            if job is None or job.state != "queued":
-                continue
-            with self._cond:
-                while job.map in self._paused:
-                    self._cond.wait()
-                if job.state != "queued":  # cancelled while it waited
+            with self._lock:
+                job = self._jobs.get(jid)
+                if job is None or job.state != "queued":  # cancelled while it waited
                     continue
                 self.running = jid
             job.started = time.time()

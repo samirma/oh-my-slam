@@ -105,7 +105,7 @@ in the priors' frame, and never re-posed:
 * **Incremental fusion.** Only the new keyframes are lifted into the map's voxel cloud
   (``Cloud``: a running mean per ``VOXEL_M`` voxel); nothing stored is fused again.
 
-Everything lives under the mapper folder of the map version: ``state.json`` (keyframes, scale
+Everything lives under the mapper folder of the map's state: ``state.json`` (keyframes, scale
 evidence, odometry correction) and ``kf/<id>.npz`` (features, their depth and the
 retrieval descriptor), ``cloud.npz``."""
 
@@ -428,7 +428,7 @@ KEYFRAME_PAIR_MAX_GAP = 4  # ... and at most this many keyframes of its camera a
 
 def recorded_scale_sigma(source: str, sigma: float) -> float:
     """A recorded ``scale_sigma_rel`` as it holds now: a ``monocular`` one is the measured
-    constant ``MONOCULAR_SIGMA_REL`` (map.md §1, oms/2.12), also where a version or a map state
+    constant ``MONOCULAR_SIGMA_REL`` (map.md §1, oms/2.12), also where a map's state
     recorded the nominal one before; any other as recorded."""
     return MONOCULAR_SIGMA_REL if source == "monocular" else float(sigma)
 
@@ -729,9 +729,9 @@ def _near_standpoints(pts: Array, centres: Array) -> NDArray[np.bool_]:
     return out
 
 
-def version_floor(prev: float | None, z: float | None, sigma: float) -> float | None:
-    """A version's floor across versions (map.md §6 "Floor across versions", oms/2.5; every map
-    and engine): the previous version's ``floor_z_m`` ``prev`` while the new estimate ``z`` lies
+def kept_floor(prev: float | None, z: float | None, sigma: float) -> float | None:
+    """A map's floor across updates (map.md §6 "Floor across updates", oms/2.5; every map
+    and engine): the previous state's ``floor_z_m`` ``prev`` while the new estimate ``z`` lies
     within max(0.06 m, 3 × its ``floor_sigma_m`` ``sigma``) of it, else ``z``."""
     if z is None or prev is None or abs(z - prev) > floor_band_m(sigma):
         return z
@@ -2099,7 +2099,7 @@ class Drift:
     # every drifting frame the images confirmed since (``confirm``)
     support: list[list[float]] = field(default_factory=list)
     # the supporting frames the running job confirmed (``confirm``): they join the support only
-    # from the commit of the version that registered them, never within their own job (map.md
+    # from the commit of the job that registered them, never within their own job (map.md
     # §1 "Supporting frames", P19), so ``predict`` leaves them out until the next job starts
     # (``AnchoredMap.begin_job``); never written (``to_json``: the committed support has them)
     fresh: list[list[float]] = field(default_factory=list)
@@ -3380,8 +3380,8 @@ class AnchoredMap:
         self.floor_z: float | None = None
         self.floor_z_sigma = 0.0
         self.floor_z_rel = 0.0
-        # the previous version's floor estimate (``floor_z_m``, ``state.json``): a version keeps
-        # it within the floor band of its own estimate (map.md §6 "Floor across versions",
+        # the previous state's floor estimate (``floor_z_m``, ``state.json``): a map keeps
+        # it within the floor band of its own estimate (map.md §6 "Floor across updates",
         # oms/2.5); and the last estimate made (``floor``), which ``save`` records
         self.floor_prev: float | None = None
         self._last_floor: float | None = None
@@ -3395,7 +3395,7 @@ class AnchoredMap:
         self._kf_lock = threading.Lock()
         # the keyframes stored before the running job (``begin_job``): the others are its own
         self._stored_ids: set[str] = set()
-        # the keyframes the map held when loaded (the committed version's): ``save(final=True)``
+        # the keyframes the map held when loaded (the committed state's): ``save(final=True)``
         # keeps their files whatever the job did
         self._loaded_ids: set[str] = set()
         # the running job's epipolar fits by pair of feature sets (``_epipolar``): a job's
@@ -3473,8 +3473,8 @@ class AnchoredMap:
     @property
     def pair_cache(self) -> dict[str, Any]:
         """The stored-to-stored pairs' two-view fits (map.md §1 "Stored-to-stored pairs", P27),
-        by keyframe and content (``standpoint.Pairs.stored``): kept with the map, so cached per
-        version and reused while both keyframes are unchanged. Loaded once, saved with the map
+        by keyframe and content (``standpoint.Pairs.stored``): kept with the map, so cached
+        and reused while both keyframes are unchanged. Loaded once, saved with the map
         (``save``: only the pairs of keyframes it still holds)."""
         if self._pair_cache is None:
             p = self.root / PAIRS_JSON
@@ -3554,7 +3554,7 @@ class AnchoredMap:
                 if p.name.split(".")[0] not in keep:
                     p.unlink()
         self.cloud.save(self.root / CLOUD_NPZ)
-        # the version's floor estimate as its objects and grid took it (``floor``, map.md §6)
+        # the map's floor estimate as its objects and grid took it (``floor``, map.md §6)
         floor = self._last_floor if self._last_floor is not None else self.floor()[0]
         atomic_write_json(self.root / STATE_JSON, {
             "engine": ENGINE, "keyframes": [k.to_json() for k in self.keyframes],
@@ -3679,7 +3679,7 @@ class AnchoredMap:
             and not any(k.depth_kind == "sensor" for k in self.confirmed())
 
     def begin_job(self) -> None:
-        """A job starts: the keyframes stored now are the earlier versions' (``_job_duplicates``);
+        """A job starts: the keyframes stored now are the earlier jobs' (``_job_duplicates``);
         the job's caches start empty."""
         self._stored_ids = {k.id for k in self.keyframes}
         if not self.reran:  # a second registration of the job keeps them (``_epi``)
@@ -3694,7 +3694,7 @@ class AnchoredMap:
         got = self.map_floor()
         self.floor_z, self.floor_z_sigma, self.floor_z_rel = (None, 0.0, 0.0) if got is None \
             else got
-        self._last_floor = None  # the base version's: this version's is estimated anew
+        self._last_floor = None  # the base state's: this job's is estimated anew
 
     def has_floor(self) -> bool:
         """Whether the map has a floor convention (map.md §1, §6): priors fixed its frame, or a
@@ -3704,9 +3704,9 @@ class AnchoredMap:
     def map_floor(self) -> tuple[float, float, float] | None:
         """The floor a job's sent heights measure the cameras' z from (map.md §2 "Sent height in
         registration", oms/2.5), its own sigma and the relative scale sigma it carries per metre
-        of height: z 0 when priors fixed the map frame, unless the base version's floor estimate
+        of height: z 0 when priors fixed the map frame, unless the base state's floor estimate
         (``floor``) is the observed plane beyond the floor band of z 0 (map.md §6), sigma 0;
-        else the base version's ``floor_z_m`` with its ``floor_sigma_m``, and, when that is an
+        else the base state's ``floor_z_m`` with its ``floor_sigma_m``, and, when that is an
         observed plane (not the convention's z 0, ``_floor_convention``) on monocular depth (``_mono_cloud``), the
         map's ``scale_sigma_rel`` per metre of height. On a first update the floor the priors
         or the camera height define, z 0, sigma 0 (nothing measured it yet). None without a
@@ -7326,23 +7326,23 @@ class AnchoredMap:
         return DepthRef(k.T, self._scaled(k, k.grid, content), k.K_grid.K())
 
     def floor(self) -> tuple[float | None, float]:
-        """The version's one floor estimate (map.md §5-§6): its height and the spread of the
+        """The map's one floor estimate (map.md §5-§6): its height and the spread of the
         floor's points about it (``floor_spread``), which the objects and the grid both use: the
-        estimate of the rules below (``_floor_estimate``), or the previous version's
+        estimate of the rules below (``_floor_estimate``), or the previous state's
         ``floor_z_m`` (``floor_prev``) while the estimate lies within max(0.06 m, 3 × its own
-        ``floor_sigma_m``) of it (map.md §6 "Floor across versions", oms/2.5: on every map,
+        ``floor_sigma_m``) of it (map.md §6 "Floor across updates", oms/2.5: on every map,
         whatever fixed its frame). The estimate is kept for ``save``."""
         z, sig = self._floor_estimate()
-        kept = version_floor(self.floor_prev, z, sig)
+        kept = kept_floor(self.floor_prev, z, sig)
         if kept != z:
             assert kept is not None
             z, sig = kept, floor_spread(self._floor_points()[:, 2], kept)
-            self._floor_convention = kept == 0.0  # the previous version's z 0
+            self._floor_convention = kept == 0.0  # the previous state's z 0
         self._last_floor = z
         return z, sig
 
     def _floor_estimate(self) -> tuple[float | None, float]:
-        """A version's floor estimate by the rules of map.md §6, before the previous version's
+        """A map's floor estimate by the rules of map.md §6, before the previous state's
         is kept (``floor``). The floor is the surface the robot stands on, among the large
         horizontal planes of the cloud below every image-confirmed camera
         (``floor_candidates``):

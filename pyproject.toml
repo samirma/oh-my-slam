@@ -1,7 +1,7 @@
 [project]
 name = "oh-my-slam"
 version = "0.1.0"
-description = "The robot-guide skill's map service: anchored, versioned maps of camera frames with objects and uncertainty, over HTTP (server.sh)."
+description = "The robot-guide skill's map service: anchored maps of camera frames with objects and uncertainty, over HTTP (server.sh)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [

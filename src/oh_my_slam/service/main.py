@@ -1,6 +1,6 @@
 """``server.sh`` — the oh-my-slam HTTP service (api.md §1).
 
-    server.sh [--port <n>] [--host <addr>] [--data <folder>] [--keep-versions <n>]
+    server.sh [--port <n>] [--host <addr>] [--data <folder>]
     server.sh --status | --stop
 
 Binds ``--host`` (default ``0.0.0.0``) on ``--port`` (default 9091; 0: a free port), starts the
@@ -31,7 +31,7 @@ from typing import Any
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.core.constants import SERVICE_PORT
 from oh_my_slam.server.lifecycle import AlreadyRunningError, ServerLock, pid_alive
-from oh_my_slam.service.store import DEFAULT_KEEP_VERSIONS, Store
+from oh_my_slam.service.store import Store
 from oh_my_slam.version import __version__
 
 PROG = "server.sh"
@@ -51,8 +51,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="0.0.0.0", help="address to bind (default 0.0.0.0)")
     p.add_argument("--data", type=Path, default=DEFAULT_DATA,
                    help="data folder (default ~/oh-my-slam-data)")
-    p.add_argument("--keep-versions", type=int, default=DEFAULT_KEEP_VERSIONS,
-                   help="versions kept per map at least (default 20, map.md §2)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="print GET /api/health")
     mode.add_argument("--stop", action="store_true", help="stop the service")
@@ -161,6 +159,7 @@ def _log_to(path: Path) -> None:
 def serve(store: Store, host: str, port: int) -> int:
     import uvicorn
 
+    from oh_my_slam.service.adopt import adopt
     from oh_my_slam.service.analyse import Analyser
     from oh_my_slam.service.app import Service, create_app
     from oh_my_slam.service.backend import InferenceBackend
@@ -181,13 +180,13 @@ def serve(store: Store, host: str, port: int) -> int:
     try:
         sock = _bind(host, port)
         _log_to(store.root / LOG)
-        store.clear_scratch()
-        store.index_versions()  # once: the map list then reads no version (api.md §10)
+        adopt(store)
+        store.clean()
         backend = InferenceBackend()
         timings = Timings(store.root / "timings.json")
         updater = Updater(store, backend, timings)
         jobs = Jobs(store.jobs, updater, timings.predict_update)
-        jobs.load()
+        jobs.load(store.commits())
         inference = Inference()
         inference.ensure_started()
         derived = Derived(store, backend.read)
@@ -242,10 +241,7 @@ def main(argv: list[str]) -> int:
     if not 0 <= args.port <= 65535:
         _say(f"error: --port must be between 0 and 65535, got {args.port}")
         return 2
-    if args.keep_versions < 1:
-        _say(f"error: --keep-versions must be at least 1, got {args.keep_versions}")
-        return 2
-    store = Store(args.data, args.keep_versions)
+    store = Store(args.data)
     if args.status:
         return status(store)
     if args.stop:

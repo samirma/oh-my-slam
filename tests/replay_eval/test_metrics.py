@@ -30,6 +30,7 @@ def world(tmp_path: Path) -> tuple[Episode, synth.Synth, fp.FloorPlan, fp.Raster
     return ep, syn, plan, fp.rasterise(plan)
 
 
+AT = [f"2026-01-01T00:00:0{k}.000Z" for k in range(10)]  # the updated_at of commits
 ANCHOR = Sim(1.0, 0.0, (0.8, 1.45, 0.0))
 
 
@@ -37,8 +38,7 @@ def rows(ep: Episode, names: list[str], sim: Sim = ANCHOR, cam: str = "cam0",
          state: str = "fused") -> list[dict[str, Any]]:
     by = {f.name: f for f in ep.all_frames()}
     return [{"name": n, "camera_id": cam, "T_map_cam": sim.pose_to_map(by[n].truth).tolist(),
-             "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1, "pose_state": state,
-             "added_version": 1} for n in names]
+             "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1, "pose_state": state} for n in names]
 
 
 def unplaced(ep: Episode, names: list[str], **kw: Any) -> list[dict[str, Any]]:
@@ -48,7 +48,7 @@ def unplaced(ep: Episode, names: list[str], **kw: Any) -> list[dict[str, Any]]:
 
 def job(names: list[str], **kw: Any) -> JobObs:
     j = JobObs("r1/start", names, 0.0, t_posted=0.1, t_readable=0.5, t_end=2.0)
-    j.job = {"state": "committed", "provisional_version": None, "result_version": 1,
+    j.job = {"state": "committed", "updated_at": AT[1],
              "inputs": [{"name": n, "status": "registered", "reason": None} for n in names],
              "quality": None, **kw}
     return j
@@ -75,11 +75,11 @@ def test_alignment_fallbacks(world: Any) -> None:
     same = rows(ep, [start[0], start[3]])
     for r in same:
         r["T_map_cam"] = np.eye(4).tolist()
-    rec = record(["O1"], frames={2: {"frames": rows(ep, start[:1])},
-                                 3: {"frames": rows(ep, scan[:2])},
-                                 4: {"frames": same}})
-    rec.jobs = [JobObs("a", [], 0.0), job([], provisional_version=1, result_version=2),
-                job([], result_version=3), job([], result_version=4)]
+    rec = record(["O1"], frames={AT[2]: {"frames": rows(ep, start[:1])},
+                                 AT[3]: {"frames": rows(ep, scan[:2])},
+                                 AT[4]: {"frames": same}})
+    rec.jobs = [JobObs("a", [], 0.0), job([], updated_at=AT[2]),
+                job([], updated_at=AT[3]), job([], updated_at=AT[4])]
     s = measure(rec, ep)
     assert s.info["alignment"] is None
     assert "scale.error_metric" not in s.values
@@ -123,8 +123,8 @@ def test_latency_inputs_and_contracts(world: Any) -> None:
     ins.t_end = 0.1
     ins.t_posted = 0.1  # measured 0: no eta sample
     ins.eta_queued = 1.0
-    rec = record(["O3"], frames={1: {"frames": rows(ep, names)}},
-                 probe_versions=[(0.5, 1), (5.0, 2), (5.1, 2), (25.0, 3)])
+    rec = record(["O3"], frames={AT[1]: {"frames": rows(ep, names)}},
+                 probe_commits=[(0.5, AT[1]), (5.0, AT[2]), (5.1, AT[2]), (25.0, AT[3])])
     rec.sent = [*names, other]
     rec.jobs = [long, rejected, ins]
     log = Log([Call("GET x", 200, 0.1, False, None, []), Call("GET y", 200, 0.1, True, "Frames",
@@ -156,9 +156,9 @@ def test_fusion_time_per_frame_source_and_house_bound(world: Any) -> None:
     assert rm.fusion_per_frame(j, 0.0, None, 10.0, rm.HOUSE_KEYFRAMES + 1) is None
     ep, syn, _, _ = world
     names = syn.names["r1/start"]
-    small, large = job(names, timings_s={"fusion": 0.4}), job(names, result_version=2)
-    rec = record([], frames={1: {"frames": rows(ep, names)},
-                             2: {"frames": [{"name": f"k{i}"}
+    small, large = job(names, timings_s={"fusion": 0.4}), job(names, updated_at=AT[2])
+    rec = record([], frames={AT[1]: {"frames": rows(ep, names)},
+                             AT[2]: {"frames": [{"name": f"k{i}"}
                                             for i in range(rm.HOUSE_KEYFRAMES + 1)]}})
     rec.jobs = [small, large]
     assert measure(rec, ep).values["fusion.time_per_frame"] == [
@@ -186,7 +186,7 @@ def b64(a: np.ndarray) -> dict[str, Any]:
 
 def grid(state: np.ndarray, origin: tuple[float, float], cell: float = 0.5,
          **kw: Any) -> dict[str, Any]:
-    return {"map_version": 1, "origin_m": list(origin), "cell_m": cell,
+    return {"updated_at": AT[1], "origin_m": list(origin), "cell_m": cell,
             "shape": list(state.shape), "z_band_m": [0.05, 1.8], "floor_z_m": 0.0,
             "layers": {"state": b64(state.astype(np.uint8)),
                        "observations": b64(np.ones(state.shape, np.uint16)),
@@ -204,13 +204,13 @@ def test_grid_edge_cases(world: Any) -> None:
     up[:3, :3] = up[:3, :3] @ np.diag([1.0, -1.0, -1.0])  # looking up and back
     fr[1]["T_map_cam"] = up.tolist()
     fr[2]["T_map_cam"][0][3] = 99.0  # outside the grid
-    rec = record(["O6"], frames={1: {"frames": fr}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.grid = grid(np.ones((4, 4)), (-1.0, -1.0))
     s = measure(rec, ep)  # no alignment: nothing compared with the floor plan
     assert s.values["grid.camera_cells_free"] == [1.0, 1.0, 0.0]
     assert "reads.latency" not in s.values and "grid.floor_height" not in s.values
     # aligned, the door unobserved; then observed with no passage; no floor height
-    rec = record(["O6"], frames={1: {"frames": rows(ep, names)}})
+    rec = record(["O6"], frames={AT[1]: {"frames": rows(ep, names)}})
     rec.jobs = [job(names)]
     rec.grid = grid(np.zeros((8, 8)), (-1.0, -1.0))
     s = measure(rec, dataclasses.replace(ep, floor_z=None), plan, raster)
@@ -226,8 +226,8 @@ def test_objects_and_scans_edge_cases(world: Any) -> None:
     names = syn.names["r1/start"]
     obj = {"id": 1, "label": "Sofa", "centre_m": [5.2, 1.05, 0.4], "state": "confirmed",
            "region": None, "supported_by": None, "inside_of": None}
-    rec = record(["O8", "O7"], objects={1: {"objects": [obj]}},
-                 frames={1: {"frames": rows(ep, names)}})
+    rec = record(["O8", "O7"], objects={AT[1]: {"objects": [obj]}},
+                 frames={AT[1]: {"frames": rows(ep, names)}})
     s = measure(rec, ep, plan, objs=plan.objects)  # no alignment
     assert "objects.centre_error" not in s.values and "reads.latency" not in s.values
     rec.jobs = [job(names)]
@@ -243,10 +243,10 @@ def test_objects_and_scans_edge_cases(world: Any) -> None:
     assert "objects.relations" not in s.values and "analysis.range_scan_error" not in s.values
 
 
-def test_locate_without_frames_of_its_version(world: Any) -> None:
+def test_locate_in_a_state_no_job_reported(world: Any) -> None:
     ep, syn, _, _ = world
     n = syn.names["r1/loc"][0]
-    lo = LocateObs([n], {"map_version": 9, "frames": [
+    lo = LocateObs([n], {"updated_at": AT[9], "frames": [
         {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
         0.1, "plan")
     rec = record(["O5"], locates=[lo])
@@ -262,23 +262,23 @@ def test_a_keyframe_without_a_known_pose_still_counts(world: Any) -> None:
     n, kf = syn.names["r1/start"][1], syn.names["r1/start"][0]
     by = {f.name: f for f in ep.all_frames()}
     by[n].truth[:3, 3] = by[kf].truth[:3, 3]  # type: ignore[index]
-    lo = LocateObs([n], {"map_version": 1, "frames": [
+    lo = LocateObs([n], {"updated_at": AT[1], "frames": [
         {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
         0.1, "plan")
-    rec = record(["O5"], locates=[lo], frames={1: {"frames": [], "unplaced": unplaced(ep, [kf])}})
+    rec = record(["O5"], locates=[lo], frames={AT[1]: {"frames": [], "unplaced": unplaced(ep, [kf])}})
     assert measure(rec, ep).values["locate.recall"] == [0.0]
 
 
 def test_frame_shift_from_the_located_images(world: Any) -> None:
     ep, syn, _, _ = world
     names = syn.names["r1/start"]
-    pair = {"from": 1, "to": 2, "images": 3, "left_out": 1, "samples": [(0.01, 0.2), (0.0, 0.0)]}
-    rec = record(["O5"], frames={1: {"frames": rows(ep, names, Sim(2.0))}}, shifts=[pair])
+    pair = {"updated_at": AT[2], "images": 3, "left_out": 1, "samples": [(0.01, 0.2), (0.0, 0.0)]}
+    rec = record(["O5"], frames={AT[1]: {"frames": rows(ep, names, Sim(2.0))}}, shifts=[pair])
     rec.jobs = [job(names)]
     s = measure(rec, ep)
     assert s.values["frame.shift#pos_m"] == [pytest.approx(0.02), 0.0]  # world metres
     assert s.values["frame.shift#rot_deg"] == [0.2, 0.0]
-    assert s.info["frame_shift"] == [{"from": 1, "to": 2, "images": 3, "left_out": 1}]
+    assert s.info["frame_shift"] == [{"updated_at": AT[2], "images": 3, "left_out": 1}]
 
 
 def test_verdicts_and_overall() -> None:
@@ -368,7 +368,7 @@ def test_gate_warping_by_the_images_geometry(world: Any) -> None:
     one = images(0.6)
     for inp in one.job["inputs"][1:]:
         inp["status"] = "rejected"  # one image pose: no slip known
-    rec = record(["O9"], frames={1: {"frames": rows(ep, kf)}})
+    rec = record(["O9"], frames={AT[1]: {"frames": rows(ep, kf)}})
     rec.jobs = [images(0.6, "rejected"), images(0.5), images(0.0), kept, one]
     s = measure(rec, ep, passing=("e041",))
     assert s.values["gate.warping_rejected"] == [1.0, 0.0]
@@ -383,7 +383,7 @@ def test_locate_sigmas_and_update_containment(world: Any) -> None:
     ep, syn, _, _ = world
     kf = keyframes(syn)
     by = {f.name: f for f in ep.all_frames()}
-    rec = record(["O5"], frames={1: {"frames": rows(ep, kf)}})
+    rec = record(["O5"], frames={AT[1]: {"frames": rows(ep, kf)}})
     j = job(kf[:2])
     T = ANCHOR.pose_to_map(by[kf[1]].truth)
     T[0, 3] += 0.2
@@ -398,7 +398,7 @@ def test_locate_sigmas_and_update_containment(world: Any) -> None:
     rec.jobs = [j]
     far = ANCHOR.pose_to_map(by[kf[3]].truth)
     far[0, 3] += 0.3
-    lo = LocateObs([kf[2], kf[3]], {"map_version": 1, "frames": [
+    lo = LocateObs([kf[2], kf[3]], {"updated_at": AT[1], "frames": [
         {"name": kf[2], "status": "located", "T_map_cam": ANCHOR.pose_to_map(
             by[kf[2]].truth).tolist(), "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5,
          "ambiguity": None, "rivals": []},
@@ -423,7 +423,7 @@ def test_monocular_map_exempt_from_lower_tightness_bound(world: Any) -> None:
     ep, syn, _, _ = world
     kf = keyframes(syn)
     by = {f.name: f for f in ep.all_frames()}
-    rec = record(["O5"], frames={1: {"frames": rows(ep, kf[:3])}})
+    rec = record(["O5"], frames={AT[1]: {"frames": rows(ep, kf[:3])}})
     j = job(kf[:3])
     j.job["inputs"] = [
         {"name": n, "status": "registered", "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1,
@@ -432,7 +432,7 @@ def test_monocular_map_exempt_from_lower_tightness_bound(world: Any) -> None:
     exact = ANCHOR.pose_to_map(by[kf[3]].truth).tolist()  # error 0: ratio 0, under the 0.3 bound
 
     def locates(source: str) -> None:
-        rec.locates = [LocateObs([kf[3]], {"map_version": 1, "scale_source": source, "frames": [
+        rec.locates = [LocateObs([kf[3]], {"updated_at": AT[1], "scale_source": source, "frames": [
             {"name": kf[3], "status": "located", "T_map_cam": exact, "sigma_pos_m": 0.65,
              "sigma_rot_deg": 5.0, "ambiguity": None, "rivals": []}]}, 0.1, "plan")]
     tg = Targets({"locate.sigma_tightness_bound": {"parts": {
@@ -461,7 +461,7 @@ def test_analysis_label_match(world: Any) -> None:
     skipped."""
     ep, syn, plan, _ = world
     names = syn.names["r1/start"]
-    rec = record(["O7"], frames={1: {"frames": rows(ep, names)}})
+    rec = record(["O7"], frames={AT[1]: {"frames": rows(ep, names)}})
     rec.jobs = [job(names)]
     seen = syn.names["r2/start"][0]  # sees the dining table, the mug, the bowl and the apple
     T = np.array(rows(ep, [seen])[0]["T_map_cam"])
@@ -579,7 +579,7 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     (floor_observed 2) a miss."""
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]
-    rec = record(["O6"], frames={1: {"frames": rows(ep, names)}})
+    rec = record(["O6"], frames={AT[1]: {"frames": rows(ep, names)}})
     rec.jobs = [job(names)]
     rec.grid = grid(np.ones((10, 20)), (-1.0, -1.45), floor_z_m=0.2)
     base = measure(rec, ep)  # no priors: the lowest plane below the cameras, the floor (0.0)
@@ -625,7 +625,7 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
 def test_first_locate_and_o3_jobs(world: Any) -> None:
     ep, syn, _, _ = world
     kf = syn.names["r1/start"][0]
-    rec = record(["O5", "O3-jobs"], frames={1: {"frames": rows(ep, [kf])}},
+    rec = record(["O5", "O3-jobs"], frames={AT[1]: {"frames": rows(ep, [kf])}},
                  idle_locate_s=[0.5, 0.1], first_locate_s=0.5)
     j = job([kf])
     j.eta_queued = 1.9
@@ -650,7 +650,7 @@ def test_floor_height_goes_through_the_alignment(world: Any) -> None:
         T[1, 3] += 0.02 if k % 2 else -0.02
         T[2, 3] += 0.02 if k % 2 else -0.02
         r["T_map_cam"] = T.tolist()
-    rec = record(["O6"], frames={1: {"frames": fr}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
     floor_map = float(sim.to_map([0.0, 0.0, 0.0])[2])  # the true floor in the map frame
     rec.grid = grid(np.ones((4, 4)), (-1.0, -1.0), floor_z_m=floor_map)
@@ -678,15 +678,15 @@ def test_camera_cells_use_map_poses_and_rows_y(world: Any) -> None:
     for r in fr:
         x, y = r["T_map_cam"][0][3], r["T_map_cam"][1][3]
         state[math.floor((y - origin[1]) / cell), math.floor((x - origin[0]) / cell)] = 1
-    rec = record(["O6"], frames={1: {"frames": fr}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.grid = grid(state, origin, cell)
     s = measure(rec, ep)
     assert s.values["grid.camera_cells_free"] == [1.0, 1.0]
     assert s.values["diag.camera_stand_free"] == [1.0, 1.0]
     # the same cameras with world poses, or the grid read as rows = x, would miss
-    rec.frames = {1: {"frames": rows(ep, names)}}
+    rec.frames = {AT[1]: {"frames": rows(ep, names)}}
     assert measure(rec, ep).values["diag.camera_stand_free"] == [0.0, 0.0]
-    rec.frames = {1: {"frames": fr}}
+    rec.frames = {AT[1]: {"frames": fr}}
     rec.grid = grid(np.ascontiguousarray(state.T), (origin[1], origin[0]), cell)
     assert 1.0 not in measure(rec, ep).values.get("diag.camera_stand_free", [])
 
@@ -699,12 +699,12 @@ def test_object_report_rows(world: Any) -> None:
     objs = [  # map frame = world - (0.8, 1.45, 0)
         {**base, "id": 1, "label": "orange", "centre_m": [1.2, 1.05, 0.85]},  # at the Mug
         {**base, "id": 2, "label": "sofa", "centre_m": [5.2, 1.05, 0.4],
-         "supported_by": {"kind": "surface", "id": 1, "verified_version": 1}},
+         "supported_by": {"kind": "surface", "id": 1}},
         {**base, "id": 3, "label": "sofa", "centre_m": [5.25, 1.05, 0.4]},  # a duplicate
         {**base, "id": 4, "label": "lamp", "centre_m": [-5.0, -5.0, 0.4]},
     ]
-    rec = record(["O8"], frames={1: {"frames": rows(ep, names)}},
-                 objects={1: {"objects": objs, "surfaces": [
+    rec = record(["O8"], frames={AT[1]: {"frames": rows(ep, names)}},
+                 objects={AT[1]: {"objects": objs, "surfaces": [
                      {"id": 1, "height_m": 0.03, "polygon_m": [[0, 0], [1, 0], [1, 1]],
                       "area_m2": 1.0}]}})
     rec.jobs = [job(names)]
@@ -731,8 +731,8 @@ def test_object_origin(world: Any, origin: str, err: float, xy: float, z_key: st
     names = syn.names["r1/start"]
     obj = {"id": 1, "label": "apple", "centre_m": [0.4, 0.05, 0.8], "size_m": [0.1, 0.1, 0.2],
            "state": "confirmed", "region": None, "supported_by": None, "inside_of": None}
-    rec = record(["O8"], frames={1: {"frames": rows(ep, names)}},
-                 objects={1: {"objects": [obj]}})
+    rec = record(["O8"], frames={AT[1]: {"frames": rows(ep, names)}},
+                 objects={AT[1]: {"objects": [obj]}})
     rec.jobs = [job(names)]  # map = world - (0.8, 1.45, 0)
     truth = [fp.TruthObject("apple_1", "apple", np.array([1.2, 1.5, 0.7]), origin=origin)]
     s = measure(rec, ep, objs=truth)
@@ -745,7 +745,7 @@ def test_object_origin(world: Any, origin: str, err: float, xy: float, z_key: st
 def test_sweeps_split_by_stand_and_flat(world: Any) -> None:
     ep, syn, _, _ = world
     names = syn.names["r1/start"] + syn.names["r1/chain1"]
-    rec = record(["O1"], frames={1: {"frames": rows(ep, names)}})
+    rec = record(["O1"], frames={AT[1]: {"frames": rows(ep, names)}})
     rec.jobs = [job(names)]
     # start frames 0.4 m apart: one frame per stand, no sweep
     s = measure(rec, ep, sweep_prefixes=("start",))
@@ -766,7 +766,7 @@ def test_sweep_span_over_count(world: Any) -> None:
         yaw = math.atan2(T[1, 2], T[0, 2])
         T[:3, :3] = synth.rot_z(0.1 * yaw) @ T[:3, :3]
         r["T_map_cam"] = T.tolist()
-    rec = record(["O1"], frames={1: {"frames": fr}})
+    rec = record(["O1"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
     s = measure(rec, ep, sweep_prefixes=("scan",))
     assert s.values["diag.sweep_yaw_span_ratio"] == [pytest.approx(1.1, abs=0.02)]
@@ -789,7 +789,7 @@ def test_scale_by_direction(world: Any) -> None:
     ep, syn, _, _ = world
     names = spread_keyframes(ep, syn)
     fr = rows(ep, names)
-    rec = record(["O6"], frames={1: {"frames": fr, "scale_sigma_rel": 0.01}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr, "scale_sigma_rel": 0.01}})
     rec.jobs = [job(names)]
     assert measure(rec, ep).values["scale.error_by_direction#within"][0] < 0.2
     stretched = [dict(r) for r in fr]
@@ -797,20 +797,20 @@ def test_scale_by_direction(world: Any) -> None:
         T = np.array(r["T_map_cam"])
         T[0, 3] *= 1.05
         r["T_map_cam"] = T.tolist()
-    rec.frames = {1: {"frames": stretched, "scale_sigma_rel": 0.01}}
+    rec.frames = {AT[1]: {"frames": stretched, "scale_sigma_rel": 0.01}}
     worst = measure(rec, ep).values["scale.error_by_direction#within"][0]
-    rec.frames = {1: {"frames": stretched, "scale_sigma_rel": 0.05}}
+    rec.frames = {AT[1]: {"frames": stretched, "scale_sigma_rel": 0.05}}
     assert worst > 1.0 >= measure(rec, ep).values["scale.error_by_direction#within"][0]
     # a stated sigma of 0 allows no error at all
-    rec.frames = {1: {"frames": stretched, "scale_sigma_rel": 0.0}}
+    rec.frames = {AT[1]: {"frames": stretched, "scale_sigma_rel": 0.0}}
     s = measure(rec, ep)
     assert s.values["scale.error_by_direction#within"] == [math.inf]
     assert len(s.info["scale_by_direction"]) == 4  # every one of the four directions
     # without a stated sigma or two keyframes: no sample; kept frames are no evidence
-    rec.frames = {1: {"frames": fr}}
+    rec.frames = {AT[1]: {"frames": fr}}
     assert "scale.error_by_direction#within" not in measure(rec, ep).values
     kept = [{**r, "pose_state": "kept_at_prior"} for r in fr[1:]]
-    rec.frames = {1: {"frames": [fr[0], *kept], "scale_sigma_rel": 0.01}}
+    rec.frames = {AT[1]: {"frames": [fr[0], *kept], "scale_sigma_rel": 0.01}}
     assert "scale.error_by_direction#within" not in measure(rec, ep).values
 
 
@@ -821,7 +821,7 @@ def test_scale_by_direction_on_a_line_and_floor(world: Any) -> None:
     ep, syn, _, _ = world
     names = spread_keyframes(ep, syn)
     fr = rows(ep, names)
-    rec = Record("e041", "none", "m", ["O6"], frames={1: {"frames": fr,
+    rec = Record("e041", "none", "m", ["O6"], frames={AT[1]: {"frames": fr,
                                                           "scale_sigma_rel": 0.5}})
     rec.jobs = [job(names)]
     rec.sent = names
@@ -839,7 +839,7 @@ def test_scale_by_direction_on_a_line_and_floor(world: Any) -> None:
         T = np.array(r["T_map_cam"])
         T[1, 3] = 0.0
         r["T_map_cam"] = T.tolist()
-    rec.frames = {1: {"frames": line, "scale_sigma_rel": 0.5}}
+    rec.frames = {AT[1]: {"frames": line, "scale_sigma_rel": 0.5}}
     s = measure(rec, ep)
     assert "scale.error_by_direction#within" not in s.values
     assert "scale.error_by_direction#error" not in s.values
@@ -851,15 +851,15 @@ def test_unconfirmed_occupancy(world: Any) -> None:
     count; the same cells seen by a confirmed frame do not."""
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]
-    rec = record(["O6"], frames={1: {"frames": rows(ep, names, state="kept_at_prior")}})
+    rec = record(["O6"], frames={AT[1]: {"frames": rows(ep, names, state="kept_at_prior")}})
     rec.jobs = [job(names)]
     rec.grid = grid(np.full((20, 40), 2), (-1.0, -1.45), 0.1)
     kept = measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0]
-    rec.frames = {1: {"frames": rows(ep, names)}}
+    rec.frames = {AT[1]: {"frames": rows(ep, names)}}
     assert kept > 0 == measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0]
     # kept only for too_close with a metric prior: confirmed here (api.md §4); not in a run
     # without metric priors
-    rec.frames = {1: {"frames": rows(ep, names, state="kept_at_prior")}}
+    rec.frames = {AT[1]: {"frames": rows(ep, names, state="kept_at_prior")}}
     rec.jobs = [job(names)]
     rec.jobs[0].job["inputs"] = [{"name": n, "status": "kept_at_prior", "reason": "too_close"}
                                  for n in names]
@@ -884,7 +884,7 @@ def test_a_keyframe_without_a_known_pose_still_sees_the_grid(world: Any) -> None
     drop = drop_world(ep)
 
     def values(g: dict[str, Any], e: Episode, *house: Any, **frames: Any) -> dict[str, Any]:
-        rec = record(["O6"], frames={1: frames})
+        rec = record(["O6"], frames={AT[1]: frames})
         rec.jobs, rec.grid = [job(names)], g
         return measure(rec, e, *house).values
 
@@ -946,7 +946,7 @@ def test_drops_marked_and_free_by_rule(world: Any) -> None:
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]
     fr = rows(ep, names)
-    rec = record(["O6"], frames={1: {"frames": fr}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
     rec.grid = drop_grid()
     dep = drop_world(ep)
@@ -994,9 +994,9 @@ def test_drops_marked_and_free_by_rule(world: Any) -> None:
     assert "grid.drops" not in measure(rec, dataclasses.replace(dep, placement="p1")).missing
     # keyframes that observe nothing: an unknown camera, a camera below the top
     unknown = rows(ep, names, cam="unknown")
-    rec.frames = {1: {"frames": unknown}}
+    rec.frames = {AT[1]: {"frames": unknown}}
     assert "grid.drops#marked" not in measure(rec, dep).values
-    rec.frames = {1: {"frames": fr}}
+    rec.frames = {AT[1]: {"frames": fr}}
     assert "grid.drops#marked" not in measure(rec, drop_world(ep, worktop_z=0.6,
                                                               floor_z=0.0)).values
 
@@ -1019,7 +1019,7 @@ def test_camera_cells_exclude_truth_drops(world: Any) -> None:
     ep, syn, _, _ = world
     names = syn.names["r1/start"]
     fr = tilted(rows(ep, names), -10.0)
-    rec = record(["O6"], frames={1: {"frames": fr}})
+    rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
     rec.grid = drop_grid()
     assert all(measure(rec, drop_world(ep)).values["grid.camera_cells_free"])

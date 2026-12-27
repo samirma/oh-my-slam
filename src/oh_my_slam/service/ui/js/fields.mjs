@@ -32,6 +32,11 @@ export function has(body, key) {
   return Boolean(body) && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, key);
 }
 
+// Whether instant `a` is later than `b`; no instant is earlier than any (ui.md §3 "Current state").
+export function later(a, b) {
+  return Boolean(a) && (!b || Date.parse(a) > Date.parse(b));
+}
+
 // The list `body[key]`, or none when the body no longer holds it: a view iterates what is there
 // and draws the rest (ui.md §3 "Later minors").
 export function listOf(body, key) {
@@ -217,7 +222,7 @@ export function inputColumns(inputs) {
 // The inputs table's columns (ui.md §7): the fields of inputColumns with status, reason and
 // detail together after the name, followed by INPUT_LINE, the column of the plain-words line
 // (frameLine) saying what happened to the frame and what it contributes. A pose is left to the
-// input image's panel (ui.md §13).
+// panels of the two cameras (ui.md §13, §14).
 export const INPUT_LINE = 'what happened';
 const INPUT_HEAD = ['status', 'reason', 'detail'];
 export function inputTableColumns(keys) {
@@ -228,7 +233,7 @@ export function inputTableColumns(keys) {
 }
 
 // A job as its raw body shows it (ui.md §7): without the T_map_cam of its inputs, but for the
-// input named `keep` (the input image's, ui.md §13); the job itself when there is none to leave out.
+// input named `keep` (the one whose camera a panel shows, ui.md §13, §14); the job itself when there is none to leave out.
 export function withoutPoses(job, keep = null) {
   const posed = (i) => has(i, 'T_map_cam') && i.name !== keep;
   if (!listOf(job, 'inputs').some(posed)) return job;
@@ -317,14 +322,6 @@ export function pointerText(x, y, cell = null) {
   return out.join(' · ');
 }
 
-// The newest version a job has committed so far (api.md §4: provisional_version,
-// result_version and latest_version, the last counting intermediate fusing versions), or null.
-export function committedVersion(job) {
-  const vs = ['provisional_version', 'result_version', 'latest_version']
-    .map((k) => (job ? job[k] : null)).filter((v) => typeof v === 'number');
-  return vs.length ? Math.max(...vs) : null;
-}
-
 // A job's states while it may still commit (api.md §4).
 export const JOB_ACTIVE = ['queued', 'registering', 'fusing'];
 
@@ -382,7 +379,7 @@ export function bodyLinkText(texts, link) {
 // -- the map picker (ui.md §3 "Map picker")
 
 // The fields of a map list entry the console knows (api.schema.json MapEntry).
-export const MAP_ENTRY_KNOWN = ['name', 'latest_version', 'frames', 'objects', 'updated_at', 'active_jobs', 'created_at', 'kept_versions', 'running_job'];
+export const MAP_ENTRY_KNOWN = ['name', 'frames', 'objects', 'updated_at', 'active_jobs', 'created_at', 'running_job'];
 
 // The fields of a map list entry the console does not know, each by name with its raw value
 // (ui.md §3 "Later minors"), for its line in the map picker; null when it holds none.
@@ -398,28 +395,10 @@ export function mapsShown(maps, filter = '') {
     .sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
 }
 
-// A map's line in the picker: name, latest version, keyframes, objects, the age of its last
+// A map's line in the picker: name, keyframes, objects, the age of its last
 // commit, whether a job is active, and the fields the console does not know; each the entry holds.
 export function mapLine(m, now = Date.now()) {
-  return `${m.name} — ${joinPresent(has(m, 'latest_version') ? `v${m.latest_version}` : null, has(m, 'frames') ? `${m.frames} keyframes` : null,
+  return `${m.name} — ${joinPresent(has(m, 'frames') ? `${m.frames} keyframes` : null,
     has(m, 'objects') ? `${m.objects} objects` : null, has(m, 'updated_at') ? `last commit ${instant(m.updated_at, now)}` : null,
     m.active_jobs ? `${m.active_jobs} job(s) active` : null, entryExtra(m))}`;
-}
-
-// The version picker's options (ui.md §3): follow latest, then the kept versions of the versions
-// read's body, newest first; a pinned version the list does not hold is kept at the end.
-export function versionOptions(body, { latest = null, follow = true, pinned = null, now = Date.now() } = {}) {
-  const list = [...listOf(body, 'versions')].reverse();
-  const out = [{ value: 'follow', text: `follow latest${latest ? ` (v${latest})` : ''}` }]
-    .concat(list.map((v) => ({ value: String(v.version), text: `v${v.version} · ${v.kind} · ${instant(v.created_at, now)}` })));
-  if (!follow && !list.some((v) => v.version === pinned)) out.push({ value: String(pinned), text: `v${pinned}` });
-  return out;
-}
-
-// The note beside the version picker (ui.md §10 "Feedback"): its versions read in progress or
-// failed, with the error's code and message; null otherwise.
-export function versionsNote(r) {
-  if (r && r.state === 'loading') return { cls: 'loading', text: 'versions: loading…' };
-  if (r && r.state === 'error') return { cls: 'error', text: `versions: ${r.error.code}: ${r.error.message}` };
-  return null;
 }

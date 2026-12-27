@@ -34,8 +34,8 @@ DEFAULTS: dict[str, float] = {
     "fusion_per_frame_prior_mono": 1.6,
     "fusion_per_frame_none_depth": 6.0,
     "fusion_per_frame_none_mono": 8.5,
-    # the commit and the version's derivation before it is published, per keyframe of the
-    # committed version (they grow with the map)
+    # the commit and the state's derivation before it, per keyframe of the committed state
+    # (they grow with the map)
     "commit_per_keyframe": 0.01,
     "locate_per_frame": 2.0,
     "analyse_per_frame": 1.5,
@@ -108,8 +108,8 @@ class Timings:
         """(registration, fusion) seconds of an update: its overhead, the checks of the
         ``sent`` frames, the registration of the frames each engine gets; the fusion of the
         ``kept`` ones by their fusion ``classes`` (counts; without them, the pooled median),
-        their objects included, and the commit with the version's derivation, per keyframe of
-        the version it commits (``keyframes`` stored plus the kept)."""
+        their objects included, and the commit with the state's derivation, per keyframe of
+        the state it commits (``keyframes`` stored plus the kept)."""
         if not sent:
             return 0.0, 0.0
         reg = (self.median("job_overhead") + sent * self.median("checks_per_frame")

@@ -312,12 +312,12 @@ def test_valid_depth_range() -> None:
 def test_the_final_save_keeps_no_file_of_a_keyframe_the_job_dropped(tmp_path: Path) -> None:
     """map.md §2: the image of a rejected frame is not kept. A keyframe the job wrote (an
     intermediate save: MapAnything's anchors) and then dropped leaves no file at the job's
-    final save; the earlier versions' keyframes and the job's kept ones stay; an id the job
+    final save; the earlier updates' keyframes and the job's kept ones stay; an id the job
     reuses gets no mask left by the dropped keyframe."""
     m = new_map(tmp_path)
     m.update([frame("a0", base_pose(0))])
     m.save()
-    m = AnchoredMap.load(m.root)  # the committed version, as a job clones it
+    m = AnchoredMap.load(m.root)  # the committed map, as a job clones it
     stored = m.keyframes[0].id
     mask = np.zeros((K.height, K.width), bool)
     mask[:10] = True
@@ -326,8 +326,8 @@ def test_the_final_save_keeps_no_file_of_a_keyframe_the_job_dropped(tmp_path: Pa
     kf_dir = m.root / an.KF_DIR
     dropped, kept = m.keyframes[1], m.keyframes[2]
     assert (kf_dir / f"{dropped.id}.jpg").exists() and (kf_dir / f"{dropped.id}.ignore.png").exists()
-    # e.g. a pose duplicate; the loaded version's keyframe keeps its files even if the map no
-    # longer lists it (an earlier version's image read)
+    # e.g. a pose duplicate; the loaded map's keyframe keeps its files even if the map no
+    # longer lists it (the image of the state a read holds)
     m.keyframes = [k for k in m.keyframes if k is not dropped and k.id != stored]
     m.save(final=True)
     names = {p.name.split(".")[0] for p in kf_dir.iterdir()}

@@ -221,7 +221,8 @@ def test_validator_full_and_minimal() -> None:
     assert v.errors("Nope", {}) == ["unknown schema definition 'Nope'"]
     m = rpl_validate.Validator(use_jsonschema=False)
     assert not m.full
-    assert m.errors("Locate", {"schema": "oms/2.1", "map": "m", "map_version": 1, "frames": [],
+    assert m.errors("Locate", {"schema": "oms/3.0", "map": "m",
+                               "updated_at": "2026-01-01T00:00:00.000Z", "frames": [],
                                "scale_source": "priors", "scale_sigma_rel": 0}) == []
     errs = m.errors("Locate", {"schema": "x/1"})
     assert any("scale_source" in e for e in errs) and any("does not match" in e for e in errs)

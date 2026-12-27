@@ -196,7 +196,7 @@ def test_surface_heights_survive_storage_and_older_volumes_use_centres() -> None
     assert w.hit_dz is not None and np.allclose(w.surface_z(), v.surface_z())
     floor = v.surface_z()[(v.hit > 0) & (v.flat.astype(int) * 2 >= v.hit)]
     assert np.abs(floor[np.abs(floor) < 0.05]).max() < 0.012  # the hits' height: the floor's
-    # a volume of a version derived before oms/2.4: its voxel centres stand in
+    # a volume of a state derived before oms/2.4: its voxel centres stand in
     import io
 
     data = dict(np.load(io.BytesIO(v.to_bytes())))
@@ -538,7 +538,7 @@ def _standpoints(m: AnchoredMap, hs: float | None, st: float | None
 
 
 def _grid(m: AnchoredMap) -> navgrid.Layers:
-    """The version's grid as ``service.derived`` builds it: the contributing keyframes' depth."""
+    """The map's grid as ``service.derived`` builds it: the contributing keyframes' depth."""
     vol = navgrid.Volume()
     for kf in m.keyframes:
         if not kf.contributes():
@@ -588,7 +588,7 @@ def test_floor_inconsistent_rows_feed_no_occupancy() -> None:
 def test_the_service_reports_the_floor_check(client: Client) -> None:  # noqa: F811
     """api.md §4 (oms/2.4): a monocular frame the floor check rescales reports ``depth_scale``;
     one beyond the monocular bound is, since oms/2.5, not judged: in no ``floor_inconsistent``
-    (a dry run's neither), ``detail`` ``floor_not_judged``, its version row without content
+    (a dry run's neither), ``detail`` ``floor_not_judged``, its row in the map without content
     (P29b)."""
     cam = {**CAM, "height_above_floor_m": 0.5, "height_sigma_m": 0.01}
     fr, files = frames_for(client, [base_pose(0)], tag="a", depth=False)
@@ -606,7 +606,7 @@ def test_the_service_reports_the_floor_check(client: Client) -> None:  # noqa: F
     assert "depth_scale" not in rows["s2"] and rows["s2"]["status"] == "registered"
     assert rows["s2"]["detail"] == "floor_not_judged"
     assert all(rows[f"s{k}"].get("depth_scale", 0) > 0 for k in (0, 1, 3, 4))
-    rec = {f["name"]: f for f in client.service.store.version("m")["frames"]}
+    rec = {f["name"]: f for f in client.record("m")["frames"]}
     assert not rec["s2"]["content"] and rec["s2"]["floor_inconsistent"]  # withheld, not listed
     assert all(rec[f"s{k}"]["content"] for k in (0, 1, 3, 4))
 
@@ -636,7 +636,7 @@ def _phantom_frames(lifts: tuple[float, ...] = (0.06, 0.065, 0.07, 0.075)
 
 def _grid_of(frames: list[tuple[np.ndarray, np.ndarray, str]], check: bool, floor: float = 0.0,
              floor_sigma: float = 0.02) -> tuple[int, float, float]:
-    """The grid of a version rebuilt from its keyframes' depth as ``service.derived`` does (half
+    """The grid of a map rebuilt from its keyframes' depth as ``service.derived`` does (half
     resolution), with or without the floor check (``floor_verdict``: the sent camera height,
     each frame's own floor): the occupied cells within 1 m of the cameras, and the SD and
     robust SD (1.4826 MAD) of the volume's flat points' heights within 0.25 m of the floor."""

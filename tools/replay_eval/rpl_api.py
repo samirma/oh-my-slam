@@ -110,8 +110,6 @@ class Api:
         if parts is not None:
             kwargs["files"] = [("request", (None, json.dumps(body), "application/json"))] + [
                 (name, (file, data, media)) for name, file, data, media in parts]
-        elif body is not None:
-            kwargs["json"] = body
         t0 = time.monotonic()
         try:
             r = self.session.request(method, self.base + path, **kwargs)

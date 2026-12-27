@@ -47,7 +47,7 @@ contradict it. Examples of such decisions: defaults, thresholds, encodings, pale
 | File | Contents |
 | --- | --- |
 | [specs/api.md](specs/api.md) | HTTP API: endpoints, requests, responses, errors |
-| [specs/map.md](specs/map.md) | Map model: frame, versions, update jobs, quality gate, objects, grid |
+| [specs/map.md](specs/map.md) | Map model: frame, state, update jobs, quality gate, objects, grid |
 | [specs/inference.md](specs/inference.md) | Inference server and its lanes |
 | [specs/ui.md](specs/ui.md) | Operator console: what it shows, how it is served, its load limits and tests |
 | [specs/evaluation.md](specs/evaluation.md) | Replay evaluator and targets |
@@ -56,15 +56,15 @@ contradict it. Examples of such decisions: defaults, thresholds, encodings, pale
 
 ## 2. Client contract
 
-Each row is something the skill needs. Each row's test is in §11.
+Each row is something the skill needs. Each row's test is in §11. Row numbers are stable; C5 is not
+used.
 
 | # | The skill needs | Provided by |
 | --- | --- | --- |
 | C1 | One map frame that never jumps: positions it stored before an update are still valid after it. | Anchored map frame (map.md §1) |
 | C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_source`, `scale_sigma_rel` on every metric output |
-| C3 | A readable, current map at any moment, including while an update runs. | Versioned snapshots; two-phase update jobs once `O3` is claimed (map.md §2–§3) |
+| C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state; two-phase update jobs once `O3` is claimed (map.md §2–§3) |
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
-| C5 | To undo an update that made the map worse, in seconds. | Revert to a kept version (api.md §5) |
 | C6 | To reject an update automatically when it would damage the map. | Quality report and `accept_if` gate (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
 | C8 | Where the camera is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
@@ -80,15 +80,16 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 
 | # | The operator needs | Provided by |
 | --- | --- | --- |
-| U1 | To choose a map and one of its versions without knowing their names. | Map list (api.md §10), versions; pickers (ui.md §3) |
+| U1 | To choose a map without knowing its name. | Map list (api.md §10); picker (ui.md §3) |
 | U2 | To see the map as the robot uses it: where it may drive, which objects it holds and where. | Plan view and 3-D view (ui.md §4–§5) |
-| U3 | To see how far each number can be trusted: the scale's source and sigma, the sigmas of the input image's pose, of objects, support surfaces and passages, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
+| U3 | To see how far each number can be trusted: the scale's source and sigma, the sigmas of a shown camera's pose, of objects, support surfaces and passages, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
 | U4 | To see what became of each frame of an update, and why. | Job list (api.md §10); jobs view (ui.md §7) |
 | U5 | To see whether the service is healthy and what it is busy with. | Service view (ui.md §8) |
 | U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
 | U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
 | U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
 | U9 | To see where the camera of an image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate an image (ui.md §13), locate (api.md §6) |
+| U10 | To follow the map as updates arrive, and to see where the camera of the last one stood. | Current state (ui.md §3); last camera (ui.md §14), over the jobs of api.md §4, §10 |
 
 ## 3. Frames and units
 
@@ -139,22 +140,25 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 
 ## 5. Map model and lifecycle
 
-A map is created by its first committed update. Every commit after that produces an immutable,
-integer **version**.
-* Reads are atomic: each answer comes from one version, which it names. A read may ask for a
-  past version that is still kept.
+A map is created by its first committed update. It has one current **state**, which every later
+commit replaces as a whole. No request can ask for an earlier state, compare with it or restore it.
+* Reads are atomic: each answer comes from one state, the current one when the request arrives, and
+  names it by `updated_at`, the instant of the map's last commit (map.md §2).
 * `O3-jobs` runs an asynchronous **job** with one commit after fusion. The two phases
   and their separate commits are required once `O3` itself is claimed (§12):
   * **registration** adds the new frames to the map, provisionally, within seconds;
   * **fusion** then fuses their depth and objects.
 
-  Each phase that succeeds commits a version.
-* An update can be checked first (dry run), gated (`accept_if`) and undone (revert).
+  Each phase that succeeds commits.
+* An update can be checked first (dry run) and gated (`accept_if`). A dry run, and a job that ends
+  without a commit, leave the map exactly as it was.
 * **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
   of the request itself (for a job, of the update that made it). The camera poses of earlier
-  requests are the mapper's internal working data: no request asks for them, and no answer, image,
-  list or page gives them. A camera's mount on the robot's body (`T_body_cam`) is no such pose: it
-  does not say where the camera stood.
+  requests are the mapper's internal working data: no request asks for them, and no answer, image
+  or list gives them. The console shows two cameras at most: that of an image the operator gives
+  (ui.md §13), and that of the map's last update, read from that update's own job (ui.md §14). A
+  camera's mount on the robot's body (`T_body_cam`) is no such pose: it does not say where the
+  camera stood.
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -175,17 +179,18 @@ Every JSON body follows [specs/api.schema.json](specs/api.schema.json), a flat, 
 Schema (draft 2020-12). Each response names its schema version in `schema`. A change that
 removes or renames a field raises the major version, as does one that narrows a field's allowed
 values or changes its meaning — **except** while there is one client updated in step with the
-service, when a removal, value narrowing or meaning change may ship in a minor of the same
-`oms/2.x` line if the client update lands in the same step and the minor's entry below explicitly
+service, when a removal, value narrowing or meaning change may ship in a minor if the client
+update lands in the same step and the minor's entry below explicitly
 records it (as in oms/2.2, oms/2.5 and oms/2.25 below). Those recorded in-step minors are the
 exceptions to compatibility; every other minor only adds fields or enum
 values, or changes no schema shape. The skill's client is written
 against this schema.
 
-**Minor versions.** This table is a changelog. It states no requirement of its own: the
-behaviour of each entry is specified in the sections named, and only there.
+**Schema versions.** This table is a changelog. It states no requirement of its own: the
+behaviour of each entry is specified in the sections named, and only there; an entry describes its
+own time, and a later one may have removed what it added.
 
-| Minor | Added or changed | Specified in |
+| Schema | Added or changed | Specified in |
 | --- | --- | --- |
 | oms/2.2 | Four narrowings, accepted within a minor because the single client was updated in step: no passage `kind` `narrow` (a `narrow` flag replaces it), and `door` only with a found leaf; no locate `reason` `too_close`; health `lanes` may be the single `worker` lane; an input status's `reason` is null for `registered` and `provisional` | map.md §6; api.md §6; inference.md; api.md §4 |
 | oms/2.3 | Update `labels`: the map's label vocabulary | api.md §3; map.md §5 |
@@ -213,12 +218,12 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: every read and field that gave a camera pose or an image of an earlier request, with their errors. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
 | oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the summary's `bounds_m` covers the cloud alone, and the bird's-eye image the cloud and the object footprints; neither covers a camera | api.md §4; map.md §1, §6, §8 |
 | oms/2.27 | Meaning change accepted within a minor because the single client is updated in step: on a map with neither priors nor a camera height, `floor_z_m` is the lowest large plane within a step of the nearest one below the cameras, no longer the lowest of all. No new shape | map.md §6 |
+| oms/3.0 | Map versions are removed: a map has one current state, named by `updated_at` where an answer named a version, and in a job. Removed: `GET /api/maps/{name}/versions`, `POST /api/maps/{name}/revert`, `?version`, locate's `version`, every map version number in an answer (those of a job, an object and its relations included), `kept_versions`, `--keep-versions`. `map_unreadable` replaces `version_gone` | map.md §1, §2, §5; api.md §2, §4–§6, §9, §10; ui.md §3 |
 
 ## 8. Concurrency and latency
 
 * **Reads.** Reads never wait for an update. These are map summary, objects, grid, points,
-  bird's-eye image, jobs, and versions (O2), and the operator reads (O11): map list and job
-  list.
+  bird's-eye image and jobs, and the operator reads (O11): map list and job list.
 * **Interactive and bulk work.** Once `O3` is claimed, locate, frame analysis, dry runs and
   job registration run in the interactive lane, with priority over fusion in the bulk lane.
   Before `O3`, including `O3-jobs`, a single worker may instead give locate, frame analysis
@@ -233,7 +238,7 @@ behaviour of each entry is specified in the sections named, and only there.
   own: it takes its turn with the robot's. Before an update the console shows the active jobs and
   warns (ui.md §12).
 * **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
-  * upload to a map version that holds the frame: `update.readable_latency`;
+  * upload to a map that holds the frame: `update.readable_latency`;
   * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
 
 ## 9. Uncertainty
@@ -249,7 +254,7 @@ Every estimate the skill acts on carries its uncertainty in the same response:
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
 
 An estimate the console shows has its uncertainty beside it, never the estimate alone
-(ui.md §3–§6, §13).
+(ui.md §3–§6, §13, §14).
 
 ## 10. Constraints
 
@@ -258,8 +263,8 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
   * depth and point-cloud generation;
   * segmentation, box fitting and colour;
   * mapping (registration, fusion, objects, grid, the mapper's own map);
-  * the service layer: HTTP, jobs and the version store (commit, revert, retention and the
-    reads of a version). It also owns the console's files and serves them.
+  * the service layer: HTTP, jobs and the map store (commits, reads of the current state,
+    deletion). It also owns the console's files and serves them.
 
   The ownership is enforced by import contracts.
 * **Code.** Shared logic lives in one package. Any language or runtime that serves the
@@ -319,13 +324,14 @@ claimed when it is served and passes its tests, whatever the order:
 6. O11, the operator console and its reads. It shows only what the running service's
    `capabilities` serve, so it can be claimed before every other group is.
 
-Until O2 + O3 land, a job commits one version per update and fusion blocks it.
+Until `O3` lands, an update commits once and fusion blocks it. `O2` is the map's state (map.md §2)
+and its deletion (api.md §5).
 `GET /api/health` lists the groups the running service implements in `capabilities` (`O1` …
 `O11`), so the client can refuse what is missing instead of failing. A partly served group is
 named by its part: `O3-jobs` means asynchronous jobs (202, then poll) and their cancel
-(api.md §4), without the provisional phase, the `fusing` versions or lanes: the rules of
-map.md §3 that describe those bind once `O3` itself is claimed. O10 may be claimed without lanes, provided a dry run never waits behind
-fusion; the C12 latency target stays its test.
+(api.md §4), without the provisional phase, the commits during fusion or lanes: the rules of
+map.md §3 that describe those bind once `O3` itself is claimed. O10 may be claimed without lanes,
+provided a dry run never waits behind fusion; the C12 latency target stays its test.
 
 Health, `GET /api/openapi.json`, timings and errors are base: every implementation serves
 them, in no group. The group or groups of every other endpoint are named in api.md or map.md;
@@ -333,7 +339,7 @@ the bird's-eye reads belong to step 1 (§13).
 
 ## 13. Removed features
 
-These features are removed because the client never uses them.
+These features are removed: no row of §2 needs them.
 
 * The public shell entry points `reconstruct.sh`, `segment.sh`, `mapper.sh`, `view.sh` and
   `start_inference_server.sh`. The inference server is managed by `server.sh` (inference.md).
@@ -344,7 +350,8 @@ These features are removed because the client never uses them.
   route of its own beyond its files.
 * Video input and frame sampling (`-fps`).
 * PLY and PNG variants of update and locate, and the bird's-eye layers option. The bird's-eye
-  image remains, as a versioned read.
+  image remains, as a read.
+* Map versions: their list, reads of a past one, comparison, retention and revert (§5).
 * The map list as a call of the skill, and `agent_skill.md`. `SKILL.md` is a short API
   reference. The map list exists only as an operator read (`GET /api/maps`, api.md §10).
 * The rule to ask the user before updating an existing map.

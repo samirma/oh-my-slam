@@ -1,4 +1,4 @@
-"""The bird's-eye image (``mapping.birdseye``, the later versioned ``GET birdseye.png``),
+"""The bird's-eye image (``mapping.birdseye``, the later ``GET birdseye.png``),
 offline: its scale and pixel grid, the ceiling it leaves out, the highest point per pixel, the
 OBB outlines in the objects' exact display colours, no camera, and its text metadata, on images drawn from a synthetic room."""
 

@@ -1,5 +1,5 @@
 """Frame analysis (O7): ``POST /api/frames/analyse`` (api.md §7) [``AnalyseRequest`` →
-``Analysis``]. It analyses one frame and changes nothing: no map, camera, version or job.
+``Analysis``]. It analyses one frame and changes nothing: no map, camera or job.
 
 * **The frame** is taken as an update takes one: rectified to its camera's canonical pinhole
   (``cameras``), its ignored pixels (the camera's mask and its own, and what the camera's image
@@ -10,20 +10,20 @@
 * **The frame of the outputs** (``frame``): ``map`` with ``map`` and ``T_map_cam``; ``client``
   with ``T_map_cam`` alone, the pose's own frame; else ``gravity_camera``
   (``mapping.analysis.gravity_pose`` of the gravity the model sees).
-* **Scale** (``scale_source``, ``scale_sigma_rel``). In the map frame, the version's: a depth
+* **Scale** (``scale_source``, ``scale_sigma_rel``). In the map frame, the map's: a depth
   image is taken as it is (an anchored map fuses depth images as they are), a monocular depth is
   brought onto the map: on a map whose scale is its camera heights', by the camera's sent
   height over its own floor plane (``height_factor``: the scale an update gives the same
   frame's content, map.md §2, so the map and the analysis of one view agree) while that lies
-  within ``MONO_FLOOR_BOUND_REL`` of the map's monocular depth scale k (the version's
-  ``mono_depth_scale``; a version without one takes the cloud's); else, and without
+  within ``MONO_FLOOR_BOUND_REL`` of the map's monocular depth scale k (its state's
+  ``mono_depth_scale``; a state without one takes the cloud's); else, and without
   a sent height or a floor plane, onto the map's cloud as the pose sees it
   (``mapping.analysis.map_factor``); when the pose sees too little of it, by the camera's
   height above the map's floor at that pose (``height_factor``); else left as the
   model gives it. Elsewhere ``depth`` with a depth image; else ``camera_height`` when the
   camera gives its height and its own floor plane is measurable (``height_factor``); else
   ``monocular``.
-* **The floor** of the outputs: the version's in the map frame; elsewhere the frame's own floor
+* **The floor** of the outputs: the map's in the map frame; elsewhere the frame's own floor
   plane (``mapping.analysis.own_floor_z``), else the camera's height below it, else unknown
   (no object is grounded, and the range scan takes ``DEFAULT_CAMERA_HEIGHT_M`` below the camera).
 * **The horizontal** (oms/2.10, ``mapping.analysis.horizontal``): with ``T_map_cam`` its up
@@ -99,11 +99,11 @@ from oh_my_slam.service.cameras import (
     decode_rgb,
     mapper_depth,
 )
-from oh_my_slam.service.derived import DerivedVersion
+from oh_my_slam.service.derived import DerivedState
 from oh_my_slam.service.errors import invalid
 from oh_my_slam.service.nav import DEFAULT_Z_BAND, binary
 from oh_my_slam.service.prior_first import detection_grid
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.update import JPEG_QUALITY
 
 log = get_logger("oh_my_slam.service.analyse")
@@ -159,9 +159,9 @@ class Work:
         return bool(self.outputs & {"objects", "masks"}) or self.labels is not None
 
 
-def work(store: Store, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
-    """The work of a valid ``AnalyseRequest``; ``invalid_request`` otherwise. The map it names
-    exists (the caller's check)."""
+def work(state: State | None, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
+    """The work of a valid ``AnalyseRequest``; ``invalid_request`` otherwise. ``state``: that of
+    the map it names."""
     from oh_my_slam.service.app import FileParts, _rotation_ok
 
     part = FileParts(parts)
@@ -178,14 +178,15 @@ def work(store: Store, req: dict[str, Any], parts: dict[str, bytes]) -> Work:
             mask = decode_mask(part("camera.ignore_mask", body["ignore_mask"]),
                                "camera.ignore_mask")
     else:
-        name, cid = req["map"], req["camera_id"]
-        known = store.cameras(name)
+        assert state is not None  # the schema: a ``camera_id`` comes with its map
+        cid, known = req["camera_id"], state.cameras
         if cid not in known:
-            raise invalid("camera_id", f"camera_id {cid!r} is not a camera of map {name!r}: "
+            raise invalid("camera_id", f"camera_id {cid!r} is not a camera of map {state.map!r}: "
                           "send the camera inline, or one of " + ", ".join(sorted(known)))
         body = known[cid]
-        if store.mask_digest(name, cid):
-            mask = decode_mask(store.mask_path(name, cid).read_bytes(), "camera.ignore_mask")
+        stored = state.mask(cid)
+        if stored is not None:
+            mask = decode_mask(stored, "camera.ignore_mask")
     cam = Camera.from_json(body)
     if mask is not None:
         sized("camera.ignore_mask", mask, cam)
@@ -281,9 +282,9 @@ class Analyser:
         self.store = store
         self.backend = backend
 
-    def run(self, w: Work, dv: DerivedVersion | None = None,
+    def run(self, w: Work, dv: DerivedState | None = None,
             records: Callable[[], list[dict[str, Any]]] | None = None) -> dict[str, Any]:
-        """The ``Analysis`` body (without ``schema``) of ``w``; ``dv``: the version of the map
+        """The ``Analysis`` body (without ``schema``) of ``w``; ``dv``: the state of the map
         the request names, ``records``: its objects read's records."""
         cam = w.camera
         K = cam.canonical()
@@ -358,7 +359,7 @@ class Analyser:
                                                    cam.height_sigma_m) \
                     if source == "camera_height" else None
                 # within the monocular scale bound of the map's monocular depth scale k only
-                # (api.md §7): beyond it, or on a version that records no k, the map's cloud
+                # (api.md §7): beyond it, or on a state that records no k, the map's cloud
                 k = dv.record.get("mono_depth_scale")
                 if by_height is not None and not (
                         k and abs(by_height / float(k) - 1.0) <= MONO_FLOOR_BOUND_REL):
@@ -497,7 +498,7 @@ class Analyser:
                                        f.T_ref_frame, f.sigma_pos_m, f.sigma_rot_deg))
         return motion.motion_stereo(rgb, ignore, K, others, depth, K_grid)
 
-    def _infer(self, w: Work, dv: DerivedVersion | None, K: Any, geometry: bool,
+    def _infer(self, w: Work, dv: DerivedState | None, K: Any, geometry: bool,
                ignore: NDArray[np.bool_] | None) -> tuple[Any, list[Any], NDArray[np.uint8]]:
         """The frame's monocular depth (with its gravity when it has no pose; None unless
         ``geometry``: it has no depth image or no pose), its detections (none unless objects are

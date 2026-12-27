@@ -1,13 +1,11 @@
 // ui.md §11 "Logic": the limits of §9 against a fake clock and a fake fetch, every path within
-// api.md §2 with ?version= on every versioned read, and the one request function (a GET).
+// api.md §2, and the one request function (a GET). The heavy reads kept: reads.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { Cancelled, LIMITS, Loader, PollSet, Poller, Spacer, VersionHold } from '../../src/oh_my_slam/service/ui/js/load.mjs';
+import { Cancelled, LIMITS, Loader, PollSet, Poller } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 import { ROUTES, paths } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
 import { ReadError, get } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { lookAt, multiply, orbitEye, perspective, project } from '../../src/oh_my_slam/service/ui/js/mat.mjs';
-import { View3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r)); };
 
@@ -51,7 +49,7 @@ test('at most 4 requests in flight, heavy reads one at a time', async () => {
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o));
   const got = [];
-  for (let i = 0; i < 3; i++) loader.heavy(`/api/maps/m/objects?version=${i + 1}`).then((b) => got.push(b));
+  for (let i = 0; i < 3; i++) loader.heavy(`/api/maps/m${i}/objects`).then((b) => got.push(b));
   for (let i = 0; i < 5; i++) loader.light(`/api/health?${i}`);
   await flush();
   assert.equal(f.calls.length, 4);
@@ -72,39 +70,11 @@ test('at most 4 requests in flight, heavy reads one at a time', async () => {
   assert.equal(loader.sent.length, 8);
 });
 
-test('a kept answer is never asked twice; retain drops the other versions', async () => {
-  const f = new FakeSend();
-  const loader = new Loader((p, o) => f.send(p, o));
-  const a = loader.heavy('/x?version=1', { version: 1 });
-  const b = loader.heavy('/x?version=1', { version: 1 }); // asked while in flight: shared
-  await flush();
-  assert.equal(f.calls.length, 1);
-  f.answer(0, { n: 1 });
-  assert.deepEqual(await a, { n: 1 });
-  assert.deepEqual(await b, { n: 1 });
-  assert.deepEqual(await loader.heavy('/x?version=1', { version: 1 }), { n: 1 });
-  assert.equal(f.calls.length, 1);
-  assert.ok(loader.cache.has('/x?version=1'));
-  loader.heavy('/y', { key: 'y-none' });
-  await flush();
-  f.answer(1, {});
-  await flush();
-  loader.retain(new Set([2]));
-  assert.ok(!loader.cache.has('/x?version=1'));
-  assert.ok(loader.cache.has('y-none'));
-  // a failed heavy read is not kept
-  const c = loader.heavy('/z?version=2', { version: 2 });
-  await flush();
-  f.fail(2, new ReadError('internal', 'boom', 500));
-  await assert.rejects(c, (e) => e.code === 'internal');
-  assert.ok(!loader.cache.has('/z?version=2'));
-});
-
 test('a changed selection cancels the reads of the previous one', async () => {
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o));
-  const inflight = loader.heavy('/a?version=1', { version: 1 });
-  const queued = loader.heavy('/b?version=1', { version: 1 });
+  const inflight = loader.heavy('/a');
+  const queued = loader.heavy('/b');
   const light = loader.light('/api/health');
   await flush();
   assert.equal(f.calls.length, 2);
@@ -128,45 +98,24 @@ test('a changed selection cancels the reads of the previous one', async () => {
   await assert.rejects(failing, Cancelled);
 });
 
-test('a version no longer shown nor compared: its queued heavy reads are never sent', async () => {
-  const f = new FakeSend();
-  const loader = new Loader((p, o) => f.send(p, o));
-  const first = loader.heavy('/a?version=1', { version: 1 });
-  const old = loader.heavy('/b?version=1', { version: 1 });
-  const kept = loader.heavy('/b?version=2', { version: 2 });
-  const plain = loader.heavy('/c', { key: 'c' });
-  await flush();
-  assert.equal(f.calls.length, 1); // heavy reads one at a time
-  loader.retain(new Set([2]));
-  await assert.rejects(old, Cancelled);
-  f.answer(0, { a: 1 });
-  await first;
-  await flush();
-  f.answer(1, { b: 2 });
-  assert.deepEqual(await kept, { b: 2 });
-  await flush();
-  f.answer(2, {});
-  await plain;
-  assert.deepEqual(f.calls.map((c) => c.path), ['/a?version=1', '/b?version=2', '/c']);
-});
-
 test('a changed item drops the queued reads of the previous one, by key', async () => {
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o));
-  const busy = loader.heavy('/objects?version=1', { version: 1, key: 'm|objects|1|' });
-  const before = loader.heavy('/grid?cell_m=a', { version: 1, key: 'm|grid|1|a' });
-  const now = loader.heavy('/grid?cell_m=b', { version: 1, key: 'm|grid|1|b' });
+  const busy = loader.heavy('/objects', { key: 'm|objects' });
+  const before = loader.heavy('/grid?cell_m=a', { key: 'm|grid a' });
+  const now = loader.heavy('/grid?cell_m=b', { key: 'm|grid b' });
   await flush();
-  loader.drop((j) => j.key.includes('|grid|') && !j.key.endsWith('|b'));
+  assert.deepEqual(['m|objects', 'm|grid a', 'm|grid c'].map((k) => loader.queued(k)), [false, true, false]);
+  loader.drop((j) => j.key === 'm|grid a');
   await assert.rejects(before, Cancelled);
   f.answer(0, {});
   await busy;
   await flush();
   f.answer(1, { b: true });
   assert.deepEqual(await now, { b: true });
-  assert.deepEqual(f.calls.map((c) => c.path), ['/objects?version=1', '/grid?cell_m=b']);
+  assert.deepEqual(f.calls.map((c) => c.path), ['/objects', '/grid?cell_m=b']);
   // a dropped read is asked again when wanted again
-  const again = loader.heavy('/grid?cell_m=a', { version: 1, key: 'm|grid|1|a' });
+  const again = loader.heavy('/grid?cell_m=a', { key: 'm|grid a' });
   await flush();
   f.answer(2, { a: true });
   assert.deepEqual(await again, { a: true });
@@ -234,7 +183,7 @@ test('a cancelled poll is neither a success nor a failure', async () => {
   assert.deepEqual(seen, []);
 });
 
-test('a poll that replaces another (a new version) keeps its spacing and back-off', async () => {
+test('a poll that replaces another (a new map or filter) keeps its spacing and back-off', async () => {
   const clock = new Clock();
   const starts = [];
   let fail = false;
@@ -320,129 +269,22 @@ test('a part closed and opened again within 2 s does not poll its read again bef
   polls.sync(new Map());
 });
 
-test('a new version is read at most every 5 s, points at most every 30 s', async () => {
-  const clock = new Clock();
-  const runs = [];
-  const s = new Spacer(LIMITS.contentSpacingMs, { clock });
-  assert.equal(s.run(() => runs.push(['v2', clock.now()])), true);
-  assert.equal(s.run(() => runs.push(['v3', clock.now()])), false);
-  assert.equal(s.run(() => runs.push(['v4', clock.now()])), false); // the last asked wins
-  await clock.advance(4999);
-  assert.equal(runs.length, 1);
-  await clock.advance(1);
-  assert.deepEqual(runs, [['v2', 0], ['v4', 5000]]);
-  s.run(() => runs.push(['v5', clock.now()]));
-  s.cancel();
-  await clock.advance(10000);
-  assert.equal(runs.length, 2);
-  const p = new Spacer(LIMITS.pointsSpacingMs, { clock });
-  p.run(() => runs.push(['p1', clock.now()]));
-  p.run(() => runs.push(['p2', clock.now()]));
-  await clock.advance(29999);
-  assert.equal(runs.length, 3);
-  await clock.advance(1);
-  assert.deepEqual(runs.at(-1), ['p2', 45000]);
-  assert.equal(LIMITS.contentSpacingMs, 5000);
-  assert.equal(LIMITS.pointsSpacingMs, 30000);
-  assert.equal(LIMITS.inFlight, 4);
-});
-
-test('a points read moves to a new version at most every 30 s, overview and closer look alike', async () => {
-  const clock = new Clock();
-  const hold = new VersionHold(LIMITS.pointsSpacingMs, { clock });
-  assert.deepEqual(hold.pick('m', 3), { version: 3, wait: 0 });
-  await clock.advance(5000); // following: v4 shown 5 s later
-  assert.deepEqual(hold.pick('m', 4), { version: 3, wait: 25000 });
-  await clock.advance(20000);
-  assert.deepEqual(hold.pick('m', 5), { version: 3, wait: 5000 });
-  await clock.advance(5000);
-  assert.deepEqual(hold.pick('m', 5), { version: 5, wait: 0 });
-  assert.deepEqual(hold.pick('m', 5), { version: 5, wait: 0 });
-  await clock.advance(1000);
-  assert.equal(hold.pick('m', 6).wait, 29000);
-  // another map, or a new region (reset), is read at the version shown at once
-  assert.deepEqual(hold.pick('n', 1), { version: 1, wait: 0 });
-  assert.equal(hold.pick('n', 2).wait, 30000);
-  hold.reset();
-  assert.deepEqual(hold.pick('n', 2), { version: 2, wait: 0 });
-  // the 3-D view sends every points read, the closer look's too, through such a hold
-  const view = readFileSync(new URL('../../src/oh_my_slam/service/ui/js/view3d.mjs', import.meta.url), 'utf8');
-  assert.equal(view.match(/want\('points'/g).length, 1);
-  assert.match(view, /pointsRead\('points', this\.pointsHold/);
-  assert.match(view, /pointsRead\('closer', this\.closerHold/);
-});
-
-test('a new version whose summary brings new bounds makes one points read, at most every 30 s', async () => {
-  // the 3-D view's overview box is the summary's bounds_m: after the views move to a new
-  // version it waits for that version's summary, so the previous bounds are never read again
-  globalThis.Node = class {};
-  globalThis.document = { createElement: () => ({ append() {}, replaceChildren() {}, setAttribute() {} }), createTextNode: () => ({}) };
-  try {
-    const clock = new Clock();
-    const reads = [];
-    const summary = (v, hi) => ({ map: 'm', map_version: v, bounds_m: { min: [0, 0, 0], max: [hi, hi, 1] } });
-    const app = {
-      state: { map: 'm', shown: 1 }, summary: summary(1, 4), has: () => true, changed() {}, staleText: () => null,
-      shown: () => ({ state: 'none' }),
-      want: (kind, v, p) => { reads.push([clock.now(), v, p.max[0]]); return { state: 'ok', body: { map_version: v } }; },
-    };
-    const view = Object.assign(Object.create(View3d.prototype), {
-      app, gl: null, note: { replaceChildren() {}, append() {} }, closer: null, retry: 'held', drawn: { points: null, closer: null },
-      pointsHold: new VersionHold(LIMITS.pointsSpacingMs, { clock }),
-    });
-    const points = () => { view.update(); return view.d.points; };
-    assert.deepEqual(points(), { state: 'ok', body: { map_version: 1 }, stale: false, version: 1 });
-    await clock.advance(40000);
-    app.state.shown = 2; // the views move to v2; the summary polled is still v1's
-    assert.deepEqual(points(), { state: 'ok', body: { map_version: 1 }, stale: true, version: 1 });
-    await clock.advance(1500);
-    app.summary = summary(2, 6); // v2's summary, other bounds: one read, with them
-    assert.equal(points().version, 2);
-    points();
-    await clock.advance(3500);
-    app.state.shown = 3;
-    await clock.advance(1000);
-    app.summary = summary(3, 8);
-    assert.deepEqual(points(), { state: 'ok', body: { map_version: 2 }, stale: true, version: 2 });
-    await clock.advance(25499);
-    assert.equal(points().version, 2); // 30 s after v2's read, not before
-    await clock.advance(1);
-    assert.equal(points().version, 3);
-    assert.deepEqual(reads.filter((r, i) => !i || r[0] !== reads[i - 1][0]), [[0, 1, 4], [41500, 2, 6], [71500, 3, 8]]);
-    // a summary without map_version is taken as the version shown's; a view never read draws
-    // nothing yet
-    app.summary = { map: 'm', bounds_m: summary(3, 8).bounds_m };
-    assert.equal(view.boxReady(), true);
-    app.summary = summary(2, 6);
-    view.drawn.points = null;
-    assert.deepEqual(points(), { state: 'loading', stale: false, version: 3 });
-  } finally {
-    delete globalThis.document;
-    delete globalThis.Node;
-  }
-});
-
-test('every path is a GET route of api.md §2, with ?version= on every versioned read', () => {
-  const sent = [paths.health(), paths.maps(), paths.jobs(), paths.jobs('a&b', 50), paths.job('j1'),
-    paths.versions('m')];
+test('every path is a GET route of api.md §2, and none asks for a past state', () => {
+  const box = { min: [0, 1, 2], max: [3, 4, 5], voxel: 0.04, maxPoints: 200000 };
+  const sent = [paths.health(), paths.maps(), paths.jobs(), paths.jobs('a&b', 50), paths.job('j1'), paths.summary('m'), paths.objects('m'),
+    paths.grid('m'), paths.grid('m', { cell_m: 0.1 }), paths.birdseye('m'), paths.birdseyePng('m'), paths.points('m', box)];
+  assert.deepEqual(new Set(sent.map((p) => p.split('?')[0].split('/').pop())), new Set(['health', 'maps', 'jobs', 'j1', 'm', 'objects', 'grid', 'birdseye', 'birdseye.png', 'points']));
+  assert.equal(Object.keys(paths).length, 10); // every one of them is above
   const isApiRoute = (path) => ROUTES.some((r) => r.test(path.split('?')[0]));
-  for (const kind of Object.keys(paths).slice(sent.length - 1)) { // the versioned reads
-    const p = kind === 'points' ? paths.points('m', 7, [0, 0, 0], [1, 1, 1], 0.04, 200000)
-      : kind === 'grid' ? paths.grid('m', 7, { cell_m: 0.1, blind_disc: 'none', z_min: null, z_max: '' })
-        : paths[kind]('m', 7);
-    assert.match(p, /[?&]version=7(&|$)/, p);
-    sent.push(p);
-  }
+  for (const p of sent) assert.ok(!p.includes('version'), p);
   for (const p of sent) assert.ok(isApiRoute(p), p);
-  for (const gone of ['frames?version=1', 'frames/image?version=1&frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
+  for (const gone of ['versions', 'revert', 'frames', 'frames/image?frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
   assert.ok(!isApiRoute('/api/frames/analyse'));
-  assert.ok(!isApiRoute('/api/maps/m/revert'));
   assert.equal(paths.jobs('a&b'), '/api/jobs?map=a%26b&limit=50');
   assert.equal(paths.jobs(), '/api/jobs?limit=50');
-  assert.equal(paths.grid('m', 2), '/api/maps/m/grid?version=2');
-  assert.ok(paths.grid('m', 2, { cell_m: 0.1, z_min: null }).endsWith('&cell_m=0.1'));
-  assert.equal(paths.points('m', 1, [0, 1, 2], [3, 4, 5], 0.04, 200000),
-    '/api/maps/m/points?version=1&min=0,1,2&max=3,4,5&voxel_m=0.04&max_points=200000');
+  assert.equal(paths.grid('m'), '/api/maps/m/grid');
+  assert.equal(paths.grid('m', { cell_m: 0.1, z_min: null, z_max: '', blind_disc: 'none' }), '/api/maps/m/grid?cell_m=0.1&blind_disc=none');
+  assert.equal(paths.points('m', box), '/api/maps/m/points?min=0,1,2&max=3,4,5&voxel_m=0.04&max_points=200000');
   for (const p of sent) assert.ok(!p.includes('wait_s'));
 });
 
@@ -453,8 +295,8 @@ test('the one request function sends a GET and types the errors', async () => {
   assert.deepEqual(await get('/api/health', { fetcher }), { status: 200, body: { a: 1 } });
   assert.deepEqual((await get('/x', { fetcher, as: 'blob' })).body, 'BLOB');
   assert.deepEqual(seen.map((s) => s[1]), ['GET', 'GET']);
-  const typed = async () => ({ ok: false, status: 410, json: async () => ({ schema: 'oms/2.20', error: { code: 'version_gone', message: 'gone' } }) });
-  await assert.rejects(get('/x', { fetcher: typed }), (e) => e instanceof ReadError && e.code === 'version_gone' && e.status === 410 && e.message === 'gone');
+  const typed = async () => ({ ok: false, status: 404, json: async () => ({ schema: 'oms/3.0', error: { code: 'map_not_found', message: 'gone' } }) });
+  await assert.rejects(get('/x', { fetcher: typed }), (e) => e instanceof ReadError && e.code === 'map_not_found' && e.status === 404 && e.message === 'gone');
   const plain = async () => ({ ok: false, status: 502, json: async () => { throw new Error('no json'); } });
   await assert.rejects(get('/x', { fetcher: plain }), (e) => e.code === 'http_502');
   const other = async () => ({ ok: false, status: 404, json: async () => ({ detail: 'x' }) });
@@ -511,62 +353,44 @@ test('a polled read waits in the queue while the page is hidden, and is sent whe
   assert.deepEqual(await once, { j: 1 });
 });
 
-test("a followed version's heavy read is sent its spacing after the previous version's, whenever it reaches the queue's head", async () => {
+test('a heavy read sent again waits for its spacing after the last one of its key, whenever it reaches the head of the queue', async () => {
   const clock = new Clock();
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o), { clock });
-  const png = { group: 'm|birdseyePng|', ms: LIMITS.contentSpacingMs };
-  const pts = { group: 'm|points', ms: LIMITS.pointsSpacingMs };
-  await clock.advance(4900); // v1's image read waited behind the others: sent at 4.9 s
-  loader.heavy('/png?version=1', { version: 1, space: png });
-  loader.heavy('/points?version=1', { version: 1, space: pts });
+  const again = (path, spacing) => loader.heavy(path, { spacing });
+  await clock.advance(4900); // the first ones waited behind others: sent at 4.9 s
+  loader.heavy('/png');
+  loader.heavy('/points');
   await flush();
   f.answer(0, {});
   await flush();
   f.answer(1, {});
-  await clock.advance(100); // 5 s: the views move to v2
-  const p2 = loader.heavy('/png?version=2', { version: 2, space: png });
-  loader.heavy('/points?version=2', { version: 2, space: pts });
-  loader.heavy('/objects?version=2', { version: 2 }); // no spacing of its own: not held behind them
+  await clock.advance(100); // a commit at 5 s
+  const png = again('/png', LIMITS.contentSpacingMs);
+  again('/points', LIMITS.pointsSpacingMs);
+  again('/objects', LIMITS.contentSpacingMs); // never sent before: not held behind them
   await flush();
-  assert.deepEqual(f.calls.map((c) => c.path), ['/png?version=1', '/points?version=1', '/objects?version=2']);
-  assert.equal(loader.spaceWait({ space: png, version: 2 }), 4900);
-  assert.equal(loader.spaceWait({ space: png, version: 1 }), 0); // the same version: no wait
+  assert.deepEqual(f.calls.map((c) => c.path), ['/png', '/points', '/objects']);
+  assert.equal(loader.spaceWait({ key: '/png', spacing: 5000 }), 4900);
+  assert.equal(loader.spaceWait({ key: '/png', spacing: 0 }), 0);
   f.answer(2, {});
   await clock.advance(4899);
   assert.equal(f.calls.length, 3);
   await clock.advance(1);
-  assert.equal(f.calls.at(-1).path, '/png?version=2'); // 5 s after v1's was sent
+  assert.equal(f.calls.at(-1).path, '/png'); // 5 s after the one before was sent
   f.answer(3, { png: 2 });
-  assert.deepEqual(await p2, { png: 2 });
-  // a points read waits 30 s from the last points read sent (at 4.9 s), overview or closer look
+  assert.deepEqual(await png, { png: 2 });
   await clock.advance(24999);
   assert.equal(f.calls.length, 4);
-  await clock.advance(1);
-  assert.equal(f.calls.at(-1).path, '/points?version=2');
+  // a shorter wait queued after a longer one is not held by the longer one's timer, and a light
+  // read keeps the timer
+  again('/objects', LIMITS.contentSpacingMs);
+  loader.light('/api/health');
+  await flush();
+  assert.deepEqual(f.calls.slice(4).map((c) => c.path), ['/objects', '/api/health']);
   f.answer(4, {});
-  loader.heavy('/png?version=3', { version: 3, space: png }); // 25 s after v2's: at once
-  await flush();
-  assert.equal(f.calls.at(-1).path, '/png?version=3');
   f.answer(5, {});
-  await clock.advance(1000);
-  // a shorter wait queued after a longer one is not held by the longer one's timer
-  loader.heavy('/points?version=3', { version: 3, space: pts }); // waits 29 s
-  loader.heavy('/png?version=4', { version: 4, space: png }); // waits 4 s
-  await clock.advance(3999);
-  assert.equal(f.calls.length, 6);
   await clock.advance(1);
-  assert.equal(f.calls.at(-1).path, '/png?version=4');
-  f.answer(6, {});
-  loader.heavy('/png?version=5', { version: 5, space: png });
-  loader.light('/api/health'); // a pump with the same earliest wait keeps its timer
-  await flush();
-  f.answer(7, {});
-  await clock.advance(5000);
-  assert.equal(f.calls.at(-1).path, '/png?version=5');
-  f.answer(8, {});
-  await clock.advance(19999);
-  assert.ok(!f.calls.some((c) => c.path === '/points?version=3'));
-  await clock.advance(1);
-  assert.equal(f.calls.at(-1).path, '/points?version=3'); // 30 s after v2's points read
+  assert.equal(f.calls.at(-1).path, '/points'); // 30 s after the one before
+  assert.deepEqual([LIMITS.contentSpacingMs, LIMITS.pointsSpacingMs, LIMITS.inFlight], [5000, 30000, 4]);
 });

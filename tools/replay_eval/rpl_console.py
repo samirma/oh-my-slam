@@ -1,12 +1,13 @@
 """A console session (specs/evaluation.md "Console sessions"): the reference session of
-specs/ui.md §9, the most one operator console page asks while it only views, replayed request by request at its
-stated periods with no browser, following the latest version of one map.
+specs/ui.md §9, the most one operator console page asks while it only views and follows a map,
+replayed request by request at its stated periods with no browser.
 
 * every 2 s: health, the map list, the map summary, the job list with ``limit=50`` and the
   watched job (the map's newest job of the list, once it has one);
-* at each new version, at most every 5 s, one after another: versions, objects, the default
-  grid, the bird's-eye metadata and its PNG;
-* at each new version, at most every 30 s: points over the summary's bounds, ``max_points``
+* at each commit (the summary's ``updated_at`` changed), at most every 5 s, one after another:
+  objects, the default grid, the bird's-eye metadata and its PNG;
+* at each commit, once: the job that made it;
+* at each commit, at most every 30 s: points over the summary's bounds, ``max_points``
   200 000, at the console's overview voxel.
 
 Every request is a ``GET`` and none sends ``wait_s``. A part whose capability group the service
@@ -62,7 +63,7 @@ def vec(v: Any) -> str:
 
 
 class ConsoleSession:
-    """One console page on map ``name``, following its latest version. ``step`` sends what is
+    """One console page on map ``name``, following it. ``step`` sends what is
     due at a clock instant; ``start``/``stop`` run it on its own thread and client."""
 
     def __init__(self, api: Api, name: str, caps: set[str],
@@ -72,10 +73,12 @@ class ConsoleSession:
         self.p = parameters(params)
         self.path = f"/api/maps/{name}"
         self.next_light = self.next_heavy = self.next_points = 0.0
-        self.latest: int | None = None  # the latest version the map summary gave
+        self.latest: str | None = None  # the last updated_at the map summary gave
         self.bounds: dict[str, Any] = {}  # its bounds_m
-        self.heavy_version: int | None = None  # the version the heavy reads were sent for
-        self.points_version: int | None = None
+        # the updated_at the heavy reads, the points read and the job read were sent for
+        self.heavy_at: str | None = None
+        self.points_at: str | None = None
+        self.job_at: str | None = None
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
         self.errors: dict[str, int] = {}
         self._stop = threading.Event()
@@ -103,26 +106,28 @@ class ConsoleSession:
         if mine:  # newest first (api.md §10)
             self.get(f"/api/jobs/{mine[0]}", "GET job", "Job")
         if summary is not None:
-            self.latest = int(summary["latest_version"])
+            self.latest = str(summary["updated_at"])
             self.bounds = summary["bounds_m"]
+            made = [j["job_id"] for j in (jobs or {}).get("jobs", [])
+                    if j["map"] == self.name and j["updated_at"] == self.latest]
+            if made and self.job_at != self.latest:
+                self.job_at = self.latest
+                self.get(f"/api/jobs/{made[0]}", "GET job", "Job")
 
-    def heavy(self, v: int) -> None:
-        """The open part's reads of version ``v``, one after another."""
-        q = {"version": v}
-        if "O2" in self.caps:
-            self.get(self.path + "/versions", "GET versions", "Versions")
+    def heavy(self) -> None:
+        """The open part's reads, one after another."""
         if "O8" in self.caps:
-            self.get(self.path + "/objects", "GET objects", "Objects", q)
+            self.get(self.path + "/objects", "GET objects", "Objects")
         if "O6" in self.caps:
-            self.get(self.path + "/grid", "GET grid", "Grid", q)
+            self.get(self.path + "/grid", "GET grid", "Grid")
         if "O1" in self.caps:
-            self.get(self.path + "/birdseye", "GET birdseye", "Birdseye", q)
-            self.get(self.path + "/birdseye.png", "GET birdseye.png", None, q)
+            self.get(self.path + "/birdseye", "GET birdseye", "Birdseye")
+            self.get(self.path + "/birdseye.png", "GET birdseye.png", None)
 
-    def points(self, v: int) -> None:
+    def points(self) -> None:
         b = self.bounds
         self.get(self.path + "/points", "GET points", "Points", {
-            "version": v, "min": vec(b["min"]), "max": vec(b["max"]),
+            "min": vec(b["min"]), "max": vec(b["max"]),
             "voxel_m": overview_voxel(b), "max_points": int(self.p["max_points"])})
 
     def step(self) -> float:
@@ -131,18 +136,18 @@ class ConsoleSession:
         if now >= self.next_light:
             self.light()
             self.next_light = now + self.p["light_period_s"]
-        v = self.latest
-        if v is not None and v != self.heavy_version and now >= self.next_heavy:
-            self.heavy(v)
-            self.heavy_version, self.next_heavy = v, now + self.p["heavy_spacing_s"]
-        if v is not None and "O6" in self.caps and v != self.points_version \
+        at = self.latest
+        if at is not None and at != self.heavy_at and now >= self.next_heavy:
+            self.heavy()
+            self.heavy_at, self.next_heavy = at, now + self.p["heavy_spacing_s"]
+        if at is not None and "O6" in self.caps and at != self.points_at \
                 and now >= self.next_points:
-            self.points(v)
-            self.points_version, self.next_points = v, now + self.p["points_spacing_s"]
+            self.points()
+            self.points_at, self.next_points = at, now + self.p["points_spacing_s"]
         due = [self.next_light]
-        if v is not None and v != self.heavy_version:
+        if at is not None and at != self.heavy_at:
             due.append(self.next_heavy)
-        if v is not None and "O6" in self.caps and v != self.points_version:
+        if at is not None and "O6" in self.caps and at != self.points_at:
             due.append(self.next_points)
         return min(due)
 

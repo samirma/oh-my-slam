@@ -13,17 +13,17 @@ test('a removed field has no row, a known one keeps its own text, an unknown one
 });
 
 test('table columns: removed fields lose their column, unknown fields get one by name', () => {
-  const versions = [{ version: 2, kind: 'update', created_at: 'x', extra_field: 'new' }, { version: 1, kind: 'update' }];
-  const cols = columns(versions, [{ key: 'version', head: 'version' }, { key: 'kind' }, { key: 'frames', head: 'frames' },
+  const records = [{ id: 2, kind: 'door', created_at: 'x', extra_field: 'new' }, { id: 1, kind: 'door' }];
+  const cols = columns(records, [{ key: 'id', head: 'id' }, { key: 'kind' }, { key: 'frames', head: 'frames' },
     { head: 'actions', cell: () => 'act' }], ['created_at']);
-  assert.deepEqual(cols.map((c) => c.head ?? c.key), ['version', 'kind', 'actions', 'extra_field']);
+  assert.deepEqual(cols.map((c) => c.head ?? c.key), ['id', 'kind', 'actions', 'extra_field']);
   assert.equal(cols[3].unknown, true);
-  assert.equal(cellOf(cols[0], versions[0]), '2');
-  assert.equal(cellOf(cols[3], versions[0]), 'new');
-  assert.equal(cellOf(cols[3], versions[1]), '—'); // a record without the field
-  assert.equal(cellOf(cols[2], versions[1]), 'act');
+  assert.equal(cellOf(cols[0], records[0]), '2');
+  assert.equal(cellOf(cols[3], records[0]), 'new');
+  assert.equal(cellOf(cols[3], records[1]), '—'); // a record without the field
+  assert.equal(cellOf(cols[2], records[1]), 'act');
   // a cell that cannot be drawn from what the record holds falls back to the raw value
-  assert.equal(cellOf({ key: 'kind', cell: (v) => v.kind.nope.deeper }, { kind: 'update' }), 'update');
+  assert.equal(cellOf({ key: 'kind', cell: (v) => v.kind.nope.deeper }, { kind: 'door' }), 'door');
   assert.equal(cellOf({ cell: () => { throw new Error('x'); } }, {}), '—');
   assert.deepEqual(columns(null, [{ key: 'a' }]), []);
 });
@@ -87,7 +87,7 @@ test("the pointer's readout: map x and y as lengths (two decimals, three below 0
 // ui.md §7 "Quality report", "Active jobs"; §10 "Legends", "Numbers"
 import { readFileSync as readText } from 'node:fs';
 import * as fieldsModule from '../../src/oh_my_slam/service/ui/js/fields.mjs';
-import { QUALITY_FIELDS, QUALITY_LISTS, committedVersion, qualityReport } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { QUALITY_FIELDS, QUALITY_LISTS, later, qualityReport } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { nested } from '../../src/oh_my_slam/service/ui/js/format.mjs';
 import { INPUT_KNOWN, JOB_KNOWN } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
@@ -150,16 +150,16 @@ test('the quality report: accepted and failed_checks first, every field with its
   assert.deepEqual(r.tables.find((t) => t.name === 'replaced').rows, []);
 });
 
-test('a job committed the newest of its provisional, result and latest versions', () => {
-  assert.equal(committedVersion({ provisional_version: 4, result_version: 5, latest_version: 5 }), 5);
-  assert.equal(committedVersion({ provisional_version: 4, result_version: null, latest_version: 4 }), 4);
-  assert.equal(committedVersion({ provisional_version: null, result_version: null, latest_version: null }), null);
-  assert.equal(committedVersion({}), null);
-  assert.equal(committedVersion(null), null);
+test('of two instants the later is told by time, not by text; no instant is never the later', () => {
+  assert.equal(later('2026-12-27T10:00:01.000Z', '2026-12-27T10:00:00.999Z'), true);
+  assert.equal(later('2026-12-27T10:00:01.000Z', '2026-12-27T10:00:01.000Z'), false);
+  assert.equal(later('2026-12-27T10:00:01Z', '2026-12-27T10:00:01.500Z'), false);
+  assert.equal(later('2026-12-27T10:00:01Z', null), true);
+  assert.deepEqual([later(null, '2026-12-27T10:00:01Z'), later(null, null)], [false, false]);
 });
 
 test('the 3-D legend names every layer drawn, with its units, and the closer look while on', () => {
-  const plain = legend3d({ floor: 0.02, clip: 2.4, image: 'current' });
+  const plain = legend3d({ floor: 0.02, clip: 2.4, cameras: [{ kind: 'image', camera: {}, stale: false, uncertain: false }] });
   const all = plain.map(([, t]) => t).join(' | ');
   for (const want of ['clip above 2.40 m', 'frustum 0.25 m deep', 'size_m (m)', 'floor_z_m 0.020 m: 1 m squares', 'x axis, 1 m', 'y axis, 1 m', 'z axis (up), 1 m']) {
     assert.ok(all.includes(want), want);

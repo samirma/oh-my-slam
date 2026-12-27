@@ -457,7 +457,7 @@ def test_a_thin_open_leaf_seen_from_a_few_views_stays_occupied(thickness: float)
 
 def test_the_floor_is_the_surface_the_robot_stands_on() -> None:
     """An arm on a worktop (top at z 0, priors' origin) looking down past its edge at the room
-    floor 1.1 m below: named by the version's floor (near 0) the worktop is the floor; without,
+    floor 1.1 m below: named by the map's floor (near 0) the worktop is the floor; without,
     the lowest large plane. A base on the floor: the floor either way."""
     s = rooms.Scene()
     s.add((-3.0, -3.0, -1.15), (3.0, 3.0, -1.1))  # the room floor
@@ -619,7 +619,7 @@ def _doorway(cell: float = 0.05) -> np.ndarray:
 
 @pytest.mark.parametrize("doors", [[], [(3.0, 2.5)]])
 def test_a_doorway_whose_jamb_grows_a_blob_and_specks_stays_a_passage(doors: list) -> None:
-    """A later version sees a blob grown on the lower jamb into room B, and one-cell specks of
+    """A later update sees a blob grown on the lower jamb into room B, and one-cell specks of
     depth noise in the gap: the chords that end on specks, or leave free space beside them, are
     no passage and suppress none; the gap still separates the rooms, now between the upper jamb
     and the blob's tip (map.md §6)."""

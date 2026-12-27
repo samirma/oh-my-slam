@@ -182,9 +182,9 @@ def test_the_displacement_of_a_frame_with_a_prior_is_against_that_prior(
     assert q["max_displacement_m"] < 0.05
 
 
-def test_the_height_gate_in_the_job_and_the_version(client: Client) -> None:  # noqa: F811
+def test_the_height_gate_in_the_job_and_the_map(client: Client) -> None:  # noqa: F811
     """map.md §2: a frame whose committed camera height disagrees with the one sent stays
-    registered, is listed in ``quality.height_inconsistent`` and its version row gives no
+    registered, is listed in ``quality.height_inconsistent`` and its row in the map gives no
     occupancy (``derived._occupies``)."""
     from oh_my_slam.service.derived import _occupies
 
@@ -194,7 +194,7 @@ def test_the_height_gate_in_the_job_and_the_version(client: Client) -> None:  # 
     job = client.update("m", fr, files, cameras={"cam": CAM_A})
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 3
     assert job["quality"]["height_inconsistent"] == ["a2"]
-    rows = {r["name"]: r for r in client.service.store.version("m")["frames"]}
+    rows = {r["name"]: r for r in client.record("m")["frames"]}
     assert rows["a2"]["height_inconsistent"] and not _occupies(rows["a2"])
     assert not rows["a0"]["height_inconsistent"] and _occupies(rows["a0"])
 

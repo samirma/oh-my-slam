@@ -105,7 +105,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
                 "locate.latency_idle", "frame.shift", "grid.id_stability", "reads.atomic",
                 "objects.id_stability", "objects.label_agreement", "objects.centre_error",
                 "features.region_set", "grid.camera_cells_free", "jobs.eta_accuracy",
-                "interactive.latency_under_load", "revert.latency", "operator.console_load",
+                "interactive.latency_under_load", "operator.console_load",
                 "operator.lists_latency"):
         assert m[mid]["status"] != "not_measured", (mid, m[mid])
     # the lists were timed on a data folder topped up to 8 maps and 40 kept jobs, the fillers
@@ -132,7 +132,8 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert c["contract.job_survives_disconnect"]["violations"] == 0
     assert c["contract.birdseye_footprints"]["violations"] == 0
     assert c["contract.reads_atomic"]["violations"] == 0
-    for k in ("contract.o11_console_page", "contract.o11_maps_listed",
+    for k in ("contract.updated_at_increases", "contract.unchanged_without_commit",
+              "contract.o11_console_page", "contract.o11_maps_listed",
               "contract.o11_jobs_answered"):
         assert c[k]["checked"] and c[k]["violations"] == 0, (k, c[k])
     load = m["operator.console_load"]
@@ -143,15 +144,17 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     splits = res["runs"]["office_sequence"]["splits"]
     stated = splits["halves"]["console_load"]
     assert stated["keyframes"] >= 1 and stated["timings"] >= 5 and stated["warmup_s"] == 0.05
-    assert stated["map_version"] == splits["halves"]["versions"][-1]
     assert splits["single"]["console_load"] is None
     # evaluation.md "While an update runs": the update beside the sessions gives its own
     # interactive.latency_under_load ratio, the one-update run none
     assert splits["single"]["update_beside_sessions"] is None
-    # evaluation.md "Camera poses": the images each pair of versions located, stated
+    # evaluation.md "Camera poses": the images located before and after each update,
+    # stated
     pairs = splits["per_frame"]["frame_shift"]
-    assert [p["images"] for p in pairs] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5]
-    assert all(p["left_out"] == 0 and p["to"] == p["from"] + 1 for p in pairs)
+    assert [p["images"] for p in pairs] == [1, 2, 3, 4, 5]
+    assert all(p["left_out"] == 0 for p in pairs)
+    assert [p["updated_at"] for p in pairs] == [
+        j["updated_at"] for j in splits["per_frame"]["jobs"]][1:]
     assert m["frame.shift"]["value"]["pos_m"] == pytest.approx(0.0, abs=1e-9)
     beside = splits["halves"]["update_beside_sessions"]
     assert beside["locates"] >= 1 and beside["ratio"] > 0
@@ -409,7 +412,7 @@ def test_the_birdseye_image_must_show_each_footprint_where_its_metadata_says() -
          "yaw_deg": 30.0, "color": [200, 40, 40], "state": "confirmed"}
     b = {**a, "id": 2, "centre_m": [-3.0, -2.0, 0.4], "yaw_deg": 0.0, "color": [40, 200, 40]}
     objs = {"objects": [a, b, {**b, "id": 3, "centre_m": [90, 0, 0], "state": "struck"}]}
-    png = birdseye_png(meta, objs)
+    png = birdseye_png(meta, objs, "2026-01-01T00:00:00.000Z")
     assert ev.birdseye_agrees(meta, objs, png)
     for wrong in ([[-s, 0, 5.0], [0, -s, 4.0]], [[s, 0, -5.0], [0, s, -4.0]],
                   [[s, 0, -4.5], [0, -s, 4.0]], [[0, 0, 0], [0, 0, 0]]):
@@ -450,7 +453,7 @@ def test_measures() -> None:
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "id": 2}]}, s)
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "centre_m": [5, 0, 0]}]}, s)
     assert s.values["objects.id_stability"] == [0.0]
-    ev.later_wins([{"objects": [obj]}], ["cup"], s)  # one version: nothing to compare
+    ev.later_wins([{"objects": [obj]}], ["cup"], s)  # one update: nothing to compare
     other = {**obj, "id": 3, "label": "book"}
     ev.later_wins([{"objects": [obj, other]}, {"objects": [{**other, "centre_m": [0.1, 0, 0]}]}],
                   ["cup"], s)
@@ -483,7 +486,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "update.sigma_containment_kept", "scale.error_metric",
         "scale.error_camera_height", "scale.error_by_direction", "frame.shift", "update.readable_latency",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
-        "fusion.intermediate_interval", "inputs.reason_agreement", "revert.latency",
+        "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",
         "passages.door_recall", "passages.geometry", "grid.floor_observed",
         "grid.camera_cells_free", "grid.floor_false_obstacles", "grid.unconfirmed_occupancy",

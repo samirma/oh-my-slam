@@ -1,13 +1,13 @@
 """A dry run of an update (O10, api.md §4): ``POST /api/maps/{name}/updates?dry_run=1``.
 
-It runs synchronously and writes nothing (no camera, version, job or mapper file):
+It runs synchronously and writes nothing (no camera, state, job or mapper file):
 
 * the per-frame checks of an update (``Updater._check``), with the monocular median depth of its
   suspicious frames (``too_close``);
 * per kept frame, its link to the map: the job's own registration (``AnchoredMap.update``: the
   match graph, the drift fit, the distance limit, pose duplicates, re-registration and the height
-  gate) on the snapshot of the current version, its monocular depth asked only when a frame needs
-  it, so the predicted statuses are the update's (map.md §2); the snapshot is discarded.
+  gate) on a clone of the current state's mapper map, its monocular depth asked only when a frame
+  needs it, so the predicted statuses are the update's (map.md §2); the clone is discarded.
   ``map_inliers`` are its inliers. Frames without a prior that the update would give MapAnything
   or the external engine in its place (``prior_first.multiview_none``) are predicted by the same
   geometric registration;
@@ -28,7 +28,6 @@ Its inference requests (monocular depth, gravity) are sent as interactive
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import functools
 import shutil
@@ -76,11 +75,13 @@ from oh_my_slam.service.prior_first import (
     stereo_scale,
     without_ignored,
 )
+from oh_my_slam.service.store import clone_tree
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from oh_my_slam.service.backend import Mono
+    from oh_my_slam.service.store import State
     from oh_my_slam.service.update import Updater, UpdateWork, _Frame
 
 NEIGHBOUR_PX = 3.0  # the fundamental matrix's RANSAC threshold
@@ -97,19 +98,19 @@ def link(a: Features, b: Features) -> int:
     return 0 if mask is None else int(mask.sum())
 
 
-def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
-    """The ``DryRun`` body of an update request."""
+def dry_run(up: Updater, w: UpdateWork, base: State | None) -> dict[str, Any]:
+    """The ``DryRun`` body of an update request on the map's state ``base``, which its caller
+    holds (None: a new map)."""
+    prev = None if base is None else base.record
     up = copy.copy(up)
     up.backend = up.backend.interactive()  # served ahead of fusion (inference.md)
-    store = up.store
-    workdir = store.work / f"dry-{uuid.uuid4().hex}"
+    workdir = up.store.work / f"dry-{uuid.uuid4().hex}"
     indir = workdir / "in"
     indir.mkdir(parents=True, exist_ok=True)
-    holds = contextlib.ExitStack()  # the version it answers from (map.md §2 Holds)
     try:
-        # the latest committed version and its mapper map, as one: a job may commit meanwhile
-        prev = store.snapshot(w.map, workdir / "mapper", holds)
-        frames, masks = up._frames(w)
+        if base is not None:
+            clone_tree(base.mapper, workdir / "mapper")
+        frames, masks = up._frames(w, base)
         up._check(frames, masks, prev, indir)
         with ThreadPoolExecutor(DRY_THREADS) as pool:
             got = list(pool.map(lambda fr: None if fr.rgb is None else features(fr.rgb, fr.ignore),
@@ -175,7 +176,6 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
         drift = job_drift_correction(am, frames)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-        holds.close()  # what follows reads no stored file
     registered = [pl for status, pl in kept if status == "registered"]
     low = sum(pl is not None and (pl.sigma_pos_m or 0.0) > LOW_CONFIDENCE_SIGMA_M
               for pl in registered)
@@ -216,7 +216,7 @@ def dry_run(up: Updater, w: UpdateWork) -> dict[str, Any]:
     trusted = [r for fr, r in zip(frames, out, strict=True)
                if fr.work.trust in ("metric", "drifting")]
     return {"map": w.map,
-            "base_version": None if prev is None else prev["version"], "frames": out,
+            "updated_at": None if base is None else base.updated_at, "frames": out,
             "quality": gate(q, bool(kept), w.accept_if, prev is None and bool(trusted) and all(
                 r["predicted_status"] == "rejected" for r in trusted), rotations_bad,
                 depths_bad, prior_level.refuses(level)),
@@ -255,7 +255,7 @@ def _classes(frames: list[_Frame]) -> dict[str, int]:
 
 def _engine(up: Updater, frames: list[_Frame], prev: dict[str, Any] | None, workdir: Path,
             monos: dict[int, Callable[[], Mono]]) -> tuple[AnchoredMap, dict[int, Placement], standpoint.Pairs]:
-    """The job's registration on the snapshot (``AnchoredMap.update``, every frame the checks
+    """The job's registration on the clone (``AnchoredMap.update``, every frame the checks
     keep, in the geometric engine): the map as the job would leave it (discarded), each frame's
     placement by request index, and the update's two-view fits (the rotation hard limit).
     ``monos``: the frames whose monocular answer is asked with its gravity already."""

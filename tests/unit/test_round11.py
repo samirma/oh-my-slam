@@ -288,7 +288,7 @@ def test_the_engines_refuse_a_pose_their_depth_does_not_confirm(
 def _sighting(kid: str, ray: list[float], cut: list[bool] | None = None) -> Any:
     from oh_my_slam.mapping.anchored_objects import Sighting
 
-    return Sighting(kid, 1, [0.0, 0.0, 0.0], 1.0, 100, cut or [False] * 4, ray, [0.0, 0.0, 1.0],
+    return Sighting(kid, [0.0, 0.0, 0.0], 1.0, 100, cut or [False] * 4, ray, [0.0, 0.0, 1.0],
                     0.01, [1.0, 2.0, 3.0], "box", 0.5)
 
 
@@ -309,7 +309,7 @@ def test_a_top_view_with_a_support_plane_makes_z_full() -> None:
     o = ao.MapObject(1, {"box": 1.0}, box=ao.Box(np.zeros(3), np.ones(3), 0.0))
     o.sightings = [_sighting("k", top)]
     assert ao.extent_seen(o)["z"] == "partial"  # no support measured
-    o.supported_by = {"kind": "object", "id": 2, "verified_version": 1}
+    o.supported_by = {"kind": "object", "id": 2}
     assert ao.extent_seen(o)["z"] == "full"
 
 

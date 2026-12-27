@@ -125,8 +125,8 @@ def _mono(name: str, yaw: float, pitch_deg: float = 0.0) -> FrameIn:
 def _loop(tmp_path: Path) -> tuple[AnchoredMap, list[float], list[float]]:
     """The client's session on the synthetic room: a monocular camera 0.5 m up, its model depth
     1.3 × the truth, one frame per update while it turns, drifting priors in a frame whose
-    origin is 11.7 m away, the origin frame's prior pitched by 1°. Returns the map, each
-    version's floor and each frame's committed camera height above it."""
+    origin is 11.7 m away, the origin frame's prior pitched by 1°. Returns the map, the
+    floor after each update and each frame's committed camera height above it."""
     floors, above = [], []
     for i, yaw in enumerate((0.0, 20.0, -20.0, 40.0, -40.0)):
         m = AnchoredMap.load(tmp_path / "m") if i else AnchoredMap(tmp_path / "m")
@@ -141,10 +141,10 @@ def _loop(tmp_path: Path) -> tuple[AnchoredMap, list[float], list[float]]:
 
 
 def test_cameras_stay_at_their_sent_height_above_the_floor(tmp_path: Path) -> None:
-    """The regression of ``dev_ainex_loop2``: every version's floor is z 0, every committed
+    """The regression of ``dev_ainex_loop2``: after every update the floor is z 0, every committed
     camera lies at its sent height above it within the height's sigma, nothing is left out, and
     each frame's content takes the scale its own floor gives (1 / 1.3). Before, the first
-    version's floor read 0.18 m low (the tilted plane at the map's origin), the following frames
+    update's floor read 0.18 m low (the tilted plane at the map's origin), the following frames
     were measured from it and sagged."""
     m, floors, above = _loop(tmp_path)
     assert floors == [0.0] * 5
@@ -360,12 +360,12 @@ def test_the_sent_height_scale_is_bounded_by_the_map_s_k(
         svc: An, monkeypatch: pytest.MonkeyPatch) -> None:
     """api.md §7: on a camera_height map a monocular frame takes its own sent-height scale only
     within the monocular scale bound (``MONO_FLOOR_BOUND_REL``) of the map's monocular depth
-    scale k, recorded with the version (``mono_depth_scale``); beyond it, and on a version that
+    scale k, recorded with the map (``mono_depth_scale``); beyond it, and on a map that
     records no k, the map's cloud scale. A height sent 1.2 x the true one gives 1.2 (within the
     bound), 2 x gives the cloud's 1.0 (beyond it)."""
     cam = {**CAM, "height_above_floor_m": H, "height_sigma_m": HS}
     _session(svc, "m", cam)
-    k = svc.service.store.version("m")["mono_depth_scale"]
+    k = svc.record("m")["mono_depth_scale"]
     assert k == pytest.approx(1.0 / BIAS, rel=0.03)
     _, files, z, P = _sent(svc, "q", 10.0)
     img = files["q"]
@@ -375,7 +375,7 @@ def test_the_sent_height_scale_is_bounded_by_the_map_s_k(
     assert _scale_on(svc, "m", near, img, P, z) == pytest.approx(1.2, abs=0.03)
     far = {**cam, "height_above_floor_m": 2.0 * H}
     assert abs(_scale_on(svc, "m", far, img, P, z) - 1.0) <= HS / H  # the cloud's
-    # a version recorded without k (before it was recorded): the cloud's, whatever the height
+    # a map recorded without k (before it was recorded): the cloud's, whatever the height
     real = svc.service.store.commit
 
     def without_k(name: str, record: dict[str, Any], *a: Any, **kw: Any) -> Any:
@@ -384,7 +384,7 @@ def test_the_sent_height_scale_is_bounded_by_the_map_s_k(
 
     monkeypatch.setattr(svc.service.store, "commit", without_k)
     _session(svc, "old", cam)
-    assert "mono_depth_scale" not in svc.service.store.version("old")
+    assert "mono_depth_scale" not in svc.record("old")
     assert abs(_scale_on(svc, "old", near, img, P, z) - 1.0) <= HS / H
 
 

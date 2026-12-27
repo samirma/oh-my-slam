@@ -24,8 +24,7 @@ def render() -> str:
     for e in ENDPOINTS:
         if e.operator:  # the console's reads (api.md §10): the skill reads none of them
             continue
-        body = "" if not e.request else f"[`{e.request}`] (multipart: part `request` + file " \
-            "parts)" if e.multipart else f"[`{e.request}`] (JSON)"
+        body = f"[`{e.request}`] (multipart: part `request` + file parts)" if e.request else ""
         ok = ", ".join(f"{s} [`{n}`]" if n else f"{s} `{e.media}`" if e.media else str(s)
                        for s, n in e.responses.items())
         params = ", ".join(f"`{p.name}`" for p in e.params if p.where == "query")
@@ -41,7 +40,7 @@ def render() -> str:
         "the robot-guide skill's client: update jobs (and dry runs) that build an anchored map "
         "from camera frames with pose priors, per-frame status and the quality gate; the map "
         "summary, objects and support surfaces, navigation grid, points near a place "
-        "and bird's-eye image of any kept version; locating frames with uncertainty and "
+        "and bird's-eye image, each from the map's current state; locating frames with uncertainty and "
         "ambiguity, and adding them to the map when asked; analysing one frame without changing "
         "a map (objects, the best match per label, image masks, points, a range scan); health "
         'and timings."',
@@ -62,8 +61,13 @@ def render() -> str:
         "cannot be used is an input status, never an error; but locate and frame analysis answer "
         "`invalid_request` for an image that does not decode or is not its camera's size, and "
         "locate for a repeated frame name.",
+        "* A map has one current state, which each committed update replaces as a whole; every "
+        "read answers from the state current as it arrives. `updated_at` names it: two answers "
+        "with the same one come from the same state, another one tells that the map changed (a "
+        "committed job gives the one it made). Another `created_at` tells that the map was "
+        "deleted and made again: positions and ids kept from the old one are void.",
         "* Operator console (O11): a person can look at a map at "
-        "`http://HOST:9091/ui/#map=<name>&version=<n>` (`version=latest` follows the newest); "
+        "`http://HOST:9091/ui/#map=<name>`; "
         "give your user that link to show what the robot acts on. The operator can also create, "
         "update and delete maps and cancel jobs there, so a map or a job of yours may be gone "
         "(`map_not_found`, `cancelled`).",
@@ -103,8 +107,8 @@ def render() -> str:
         "",
         "`POST /api/maps/{name}/locate` gives each frame's pose in the map (`frames[]`, with its "
         "sigmas and `ambiguity`) and leaves the map as it is. `update_map` is for you and for the "
-        "operator's console alike; you need not use it. With `update_map: true` (never with "
-        "`version`) locate also queues an ordinary update with the same frames, those it rejected "
+        "operator's console alike; you need not use it. With `update_map: true` "
+        "locate also queues an ordinary update with the same frames, those it rejected "
         "included: the answer's `job` is that update, to poll as any other; its `inputs[]` give "
         "each frame's status and committed pose.",
         "",

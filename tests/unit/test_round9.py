@@ -185,41 +185,39 @@ def test_the_locate_index_carries_each_reference_s_status(tmp_path: Path) -> Non
     names = ["f", "k"]
     z_f = {"uv": np.zeros((0, 2), np.float32), "desc": np.zeros((0, 32), np.uint8),
            "size": np.array([64, 48])}
-    feats = tmp_path / "m" / "features"
-    feats.mkdir(parents=True)
+    feats = tmp_path / "features"
+    feats.mkdir()
     for n in names:
         np.savez(feats / f"{n}.npz", **z_f)
-    vdir = tmp_path / "v"
-    vdir.mkdir()
     # the second keyframe's lifted mask, the first's missing (an index written before oms/2.12)
-    np.savez(vdir / "locate.npz", p0=np.zeros((0, 3), np.float32),
+    np.savez(tmp_path / "locate.npz", p0=np.zeros((0, 3), np.float32),
              p1=np.zeros((0, 3), np.float32), l1=np.zeros(0, bool))
     rows = [{"name": "f", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(),
              "sigma_pos_m": 0.01, "pose_state": "fused"},
             {"name": "k", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(),
              "sigma_pos_m": 0.02, "pose_state": "kept_at_prior", "depth_scale_sigma_rel": 0.08}]
-    # a monocular version recorded with the nominal 0.10: its depth's scale sigma is the measured
+    # a monocular state recorded with the nominal 0.10: its depth's scale sigma is the measured
     # constant (oms/2.12); a keyframe with its own depth scale takes its own
-    dv = SimpleNamespace(name="m", dir=vdir, record={"frames": rows, "scale_source": "monocular",
-                                                     "scale_sigma_rel": 0.1},
+    dv = SimpleNamespace(dir=tmp_path, record={"frames": rows, "scale_source": "monocular",
+                                               "scale_sigma_rel": 0.1},
+                         state=SimpleNamespace(cameras={"cam": CAM}),
                          meta={"keyframes": names, "keys": {n: n for n in names}})
     # an index written before oms/2.17: its sensor depth from the mapper map (none here)
-    self = SimpleNamespace(store=None, dir=lambda name: tmp_path / name,
-                           _sensor_grids=lambda dv: {})
-    cams = {"cam": CAM}
-    idx = derived.Derived._build_index(self, dv, cams)  # type: ignore[arg-type]
+    self = SimpleNamespace(_sensor_grids=lambda dv: {})
+    idx = derived.Derived._build_index(self, dv)  # type: ignore[arg-type]
     assert [k.registered for k in idx.keyframes] == [True, False]
     assert [k.scale_sigma_rel for k in idx.keyframes] == [0.65, 0.08]
     assert idx.keyframes[0].lifted is None and idx.keyframes[1].lifted is not None
 
 
 def test_a_heightless_base_volume_is_rebuilt(tmp_path: Path) -> None:
-    """map.md §6 Floor band: a version's volume never extends one derived before surface
+    """map.md §6 Floor band: a state's volume never extends one derived before surface
     heights (no ``hit_dz``, voxel centres): it is rebuilt from its frames."""
     import io
 
     from oh_my_slam.mapping import navgrid
     from oh_my_slam.service.derived import Derived
+    from oh_my_slam.service.store import State
     from tests.synth.room import Room, look, render
 
     room = Room(half=(2.0, 2.0), boxes=[])
@@ -227,16 +225,14 @@ def test_a_heightless_base_volume_is_rebuilt(tmp_path: Path) -> None:
     _, z = render(room, T, K, supersample=1)
     v = navgrid.Volume()
     v.integrate("a", z, K.K(), T)
-    store = SimpleNamespace(dir=lambda name: tmp_path, listeners=[], pruned=[], replacing=[],
-                            preparing=[])
-    d = Derived(store, lambda p: None)  # type: ignore[arg-type,return-value,arg-type]
-    (tmp_path / "derived" / "1").mkdir(parents=True)
-    (tmp_path / "derived" / "1" / "volume.npz").write_bytes(v.to_bytes())
-    assert set(d._base_volume("m", 2).frames) == {"a"}
+    before = State("m", tmp_path, {})
+    before.derived.mkdir()
+    (before.derived / "volume.npz").write_bytes(v.to_bytes())
+    assert set(Derived._base_volume(before).frames) == {"a"}
     data = dict(np.load(io.BytesIO(v.to_bytes())))
     del data["hit_dz"]
     buf = io.BytesIO()
     np.savez(buf, **data)
-    (tmp_path / "derived" / "1" / "volume.npz").write_bytes(buf.getvalue())
-    base = d._base_volume("m", 2)
+    (before.derived / "volume.npz").write_bytes(buf.getvalue())
+    base = Derived._base_volume(before)
     assert base.empty and base.hit_dz is not None and not base.frames

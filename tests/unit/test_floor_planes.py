@@ -352,7 +352,7 @@ def test_the_objects_on_the_worktop_reach_the_map(client: Client) -> None:
     """The client's raised-surface case through the API: the base camera 0.5 m above the
     worktop, level, looks around first and sees only the counters 0.2 m lower (the worktop is
     below its view); then the wrist camera 0.35 m above it (its sent height) looks at the
-    worktop. ``floor_z_m`` is the worktop's z 0 in both versions, the wrist frames pass the
+    worktop. ``floor_z_m`` is the worktop's z 0 after both updates, the wrist frames pass the
     height gate, the mug and the box on the worktop are objects of the map beside the counters'
     kettle and pot, and the grid observes the floor on the worktop and marks the counters as
     drops (oms/2.9). Before: the counters were the floor (−0.2 m, the plane nearest z 0 among

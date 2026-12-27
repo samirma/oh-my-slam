@@ -16,7 +16,7 @@ def test_skill_md_is_current() -> None:
     for e in ENDPOINTS:
         # the operator reads (O11) are not the skill's: SKILL.md lists the console's link only
         assert (f"`{e.method} {e.path}`" in text) is not e.operator
-    assert "http://HOST:9091/ui/#map=<name>&version=<n>" in text
+    assert "http://HOST:9091/ui/#map=<name>" in text and "version=<n>" not in text
 
 
 def test_the_generator_writes_the_file(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]

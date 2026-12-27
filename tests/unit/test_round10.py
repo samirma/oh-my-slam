@@ -1,12 +1,8 @@
-"""Round 10: the supporting frames' timing (P19), versions and revert (O2), ignored pixels and
-the label vocabulary (P18, oms/2.3), and object extents over many views."""
+"""Round 10: the supporting frames' timing (P19), ignored pixels and the label
+vocabulary (P18, oms/2.3), and object extents over many views."""
 
 from __future__ import annotations
 
-import json
-import shutil
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +11,7 @@ import pytest
 
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping.anchored import Drift
-from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.store import Store
-from oh_my_slam.service.update import Updater
+from tests.fakes.service import state
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import frame, new_map
 from tests.unit.test_service_api import Client
@@ -27,7 +21,7 @@ from tests.unit.test_service_prior_first import (
     frames_for,
 )
 
-# -- P19: a frame joins the drift support at its version's commit -------------------------------
+# -- P19: a frame joins the drift support at its job's commit -----------------------------------
 
 
 def _far(T: np.ndarray, dx: float) -> np.ndarray:
@@ -71,164 +65,6 @@ def test_the_prior_first_job_never_reads_its_own_confirmations(tmp_path: Path) -
     after = m._predict(f)
     assert after is not None and after[1] < in_job[1]
     assert an.MAX_EVIDENCE == 500
-
-
-# -- O2: versions and revert --------------------------------------------------------------------
-
-
-def _revert(c: Client, to: Any, status: int = 200, raw: bytes | None = None) -> Any:
-    r = c.http.post("/api/maps/m/revert", content=raw if raw is not None else json.dumps(
-        {"to_version": to}).encode(), headers={"content-type": "application/json"})
-    assert r.status_code == status, r.text
-    return c.check(r, "MapSummary")
-
-
-def _three(c: Client) -> None:
-    for k, tag in enumerate("abc"):
-        fr, files = frames_for(c, [base_pose(25.0 * k)], tag=tag)
-        job = c.update("m", fr, files, cameras={"cam": CAM} if k == 0 else None)
-        assert job["state"] == "committed" and job["result_version"] == k + 1
-
-
-def test_versions_list_and_revert_commit_a_copy(client: Client) -> None:  # noqa: F811
-    """api.md §5, map.md §2 (O2): the kept versions; a revert commits a new version equal to
-    its target (frames, poses, scale, cameras), every read names it; the next update starts
-    from it in the same map frame (never re-gauged)."""
-    _three(client)
-    doc = client.get("/api/maps/m/versions", "Versions")
-    assert doc["latest_version"] == 3 and [v["version"] for v in doc["versions"]] == [1, 2, 3]
-    assert {v["kind"] for v in doc["versions"]} == {"update"}
-    assert [v["frames"] for v in doc["versions"]] == [1, 2, 3]
-    assert all(v["job_id"] for v in doc["versions"])
-    # a version a concurrent commit adds while the list is read is not listed: the answer is
-    # version 3's (high_level_spec.md §5, R0063)
-    store = client.service.store
-    real = store.kept
-    store.kept = lambda name: [*real(name), 4]  # type: ignore[method-assign]
-    raced = client.get("/api/maps/m/versions", "Versions")
-    store.kept = real  # type: ignore[method-assign]
-    assert raced == doc
-    v1 = client.version("m", 1)
-    s = _revert(client, 1)
-    assert s["map_version"] == 4 and s["latest_version"] == 4 and s["frames"] == 1
-    assert s["cameras"] == client.get("/api/maps/m?version=1", "MapSummary")["cameras"]
-    v4 = client.version("m")
-    assert v4["version"] == 4 and v4["frames"] == v1["frames"]
-    assert v4["scale_source"] == v1["scale_source"]
-    info = client.get("/api/maps/m/versions", "Versions")["versions"][-1]
-    assert (info["kind"], info["job_id"], info["reverted_to"]) == ("revert", None, 1)
-    g = client.get("/api/maps/m/grid", "Grid")
-    assert g["map_version"] == 4
-    assert client.get("/api/maps/m/objects", "Objects")["map_version"] == 4
-    # the next update from the reverted version: its frames keep their poses
-    fr, files = frames_for(client, [base_pose(25.0)], tag="d")
-    job = client.update("m", fr, files)
-    assert job["state"] == "committed" and job["base_version"] == 4
-    v5 = client.version("m")
-    assert [f["name"] for f in v5["frames"]] == ["a0", "d0"]
-    assert v5["frames"][0]["T_map_cam"] == v1["frames"][0]["T_map_cam"]
-    # a revert to the latest copies it too; a revert to a revert as well
-    assert _revert(client, 4)["map_version"] == 6
-    assert client.version("m")["frames"] == v1["frames"]
-
-
-def test_revert_refusals(client: Client) -> None:  # noqa: F811
-    r = client.http.post("/api/maps/m/revert", json={"to_version": 1})
-    assert r.status_code == 404 and client.check(r, None)["error"]["code"] == "map_not_found"
-    assert client.get("/api/maps/m/versions", status=404)["error"]["code"] == "map_not_found"
-    _three(client)
-    for to in (4, 9):
-        e = _revert(client, to, 400)["error"]
-        assert e["code"] == "invalid_request" and e["details"]["field"] == "to_version"
-    e = _revert(client, 0, 400)["error"]
-    assert e["code"] == "invalid_request"
-    e = _revert(client, None, 400, raw=b"{not json")["error"]
-    assert e["details"]["field"] == "body"
-    # a request without images is application/json (api.md §1)
-    for ctype in ("text/plain", None):
-        r = client.http.post("/api/maps/m/revert", content=b'{"to_version": 1}',
-                             headers={} if ctype is None else {"content-type": ctype})
-        e = client.check(r, None)["error"]
-        assert r.status_code == 400 and e["details"]["field"] == "body", r.text
-    r = client.http.post("/api/maps/m/revert", content=b'{"to_version": 9}',
-                         headers={"content-type": "Application/JSON; charset=utf-8"})
-    assert client.check(r, None)["error"]["details"]["field"] == "to_version"
-    (client.service.store.dir("m") / "versions" / "1.json").unlink()
-    e = _revert(client, 1, 410)["error"]
-    assert e["code"] == "version_gone" and e["details"]["field"] == "to_version"
-    assert [v["version"] for v in client.get("/api/maps/m/versions", "Versions")["versions"]] \
-        == [2, 3]
-
-
-def test_revert_is_busy_while_a_job_registers_and_queued_jobs_follow_it(
-        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §5: ``map_busy`` (409, retryable) while a job of the map is registering; a job
-    queued meanwhile starts from the reverted version."""
-    _three(client)
-    gate, started = threading.Event(), threading.Event()
-    real = Updater._run
-
-    def slow(self: Updater, *a: Any) -> None:
-        started.set()
-        gate.wait(20)
-        real(self, *a)
-
-    monkeypatch.setattr(Updater, "_run", slow)
-    fr, files = frames_for(client, [base_pose(60.0)], tag="e")
-    j1 = client.post_update("m", {"frames": fr}, files)
-    assert started.wait(10)
-    e = _revert(client, 1, 409)["error"]
-    assert e["code"] == "map_busy" and e["retryable"] and e["details"]["job_id"] == j1["job_id"]
-    gate.set()
-    assert client.wait(j1["job_id"])["state"] == "committed"
-    monkeypatch.setattr(Updater, "_run", real)
-    # a queued job waits for the revert, then starts from it
-    jobs = client.service.jobs
-    with jobs.holding("m"):
-        fr, files = frames_for(client, [base_pose(70.0)], tag="g")
-        j2 = client.post_update("m", {"frames": fr}, files)
-        time.sleep(0.2)
-        assert jobs.get(j2["job_id"]).state == "queued"
-        assert client.service.store.revert("m", 1) == 5
-    assert client.wait(j2["job_id"])["base_version"] == 5
-
-
-def test_retention_keeps_the_last_versions(tmp_path: Path) -> None:
-    """map.md §2 Retention: at least the last N; older ones deleted (``version_gone``) but one
-    a read holds; the mapper maps no kept version uses go with them."""
-    store = Store(tmp_path, keep_versions=2)
-    store.create()
-
-    def mapper(tag: str) -> Path:
-        d = store.work / f"m-{tag}"
-        d.mkdir(parents=True)
-        (d / "tag").write_text(tag)
-        return d
-
-    rec = {"engine": "anchored", "frames": [], "sim3": {}, "scale_source": "priors", "scale_sigma_rel": 0.01}
-    assert store.commit("m", rec, mapper("1")) == 1
-    with store.hold("m", 1):
-        store.commit("m", rec, mapper("2"), {"objects.json": {"objects": []}})
-        store.commit("m", rec, None)
-        assert store.kept("m") == [1, 2, 3]  # held by a read
-    store.commit("m", rec, mapper("4"))
-    assert store.kept("m") == [3, 4]
-    with pytest.raises(ApiError) as e:
-        store.version("m", 1)
-    assert e.value.code == "version_gone"
-    vdir = store.dir("m") / "versions"
-    assert not (vdir / "2.objects.json").exists()
-    assert not (store.dir("m") / "mappers" / "1").exists()
-    assert (store.dir("m") / "mappers" / "2" / "tag").read_text() == "2"  # serves version 3
-    assert (store.mapper_for("m", 3) or Path()).name == "2"
-    assert store.mapper_for("m", 4) == store.mapper_dir("m")
-    with pytest.raises(ApiError):
-        store.mapper_for("m", 1)
-    assert [v["version"] for v in store.versions("m")] == [3, 4]
-    # a revert to 3: version 5 holds a clone of the map 3 was committed with
-    assert store.revert("m", 3) == 5
-    assert (store.mapper_dir("m") / "tag").read_text() == "2"
-    assert store.version("m", 5)["reverted_to"] == 3
 
 
 # -- P18: ignored pixels contribute nothing, on every engine ------------------------------------
@@ -275,7 +111,7 @@ def _near_occupied(c: Client, name: str) -> int:
     rows, cols = np.nonzero(st == 2)
     xy = np.c_[ox + (cols + 0.5) * 0.05, oy + (rows + 0.5) * 0.05]
     cams = np.array([np.asarray(f["T_map_cam"])[:2, 3]
-                     for f in c.version(name)["frames"]])
+                     for f in c.record(name)["frames"]])
     d = np.linalg.norm(xy[:, None, :] - cams[None], axis=2).min(1) if len(xy) else np.zeros(0)
     return int((d < 0.5).sum())
 
@@ -304,7 +140,7 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
     assert _near_occupied(client, "m") == 0
     from oh_my_slam.mapping.anchored import AnchoredMap
 
-    am = AnchoredMap.load(client.service.store.mapper_dir("m"))
+    am = AnchoredMap.load(state(client.service.store).mapper)
     for k in am.keyframes:
         am._load_kf(k)
         assert k.feats is not None and (k.feats.kps[:, 1] < FEET_ROW).all()
@@ -316,7 +152,7 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
     ctrl = client.get("/api/maps/control/points?min=-0.6,-0.6,0.05&max=0.6,0.6,0.45", "Points")
     assert ctrl["xyz"]["shape"][0] > 0 and pts["xyz"]["shape"][0] == 0
     # the locate index's keypoints avoid them too
-    feats = list((client.service.store.dir("m") / "derived" / "features").glob("*-m*.npz"))
+    feats = list((state(client.service.store).derived / "features").glob("*-m*.npz"))
     assert feats and all((np.load(p)["uv"][:, 1] < FEET_ROW).all() for p in feats)
 
 
@@ -416,9 +252,9 @@ def test_labels_are_validated_as_the_field_labels(client: Client) -> None:  # no
 
 
 def test_the_label_vocabulary_is_the_union_of_the_updates(client: Client) -> None:  # noqa: F811
-    """map.md §5 (oms/2.3): each update's labels join the version's vocabulary (case-insensitive,
+    """map.md §5 (oms/2.3): each update's labels join the map's vocabulary (case-insensitive,
     trimmed, never the defaults); detection prompts with the defaults and it; the summary
-    reports it, a dry run the merged one; a revert restores it."""
+    reports it, a dry run the merged one."""
     from oh_my_slam.segmentation.detect import default_vocabulary
 
     fr, files = frames_for(client, [base_pose(0)], tag="a")
@@ -440,8 +276,17 @@ def test_the_label_vocabulary_is_the_union_of_the_updates(client: Client) -> Non
     assert job["state"] == "committed"
     s = client.get("/api/maps/m", "MapSummary")
     assert s["labels"] == ["Red Mug", "chair", "Lamp Shade"]
-    assert client.get("/api/maps/m?version=1", "MapSummary")["labels"] == ["Red Mug", "chair"]
-    assert _revert(client, 1)["labels"] == ["Red Mug", "chair"]
+
+
+def test_labels_compare_unicode_case_folded() -> None:
+    """map.md §5 (SI-28): labels are equal when their Unicode case-folded forms are, after
+    trimming, ``_`` read as a space and whitespace runs collapsed; the first form is kept."""
+    from oh_my_slam.segmentation.detect import normalize_label
+    from oh_my_slam.service.update import map_labels
+
+    assert normalize_label(" Straße_Sign ") == normalize_label("STRASSE   sign") == "strasse sign"
+    assert map_labels({"labels": ["Straße sign"]}, ["strasse_SIGN", "red mug"]) \
+        == ["Straße sign", "red mug"]
 
 
 def test_prompts_merge_the_defaults_case_insensitively() -> None:
@@ -476,113 +321,8 @@ def test_objects_seen_from_many_views_are_seen_in_full(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
     views = [view(f"k{i}", e, sc, cloud) for i, e in enumerate(eyes)]
     om.update(views, 1, 0.0)
-    om.finish(cloud.points(), 1.5, 1, np.array([v.centre for v in views]), 0.0)
+    om.finish(cloud.points(), 1.5, np.array([v.centre for v in views]), 0.0)
     recs = om.records()["objects"]
     assert {o["label"] for o in recs} >= {"box", "basket", "apple"}
     for o in recs:
         assert o["extent_seen"] == {"x": "full", "y": "full", "z": "full"}, o["label"]
-
-
-def test_store_versions_edges(tmp_path: Path) -> None:
-    """O2 store edges: a revert to a version without a mapper map has none; a map from before
-    the mapper history; the version index of an earlier map; nested holds; retention's derived
-    reads and its listeners (one failing never fails the commit)."""
-    from oh_my_slam.mapping.anchor import Sim3
-
-    store = Store(tmp_path, keep_versions=2)
-    store.create()
-    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "scale_source": "priors",
-           "scale_sigma_rel": 0.01}
-    store.prune("nothing")  # no such map: nothing to do
-    assert store.commit("m", rec, None, {"objects.json": {}}) == 1
-    assert store.mapper_for("m", 1) is None
-    m = store.work / "m2"
-    m.mkdir()
-    (m / "tag").write_text("2")
-    assert store.commit("m", rec, m) == 2
-    gone: list[int] = []
-    store.pruned += [lambda n, v: gone.append(v), lambda n, v: 1 / 0]
-    with store.hold("m", 1), store.hold("m", 1):
-        assert store.revert("m", 1) == 3  # no mapper map: the version has none either
-    assert not store.mapper_dir("m").exists() and store.mapper_for("m", 3) is None
-    v3 = store.version("m", 3)
-    assert v3["reverted_to"] == 1 and not store.version_file("m", 3, "kept_depth.json").exists()
-    assert store.version_file("m", 3, "objects.json").exists()
-    (store.dir("m") / "derived" / "1").mkdir(parents=True)
-    store.commit("m", rec, None)  # retention: 1 (held no more) and 2 go
-    assert store.kept("m") == [3, 4] and gone == [1, 2]
-    assert not (store.dir("m") / "derived" / "1").exists()
-    # a version committed before the index: read from its record
-    meta = store.meta("m")
-    assert meta is not None
-    del meta["index"]["3"]
-    store._write_meta("m", meta)
-    assert [v["version"] for v in store.versions("m")] == [3, 4]
-    # a list answering from version 3 never lists the version committed after it (R0063)
-    assert [v["version"] for v in store.versions("m", 3)] == [3]
-    monkey = store._record
-    store._record = lambda name, n, latest: (_ for _ in ()).throw(  # type: ignore[method-assign]
-        ApiError("version_gone", "gone"))
-    assert [v["version"] for v in store.versions("m")] == [4]
-    store._record = monkey  # type: ignore[method-assign]
-    # a map from before the mapper history
-    old = Store(tmp_path / "old")
-    old.create()
-    old.commit("o", rec, None)
-    meta = old.meta("o")
-    assert meta is not None
-    for k in ("mappers", "mappers_since"):
-        meta.pop(k)
-    old._write_meta("o", meta)
-    assert old.mapper_for("o", 1) is None  # no mapper map at all
-    old.mapper_dir("o").mkdir()
-    meta["mapper_version"] = 2
-    old._write_meta("o", meta)
-    with pytest.raises(ApiError):
-        old.mapper_for("o", 1)  # replaced before versions kept theirs
-    meta["mapper_version"] = 1
-    old._write_meta("o", meta)
-    assert old.mapper_for("o", 1) == old.mapper_dir("o")
-    m = old.work / "o2"
-    m.mkdir()
-    old.commit("o", rec, m)  # the history starts: from the latest
-    meta = old.meta("o")
-    assert meta is not None and meta["mappers"] == [1, 2] and meta["mappers_since"] == 1
-    meta["mappers_since"] = 2
-    old._write_meta("o", meta)
-    with pytest.raises(ApiError):
-        old.mapper_for("o", 1)
-    assert (old.mapper_for("o", 2) or Path()).name == "mapper"
-
-
-def test_a_version_without_a_mapper_map_derives_without_one(tmp_path: Path) -> None:
-    """``Derived._load`` of a version committed before the map had a mapper map, after a later
-    one replaced it: derived without one (never from a later map); a keyframe mask with no
-    ignored pixel is no mask."""
-    from oh_my_slam.mapping.anchor import Sim3
-    from oh_my_slam.service.backend import InternalMap
-    from oh_my_slam.service.derived import Derived
-
-    s = Store(tmp_path / "data")
-    s.create()
-    read: list[Path] = []
-
-    def read_map(p: Path) -> InternalMap:
-        read.append(p)
-        return InternalMap([], None, None, lambda name: None,
-                           ignore=lambda name: np.zeros((2, 2), bool))
-
-    d = Derived(s, read_map)
-    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
-    s.add_cameras("m", {}, {})
-    assert s.commit("m", rec, None) == 1
-    m = s.work / "mm"
-    m.mkdir()
-    assert s.commit("m", rec, m) == 2
-    shutil.rmtree(d.dir("m") / "1")
-    d._cache.clear()
-    d._latest.clear()
-    n = len(read)
-    assert d.get("m", 1).version == 1 and len(read) == n  # no mapper map read
-    d.forget("m", 1)
-    assert all(k[2] != 1 for k in d._cache)

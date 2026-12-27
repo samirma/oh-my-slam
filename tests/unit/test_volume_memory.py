@@ -1,20 +1,15 @@
 """The occupancy volume's memory (``navgrid``): read a few rows at a time, grown in memory that
-goes back at once, dropped with a version that is no longer the latest — the answers unchanged."""
+goes back at once — the answers unchanged."""
 
 from __future__ import annotations
 
 import mmap
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
 from oh_my_slam.mapping import navgrid
-from oh_my_slam.mapping.anchor import Sim3
-from oh_my_slam.service.backend import InternalMap
-from oh_my_slam.service.derived import Derived
-from oh_my_slam.service.store import Store
 
 
 def _volume(seed: int, dz: bool = True) -> navgrid.Volume:
@@ -64,19 +59,3 @@ def test_a_grown_volume_is_a_padded_one_in_memory_of_its_own(
         np.testing.assert_array_equal(got, np.pad(a, pad))
         assert got.dtype == a.dtype and got.flags.writeable
         assert isinstance(base(got), mmap.mmap) is mapped
-
-
-def test_a_version_that_is_no_longer_the_latest_keeps_no_volume(tmp_path: Path) -> None:
-    s = Store(tmp_path / "data")
-    s.create()
-    d = Derived(s, lambda p: InternalMap([], None, None, lambda name: None))
-    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
-    s.add_cameras("m", {}, {})
-    s.commit("m", rec, None)
-    first = d.get("m", 1)
-    was = first.volume()
-    assert first._volume is was  # kept while it is the latest
-    s.commit("m", rec, None)
-    d.get("m", 2)
-    assert first._volume is None and d.get("m", 1) is first
-    np.testing.assert_array_equal(first.volume().free, was.free)  # and loaded when asked

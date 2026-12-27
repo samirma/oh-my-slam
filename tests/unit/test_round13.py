@@ -315,7 +315,7 @@ def test_vote_shares_sum_to_at_most_one_once_rounded() -> None:
 def test_label_scores_list_the_label_then_the_votes() -> None:
     """map.md §5 ``label_scores`` (oms/2.4): the record's label first, then the other labels
     with a share, highest first, at most three, each its ``detection_votes`` share; present
-    whenever the version's vocabulary holds client labels (the schema's ``MapObject``)."""
+    whenever the map's vocabulary holds client labels (the schema's ``MapObject``)."""
     from oh_my_slam.service import schema
     from oh_my_slam.service.objects import label_scores, with_label_scores
 
@@ -331,19 +331,18 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     # a label with no share is no candidate (map.md §5), the record's own included
     assert label_scores({"label": "box", "detection_votes": []}) == []
     assert label_scores({"label": "box", "detection_votes": votes[4:]}) == []
-    answer = {"objects": [o]}
-    assert with_label_scores(answer, []) is answer
-    got = with_label_scores(answer, ["Red Mug"])
-    assert got["objects"][0]["label_scores"][0] == {"label": "red mug", "score": 0.3}
+    assert "label_scores" not in with_label_scores(o, [])
+    got = with_label_scores(o, ["Red Mug"])
+    assert got["label_scores"][0] == {"label": "red mug", "score": 0.3}
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/2.27"  # additive since (oms/2.6 P30, oms/2.7 O7, oms/2.8 scale_check, oms/2.9 drops, oms/2.10 horizontal, oms/2.11 motion stereo; oms/2.12 behaviour only; oms/2.13 aliasing guards; oms/2.14 keyframe scale; oms/2.15 body links; oms/2.16 depth rejections; oms/2.17 locate depth; oms/2.20 operator reads; oms/2.21 the content's depth scale)
+    assert schema.SCHEMA_VERSION == "oms/3.0"
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(
         client: Client) -> None:  # noqa: F811
-    """The objects read of a version with client labels: every record carries
+    """The objects read of a map with client labels: every record carries
     ``label_scores``, its first entry its label (the schema checks the body)."""
     from tests.unit.test_service_prior_first import frames_for
 
@@ -449,15 +448,15 @@ def test_a_client_label_that_is_also_a_default_wins_within_the_margin() -> None:
     assert "egg" in default_vocabulary() and CLIENT_LABEL_MARGIN == 0.15
     votes = [{"label": "orange", "share": 0.4}, {"label": "egg", "share": 0.3}]
     rec = {"label": "orange", "detection_votes": votes, "detected_as": ["orange", "egg"]}
-    got = with_label_scores({"objects": [rec]}, ["Egg"])["objects"][0]
+    got = with_label_scores(rec, ["Egg"])
     assert got["label"] == "egg" and got["detected_as"] == ["orange", "egg"]
     assert got["label_scores"] == [{"label": "egg", "score": 0.3},
                                    {"label": "orange", "score": 0.4}]
     far = {**rec, "detection_votes": [{"label": "orange", "share": 0.5}, votes[1]]}
-    assert with_label_scores({"objects": [far]}, ["egg"])["objects"][0]["label"] == "orange"
+    assert with_label_scores(far, ["egg"])["label"] == "orange"
     mine = {**rec, "label": "egg", "detection_votes": [{"label": "egg", "share": 0.5},
                                                        {"label": "orange", "share": 0.45}]}
-    assert with_label_scores({"objects": [mine]}, ["egg", "orange"])["objects"][0]["label"] == "egg"
-    assert with_label_scores({"objects": [rec]}, [])["objects"][0]["label"] == "orange"
+    assert with_label_scores(mine, ["egg", "orange"])["label"] == "egg"
+    assert with_label_scores(rec, [])["label"] == "orange"
     none = {"label": "box", "detection_votes": []}
-    assert with_label_scores({"objects": [none]}, ["egg"])["objects"][0]["label"] == "box"
+    assert with_label_scores(none, ["egg"])["label"] == "box"

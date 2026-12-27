@@ -160,7 +160,7 @@ def test_label_fit() -> None:
 
 def _object(votes: dict[str, float], size: tuple[float, float, float],
             others: dict[str, float] | None = None) -> MapObject:
-    s = Sighting("k", 1, [0, 0, 0], 0.3, 500, [False] * 4, [0, 0, -1.0], [0, 0, 0.3], 0.01,
+    s = Sighting("k", [0, 0, 0], 0.3, 500, [False] * 4, [0, 0, -1.0], [0, 0, 0.3], 0.01,
                  [0, 0, 0], "mug", 0.6)
     return MapObject(1, votes, [s], box=Box(np.zeros(3), np.array(size), 0.0),
                      others=others or {})

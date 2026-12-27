@@ -39,7 +39,7 @@ from oh_my_slam.service import backend as be
 from oh_my_slam.service import focal_check, prior_first
 from oh_my_slam.service.errors import ApiError
 from tests.fakes.fake_torch import installed, make_torch
-from tests.fakes.service import FakeBackend
+from tests.fakes.service import FakeBackend, state
 from tests.synth.room import base_pose
 from tests.unit.test_cov_client import served
 from tests.unit.test_service_api import Client
@@ -666,11 +666,11 @@ def test_the_engine_takes_the_place_of_mapanything(client: Client) -> None:
     for i, T in zip(job["inputs"], poses, strict=True):
         rel, true = np.linalg.inv(T0) @ np.array(i["T_map_cam"]), np.linalg.inv(poses[0]) @ T
         assert np.linalg.norm(rel[:3, 3] - true[:3, 3]) < 0.05
-    rows = client.service.store.version("m")["frames"]
+    rows = client.record("m")["frames"]
     assert {f["method"] for f in rows[1:]} == {NAME}
-    state = json.loads((client.service.store.mapper_dir("m") / "state.json").read_text())
+    stored = json.loads((state(client.service.store).mapper / "state.json").read_text())
     # their depth is fused as a multi-view engine's (README "Fusion range"), the first view's not
-    assert [k["multi_view"] for k in state["keyframes"]] == [False] + [True] * 8
+    assert [k["multi_view"] for k in stored["keyframes"]] == [False] + [True] * 8
     assert "multiview_test-joint" in job["timings_s"]
     assert "multiview_mapanything" not in job["timings_s"]
     # a dry run calls no joint engine and says that its answer for such a frame is a guess
@@ -701,7 +701,7 @@ def test_the_sky_of_an_engine_s_view_has_no_depth(client: Client,
         assert job["state"] == "committed", job
         assert asked == [first] * 3  # one inference a photo, the origin's among them
         asked.clear()
-    root = client.service.store.mapper_dir("m")
+    root = state(client.service.store).mapper
     kfs = json.loads((root / "state.json").read_text())["keyframes"]
     assert len(kfs) == 6
     for k in kfs:
@@ -728,7 +728,7 @@ def test_mapanything_takes_over_from_a_failed_engine(client: Client,
     with caplog.at_level("WARNING"):
         job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed" and client.backend.mv_calls
-    rows = client.service.store.version("m")["frames"]
+    rows = client.record("m")["frames"]
     assert {f["method"] for f in rows[1:]} == {register_ma.MAPANYTHING}
     assert "multiview_mapanything" in job["timings_s"]  # it took over
     assert "test-joint failed (missing (test)): MapAnything" in caplog.text

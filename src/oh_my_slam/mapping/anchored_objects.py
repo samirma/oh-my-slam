@@ -43,8 +43,8 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   a comparable size covers the object's place (``_detected_there``: a glass detected under
   another label). After an object's last sighting in the update, it is ``struck``
   when the keyframes that saw it gone outnumber those that saw it in place (a single one must see
-  ``GONE_ALONE`` of it through, with a depth image: one monocular view is not enough). A struck object keeps its record for that version and is removed
-  by the next update; the cloud voxels inside its box that its witnesses see through are carved
+  ``GONE_ALONE`` of it through, with a depth image: one monocular view is not enough). A struck
+  object keeps its record until the next update, which removes it; the cloud voxels inside its box that its witnesses see through are carved
   (``carve``), so the surface behind it shows the latest view.
 * **Moved.** A new object of a compatible label, similar size (``MOVE_SIZE``) and colour
   (``MOVE_RGB``) that appears in the update in which an object is struck takes that object's id:
@@ -66,7 +66,7 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   ceiling) — cells of
   ``SURFACE_CELL_M`` whose points concentrate (``FLAT_SHARE``) in a slab of ``SLAB_BINS`` bins either side at a
   height that many cells share; their connected areas over ``SURFACE_MIN_AREA_M2``. Ids are
-  stable across versions (``assign_surface_ids``: height within ``SURFACE_ID_DZ`` and overlapping
+  stable across updates (``assign_surface_ids``: height within ``SURFACE_ID_DZ`` and overlapping
   extent). Their sigmas (oms/2.20, ``surface_sigmas``): ``sigma_height_m`` from the plane
   points' median standard error and the common-mode terms of the confirmed keyframes that see
   it (their position sigmas, their depth noise over its distance) and the map scale's sigma over
@@ -84,8 +84,7 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   ``SUPPORT_REACH_M`` below it (``z`` stays ``partial``
   unless a sighting saw its height from the side). ``inside_of``:
   the centre within a container's box (``CONTAINERS``: a bowl, a box, a drawer, a cup) that is
-  larger than the object, which then is supported by it too. ``verified_version``: the latest
-  version that observed the object or its support with the relation holding.
+  larger than the object, which then is supported by it too.
 * **Uncertainty.** ``sigma_centre_m`` combines the sightings' pose sigmas and depth noise (over
   their number) and, while an axis is seen only in part or centres seen from one place
   spread more than that noise, that spread.
@@ -97,7 +96,7 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   the object lies mostly on ignored pixels (``masked_by``) is no view of it: no vote, no vote
   denominator, no extent evidence.
 
-State lives in the mapper folder of each version: ``objects.json`` (objects without points,
+State lives in the mapper folder: ``objects.json`` (objects without points,
 surface ids, ``next_id``) and ``objects.npz`` (each object's points and their sighting)."""
 
 from __future__ import annotations
@@ -309,7 +308,6 @@ class View:
 @dataclass
 class Sighting:
     kid: str
-    version: int
     centre: list[float]
     distance: float
     pixels: int
@@ -336,7 +334,8 @@ class Sighting:
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Sighting:
-        return Sighting(**d)
+        # one stored before oms/3.0 also has the ``version`` that made it
+        return Sighting(**{k: v for k, v in d.items() if k != "version"})
 
 
 def yaw_deg(a: float) -> float:
@@ -418,8 +417,6 @@ class MapObject:
     box: Box | None = None
     state: str = "confirmed"
     moved_from: list[float] | None = None
-    first_seen_version: int = 0
-    last_seen_version: int = 0
     published: bool = False
     misses: int = 0  # keyframes that saw its place in place without detecting it
     # keyframes that detected it after a keyframe's depth saw it gone (``see_through``), and
@@ -428,7 +425,6 @@ class MapObject:
     last_verdict: str | None = None
     supported_by: dict[str, Any] | None = None
     inside_of: dict[str, Any] | None = None
-    struck_version: int | None = None
     # the scores the detector gave its sightings under the labels they were not detected as
     # (``Detection.alternatives``), summed: label -> score
     others: dict[str, float] = field(default_factory=dict)
@@ -505,10 +501,9 @@ class MapObject:
         return {"id": self.id, "votes": self.votes,
                 "sightings": [s.to_json() for s in self.sightings],
                 "box": None if self.box is None else self.box.to_json(), "state": self.state,
-                "moved_from": self.moved_from, "first_seen_version": self.first_seen_version,
-                "last_seen_version": self.last_seen_version, "published": self.published,
+                "moved_from": self.moved_from, "published": self.published,
                 "misses": self.misses, "supported_by": self.supported_by,
-                "inside_of": self.inside_of, "struck_version": self.struck_version,
+                "inside_of": self.inside_of,
                 "contradicted": self.contradicted, "last_verdict": self.last_verdict,
                 "others": self.others, "masked": sorted(self.masked)}
 
@@ -518,11 +513,8 @@ class MapObject:
                          [Sighting.from_json(s) for s in d["sightings"]],
                          box=None if d["box"] is None else Box.from_json(d["box"]),
                          state=d["state"], moved_from=d["moved_from"],
-                         first_seen_version=int(d["first_seen_version"]),
-                         last_seen_version=int(d["last_seen_version"]),
                          published=bool(d["published"]), misses=int(d["misses"]),
                          supported_by=d["supported_by"], inside_of=d["inside_of"],
-                         struck_version=d["struck_version"],
                          contradicted=int(d.get("contradicted", 0)),
                          last_verdict=d.get("last_verdict"),
                          others={k: float(v) for k, v in d.get("others", {}).items()},
@@ -780,7 +772,7 @@ def _thin(points: Array, cap: int = SIGHTING_POINTS) -> Array:
     return pts
 
 
-def observe(view: View, version: int, floor_z: float | None,
+def observe(view: View, floor_z: float | None,
             floor_sigma: float = FLOOR_SIGMA_DEFAULT_M) -> list[Observation]:
     """The lifted detections of a keyframe (see the module docstring). A detection naming an
     opening (``detect.PASSAGE_LABELS``) is no object; a floor-standing one that lies within the
@@ -815,7 +807,7 @@ def observe(view: View, version: int, floor_z: float | None,
         ray = c - view.centre
         dist = float(np.linalg.norm(ray))
         behind, mask_range = _behind(inst.mask, depth, valid, view, pts)
-        s = Sighting(view.kid, version, c.round(5).tolist(), round(dist, 4),
+        s = Sighting(view.kid, c.round(5).tolist(), round(dist, 4),
                      int(inst.mask.sum()), cut, (ray / max(dist, 1e-9)).round(5).tolist(),
                      view.centre.round(5).tolist(), float(view.sigma_pos_m), rgb,
                      inst.detection.label, round(float(inst.detection.score), 4),
@@ -1164,7 +1156,7 @@ class ObjectMap:
         self.surface_ids: list[dict[str, Any]] = []
         self.next_surface_id = 1
         self.surfaces: list[Surface] = []
-        self.version = 0
+        self.created: set[int] = set()  # the ids the latest update gave (``update``)
         self.floor_z: float | None = None  # the floor of the latest update (box grounding)
         self.floor_sigma = FLOOR_SIGMA_DEFAULT_M  # its height sigma (the floor band)
         # the image-confirmed keyframes (id, T_map_cam, intrinsics) the votes count views over
@@ -1184,7 +1176,6 @@ class ObjectMap:
         m.next_id = int(d["next_id"])
         m.surface_ids = list(d["surface_ids"])
         m.next_surface_id = int(d["next_surface_id"])
-        m.version = int(d["version"])
         m.surfaces = [Surface(s["height_m"], s["polygon_m"], s["area_m2"], s["centre"],
                               s["bbox"], s["id"], float(s.get("height_se", 0.0)),
                               s.get("sigma_height_m"), s.get("sigma_polygon_m"))
@@ -1208,7 +1199,6 @@ class ObjectMap:
         atomic_write_json(self.root / OBJECTS_JSON, {
             "objects": [o.to_json() for o in self.objects], "next_id": self.next_id,
             "surface_ids": self.surface_ids, "next_surface_id": self.next_surface_id,
-            "version": self.version,
             "surfaces": [{**s.body(), "centre": s.centre, "bbox": s.bbox,
                           "height_se": s.height_se} for s in self.surfaces]})
 
@@ -1221,26 +1211,25 @@ class ObjectMap:
 
     # -- an update ------------------------------------------------------------------------------
 
-    def update(self, views: list[View], version: int, floor_z: float | None,
+    def update(self, views: list[View], floor_z: float | None,
                floor_sigma: float = FLOOR_SIGMA_DEFAULT_M,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
                = None, turned: Turned | None = None, scale_sigma_rel: float = 0.0,
                asked: Sequence[str] = ()) -> list[Struck]:
-        """Fold the new keyframes ``views`` (request order) into the objects of ``version``, on
-        the version's floor estimate (``floor_z``, ``floor_sigma``: map.md §5); returns the
+        """Fold the new keyframes ``views`` (request order) into the objects, on the
+        map's floor estimate (``floor_z``, ``floor_sigma``: map.md §5); returns the
         objects struck, for carving. ``cameras``: the map's keyframes that detect (as
         ``finish`` takes them), against which each object's box as the update leaves it is
         masked (map.md §5 "Ignored pixels"); without them, the masking ``finish`` stored and
         the new views'. ``turned``: the keyframe pairs' measured rotations (``one_sight``).
         ``scale_sigma_rel`` and ``asked``, the client's labels: ``MapObject.trust``'s."""
-        self.version = version
         self.floor_z, self.floor_sigma = floor_z, floor_sigma
         self.objects = [o for o in self.objects if o.state != "struck"]
         wanted = frozenset(normalize_label(lab) for lab in asked)
         events: dict[int, list[tuple[str, float, View]]] = {}
-        created: set[int] = set()
+        self.created = created = set()
         for view in views:
-            obs = observe(view, version, floor_z, floor_sigma)
+            obs = observe(view, floor_z, floor_sigma)
             cands = [o for o in self.objects if o.box is not None]
             ids = match([(ob.label, ob.points, ob.centre) for ob in obs], cands,
                         [ob.sighting.truncated for ob in obs])
@@ -1248,13 +1237,13 @@ class ObjectMap:
             seen: set[int] = set()
             for ob, oid in zip(obs, ids, strict=True):
                 if oid is None:
-                    o = MapObject(self.next_id, {}, first_seen_version=version)
+                    o = MapObject(self.next_id, {})
                     self.next_id += 1
                     self.objects.append(o)
                     created.add(o.id)
                 else:
                     o = by_id[oid]
-                self._add(o, ob, version, floor_z)
+                self._add(o, ob, floor_z)
                 if o.last_verdict == "gone":
                     o.contradicted += 1  # its depth said gone, the detector sees it
                 o.last_verdict = "seen"
@@ -1309,16 +1298,16 @@ class ObjectMap:
                     and viewed[0].score >= TRUSTED_SCORE)) and sure:
                 o.published = True
         self.objects = [o for o in self.objects if o.id not in dropped]
-        self._moves([o for o, _ in struck], created, version)
+        self._moves([o for o, _ in struck], created)
         out = []
         for o, witnesses in struck:
             if o.state != "moved":
                 assert o.box is not None
-                o.state, o.struck_version = "struck", version
+                o.state = "struck"
                 out.append(Struck(o.box, witnesses))
         return out
 
-    def _add(self, o: MapObject, ob: Observation, version: int, floor_z: float | None) -> None:
+    def _add(self, o: MapObject, ob: Observation, floor_z: float | None) -> None:
         # a detection cut by the image border votes for its label with CUT_VOTE of its score:
         # the label of a whole view wins
         cut = CUT_VOTE if ob.sighting.truncated else 1.0
@@ -1330,7 +1319,6 @@ class ObjectMap:
         pts = _thin(ob.points).astype(np.float32)
         o.points = np.concatenate([o.points, pts])
         o.source = np.concatenate([o.source, np.full(len(pts), k, np.int32)])
-        o.last_seen_version = version
         self._shape(o, floor_z)  # the next keyframe of the update matches the box as it is now
 
     def _shape(self, o: MapObject, floor_z: float | None) -> None:
@@ -1386,15 +1374,14 @@ class ObjectMap:
             for k, v in its.items():
                 mine[k] = round(mine.get(k, 0.0) + v, 4)
         a.contradicted += b.contradicted
-        a.last_seen_version = self.version
         self.objects.remove(b)
         self._shape(a, floor_z)
 
-    def _join_surfaces(self, version: int, floor_z: float | None) -> None:
+    def _join_surfaces(self, floor_z: float | None) -> None:
         """Join the pieces of one horizontal surface. A worktop runs out of every view and under
         what stands on it, so its views name and place pieces of it: objects labelled as a
         support surface (``surface_label``, no floor covering) that lie on the same measured
-        surface of the cloud (``Surface``, one connected plane) are one. Only an id this version
+        surface of the cloud (``Surface``, one connected plane) are one. Only an id this update
         gave goes, into the lowest."""
         for sf in self.surfaces:
             on = [o for o in sorted(self.objects, key=lambda o: o.id)
@@ -1404,11 +1391,11 @@ class ObjectMap:
                   and np.mean([sf.contains(p) for p in o.points[::PIECE_STRIDE, :2]])
                   >= SURFACE_ON]
             for o in on[1:]:
-                if o.first_seen_version == version:
+                if o.id in self.created:
                     on[0].published |= o.published
                     self._join(on[0], o, floor_z)
 
-    def _moves(self, struck: list[MapObject], created: set[int], version: int) -> None:
+    def _moves(self, struck: list[MapObject], created: set[int]) -> None:
         """A new object like one struck in this update (label, size, colour) is that object,
         moved: it takes its id. Not one seen once beyond its keyframe's fused range, which is not
         listed either: a passing car would go on as the next one far down the road."""
@@ -1443,7 +1430,6 @@ class ObjectMap:
             old.votes = {k: old.votes.get(k, 0.0) + v for k, v in n.votes.items()}
             old.others = {k: old.others.get(k, 0.0) + n.others.get(k, 0.0)
                           for k in sorted(set(old.others) | set(n.others))}
-            old.last_seen_version = version
             old.misses = 0
             self.objects.remove(n)
 
@@ -1489,7 +1475,7 @@ class ObjectMap:
 
     # -- what the cloud says ------------------------------------------------------------------
 
-    def finish(self, xyz: Array, top_z: float | None, version: int,
+    def finish(self, xyz: Array, top_z: float | None,
                viewpoints: Array | None = None, floor_z: float | None = None,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
                = None, observers: list[Observer] | None = None,
@@ -1510,7 +1496,7 @@ class ObjectMap:
                 sf, list(observers or []), scale_sigma_rel, ref)
         self.surface_ids, self.next_surface_id = assign_surface_ids(
             self.surfaces, self.surface_ids, self.next_surface_id)
-        self._join_surfaces(version, ref)
+        self._join_surfaces(ref)
         for o in self.objects:
             if o.label in FLOOR_COVERINGS and o.published and o.box is not None and \
                     not any(s.area_m2 >= ROOM_FLOOR_M2 and abs(o.box.bottom - s.height_m)
@@ -1522,14 +1508,13 @@ class ObjectMap:
         for o in self.objects:  # views it lies mostly masked in: no view of it (map.md §5)
             o.masked = masked_by(o, self.cameras)
         for o in live:
-            self._relate(o, live, version)
+            self._relate(o, live)
         for o in live:  # on its box as it rests on its support
             o.masked = masked_by(o, self.cameras)
 
-    def _relate(self, o: MapObject, live: list[MapObject], version: int) -> None:
+    def _relate(self, o: MapObject, live: list[MapObject]) -> None:
         assert o.box is not None
         box = o.box
-        observed = o.last_seen_version == version
         inside: MapObject | None = None
         least = math.inf
         for p in live:
@@ -1571,15 +1556,9 @@ class ObjectMap:
                 support = ("object", best_o[0].id, best_o[1])
             elif best_s is not None:
                 support = ("surface", best_s[0].id, best_s[1])
-        prev_sup, prev_in = o.supported_by, o.inside_of
-        sup_obs = observed
+        o.supported_by = None
         if support is not None:
             kind, sid, gap = support
-            if kind == "object":
-                q = next(p for p in live if p.id == sid)
-                sup_obs = sup_obs or q.last_seen_version == version
-            else:
-                sup_obs = True  # the surfaces are measured again by every update
             if gap != 0.0:
                 # the box rests on its support (a top-down view sees only its top)
                 level = next(s.height_m for s in self.surfaces if s.id == sid) \
@@ -1587,23 +1566,13 @@ class ObjectMap:
                 top = max(box.top, level + POINT_VOXEL_M)
                 box.centre[2] = (top + level) / 2
                 box.size[2] = top - level
-            same = prev_sup is not None and prev_sup["kind"] == kind and prev_sup["id"] == sid
-            o.supported_by = {"kind": kind, "id": sid,
-                              "verified_version": version if sup_obs or not same
-                              else prev_sup["verified_version"]}  # type: ignore[index]
-        else:
-            o.supported_by = None
-        if inside is not None:
-            same = prev_in is not None and prev_in["id"] == inside.id
-            o.inside_of = {"id": inside.id, "verified_version": version if observed or not same
-                           else prev_in["verified_version"]}  # type: ignore[index]
-        else:
-            o.inside_of = None
+            o.supported_by = {"kind": kind, "id": sid}
+        o.inside_of = None if inside is None else {"id": inside.id}
 
     # -- records ---------------------------------------------------------------------------------
 
     def records(self) -> dict[str, Any]:
-        """The ``Objects`` content of this version, without ``region`` (the grid's) and
+        """The ``Objects`` content of the map, without ``region`` (the grid's) and
         ``color`` (the display colour of the id, segmentation's): the service sets them. Every
         listed object and the surfaces, map frame."""
         out = []
@@ -1618,8 +1587,7 @@ class ObjectMap:
                 "mean_rgb": [round(v) for v in mean_rgb(o)],
                 "detection_votes": detection_votes(o, self.cameras, self.withheld),
                 "state": o.state,
-                "moved_from_m": o.moved_from, "first_seen_version": o.first_seen_version,
-                "last_seen_version": o.last_seen_version,
+                "moved_from_m": o.moved_from,
                 "supported_by": o.supported_by, "inside_of": o.inside_of,
                 "seen_from": sorted({(round(s.cam[0], 3), round(s.cam[1], 3))
                                      for s in o.sightings})})
@@ -1848,7 +1816,7 @@ def regrid(dets: list[Detection], shape: tuple[int, int]) -> list[Detection]:
 def fuse_objects(am: AnchoredMap,
                  frames: list[tuple[Placement, NDArray[np.bool_] | None, Path | None,
                                     Future[list[Detection]]]],
-                 version: int, closer: Closer,
+                 closer: Closer,
                  again: list[tuple[Keyframe, Future[list[Detection]]]] | None = None,
                  turned: Turned | None = None, asked: Sequence[str] = ()
                  ) -> tuple[ObjectMap, int]:
@@ -1905,17 +1873,17 @@ def fuse_objects(am: AnchoredMap,
                           fusion_range_m(grid) if kf.multi_view else JUDGE_MAX_DEPTH_M))
     if am.stop():
         return om, 0
-    # the version's one floor estimate (map.md §5): the objects' and, through the version
+    # the map's one floor estimate (map.md §5): the objects' and, through the state's
     # record, the grid's (``run_anchored``: ``om.floor_z``, ``om.floor_sigma``)
     floor, floor_sigma = am.floor()
     cameras = [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()]
-    struck = om.update(views, version, floor, floor_sigma, cameras=cameras, turned=turned,
+    struck = om.update(views, floor, floor_sigma, cameras=cameras, turned=turned,
                        scale_sigma_rel=am.scale_summary()[1], asked=asked)
     if struck:
         am.cloud.drop(om.carve(struck, am.cloud.points()))
     confirmed = am.confirmed()
     top = max((float(k.centre[2]) for k in confirmed), default=None)
-    om.finish(am.cloud.points(), top, version,
+    om.finish(am.cloud.points(), top,
               np.array([k.centre for k in confirmed]).reshape(-1, 3), floor, cameras,
               [Observer(k.T, k.K, k.sigma_pos_m,
                         k.content_rel)

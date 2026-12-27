@@ -1,5 +1,5 @@
 """Cancel (``DELETE /api/jobs/{id}``, map.md §3 Cancel) and job retention (api.md §4:
-24 hours after a job ends, whatever versions are kept)."""
+24 hours after a job ends)."""
 
 from __future__ import annotations
 
@@ -46,22 +46,6 @@ def test_a_queued_job_is_cancelled_at_once_and_never_runs(tmp_path: Path) -> Non
     assert e.value.code == "job_not_found"
 
 
-def test_a_job_cancelled_while_its_map_is_held_never_starts(tmp_path: Path) -> None:
-    ran: list[str] = []
-    jobs = Jobs(tmp_path, lambda job, changed: ran.append(job.id))
-    jobs.start()
-    try:
-        with jobs.holding("m"):
-            job = jobs.submit("m", None)
-            _until(jobs._queue.empty)  # the worker took it and waits for the hold
-            time.sleep(0.05)
-            jobs.cancel(job.id)
-            assert job.state == "cancelled"
-    finally:
-        jobs.stop(10)
-    assert ran == []
-
-
 def test_a_running_job_ends_cancelled_at_its_next_checkpoint(tmp_path: Path) -> None:
     started, go = threading.Event(), threading.Event()
     committed: list[str] = []
@@ -86,7 +70,7 @@ def test_a_running_job_ends_cancelled_at_its_next_checkpoint(tmp_path: Path) -> 
         assert asyncio.run(jobs.wait(job.id, 10)).state == "cancelled"
     finally:
         jobs.stop(10)
-    assert committed == [] and job.result_version is None and job.ended is not None
+    assert committed == [] and job.updated_at is None and job.ended is not None
     assert schema.problems("Job", jobs.view(job)) == []
 
 
@@ -100,7 +84,7 @@ def test_a_cancel_past_the_last_checkpoint_or_after_the_end_changes_nothing(tmp_
         job.checkpoint(commit=True)  # what the updater does just before its commit
         started.set()
         go.wait(10)
-        job.result_version, job.state = 1, "committed"
+        job.updated_at, job.state = "2026-01-01T00:00:00.000Z", "committed"
         changed()
 
     jobs = Jobs(tmp_path, runner)
@@ -145,7 +129,7 @@ def test_delete_job_through_the_api(ui: Console) -> None:  # noqa: F811
 def test_a_cancelled_update_commits_nothing(ui: Console, monkeypatch: pytest.MonkeyPatch  # noqa: F811
                                            ) -> None:
     """Through the updater: a cancel requested during registration ends the job ``cancelled``
-    at its last checkpoint, before the commit; the map keeps its versions."""
+    at its last checkpoint, before the commit; the map stays as it was."""
     first = ui.update("m", 2)
     jobs = ui.service.jobs
     real = Job.checkpoint
@@ -157,8 +141,8 @@ def test_a_cancelled_update_commits_nothing(ui: Console, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(Job, "checkpoint", cancel_then_check)
     second = ui.update("m", 2, start=2)
-    assert second["state"] == "cancelled" and second["result_version"] is None
-    assert ui.service.store.latest("m") == first["result_version"]
+    assert second["state"] == "cancelled" and second["updated_at"] is None
+    assert ui.service.store.require("m")["updated_at"] == first["updated_at"]
 
 
 def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
@@ -203,23 +187,23 @@ def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
         fr, files = frames_for(c, [base_pose(0), base_pose(20)], tag="a")
         job = c.update("m", fr, files, cameras={"cam": CAM})
     jobs.stop(10)
-    assert job["state"] == "cancelled" and job["result_version"] is None
+    assert job["state"] == "cancelled" and job["updated_at"] is None
     assert job["quality"] is not None and [i["status"] for i in job["inputs"]] == [
         "registered"] * 2
     assert pending == [True]  # one checkpoint after the cancel, the last: it ended the job
-    assert not store.latest("m")
+    assert store.map_list() == []
 
 
 # -- retention (api.md §4) -----------------------------------------------------------------------
 
 
-def test_jobs_are_kept_a_day_whatever_versions_are_kept(tmp_path: Path) -> None:
+def test_jobs_are_kept_a_day(tmp_path: Path) -> None:
     now = time.time()
     old = now - 1.5 * JOB_KEEP_S
     jobs = Jobs(tmp_path, lambda job, changed: None)
-    for j in (Job("gone", "m", old, "committed", result_version=3, ended=old),
+    for j in (Job("gone", "m", old, "committed", ended=old),
               Job("nothing", "p", old, "rejected", ended=old),
-              Job("young", "m", now, "committed", result_version=4, ended=now - 0.9 * JOB_KEEP_S)):
+              Job("young", "m", now, "committed", ended=now - 0.9 * JOB_KEEP_S)):
         (tmp_path / f"{j.id}.json").write_text(json.dumps(j.record()))
     jobs.load()
     assert sorted(jobs._jobs) == ["young"]
@@ -233,11 +217,3 @@ def test_jobs_are_kept_a_day_whatever_versions_are_kept(tmp_path: Path) -> None:
     assert (tmp_path / "young.json").exists()
     jobs.submit("m", None)
     assert "young" not in jobs._jobs and not (tmp_path / "young.json").exists()
-
-
-def test_a_kept_version_may_name_a_job_no_longer_kept(ui: Console) -> None:  # noqa: F811
-    job = ui.update("m", 2)
-    ui.service.jobs.get(job["job_id"]).ended = time.time() - 2 * JOB_KEEP_S
-    (v,) = ui.get("/api/maps/m/versions", "Versions")["versions"]
-    assert v["job_id"] == job["job_id"]
-    assert ui.get(f"/api/jobs/{v['job_id']}", status=404)["error"]["code"] == "job_not_found"

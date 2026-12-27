@@ -1,9 +1,9 @@
 # oh-my-slam
 
-The map service of the robot-guide skill: it builds and keeps an anchored, versioned map of a
+The map service of the robot-guide skill: it builds and keeps an anchored map of a
 scene from a robot's camera frames, with objects and uncertainties, and serves it over HTTP
 (`server.sh`). `high_level_spec.md` and `specs/` hold the requirements (API schema
-`specs/api.schema.json`, oms/2.x); this file records what the spec defers to it: defaults,
+`specs/api.schema.json`, oms/3.x); this file records what the spec defers to it: defaults,
 thresholds, encodings, limits, the reference captures' file names, and the measured decisions
 behind the mapping pipeline.
 
@@ -45,9 +45,9 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.27) for the robot-guide skill. Implemented so far
-(`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
-list, revert and retention: *Versions and revert*, below), **O3-jobs**
+The HTTP API of `specs/api.md` (schema oms/3.0) for the robot-guide skill. Implemented so far
+(`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (the map's
+state, replaced whole by each commit: *Map state*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
 status), **O5** (locate with uncertainty), **O6** (navigation grid, points near a place),
 **O7** (frame analysis: *Frame analysis*, below),
@@ -67,35 +67,28 @@ they need. New maps take the *prior-first registration* (below).
   stderr once it accepts connections. Its log is `<data>/oms/service.log` (*Service log*
   below); the inference server's
   log `~/Library/Caches/oh-my-slam/server.log` (`OH_MY_SLAM_RUNTIME_DIR` moves it). One service per data folder (`<data>/oms/service.lock`).
-  `--keep-versions <n>` (at least 1, default **20**, `store.DEFAULT_KEEP_VERSIONS`) is the
-  retention of *Versions and revert* (O2, below).
 * **Service log** (oms/2.5). Every line an update job logs (its registration's
   `mapping.anchored` / `standpoint` lines) carries `[job <id>]`, and every locate line
-  `[locate <map> v<version>]` (`core.log.log_context`, `ContextFilter`; lines logged on a job's
+  `[locate <map>]` (`core.log.log_context`, `ContextFilter`; lines logged on a job's
   helper threads, such as inference, carry none). An ended update job logs one line
-  `job summary {json}` (`jobs.job_summary`): its id, map, state, base and result versions,
+  `job summary {json}` (`jobs.job_summary`): its id, map, state and `updated_at`,
   `quality.drift_correction`, and per input its name, status, committed `sigma_pos_m` /
   `sigma_rot_deg`, its prior's kind and sigmas as used (the trust's defaults for a prior sent
   without; `sigma_tilt_deg` as sent) and `prior_residual_m` / `_deg`. Each locate answer logs
   `locate summary {json}` (`nav.locate_summary`): name, status, reason, sigmas, and the
   residual against the prior sent. A client joins these with its own truth on job id and input
-  name (locate: map, version and frame name) to measure sigma containment; no image is logged.
+  name (locate: map, `updated_at` and frame name) to measure sigma containment; no image is logged.
 * **Data.** Everything lives under `<data>/oms/`, beside what the older tools keep in the same
-  folder: `maps/<name>/` (`map.json`: the cameras of its committed versions, mask digests, latest
-  version, the first version the mapper map serves; `masks/`; `versions/<n>.json`, immutable,
-  with the cameras known at that version; `mapper/`, the mapper's own map of the latest version;
-  `derived/`, what the grid, points, objects, bird's-eye and locate reads use per version
-  (below)),
-  `jobs/<id>.json` and the scratch folders `work/` and `trash/`.
+  folder: `maps/<name>/` (`map.json`, which names the map's state, and `ids.json`), `states/<id>/`
+  (*Map state*, below), `jobs/<id>.json` and the scratch folder `work/`.
 * **Endpoints.** Base (every implementation, in no group): `GET /api/health` and
   `GET /api/openapi.json`. `POST /api/maps/{name}/updates` (O1, with O4 statuses in `inputs[]`;
   its job O3, served here by O3-jobs; `accept_if` O9; `?dry_run=1` O10, *Dry run*),
   `GET /api/jobs/{id}` (`?wait_s` ≤ 30) and `DELETE /api/jobs/{id}` (cancel) (O3, served in full
-  by O3-jobs), `GET /api/maps/{name}` (`?version=`; O1),
+  by O3-jobs), `GET /api/maps/{name}` (O1),
   `/birdseye.png` and `/birdseye` (O1), `GET /api/maps/{name}/grid` and `/points` (O6),
   `/objects` (O8), `POST /api/maps/{name}/locate` (O5; with `update_map` also the update's groups),
-  `DELETE /api/maps/{name}`, `GET /api/maps/{name}/versions` and
-  `POST /api/maps/{name}/revert` (O2, *Versions and revert*),
+  `DELETE /api/maps/{name}` (O2, *Map state*),
   `POST /api/frames/analyse` (O7, *Frame analysis*), and the operator reads `GET /api/maps`
   and `GET /api/jobs` (O11, *Operator console*): every
   endpoint of api.md §2, with the groups it names there.
@@ -104,18 +97,15 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.27; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.0; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/2.27), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
-  it). A minor only adds fields or enum values, or changes no schema shape, except the
-  single-client in-step removals, narrowings and meaning changes that §7's changelog records
-  (among them oms/2.2, oms/2.5 and oms/2.25), each shipped with the robot-guide client's update in
-  the same step. Any other removal or renaming of a field would raise the major version (oms/3);
-  none has.
+  (oms/3.0), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
+  it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
+  renaming of a field raises the major version. oms/3.0 removed the versions of a map.
 * **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
 * **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit. Names are
@@ -138,91 +128,49 @@ they need. New maps take the *prior-first registration* (below).
   and frame analysis: `Backend.interactive`) run before every waiting fusion request
   (`server.gpu_worker`); locate needs no inference.
 
-### Versions and revert (O2)
+### Map state (O2)
 
-* **Versions.** `GET /api/maps/{name}/versions` lists the kept versions, ascending
-  ([`VersionInfo`]: `version`, `created_at`, `kind`, `job_id`, `reverted_to`, `frames`,
-  `objects`), from the index `map.json` keeps (`store.Store.versions`; a version committed before
-  the index is read from its record). Until O3 every update's version is `kind` `update`; no
-  version is `provisional` or `fusing`. It takes no `?version` (400 `invalid_request`,
-  `details.field` `version`).
-* **Revert.** `POST /api/maps/{name}/revert {to_version}` (a JSON body, [`RevertRequest`])
-  commits version *latest + 1* whose content equals `to_version` (`store.Store.revert`): its
-  record (the frames as registered, with their states and sigmas, the similarity from the
-  mapper's frame,
-  scale and its source, floor, bounds, object count, label vocabulary), its own files (the
-  anchored map's objects; a kept frame's depth stays the version's that added it), and a clone
-  of the mapper map it was committed with. The new version is `kind` `revert`, `job_id` null,
-  `reverted_to` the target; each read names it in `map_version`. The map frame is never
-  re-gauged: the next update starts from that mapper map (map.md §1).
-  * *Derived reads reused.* The revert's derived reads are its target's, never derived again
-    (`derived.Derived._reuse`): `derived/<n>/` holds hard links to the target's `volume.npz`,
-    `cloud.npz`, `locate.npz` (one inode each), its `meta.json` and objects answer renamed to
-    the version, and the target's loaded parts, locate index and read answers (`map_version`
-    renamed) serve it in memory. A target whose derived reads cannot be had (its mapper map
-    gone and never derived, no hard links) is derived as any version.
-  * *Revert latency* (`revert.latency` ≤ 2 s, measured 2026-11-12 on the M3 Pro): on a
-    79-keyframe evaluation map `single` (62.7 MB cloud) wrapped as a service
-    map, a revert takes 0.11 s with its target in memory and 1.27 s after a restart (target
-    loaded from its files, its locate index and default grid built again); deriving that
-    version again, as a revert did before, took 2.55 s (19.2 s for the first derivation,
-    SIFT features included). The two identical versions of that run shared one blob per file.
-  * *Camera registry.* It is not reverted (map.md §2): a camera id, once defined, stays known
-    with its values and cannot be redefined (`camera_conflict`), and camera ids are never freed.
-    A version's `cameras` (its summary's) are the registry at its commit, so a revert's list
-    every camera defined so far, those defined after its target included.
-  * *Object and surface ids.* Unique over the whole history and never reused (map.md §2, §5,
-    P23): the revert raises the cloned mapper map's counters (`objects.json`
-    `next_id` and `next_surface_id`) to the map's high-water marks
-    (`service.object_ids`): the counts of the mapper map it replaces, of its target's, and the
-    marks an earlier revert recorded (`map.json` `next_object_id`, `next_surface_id`). The
-    surface registry (heights and outlines matched to ids) is the target's, so a surface found
-    again keeps the target's id and a new one numbers past the mark. A revert's objects carry
-    the target's `first_seen_version` / `last_seen_version`.
-  * *Targets without a stored mapper map* (a version from before mapper maps were kept per
-    version, 20e025b; `mapper_for` None): the revert has no clone to raise, so the marks stay
-    recorded, and the next job builds a new mapper map seeded with them (`Store.seed_ids`: an
-    empty object map with both counters). The limit: that new mapper map holds none of the earlier keyframes, so the
-    job registers against nothing stored;
-    only the ids are guaranteed not to repeat.
-  * *Jobs.* A revert is refused with `map_busy` (409, retryable) while a job of the map is
-    registering (no fusion phase before O3); while jobs are only queued it proceeds, holding the
-    job worker off that map while it commits (`jobs.Jobs.holding`, a count: holds nest), so a
-    queued job then starts from the reverted version, and its `base_version` (null while queued)
-    names the version it ran on. Commits of one map, a job's or a revert's, are serialised
-    (`store.Store._commit_lock`), so two concurrent reverts commit two versions in turn; reads
-    never take that lock.
-  * An unknown `to_version` is `invalid_request` (`details.field` `to_version`); one no longer
-    kept, `version_gone`.
+`service/store.py` (map.md §2). A map has one current state, which each commit replaces as a
+whole. Nothing numbers it, and no earlier state can be read or brought back.
+
+* **On disk.** `maps/<name>/map.json` names the map's state (`state`, a folder's name) and holds
+  `created_at`, `updated_at`, the last commit's job and the counts of the map list;
+  `maps/<name>/ids.json` the ids given to regions, passages and frontiers. `states/<id>/` is a
+  whole state: `state.json` (the frames as registered, the similarity from the mapper's frame,
+  scale, floor, bounds, cameras and mask digests, label vocabulary), `objects.json`, `masks/`,
+  `mapper/` (*Folder layout*) and `derived/` (*Derived data*).
+* **Commit** (`Store.commit`). The new state's folder is written and derived first; then
+  `map.json` is replaced in one rename, which is the commit. A service killed at any point of it
+  restarts with the old state or the new one, and deletes the folders no map names
+  (`Store.clean`). A commit that fails leaves the map as it was.
+* **`updated_at`** (`store.commit_instant`): the commit's instant, UTC to the millisecond, or the
+  millisecond after the map's last one when the clock reads no later than that. The map list, the
+  summary, every read of one map and the PNG's metadata carry it; a job carries the one its commit
+  made, null without a commit.
+* **Reads** (`Store.reading`). A read, a locate, a dry run, a frame analysis and a job take the
+  current state and hold it until they end: finding which one it is and taking it are one step
+  under the store's lock, which no file work holds, so a read never waits for a commit. A state
+  that a commit replaced, or whose map was deleted, is deleted when the last of them ends. The
+  disk therefore holds one state per map, those still in use, and the one a job is writing.
+  Clones (APFS, `cp -c`) make a job's copy of the mapper map cost only what it changes.
 * **Delete.** `DELETE /api/maps/{name}` is refused with `map_busy` while a job of the map is
-  queued or registering: it never cancels a job.
-* **Mapper maps per version.** A commit that replaces the mapper map keeps the replaced one as
-  `mappers/<k>/`, `k` the first version it served (it serves the versions up to the next one's
-  first; `map.json` `mappers`). Updates clone the mapper map as APFS clones (`cp -c`), so kept
-  maps share their unchanged files and a version costs only what changed. A map whose mapper
-  maps were replaced before this was kept (`mappers_since`) answers `version_gone` for a revert
-  to (or a first derivation of) those earlier versions.
-* **Derived reads shared by content.** Each version's `volume.npz`, `cloud.npz` and
-  `locate.npz` is a hard link to `derived/blobs/<sha256>.npz`, keyed by its arrays' names and
-  data (not their zip encoding): versions whose derived reads
-  did not change (a revert, an update whose frames were all kept at their priors, for the cloud
-  and the locate index) share one file (`derived.Derived._share`). A blob no kept version links
-  is deleted with the last version that linked it (`Derived.forget`). With the mapper maps'
-  APFS clones, a version costs only what changed (map.md §2 Sharing).
-* **Retention.** After each commit the versions older than the last `--keep-versions` are
-  deleted (`store.Store.prune`): their record, their own files, their derived reads, and the
-  mapper maps no kept version uses, except a held version (`store.Store.hold`, map.md §2
-  Holds):
-  * a job holds its base version, the latest when it starts, until it ends (`Updater.__call__`);
-  * a read holds the version it answers from until it ends: every versioned `GET`, a locate
-    (with or without `version`) from before it reads its frames, a dry run from its snapshot
-    of the latest to the end of its checks (`Store.snapshot`), a revert its target;
-  * the latest version is read and held in one step under the store lock
-    (`Store.hold_latest`), so with `--keep-versions 1` no commit prunes it in between.
-  A held version does not count toward the last *N*: one older than them is kept on top, and
-  deleted at the first commit after its last hold ended. A version file a kept version still
-  reads (the `kept_depth.json` of the version that added a kept frame) stays. A deleted version
-  answers `version_gone`.
+  queued or registering: it never cancels a job. Only this request deletes a map.
+* **Ids.** Object and surface ids are never reused in a map's life: their counters are part of
+  the mapper map (`objects.json` `next_id`, `next_surface_id`) that each update clones.
+* **Maps with versions** (`service/adopt.py`). A service before oms/3.0 kept 20 versions per map.
+  At its start the service makes the newest one the map's state, with that version's commit
+  instant as `updated_at`, and **deletes the older ones** with their mapper maps and derived
+  files; nothing asks first and they cannot be had back. Clones make this quick and it needs no
+  space for a second copy. The derived files are kept, so the first reads derive nothing;
+  the read answers that named a version are computed again. A stored job that made a version gets
+  that version's instant, or its own `ended_at` when the version is no longer stored. A start that
+  is stopped in between begins again.
+* **Unreadable maps.** A map of the older, COLMAP-based mapper (removed on 2026-12-23), or one
+  with versions that the start could not convert (a file missing or damaged, a full disk), keeps
+  its files: listed, deletable, and `map_unreadable` (410, not retryable) to every read, update,
+  dry run, locate and frame analysis. Its photos, sent again after its deletion, make a new map.
+  Each start tries such a map again and the service log names the failure
+  (`map <name> was not read`), so after a full disk, free some space and restart: do not delete it.
 
 ### Update jobs (minimal until O3)
 
@@ -234,15 +182,16 @@ camera's size, or whose name is repeated, is no error: it is the input `rejected
 with `inference_unavailable` when the inference server is not ready, and
 answers `202` with the job (`queued`, `Location: /api/jobs/{id}`). One worker runs the jobs one at
 a time, in arrival order: `queued` → `registering` → `committed`, or `rejected` (the gate or a
-hard limit: nothing committed), `cancelled` or `failed` (`error`). A job commits one version;
-`provisional_version` stays null until O3; a committed pose is `fused`, or `kept_at_prior` for a
-frame its images did not confirm (`pose_state`; no frame is `provisional` before O3, and a
-version written before oms/2.2 that named such frames `provisional` is read as `kept_at_prior`,
-`store.POSE_STATES`). A stored `kept_at_prior` frame becomes `fused` in the version of a later
+hard limit: nothing committed), `cancelled` or `failed` (`error`). A job commits once, and its
+`updated_at` is then the map's, null before; a committed pose is `fused`, or `kept_at_prior` for a
+frame its images did not confirm (`pose_state`; no frame is `provisional` before O3).
+A stored `kept_at_prior` frame becomes `fused` by the commit of a later
 job whose images confirm it (*Re-registration*, below; the anchored engine only). A client
 disconnect never touches a job; a job still running when the service stops is `failed` at the
-next start. Jobs are kept 24 hours after they end (`jobs/<id>.json`, `jobs.JOB_KEEP_S`), whatever
-versions are kept: an expired one is `job_not_found` at once, and its file is deleted at the next
+next start (`error.details.stage` `service_stop`). One stopped after its commit then has the
+`updated_at` its commit made (`Store.commits`), and its error says not to send the update again;
+any other has null, and its error says to send it again. Jobs are kept 24 hours after they end (`jobs/<id>.json`, `jobs.JOB_KEEP_S`):
+an expired one is `job_not_found` at once, and its file is deleted at the next
 submit or start.
 
 **Cancel** (`DELETE /api/jobs/{id}`, map.md §3) answers the job as it then is. A queued job ends
@@ -255,19 +204,18 @@ registration is complete (registration and fusion done) its next checkpoint is i
 exists: a cancel then ends the job there, with its `quality` (map.md §4). A cancel that
 arrives once the job has passed its last checkpoint, or after it ended, changes nothing: the job
 ends as it would have. With one phase (`O3-jobs`) there is no fusion phase to stop, so a
-cancelled job never leaves a provisional version.
+cancelled job commits nothing.
 
-**Cameras** are known to a map once a version that brought them is committed: a job records its
-new cameras (and their ignore masks) with the version it commits, so a rejected or failed job
+**Cameras** are known to a map once the job that brought them commits: a job records its
+new cameras (and their ignore masks) with its commit, so a rejected or failed job
 leaves none, and sending that camera id again with other values is no `camera_conflict`. A
 request may omit a camera that an earlier job of the map, still queued or running, sends; if
 that job does not commit, the later one fails with `invalid_request`
-(`details.field: frames[i].camera_id`). A camera a version committed meanwhile with other values
-fails the job with `camera_conflict`. `GET /api/maps/{name}` lists the cameras of the version it
-answers.
+(`details.field: frames[i].camera_id`). A camera committed meanwhile with other values
+fails the job with `camera_conflict`. `GET /api/maps/{name}` lists the map's cameras.
 
-A job works on an APFS clone (`cp -c`) of the map's mapper map; the commit moves the clone into place and writes
-the version. A rejected or failed job leaves the map as it was.
+A job works on an APFS clone (`cp -c`) of the map's mapper map; the commit moves the clone into
+the new state. A rejected or failed job leaves the map as it was.
 
 ### Anchored map frame (O1)
 
@@ -291,7 +239,7 @@ the version. A rejected or failed job leaves the map as it was.
   outline or has a descriptor across it; the stored keyframe images stay unaltered. The anchor
   thumbnails (`register_ma._thumb`) average only the unignored pixels. Then, per sink:
   * **keypoints and matches**: the prior-first engine's SIFT (`anchored.features`, every job and
-    dry-run frame) takes none there; the locate index of every version
+    dry-run frame) takes none there; the locate index
     extracts its keyframes' features without them (`InternalMap.ignore`, the mask in the feature
     cache key), as locate's own frames do;
   * **depth, cloud, occupancy, free space and floor**: a depth image is zero there
@@ -338,17 +286,11 @@ the version. A rejected or failed job leaves the map as it was.
   confirmed keyframe; else `camera_height` or `monocular` (`σ = 0.65`, one sigma of ln scale, the
   measured constant of *Monocular scale sigma* below).
 * **Quality** (map.md §4): `gauge_shift` is the median movement of the stored frames against the
-  previous version (`scale_ratio` 1: the frame is never re-gauged), null on a first update.
-  `scale_ratio_vs_prev` is the monocular depth scale over the previous version's (1 on a map
+  base state, the one the job started from (`scale_ratio` 1: the frame is never re-gauged), null on a first update.
+  `scale_ratio_vs_prev` is the monocular depth scale over the base state's (1 on a map
   without monocular keyframes and on a job that changed no scale), null on a first update.
   `prior_residuals` (against every metric prior), `previous_residuals` (stored frames against the
-  previous version), `rebuilt` (always false), `prior_gravity_deg` (*Level priors*, below).
-* **Maps of the older mapper.** Until 2026-12-23 a second, COLMAP-based mapper served the maps
-  created before the engine described here. It is gone, and its maps cannot be opened: a version
-  record without `"engine": "anchored"` answers `version_gone` (410, not retryable, `details.reason`
-  `old_format`) to every read, update, dry run, locate and revert (`Store.version`). Such a map is
-  still listed and can be deleted; its photos, sent again, make a new one. Nothing is rebuilt or
-  deleted by itself.
+  base state), `rebuilt` (always false), `prior_gravity_deg` (*Level priors*, below).
 
 ### Level priors (oms/2.24)
 
@@ -479,7 +421,7 @@ its data kind:
 | `nodepth/metric`, `nodepth/drifting`, `nodepth/none` | 0.15 m, 2.1° (oms/2.5, api.md §6: the measured 2.1°; 0.15 m, the median monocular image-only error measured with tight priors, 0.08–0.22 m) |
 
 *Depth* is a depth image on the references the pose was measured against (most of its inliers on
-depth keyframes; for locate, the version records each keyframe's `depth_kind`); *trust* the
+depth keyframes; for locate, the state records each keyframe's `depth_kind`); *trust* the
 frame's prior's for an update, and always `none` for locate (api.md §6 "Locate sigmas": a
 located pose's sigma comes from the images alone, σ_rel = hypot(scale × covariance σ,
 floor[depth kind / none]); the prior only ranks and gates, it never changes the sigma, so a
@@ -573,7 +515,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     canonical order, each one that registers becoming a reference at once; a frame that fails
     is placed again in the next round against what registered since (only when its candidate
     keyframes changed), until a round registers nothing. A frame that ends the job kept is never
-    a reference, nor is a kept frame of an earlier version.
+    a reference, nor is a kept frame of an earlier update.
   * *Components the map does not reach* are placed by their own priors: a frame with a prior
     and no image pose seeds its component at its prior (method `prior`, the prior's sigmas,
     residual 0) and stays registered only when another frame registers through it (else it is
@@ -593,7 +535,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     dry run predicts the update's statuses.
   * *Lone frames.* A frame with a prior and no edge is `kept_at_prior`, `no_overlap`,
     `detail: no_image_pose`. Depth no longer places a frame its images do not (the depth
-    alignment `_depth_place` of earlier versions is removed: a lone frame cannot be placed,
+    alignment `_depth_place` of earlier code is removed: a lone frame cannot be placed,
     map.md §2 step 4).
   * *Re-registration in the same job* (step 5): after each round the stored kept keyframes the
     new ones overlap are placed again (*Re-registration* below); one its images confirm is a
@@ -633,7 +575,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   (`_drift_evidence`), no confirmation, reference or supporting frame (`_close_drift`): the map
   gauge is fixed by the map frame and the committed poses, never by that pose put into the fit
   at minimum sigmas (map.md §1 "Drift estimate"). A confirmed frame joins the support only from
-  the commit of the version that registered it, never within its own job (oms/2.3 P19, every
+  the commit of the job that registered it, never within its own job (oms/2.3 P19, every
   engine, also when the job's drift change was refused): the prior-first engine marks the job's
   confirmations `Drift.fresh`, which `Drift.predict` leaves out (the cross-engine retry, the
   drift and duplicate reruns and `close_job` grow sigmas from the support as the job found it)
@@ -741,7 +683,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   `too_close`; `AnchoredMap._image_conflict`, the conflict test on its image pose without the
   measurable-pair threshold, a loose image pose keeping precedence: no detail; `_too_close`
   keeps the conflict of the placement it demotes). Such a frame contributes nothing until a later job's images confirm
-  it: no detections or depth (`Keyframe.conflict`: no too-close exception), and no stand or near blind disc (the version row's
+  it: no detections or depth (`Keyframe.conflict`: no too-close exception), and no stand or near blind disc (its state row's
   `no_stand: true`, which `service.derived` leaves out of its stands and grid extent; a
   re-registered row drops it). Every other kept frame, and every frame whose content is
   withheld but whose pose is trusted (floor check, height gate, `floor_not_judged`), keeps its
@@ -760,7 +702,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   depth): the frames lifted on their depth took it as their own (monocular residuals at log 0.5,
   a wider `scale_sigma_rel`); now its k and evidence equal those of the same sweep with s5 and
   s6 sent without depth. Locate takes
-  the same rule: its version row carries `depth_unused: true`, and
+  the same rule: its state row carries `depth_unused: true`, and
   `service.derived` builds its locate keyframe without depth points (triangulated from the
   other keyframes' poses where it can be, never lifted by its depth); a frame located through
   such keyframes alone has the without-depth noise floor (0.15 m), never the 8 mm one.
@@ -768,7 +710,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   only because it is `too_close` (its reason `too_close`, which every client sees), with a
   `metric` prior, still contributes at its prior pose: its detections to the object records and
   their `detection_votes` (it counts as a confirmed frame there; `detects`), and, with a depth
-  image, its depth points to the cloud, the occupancy and heights (`contributes`: the version
+  image, its depth points to the cloud, the occupancy and heights (`contributes`: the state
   row's `content: true`, which `service.derived` reads). Depth points come only from a depth
   image, inside its **valid range, 0.05–6 m** (`DEPTH_VALID_RANGE_M`, `valid_depth`; finite):
   the same range every fused depth image is clipped to (a multi-view engine's depth reaches
@@ -797,7 +739,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   confirmed is a reference for the job's later rounds (the same job confirms the frames it
   reaches). When its images do not confirm it, it stays `kept_at_prior` with its reason and is not
   listed. When its images confirm it, it takes the registered pose
-  and sigmas, becomes `fused` in the version, is fused into the cloud and its stored image's
+  and sigmas, becomes `fused`, is fused into the cloud and its stored image's
   detections into the objects; the job lists it in `quality.reregistered` (`{name,
   displacement_m, displacement_deg}`: its move from the prior-placed pose). That move is not in
   `gauge_shift` or `previous_residuals`. The dry run predicts it with the same test on its
@@ -967,8 +909,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   registers only in a re-run), rejected whole. Counting the
   contradictions alone over the paired frames (3 of 7, tried in the audit) committed f7 alone
   out of an 8-frame lattice look, a worse signal to a client than a clear rejection: the share
-  is the lattice detector, so dependents count, over all registered frames. `rev8_wheeled`
-  version 4: 1 of 4 registered frames (0007; 0008 keeps its prior after the re-run, no
+  is the lattice detector, so dependents count, over all registered frames. `rev8_wheeled`'s
+  fourth look: 1 of 4 registered frames (0007; 0008 keeps its prior after the re-run, no
   dependent), applied. *Suspect*: at least `SUSPECT_MIN_FRAMES` = 3 new frames,
   each failing its pair with the keyframe, anchored (a stored keyframe among its references,
   not suspect, agrees with it: `DepthPair.agrees`, not failing and at least `MIN_AGREEING`
@@ -978,8 +920,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   counts as agreement). Three, not two: on the client's
   look `ab8c78` two independent views contradicted keyframe 020449553_0014, which agrees with
   every other stored view (yaw scan, below): two would have marked a sound keyframe. *Mark*:
-  `Keyframe.suspect` (`{contradicted_by}`, `state.json`) and the version record's frame row
-  `depth_suspect {version, contradicted_by}` (copied forward by later versions; no
+  `Keyframe.suspect` (`{contradicted_by}`, the mapper map's `state.json`) and the state's frame row
+  `depth_suspect {contradicted_by}` (copied forward by later commits; no
   read returns it); `Keyframe.reference()` leaves it out of `_candidates`, the
   pose-duplicate candidates, body-link `from` frames (`from_unconfirmed`), MapAnything's anchors
   and the locate index (`derived`), and the limit no longer pairs it. Its content stays (map.md
@@ -993,7 +935,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   *Replay* (rev8 RGB-D wheeled robot, metric lidar-corrected priors; archived maps
   `arch_rev8_wheeled2_depth`, `arch_rev8_wheeled_depth`, the client's job records). The
   rejected jobs' frames were never stored, so (a) their logged `depth_pairs` were resolved
-  offline and (b) the stored keyframes were replayed one job per version through
+  offline and (b) the stored keyframes were replayed job by job through
   `AnchoredMap.update` (stored images, depth grids, sent priors), 7cc680c against this commit:
   * *The 0.887 pair*: stored k000014 (`20261117T020449553_0015`, frame 15 of the first look,
     at (1.56, −2.37) looking yaw −123°) against the probe `20261117T020921865_0000` (job
@@ -1005,7 +947,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     Against the stored keyframes the through points lie at the left edge of k000014's view
     (u 5-55 px, v 130-300 px) at 2.5-3.9 m where the others see 5.5-5.9 m: the desk, chair
     legs and glazed-door frames, thin structures. Turning k000014 by +0.5° about its centre
-    takes its agreement with the second version's keyframes from 0.962/0.934/0.940 to
+    takes its agreement with the second look's keyframes from 0.962/0.934/0.940 to
     1.000/1.000/0.991, while every other keyframe of that look is best within ±0.25° or flat
     (a yaw scan; ratios move non-monotonically over ±2° and ±10 cm): **a pose about 0.5° off,
     within its sigmas, on thin structures**. Not glass (the panes are transparent to this depth
@@ -1017,16 +959,16 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     rejects 1, commits 1; `3c34b5` rejects 7 of 16, commits 9 (the client's own retries after
     dropping frames committed the same sets for `841022`, `00c7a1`, `a738c4`, `6f29ec`). Still
     rejected whole: the probe `b70236` (one frame), `3f4cb8` (12 of 17 contradict, across
-    k000000-k000016 and the second version), `ab8c78` (9 of 17), and on `rev8_wheeled` the
+    k000000-k000016 and the second look), `ab8c78` (9 of 17), and on `rev8_wheeled` the
     pre-heading-fix looks `12e6e9`, `fc947b` (12 of 16, ratios down to 0.0-0.3): must-still-
     reject, as wanted. No keyframe would be marked: in `3f4cb8` only one of k000014's four
     contradictors fails no other keyframe; in `ab8c78` two contradict k000013 alone (hence 3).
-  * *Replays*: `rev8_wheeled2` replayed by version is identical (31 frames, statuses and poses
-    to 1e-6; no failing pair). `rev8_wheeled` replayed: version 4's look (5 frames) failed
+  * *Replays*: `rev8_wheeled2` replayed job by job is identical (31 frames, statuses and poses
+    to 1e-6; no failing pair). `rev8_wheeled` replayed: the fourth look (5 frames) failed
     whole at 7cc680c on `020026007_0007` against `015503954_0015` (0.816); now that frame is
     rejected alone, the re-run keeps `0008` at its prior (it had registered through `0007`),
-    and 2 commit; version 5's (9 frames) stays rejected whole (most contradict). With
-    k000014 turned −2.5° after the first look, the second version's 3 frames commit 2 and
+    and 2 commit; the fifth (9 frames) stays rejected whole (most contradict). With
+    k000014 turned −2.5° after the first look, the second look's 3 frames commit 2 and
     reject `020529579_0002` (0.802); turned ±5°, two of three contradict: rejected whole. All
     later 14 frames in one job against k000014 turned −5°: 2 rejected, the rest as before
     (7cc680c: the whole job). Only two later views see k000014's view, so no mark.
@@ -1039,7 +981,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   counted neither way (like occlusion) unless the other view's nearest valid surface within
   r = 3 × hypot(σ_rot,a, σ_rot,b) × focal (committed 3-D RMS sigmas; 47-58 px on rev8) lies
   behind it too. It cleared every thin-structure contradiction (k000014 against the second
-  version 0.93-0.96 → 1.000; all 131 stored pairs ≥ 0.928 → 1.000; `rev8_wheeled` version 5
+  look 0.93-0.96 → 1.000; all 131 stored pairs ≥ 0.928 → 1.000; `rev8_wheeled`'s fifth look
   rejects 3 frames instead of the whole look), but it also forgave turns beyond its own 3σ
   (k000014 turned ±5° passes) and it excused the lattice: in a rectilinear room turned 90° the
   walls agree by period and the contradictions sit at the corners, which are depth edges
@@ -1288,7 +1230,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     pair is not looked for (it would need every stored pair near the frames: 435 pairs for 30
     keyframes): such a pair is the degenerate case. The fits are cached with the map
     (`AnchoredMap.pair_cache`, `stored_pairs.json` in the mapper's folder, saved with each
-    version: so per version, reused across jobs), keyed by keyframe id and a digest of each
+    commit, reused across jobs), keyed by keyframe id and a digest of each
     view's keypoints, descriptors, intrinsics and depth presence (`View.digest`), and pruned to
     the keyframes the map still holds; a dry run reads it and writes nothing. The seconds of the
     fits not found there are the job's `timings_s.stored_pairs`.
@@ -1326,7 +1268,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   Monocular (oms/2.12): `MONOCULAR_SIGMA_REL` = **0.65**, one sigma of the scale's natural
   logarithm measured against truth (*Monocular scale sigma*, below), a constant: never divided
   by √n nor combined with the keyframes' alignment spread, since a scene's frames share the
-  model's error (before: the nominal 10 % with that spread). A map state or version written with
+  model's error (before: the nominal 10 % with that spread). A map stored with
   the nominal value reads as the constant (`anchored.recorded_scale_sigma`). Camera heights: as
   above.
 * **Priors against images** (map.md §1). A registered frame with a prior is compared with each
@@ -1359,9 +1301,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
 * **Gauge shift and residuals of the anchored engine.** Stored keyframes move only when a job
   re-registers them or (oms/2.18) re-places them under a changed prior scale, both reported apart
   (`reregistered`, `replaced`) and left out of the two fields below; otherwise they never move, so
-  `gauge_shift` is the median movement of the previous version's frames between that version and
-  the poses this one would commit (0 when none moved), and `previous_residuals` is over those
-  frames only (`count` = the previous version's frames, kept-at-prior ones included, map.md §1): a
+  `gauge_shift` is the median movement of the base state's frames between that state and
+  the poses this job would commit (0 when none moved), and `previous_residuals` is over those
+  frames only (`count` = the base state's frames, kept-at-prior ones included, map.md §1): a
   stored keyframe that moves shows in its `max_m`, which `max_residual_m` checks. Before, both
   fields were computed from the new frames, so a sweep closing on itself from one standpoint,
   whose image-only translations are noise, failed a 0.05 m gauge gate (0.16 m) with nothing stored
@@ -1396,8 +1338,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   `map_floor`). With `height_above_floor_m` and `height_sigma_m` sent and a map floor (priors or
   a camera height), the camera's z is measured as the floor plus the height, weighted by
   hypot(`height_sigma_m`, the floor's own sigma). When priors fixed the map frame the floor is
-  z 0 (their origin's height) with sigma 0, unless the base version's floor estimate is the
-  observed plane beyond the floor band of z 0 (below); else it is the base version's
+  z 0 (their origin's height) with sigma 0, unless the base state's floor estimate is the
+  observed plane beyond the floor band of z 0 (below); else it is the base state's
   `floor_z_m` with its `floor_sigma_m`, and when that is an observed plane (not the convention's
   z 0) measured on monocular depth (more contributing keyframes monocular than with depth
   images) also the map's `scale_sigma_rel` × the height (root sum of squares). On a first update
@@ -1439,7 +1381,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   whose committed camera height — its centre's z over the map's floor, z 0 where priors or a
   camera height fixed the frame (map.md §1) — disagrees with it by
   more than 3 × sqrt(height_sigma² + σ_z²) keeps its status (and stays a registration reference)
-  but gives no content: not fused into the cloud, no occupancy or heights (its version row's
+  but gives no content: not fused into the cloud, no occupancy or heights (its state row's
   `height_inconsistent: true`, which `service.derived` reads), no objects
   (`Keyframe.contributes`), and `quality.height_inconsistent` lists it. σ_z is its committed
   position sigma along z: the reported 3-D RMS sigma over √3. A camera-only map without a camera
@@ -1520,7 +1462,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     within 1 m of the cameras went from 158 (P29a: kept at k) to 0. Only depth images are
     excluded (listed).
   * A frame the check excludes keeps its status, pose, sigmas and reference role; it is not fused,
-    its version row has `floor_inconsistent: true` (no occupancy, free space or heights from its
+    its state row has `floor_inconsistent: true` (no occupancy, free space or heights from its
     depth, `service.derived`), it gives no objects (`Keyframe.detects`), and
     `quality.floor_inconsistent` lists it (a frame may also be in `height_inconsistent`). A
     stored kept keyframe a job re-registers is checked at its confirmed pose. The cloud holds
@@ -1539,9 +1481,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     given no keyframe does not. `median_ratio`, `spread` and `frames` are
     `mapping.quality.scale_check` (the median of H / h_f; 1.4826 × MAD over the median; their
     count; rounded to 5 decimals); null with no qualifying frame. The stored keyframes of earlier
-    versions are not the job's frames, even those it re-registers.
-    The dry run reports the engine's own: the same measure on the snapshot's prediction.
-  * On the client's stored map `task_map` version 10 (45 monocular keyframes, camera 0.339 m):
+    updates are not the job's frames, even those it re-registers.
+    The dry run reports the engine's own: the same measure on its prediction.
+  * On the client's stored map `task_map` (45 monocular keyframes, camera 0.339 m):
     look008/009/039–041, whose monocular depth is about half the map's in one sector, land
     their floor 0.15–0.22 m high; they are excluded, the frames whose floor is within the bound
     are rescaled; the grid rebuilt from its stored keyframes (half resolution) has 4 occupied
@@ -1561,14 +1503,14 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   the whole job (`job_features`), the frames MapAnything registers included: MapAnything matches
   its views inside the model (no feature of ours reaches it), so on its frames the rule applies
   to the features the service matches (standpoints, pose duplicates).
-* **A look in two halves.** A dry run reads the latest committed version and its mapper map as one
-  snapshot (`Store.snapshot`, under the commit lock), so it never mixes two versions and never
-  waits for a running job; the jobs run one at a time and each reads the version committed when
+* **A look in two halves.** A dry run holds the current state, its mapper map included, until it
+  ends (*Map state*), so it never mixes two states and never
+  waits for a running job; the jobs run one at a time and each reads the state current when
   it starts (`test_a_look_in_two_halves_with_a_dry_run_between`).
 * **Guided matching** is vectorised (one pass over all candidate pairs) and skipped for a keyframe
   that already has 300 ratio-test matches.
 * **Dry run** (map.md §2 step 6). On a map the prior-first engine registers (an anchored map, or a
-  new map), the dry run runs the job's own registration on the snapshot it reads
+  new map), the dry run runs the job's own registration on the state it reads
   (`dry_run._engine`: `AnchoredMap.update` over every frame the checks keep — the match graph,
   the drift fit, the distance limit, pose duplicates, re-registration, the height gate), then
   discards it, so its statuses are the update's; a frame's monocular depth is asked only when the
@@ -1624,7 +1566,7 @@ place with hundreds of inliers. map.md §1-§2 and api.md §6 define three guard
   than 15 off-floor inliers is fitted again on the off-floor correspondences; locate adds that
   fit as a hypothesis, also when the pooled solve on every correspondence finds no pose, and
   reports only hypotheses with 15 off-floor inliers. No map floor (a
-  first update, a version record without `floor_z_m`): no floor points.
+  first update, a state without `floor_z_m`): no floor points.
 * **A floor fit may confirm a prior, never move it** (`AnchoredMap._confirms_prior`,
   `relocalize.confirms`): a fit with fewer than 15 off-floor inliers stands when its position
   lies within min(the prior's position sigma as placed, 3 × its calibrated image-only position
@@ -2138,14 +2080,14 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
 * **Locate places its prior** (api.md §6 "Prior placement"; `nav.placer`, `AnchoredMap.priors_only`,
   `place_prior`). Locate took a drifting prior as sent with its sent sigma; on rev9_x3_c, whose
   drift estimate had absorbed about 0.5 m of the client's raw odometry, correct locates showed
-  0.44-0.48 m prior residuals and one (σ 0.10 m sent) was rejected `prior_conflict`. The located
-  version's mapper map (its `state.json`: drift estimate, prior scale, origin; read once per
-  version, the newest `PLACERS_KEPT` 16 kept) now places it as an update does, with the
+  0.44-0.48 m prior residuals and one (σ 0.10 m sent) was rejected `prior_conflict`. The
+  map's mapper map (its `state.json`: drift estimate, prior scale, origin; read once per
+  state, `DerivedState.placer`) now places it as an update does, with the
   drift-grown sigma; `prior_residual_placed_*` report the placed residual.
 * **Locate log.** The `locate summary` line also says `depth` (whether the frame sent a depth
   part), `depth_check` when present, `rivals` and `rivals_outside_prior` (log only).
 
-* **Replays** (stored keyframes through `AnchoredMap.update`, one job per committed version for
+* **Replays** (stored keyframes through `AnchoredMap.update`, one job per update for
   the RGB-D maps, one keyframe per job for the monocular ones, each job judged by the depth
   limit as the service does; 777f678 against oms/2.18):
 
@@ -2173,7 +2115,7 @@ map.md §1 "Prior scale", "Odometry epochs", §2 "Reference sigma"; `anchored.pr
   rev9_x3_b: about 23 kept frames still sit at a 0.41 m correction (σ 0.63): the archived priors
   carry no `odometry_epoch`, and those jobs' frames have no image pose, so the unsignalled test
   has nothing to judge; a client sending the epoch restarts the estimate there.
-* **Locate on rev9_x3_c** (leave-one-out locates of its 51 drifting keyframes against version 19,
+* **Locate on rev9_x3_c** (leave-one-out locates of its 51 drifting keyframes against its nineteenth commit,
   each with its own sent prior at σ 0.10 m): the frames since the drift estimate's
   current reference (08:24:54-08:26:19, 12 of them) were 11 `prior_conflict` with the prior as
   sent and are all located with it placed (placed residuals 0.001-0.18 m, as-sent 0.45-0.53 m),
@@ -2284,7 +2226,7 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
   and `_0010` registered on it. Normal confirmations agree on 600-1900 points. *Replay* of the
   smoke map's 12 stored views as one job: `_0012` registers rotation-only at 5.23° off on 57/114
   points at 2.18; now it is kept at its prior (0.00°), the other 11 unchanged.
-* *Replays* (archived maps, stored views replayed one job per version, 2.18 = 91675c2):
+* *Replays* (archived maps, stored views replayed job by job, 2.18 = 91675c2):
   | map | 2.18 | 2.19 |
   | --- | --- | --- |
   | smoke_777f678_base (12 stored views) | `_0012` rotation-only 5.23° off | kept at its prior |
@@ -2306,11 +2248,11 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
 
 * **Label vocabulary** (oms/2.3, map.md §5). An update's optional `labels` (at most 64, each
   1-64 characters after trimming; otherwise `invalid_request`, `details.field` `labels`) join
-  the map's vocabulary, stored with the version (`versions/<n>.json` `labels`): the previous
-  version's, then each new label it does not hold yet, equal when their Unicode case-folded
+  the map's vocabulary, stored with its state (`state.json` `labels`): the base
+  state's, then each new label it does not hold yet, equal when their Unicode case-folded
   forms are equal after trimming, `_` read as a space and whitespace runs collapsed
   (`segmentation.detect.normalize_label`), trimmed, first spelling kept
-  (`update.map_labels`), never the defaults; a revert restores the target's. Every detection of
+  (`update.map_labels`), never the defaults. Every detection of
   a job (each frame's, a re-registered keyframe's, the closer looks and their label scores) prompts with the defaults (`default_labels.txt`) followed
   by the vocabulary's labels the defaults do not hold, as label or prompt
   (`segmentation.detect.prompts`, `extra_labels`). A label gets no other treatment: its own text
@@ -2324,7 +2266,7 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
   mapper, bounds the names at about 70 % of the main objects; all 1 700 names of Objects365, LVIS and Open Images at once name fewer. The
   inference server already takes the prompts with each request (`SegmentRequest.labels`, its
   text embeddings cached per prompt set), so it did not change. `GET /api/maps/{name}` reports
-  the version's vocabulary in `labels` (without the defaults), a dry run in `labels` the merged
+  the map's vocabulary in `labels` (without the defaults), a dry run in `labels` the merged
   one it would use (`segmentation.detect.vocabulary`: the default labels, then the others).
 * **Label scores and the label choice** (oms/2.4, map.md §5, P25, P25a). The objects read
   (`service.objects.with_label_scores`, on the read, so an answer kept before
@@ -2335,14 +2277,14 @@ map.md §4 "Depth consistency" and "Resolution" step 2; `anchored.depth_counts` 
   beating a generic one from `SPECIFIC_SHARE` of its evidence, `anchored_objects.MapObject.label`), `L` the
   best-share label (the first of the highest share, as the votes list them). A label with no
   share (share 0 or no entry) is never chosen: when `E` has none, `E` becomes `L`, on every
-  version. On a version whose stored vocabulary holds client labels (a client label is one
+  map. On a map whose stored vocabulary holds client labels (a client label is one
   equal, `normalize_label`, to a label of that stored vocabulary, also when it equals a default:
   `egg`, `bowl`): if `E` is a client label it is chosen; else the client label of the highest
   share within `CLIENT_LABEL_MARGIN` = 0.15 of `L`'s share (`L` itself when it is one); else
   `E`. 0.15 is about one view's vote of an object seen from seven views (a robot's pass): a
   client label wins when it trails by about one view, never against a default two views ahead.
   A record without votes keeps its label. `detected_as`, `score` and `detection_votes` are
-  unchanged. On such a version every record then carries `label_scores`: its label first (so its
+  unchanged. On such a map every record then carries `label_scores`: its label first (so its
   score is above 0 whenever it has votes), the other labels with a share by share (ties by
   label, as the votes list them), at most 3, each its `detection_votes` share.
 
@@ -2354,7 +2296,7 @@ called by `service.prior_first` after the engine placed and fused the update's k
   depth grid (640 px on the long side), and only the frames kept as keyframes are used. Each
   detection is lifted on the keyframe's fused depth into the map frame (`lift_on_grid`, without
   the support its mask bled onto, without the floor named as an object: a floor-standing class
-  with more than 75 % of its points within the floor band of the version's floor, max(0.06 m,
+  with more than 75 % of its points within the floor band of the map's floor, max(0.06 m,
   3 × `floor_sigma_m`), the grid's (below; map.md §5). An object on any other support keeps its
   detection whatever its height, and no support surface becomes an object).
 * **Association, incremental.** Only the new keyframes are folded in, in request order. A
@@ -2369,7 +2311,7 @@ called by `service.prior_first` after the engine placed and fused the update's k
   60 sRGB, half of either one's points lie within max(5 cm, 2 % of the distance) of the other's
   and 0.3 of the other's on it, held both ways. A door joins
   a door only (another thing's front seen as one is no leaf, so it would go unlisted). A keyframe
-  that judged one side of it judges the whole again. Only an id no version has given goes.
+  that judged one side of it judges the whole again. Only an id no commit has given goes.
   *Measured* on stored maps: 2 merges of 48 objects in `office_sequence` and 3 of 99 in
   `ainex-captures`, all right against the photos, none on `camera` or `street2`; on the rendered
   house a box seen as a stool from one side and a tissue box from the other.
@@ -2377,12 +2319,12 @@ called by `service.prior_first` after the engine placed and fused the update's k
   each hold `PLACE_ANY` (0.7) of the other's points, within 5 cm and a quarter of the smaller
   one's side, are one, whatever their names and colours and although a view detected both: two
   things cannot fill one place, and an item on another holds little of it.
-* **One worktop, one object** (`ObjectMap._join_surfaces`, once the version's surfaces are
+* **One worktop, one object** (`ObjectMap._join_surfaces`, once the state's surfaces are
   known). A worktop runs out of every view and under what stands on it, so its views name pieces
   of it (a desk, a bed, a counter). Objects named as a support surface (`detect.SURFACES`, no
   floor covering) whose tops lie within 5 cm of one measured surface, with at least 0.2 of their
   points inside its outline, are one. Two tables pushed together at one height, which the cloud
-  holds as one plane, are therefore one object. Only an id of this version goes.
+  holds as one plane, are therefore one object. Only an id given in this update goes.
 * **One thing at two distances** (`anchored_objects.one_sight`, after `one_thing` in the same
   merge). A camera that only turns gives no parallax, so nothing tells which of its views'
   monocular depth scales is right and each may put the same vase at another range on the same ray
@@ -2403,7 +2345,7 @@ called by `service.prior_first` after the engine placed and fused the update's k
   not detect it judges it on its depth: samples seen through by more than max(4 cm, 4 % of the depth) against samples in place
   (hidden ones and the bottom quarter, the support, tell nothing). After the object's last
   sighting, more keyframes seeing it gone than in place strike it (one alone must see 70 %
-  through, from a depth image; monocular views need two): `state: struck` for that version, removed by the next update, and the cloud voxels
+  through, from a depth image; monocular views need two): `state: struck` until the next update removes it, and the cloud voxels
   in its box that the witnesses see through are carved. A new object of a compatible label,
   similar size (×1.6) and colour (60 sRGB) appearing in the same update is that object moved:
   `moved`, `moved_from_m`. An object is listed from two detections, or one within that range
@@ -2543,15 +2485,15 @@ called by `service.prior_first` after the engine placed and fused the update's k
   with a core (no lines of wall cells), up to the highest camera. `height_m` is the median of
   their points; ids are stable (same height within 4 cm and overlapping extent).
 * **Surface sigmas** (oms/2.20, map.md §5; `anchored_objects.surface_sigmas`). The *observers*
-  are the version's image-confirmed keyframes whose image holds the surface's outline or centre
+  are the state's image-confirmed keyframes whose image holds the surface's outline or centre
   in front of the camera (all confirmed keyframes when none does). With σ_p² the mean of their
   committed `sigma_pos_m`² over 3 (per axis: a 3-D RMS over √3) and D² the mean of (depth noise ×
   distance to the surface's centre)² over the observers, divided by their number (depth noise 1 %
   for a depth image, 5 % monocular, `SENSOR_DEPTH_REL` / `MONO_DEPTH_REL`):
   * `sigma_height_m` = max(0.005 m, √(SE² + σ_p² + D² + (s × |height_m − floor_z_m|)²)): SE the
     plane points' median standard error, 1.2533 × 1.4826 × MAD / √n (`MEDIAN_SE`, `MAD_SIGMA`),
-    and s the map's `scale_sigma_rel` (as the version's mapper map reports it when the objects are
-    fused) over the height above the version's floor (above z = 0 without one). The pose and
+    and s the map's `scale_sigma_rel` (as the mapper map reports it when the objects are
+    fused) over the height above the map's floor (above z = 0 without one). The pose and
     depth terms are common to every point of the plane, so many averaged points never bring the
     sigma to 0; the floor reference adds no term of its own (heights are map z, not measured
     from the floor, and the floor surface carries its own `sigma_height_m`; `floor_sigma_m` is a
@@ -2567,27 +2509,24 @@ called by `service.prior_first` after the engine placed and fused the update's k
   as fitted then rests on its support: an object seen only from above (its height `partial`)
   finds its support up to 30 cm below its top part and its height is completed down to it. `inside_of`: the centre within the box of a
   larger container (bowl, box, basket, drawer, cup...), which also supports it.
-  `verified_version`: the latest version that observed the object or its support with the
-  relation holding (surfaces are measured by every update).
 * **Region** is the grid's (`nav.object_regions`, the default grid), set when the read's answer
   is computed. Door objects shaped as leaves feed the grid's passages of kind `door`; the points read
   carries each object's id in `object_id`.
-* **Per version.** The records are committed with the version (`versions/<n>.objects.json`); the
-  answer with regions is computed by the derivation worker after the commit and kept
-  (`derived/<n>/objects.json`): a read loads it.
+* **Per state.** The records are committed with the state (`objects.json`); the answer with
+  regions is computed before the commit takes effect and kept (`derived/objects.json`): a read
+  loads it.
 
-* **Latest wins.** Split 4 + 9: version 1 lists the cup (`confirmed`, on the windowsill surface,
-  `mean_rgb` (159, 155, 147) for a cream mug in shade); version 2 lists it `struck` (p04, p10,
+* **Latest wins.** Split 4 + 9: after the first update the map lists the cup (`confirmed`, on the windowsill surface,
+  `mean_rgb` (159, 155, 147) for a cream mug in shade); after the second it is `struck` (p04, p10,
   p11, p12 see its place 97-100 % through), and the laptop, keyboard, key, wallet and glass keep
-  their ids 2, 4, 5, 6, 8. In one update of 13 the cup is `struck` in version 1 as well.
+  their ids 2, 4, 5, 6, 8. In one update of 13 the cup is `struck` at once.
 * **Surfaces.** Desk top at −0.53 m (0.35 m²; the keyboard, key, laptop and speaker on it) and
-  windowsill at −0.41 m (0.22 m²; the cup, wallet and glass on it), ids stable across versions;
+  windowsill at −0.41 m (0.22 m²; the cup, wallet and glass on it), ids stable across updates;
   a lower ledge at −0.71 m.
 * **Speed.** Segmentation per keyframe 0.22 s at 640 × 480 and 0.18 s at 640 × 360 (median of
   11, one pass); about 1 s at 1280 × 960 (two passes). Objects fusion of 13 keyframes 7.8-14 s
-  including the detections it waits for. The objects read: 1-2 ms once the version's answer is
-  kept; 0.6-2.6 s when it arrives before the derivation worker has computed it (measured before
-  versions were derived ahead of their publication).
+  including the detections it waits for. The objects read: 1-2 ms once its answer is
+  kept; 0.6-2.6 s for a read that computes it.
 * **Arm's view from above** (`e053_evidence`, a rendered kitchen worktop: an arm-mounted
   RGB-D camera at 640 × 360 looking straight down from 0.35 m, metric priors, 10 keyframes in
   3 updates). The objects were replayed offline from the map's stored keyframes (images, depth,
@@ -2627,8 +2566,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
 ### Locate (O5)
 
 `POST /api/maps/{name}/locate` (multipart, as an update: a `request` part with the
-`LocateRequest`, one part per image or mask) places each frame in one version without changing the
-map (`mapping.relocalize`, from the version's derived keyframes, below). It needs no inference
+`LocateRequest`, one part per image or mask) places each frame in one state without changing the
+map (`mapping.relocalize`, from the state's derived keyframes, below). It needs no inference
 server. With `update_map: true` (oms/2.25) the same frames and cameras are also checked as an
 update before locate runs and queued as an ordinary update once it has answered (`Api._update_work`,
 `Api._submit`; the answer's `job`); that needs the inference server, as any update.
@@ -2654,10 +2593,10 @@ update before locate runs and queued as an ordinary update once it has answered 
   marks, per keypoint, the points still *lifted* from the stored depth as it is (no
   triangulation measured that keyframe's scale: `relocalize.triangulated`, `l<i>` beside
   `p<i>`; an index written before oms/2.12 has no marks and counts every point lifted), and each
-  keyframe carries the scale sigma of its depth (`Keyframe.scale_sigma_rel`): the version's
+  keyframe carries the scale sigma of its depth (`Keyframe.scale_sigma_rel`): the map's
   `scale_sigma_rel` (`monocular` read as 0.65), or a monocular keyframe's own when the floor check
   gave it its own depth scale (`depth_scale`): the sent height's relative sigma, `height_sigma_m`
-  (default 0.02 m) over the height, at least 0.2 % (`anchored.Keyframe.own_scale_sigma`, version
+  (default 0.02 m) over the height, at least 0.2 % (`anchored.Keyframe.own_scale_sigma`, state
   row key `depth_scale_sigma_rel`).
 * **Pose.** RANSAC PnP (AP3P, 2000 iterations, 4 px at 640 px) on every 2-D/3-D correspondence;
   besides that pooled hypothesis, a second fit without its inliers, a fit on each of the 6
@@ -2685,12 +2624,12 @@ update before locate runs and queued as an ordinary update once it has answered 
   * without a prior, the best-supported, preferring those whose height agrees with the floor
     plus the frame's `height_above_floor_m` (else the camera's), within 3 σ + 5 cm.
   * **Camera-height scale** (api.md §6, oms/2.2 P10; `relocalize.height_consistent`,
-    `height_sigma`). When the version's `scale_source` is `camera_height` and the frame (else its
+    `height_sigma`). When the map's `scale_source` is `camera_height` and the frame (else its
     camera) carries `height_above_floor_m`, z_expected is the floor plus that height, and a
     hypothesis is height-consistent when |z − z_expected| ≤ 3 × sqrt(height_sigma² + σ_z²) (σ_z
     = σ_rel / √3). height_sigma is, in order (oms/2.2 P15, `relocalize.z_sigma`): the locate
     frame's own `height_sigma_m`; else the median `height_sigma_m` that the answer's reference
-    keyframes carried when they were sent (the version rows record the sigma each frame used:
+    keyframes carried when they were sent (the state's rows record the sigma each frame used:
     its own, else its camera's); else the median `sigma_pos_m` / √3 of those keyframes whose
     images confirmed their pose (registered; a kept-at-prior reference is skipped, oms/2.2 P17,
     `relocalize.Keyframe.registered`, carried by the index from the row's `pose_state`); else,
@@ -2716,7 +2655,7 @@ update before locate runs and queued as an ordinary update once it has answered 
   the distance to the prior: `√(fit² + keyframes²)`, calibrated (*Calibrated sigmas*); *fit* is the covariance of
   that refinement (scaled by its RMS whitened residual when above 1), as the 3-D RMS of the
   centre (m) and of the rotation (deg); *keyframes* the matched keyframes' own sigmas from the
-  version (RMS weighted by the inliers on each: a pose is no better placed than the keyframes it
+  state (RMS weighted by the inliers on each: a pose is no better placed than the keyframes it
   is measured against). With an `inlier_ratio` below 0.4, at least 5 cm and 1° (the chosen
   hypothesis explains few of its matches), for a point fit and a turn fit alike (a turn's rays
   can stand at 25-40 %); a turn's rivals keep their own sigmas. These weak-consensus minimums are
@@ -2798,22 +2737,22 @@ update before locate runs and queued as an ordinary update once it has answered 
     calibration on real RGB-D locates.
   * **Index.** `locate.npz` keeps each sensor keyframe's depth on a grid of ≤ 160 per side
     (`relocalize.SENSOR_SIDE`, every s-th pixel; float16 metres, `s<i>`, with the marker
-    `sensor`); an index written before oms/2.17 takes it from the version's mapper map while
-    that map is kept (`Derived._sensor_grids`), else its references test nothing. The sampled
+    `sensor`); an index written before oms/2.17 takes it from the state's mapper map
+    (`Derived._sensor_grids`). The sampled
     pixel lies up to half a full-resolution pixel off its block's centre, at most 0.1 reduced
     pixel at a stride of 4 to 5, against `K` resized to the grid: negligible next to the 10 %
     depth tolerance.
   * `depth_check` `{pose, refused}` is answered only for a frame that sent depth, so a frame
     without one gets the same fields and values as before, `schema` aside (checked on `arch_e305` and `arch_e205`).
-* **Index.** The derivation worker builds each version's locate index, its nearest-neighbour
-  index of every keyframe descriptor included (`Index.prepare`), right after deriving it; the
-  first locate does not wait for it. Concurrent locates share it under a lock (built once).
+* **Index.** Each state's locate index, its nearest-neighbour
+  index of every keyframe descriptor included (`Index.prepare`), is built before the commit takes
+  effect; no locate waits for it. Concurrent locates share it under a lock (built once).
 
 ### Navigation grid and points (O6)
 
-`GET /api/maps/{name}/grid?cell_m=&z_min=&z_max=&footprint_radius_m=&blind_disc=&height_cap_m=&version=`
+`GET /api/maps/{name}/grid?cell_m=&z_min=&z_max=&footprint_radius_m=&blind_disc=&height_cap_m=`
 (defaults 0.05 m, 0.05 m, 1.8 m; `height_cap_m` `z_max` when given, else 2.0 m, > 0; `cell_m` 0.01–1 m) and `GET /api/maps/{name}/points?min=x,y,z&max=x,y,z&voxel_m=
-&max_points=` (defaults 0.01 m, 200 000; at most 2 000 000), from the version's derived data
+&max_points=` (defaults 0.01 m, 200 000; at most 2 000 000), from the state's derived data
 (`mapping.navgrid`, `service.nav`).
 
 * **Free space.** The fusion's TSDF keeps only voxels near surfaces, so the grid keeps its own
@@ -2840,9 +2779,9 @@ update before locate runs and queued as an ordinary update once it has answered 
   voxel centre; `Volume.hit_dz`, each frame's mean per voxel weighted as its hit count;
   `Volume.surface_z`), so the band does not depend on where the floor falls on the 5 cm lattice
   (before, a floor at +0.055 m lay in the voxel centred at 0.075 m, outside a 0.06 m band, and
-  became an obstacle); a volume derived before it (no `hit_dz`) keeps its voxel centres for its
-  own version's reads, and the next version derived does not extend it but rebuilds its volume
-  from all its frames (`Derived._base_volume`). Walls — occupied structures ≥ 1.5 m long — grow by one cell
+  became an obstacle); a volume derived before it (no `hit_dz`) keeps its voxel centres for the
+  reads of its state, and the next commit does not extend it but rebuilds the volume
+  from all the frames (`Derived._base_volume`). Walls — occupied structures ≥ 1.5 m long — grow by one cell
   where they are less than 4 cells thick (`navgrid.inflate_walls`): a wall's face lies anywhere
   in its cell, and a thin wall seen from both sides sits on a cell boundary. Passages and regions
   use the grid before that growth. A cell is `occupied` when a surface voxel's surface height
@@ -2879,20 +2818,20 @@ update before locate runs and queued as an ordinary update once it has answered 
     step (a top's edge, a stair, a hole) or lies beyond the strip its edge hides.
   * **A size.** Drop cells in a connected piece (8-connected) smaller than `DROP_MIN_M2` =
     0.05 m² (20 cells) are no drop: flying pixels.
-  Measured on the maps the service held on 2026-11-14 (83 stored versions of 11 maps, by
+  Measured on the maps the service held on 2026-11-14 (83 stored states of 11 maps, by
   `navgrid.layers` on their stored volumes; cameras 0.33–0.70 m up, `floor_sigma_m`
-  0.012–0.080 m): 34 versions have candidates, from 8 cells to 3646, the largest sets on
+  0.012–0.080 m): 34 of them have candidates, from 8 cells to 3646, the largest sets on
   plain room floors (the keyframes of `dev_ainex_1`, `dev_ainex_loop1` and `dev_ainex_loop4`
-  show a simulated room's wooden floor, nothing below it) — 871–2653 cells a version in
+  show a simulated room's wooden floor, nothing below it) — 871–2653 cells a state in
   `dev_ainex_loop1`, down to 0.68 m below the floor, 2667–3646 in `dev_ainex_loop4`, down to
   1.19 m (5.6 floor bands), a band 0.7–2.5 m wide along a wall — the floor's own far sheets
   as monocular depth and a walking robot's poses place them. As drops they
   would be occupied cells on open floor, what `grid.floor_false_obstacles` counts; no depth
   below the floor tells them from a real drop (a rule "more than 3 bands down is a drop",
   tried for a drop joined to the floor by a wall, made 2100–3070 of them in
-  `dev_ainex_loop4`). With the step, 0–11 cells a version are left, in pieces of at most 7 (a
+  `dev_ainex_loop4`). With the step, 0–11 cells a state are left, in pieces of at most 7 (a
   fixed step of 0.075 m left pieces of 60 cells); with both tests, none on any of the 83
-  versions, whose grids (layers, camera stands, a 0.2 m resampling, features) are the same as
+  states, whose grids (layers, camera stands, a 0.2 m resampling, features) are the same as
   before oms/2.9, while the test scenes' visible lower floor (99.9 % of its cells), stairs and
   kerb are drops. No stored map holds a real drop whose lower floor was reconstructed
   (`dev_edge_probe` and `dev_rosmaster` stand on a worktop: no candidate, and 8–10 that
@@ -2917,8 +2856,8 @@ update before locate runs and queued as an ordinary update once it has answered 
   1.1 m wide in two regions with a passage between. **Resampling.** A coarser cell that covers
   a drop cell is a drop (its worst state is occupied; `floor_observed` 3 over 1 over 2 over 0),
   `height_m` the highest of its drop cells' surfaces.
-* **The floor: one estimate per version** (map.md §5). `floor_z_m` and `floor_sigma_m` are the
-  version record's, estimated once at commit, before the objects are fused, which use the same
+* **The floor: one estimate per state** (map.md §5). `floor_z_m` and `floor_sigma_m` are the
+  state's, estimated once at commit, before the objects are fused, which use the same
   two (`AnchoredMap.floor`, `_floor_estimate`): the surface the robot stands on, among the large
   horizontal planes of the fused cloud (image-confirmed frames only) below every confirmed
   camera.
@@ -2973,13 +2912,13 @@ update before locate runs and queued as an ordinary update once it has answered 
       still take furniture for the floor (depth read too long) or the lower storey (too short,
       from 1.7 ×); the limits below say from which error. The two heights are assumptions, not
       measurements.
-    * *Measured* (2026-12-27, the floor estimated again on stored maps, version by version): the
-      square's four versions −1.10 m (−1.10, −10.90, −10.90, −11.07 before). The estimate of the
+    * *Measured* (2026-12-27, the floor estimated again on stored maps, commit by commit): the
+      square's four −1.10 m (−1.10, −10.90, −10.90, −11.07 before). The estimate of the
       last three is −1.21 m, a part of the ground elsewhere on the square, 0.11 m lower: the band
-      across versions keeps −1.10 m after a first version of −1.10 m, and a wrong −10.90 m gives
+      across updates keeps −1.10 m after a first commit of −1.10 m, and a wrong −10.90 m gives
       way to −1.21 m. The same place without the river images, `ainex-captures`, `camera`,
-      `office_sequence` and `street2` keep every version's floor, to the 0.1 mm. The search takes
-      0.02–0.19 s a version (0.19 s for 4.2 million points, 0.15 s before).
+      `office_sequence` and `street2` keep every commit's floor, to the 0.1 mm. The search takes
+      0.02–0.19 s a commit (0.19 s for 4.2 million points, 0.15 s before).
     * *The later passes.* They are for a far surface that holds so many points that the ground is
       no large plane beside it; on the stored maps they find nothing, the ground being found in
       the first. Looking right above the nearest plane, not only from the step above it, would
@@ -3026,7 +2965,7 @@ update before locate runs and queued as an ordinary update once it has answered 
     * *Not used:* the camera's height above a plane, whose limit would have to hold a person's
       1.7 m apart from a low camera on a balcony; the planes' extent, a long worktop's being a
       balcony's; the cameras standing over the plane, true of a phone held over a table; the
-      previous version's floor, which would hold a wrong one and make the estimate depend
+      previous state's floor, which would hold a wrong one and make the estimate depend
       on the order of the updates.
 
   On a camera-only map the planes are those of the whole cloud (without a camera height, also of
@@ -3038,11 +2977,11 @@ update before locate runs and queued as an ordinary update once it has answered 
   (map.md §2: one minimum share defines a large plane everywhere, the map level too), for the
   floor estimate and the levelling (`_floor_estimate`, `_level`). Before, a sliver far below the
   floor whose sample inliers reached half the floor's (both capped near the 5000-point sample)
-  was the lowest candidate and became `floor_z_m`. **Across versions** (oms/2.5, map.md §6, on
-  every map): a version keeps the previous version's `floor_z_m` while the new estimate lies
+  was the lowest candidate and became `floor_z_m`. **Across updates** (oms/2.5, map.md §6, on
+  every map): a commit keeps the base state's `floor_z_m` while the new estimate lies
   within max(0.06 m, 3 × the new `floor_sigma_m`) of it (`AnchoredMap.floor`, the previous one in
-  `state.json` `floor_z_m`; `anchored.version_floor`), so frames on a monocular map no longer
-  flip the floor from version to version. `floor_sigma_m` is a robust standard deviation of the
+  `state.json` `floor_z_m`; `anchored.kept_floor`), so frames on a monocular map no longer
+  flip the floor from update to update. `floor_sigma_m` is a robust standard deviation of the
   floor's own points' heights (`anchored.floor_spread`, oms/2.4 P26: 1.4826 × their median
   absolute deviation, over the points within `FLOOR_SPREAD_M` = 0.12 m of the floor's level, the
   tolerance map.md §6 "Floor sigma" leaves to this README, under the robot on every map (within
@@ -3051,11 +2990,11 @@ update before locate runs and queued as an ordinary update once it has answered 
   above; before, the half width at half maximum of their peak as a normal sigma, which a floor
   made of a few bad frames' sheets underestimated), over the kept frames' points after the floor
   check (above), so the floor band holds the floor's noise and drift; 0.02 m
-  (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. A version recorded before oms/2.2
+  (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. A state recorded before oms/2.2
   (no `floor_sigma_m`) keeps the earlier rule: of the peaks of the volume's flat points (1 cm
   bins, smoothed over 3) below the lowest camera (by 5 cm) holding ≥ 50 % of the highest, the one
-  within 0.10 m of the version's floor, else the lowest, its height the mean of the points within
-  3 cm; else the version's floor, else the cameras' heights, else 1 m below the lowest camera;
+  within 0.10 m of the map's floor, else the lowest, its height the mean of the points within
+  3 cm; else the map's floor, else the cameras' heights, else 1 m below the lowest camera;
   and `floor_sigma_m` 0.02 m.
 * **Stands** (map.md §6, Where the robot stood is free). The cell under every keyframe camera
   (and the disc of `footprint_radius_m`) is free whatever was seen; so is its blind disc: radius `h / tan(depression)` of the bottom
@@ -3121,8 +3060,8 @@ update before locate runs and queued as an ordinary update once it has answered 
   (1 m² is about the smallest room a robot is sent to, a WC; 0.25 m², `MIN_REGION_M2`, only
   drops slivers). A closed pit 1.1 × 2 m therefore has no passage (no narrowing; its halves are
   pockets), a 3 m one a single passage; a corridor is cut in parts of 1 m² at least. Passages
-  to such pockets, which the old code reported (e305 14, x3_a 19, ax 71 over 20 versions), are
-  gone. Region and passage counts over 20 archived versions, before → after: e305 44 → 32
+  to such pockets, which the old code reported (e305 14, x3_a 19, ax 71 over 20 states), are
+  gone. Region and passage counts over 20 archived states, before → after: e305 44 → 32
   regions, 23 → 11 passages; rev8_wheeled_depth 12 → 11, 6 → 5; rev9_x3_a 122 → 122,
   113 → 66; rev9_ax_a 137 → 147, 190 → 143. On rev9_ax_a the 1.5 m opening at (0.6, −2.9)
   that vanished at v54 (a blob grown on its west jamb plus specks: the 0.47–0.52 m chords left
@@ -3130,7 +3069,7 @@ update before locate runs and queued as an ordinary update once it has answered 
   53.9 m² region; v55–v58 0.30 m, where the grid shows the blob across most of the opening (its
   free width). Passages that flickered for the same reason now persist (rev9_ax_a (−0.42, −7.2)
   from v41, rev9_x3_a (−3.65, −7.67) v17–v23, (−6.54, −6.77) from v22).
-* **Door objects' passages.** For each door-labelled object of the version that no chord passes
+* **Door objects' passages.** For each door-labelled object of the state that no chord passes
   within 0.6 m of: through the free cells within 1 m of it, every 10°, the free chords 0.55–2.5 m
   wide (a 2 m double door) across the gap (their midpoint at least 0.4 of their length from any obstacle) that lie in
   the door's wall line (`navgrid._door_walled`): beyond each end, along the chord for up to 1 m,
@@ -3163,8 +3102,8 @@ update before locate runs and queued as an ordinary update once it has answered 
   6 m of it (`MAX_RANGE_M`; every observer when none is that near), n the largest
   `observations` count of the occupied cells within one cell of it. *Common* (both jambs, fully
   correlated): σ_p², the mean of the observers' committed `sigma_pos_m`² over 3. *Scale*: s² a aᵀ,
-  s the version's `scale_sigma_rel` and a the jamb's offset from the map origin (rank one,
-  correlated between the jambs). The observers are the version's frames with depth (no
+  s the map's `scale_sigma_rel` and a the jamb's offset from the map origin (rank one,
+  correlated between the jambs). The observers are the state's frames with depth (no
   `depth_kind` recorded: counted, as monocular), every frame when none has;
   depth noise 1 % for `sensor`, 5 % otherwise. `sigma_jambs_m` is the larger jamb √trace;
   `sigma_centre_m` √trace of (Σ₁₁ + Σ₂₂ + Σ₁₂ + Σ₂₁) / 4; `sigma_width_m` √(uᵀ(Σ₁₁ + Σ₂₂ − Σ₁₂ −
@@ -3181,7 +3120,7 @@ update before locate runs and queued as an ordinary update once it has answered 
   vertical, and at least 0.6 m tall (`DOOR_LEAF_MIN_M`); a door-labelled box of another shape is
   not listed. Detections naming an opening (`detect.PASSAGE_LABELS`: doorway, gate, opening,
   archway, entrance, door frame) are never objects, nor merged with doors; every door-labelled
-  object of a version still hints where to look for a passage (above).
+  object of a map still hints where to look for a passage (above).
 * **Regions.** The chords are cut out of the free cells; each connected part of ≥ 0.25 m² is a
   region (a chord whose two sides stay connected is dropped). `polygon_m` its outer boundary,
   `coverage_share` its cells with `floor_observed` 1 over its free cells plus the unknown cells its
@@ -3208,7 +3147,7 @@ uint8 `[n, 3]`.
 ### Frame analysis (O7)
 
 `POST /api/frames/analyse` (api.md §7; `service.analyse`, `mapping.analysis`) analyses one frame
-and changes nothing: no map, camera, version, job or id registry is written, and its one scratch
+and changes nothing: no map, camera, job or id registry is written, and its one scratch
 file (the frame as the models read it, `<data>/oms/work/analyse-*/`) is removed with the answer.
 It is an update's own code on one frame, kept nowhere.
 
@@ -3227,9 +3166,9 @@ It is an update's own code on one frame, kept nowhere.
   (the pose's own frame, taken as gravity-aligned with z up); else `gravity_camera`: the camera
   at the origin, z up along the gravity the model sees (GeoCalib, refined by the floor plane),
   x the viewing direction (`anchored.first_camera`, the first-camera rule). A request with `map`
-  answers from the map's latest version, held until the answer ends (map.md §2 Holds); the
-  `Analysis` body has no `map_version` field.
-* **Scale.** In the map frame the version's `scale_source` and `scale_sigma_rel`. A depth image
+  answers from the map's current state, held until the answer ends (*Map state*); the
+  `Analysis` body has no `updated_at`.
+* **Scale.** In the map frame the map's `scale_source` and `scale_sigma_rel`. A depth image
   is taken as it is (an anchored map fuses depth images as they are: their correction to the map
   is 1). A monocular depth is brought onto the map: on a map whose `scale_source` is
   `camera_height`, when the camera gives `height_above_floor_m` and the frame shows a measurable
@@ -3239,16 +3178,16 @@ It is an update's own code on one frame, kept nowhere.
   `dev_ainex_loop2` replayed, its 17 keyframes analysed at their odometry poses, this factor put
   the ranges at 1.04 × the truth, the sent 0.37 m over the true 0.355 m, in the 16 with a floor
   plane, where the cloud's factor gave 0.83–1.31 × and, before the floor fix, the height above
-  the version's floor 1.26–2.30 ×), while that factor lies within the monocular scale bound,
+  the map's floor 1.26–2.30 ×), while that factor lies within the monocular scale bound,
   `MONO_FLOOR_BOUND_REL` = 0.30, of the map's monocular depth scale k (as the floor check judges
-  an update's frame, api.md §7): k is recorded with each anchored version
-  (`mono_depth_scale`, the engine's `ScaleState.k`); beyond the bound, and on a version
+  an update's frame, api.md §7): k is recorded with each state
+  (`mono_depth_scale`, the engine's `ScaleState.k`); beyond the bound, and on a state
   recorded before it without k, the cloud's factor below; else by the median ratio of
   the map's cloud, as
   the pose sees it, to the frame's depth at the same pixels (`analysis.map_factor`: a cloud
   point is seen when it is the nearest of its cell of a 64-cell grid, within 5 %; at least 200
   such points, a factor within 0.5–2); when the pose sees too little of the cloud, by the
-  camera's height above the version's floor at that pose over its height above its own floor
+  camera's height above the map's floor at that pose over its height above its own floor
   plane (`analysis.height_factor`); else it stays the model's
   metres. Without a map frame: `depth` (σ 0.01, `DEPTH_SIGMA_REL`) with a depth image; else
   `camera_height` when the camera gives `height_above_floor_m` and the frame shows a measurable
@@ -3257,7 +3196,7 @@ It is an update's own code on one frame, kept nowhere.
   in view cannot scale the frame: it
   is `monocular`. With `frames` (oms/2.11) a monocular depth may take `baseline` instead
   (*Motion stereo* below).
-* **Floor.** The version's `floor_z_m` and `floor_sigma_m` in the map frame. Elsewhere the
+* **Floor.** The map's `floor_z_m` and `floor_sigma_m` in the map frame. Elsewhere the
   frame's own floor: the plane the floor check takes (`anchored.own_floor`, *Which plane*
   above: with real support, the one near the camera's height within the same `floor_band` as
   the scale and the scale check, of the depth's kind and `height_sigma_m`, else the widest
@@ -3275,7 +3214,7 @@ It is an update's own code on one frame, kept nowhere.
   normal, not exactly level) is within `FLOOR_PLANE_TOL_REL` = 2 % of the plane's height, the
   tolerance the plane was fitted with (`anchored.floor_share`). The values are rounded to 4
   decimals. A depth image with no value is none: the source is then `monocular`. It is not
-  produced in the map frame (the map's floor is the version's, and the depth is aligned onto the
+  produced in the map frame (the floor is the map's, and the depth is aligned onto the
   map), nor when the sent height is not above the floor (<= 0, ignored as for the scale).
   `floor_tilt_deg` (oms/2.10) is the angle between that plane's normal, in the raw depth, and
   the up axis used (the pose's; the estimated gravity in `gravity_camera`), rounded to 3
@@ -3331,7 +3270,7 @@ It is an update's own code on one frame, kept nowhere.
   there is not returned.
 * **Ids.** In the map frame a detection takes the id of the map object it matches
   (`anchored_objects.match`, the update's association, against the objects read's records that
-  are not `struck`, each with its box and the version's cloud points that carry its id); the
+  are not `struck`, each with its box and the map's cloud points that carry its id); the
   others, and every detection elsewhere, take local ids from 1 000 000 in the detections' order
   (score first). A local id's `color` is the palette colour of its rank (1 000 000 takes id 1's:
   the palette is built id by id), so it stays a pure function of the id.
@@ -3549,7 +3488,7 @@ It is an update's own code on one frame, kept nowhere.
 * **Synthetic room** (`tests/synth/scene.py`, exact depth): 8 frames between 12 keyframes located
   within 0.1–0.5 cm and 0.02–0.1°, 50–90 ms each; a symmetric twin view gives `ambiguity` at 180°,
   and a prior or the camera height picks the right one (`tests/unit/test_relocalize.py`).
-* **Grid.** Derivation of a version (volume, features, triangulation): 1.8–2.7 s for 11–23
+* **Grid.** Derivation of a state (volume, features, triangulation): 1.8–2.7 s for 11–23
   keyframes. `GET grid` 9–25 ms on these maps; on a synthetic 15 × 15 m house of nine rooms
   (108 frames at 640×480, a 340 × 340 grid at 5 cm) 0.20 s in process for layers, stands and
   features, with 11 of its 12 doors found (0.89–0.90 m; one narrowed to 0.5 m by a box beside it;
@@ -3637,7 +3576,7 @@ api.md §6 lists every supported rival whatever the prior (the prior only ranks 
 reported pose), so a mm-sigma prior does not exclude a 1 m rival under the spec.
 
 **Replay.** Leave-one-out on read-only copies: each confirmed keyframe's stored image (and its
-stored sensor depth, as a mm PNG) located against the version's locate index without it, through
+stored sensor depth, as a mm PNG) located against the map's locate index without it, through
 the service's query path, no prior; error against the map's own pose of the keyframe.
 
 | Map (keyframes) | Located without / with depth | Ambiguous frames without → with | Rivals without → with | Same-rotation ~1 m rivals | Hypotheses refused |
@@ -3686,64 +3625,60 @@ scale (MoGe-2 ViT-L as the service runs it, given field of view), measured again
   now its own constant (map.md §1, oms/2.12): 3 × 0.65 would admit a frame's own scale of
   almost three times the map's.
 
-### Derived versions
+### Derived data
 
-What the grid, points and locate read is derived from each version once, in the job, before the
-store publishes it (`Store.preparing` → `Derived.prepare`, from the record, the job's mapper map,
-the map's cameras and the version's JSON files): the files below, the locate index (built once,
+What the grid, points and locate read is derived from each state once, in the job, before the
+commit takes effect (`Store.preparing` → `Derived.prepare`, from the state's record, its mapper
+map and its cameras): the files below, the locate index (built once,
 `Derived.index`: no locate builds it) and the answers of the default grid (5 cm, the default
 band) and of the objects read. A read never waits for a derivation (high_level_spec.md §8):
-derivations hold only their own version's lock, never one a read of another version takes. Each
-map's latest version stays in memory (with its index and answers) beside the 3 most recent
-others (`CACHE_VERSIONS`); a version keeps its read answers per parameters (`ANSWERS`: 16 keys;
-the first read computes, concurrent ones wait for it). Once a version is published, the worker
-computes the last two distinct grids (`GRIDS_KEPT`) asked of that map's latest version with
+derivations hold only their own state's lock. A state's loaded parts, index and read answers per
+parameters (`ANSWERS`: 16 keys; the first read computes, concurrent ones wait for it) stay in
+memory until the state is deleted: with the next commit, once no read uses it. After a commit, the
+worker computes the last two distinct grids (`GRIDS_KEPT`) asked of that map with
 parameters of their own, the most recent first (`Derived.published`, `Api.grid_asked`; map.md §6,
-Prepared answers), unless a newer version is out already: two, so that the operator's console does
-not displace the robot's grid. A version that preparation could not
-derive (an error, or a version committed before this) is derived by its first read, and its
-index by the worker. Under `maps/<name>/derived/<n>/`: `volume.npz` (the previous
-version's volume plus the new or moved image-confirmed frames' rays — a `kept_at_prior` frame
+Prepared answers): two, so that the operator's console does
+not displace the robot's grid. A state that preparation could not
+derive (an error) is derived by its first read, and its
+index by the worker. Under `states/<id>/derived/`: `volume.npz` (the volume of the state before
+plus the new or moved image-confirmed frames' rays — a `kept_at_prior` frame
 gives none, map.md §6, and a volume holding one is rebuilt; all of them again when a stored frame
 moved), `cloud.npz`
-(map frame), `locate.npz` (keyframe points) and `meta.json` (floor, objects, door positions);
-`objects.json` (the objects read's answer) and `birdseye.png` with `birdseye.json` are added on
-first use; `derived/features/<image sha>.npz` holds each keyframe image's SIFT once for all
-versions.
+(map frame), `locate.npz` (keyframe points), `meta.json` (floor, objects, door positions),
+`objects.json` (the objects read's answer) and
+`features/<image sha>.npz`, each keyframe image's SIFT, cloned from state to state;
+`birdseye.png` with `birdseye.json` are added on first use.
 
 The volume in memory: one `Volume` of a long street is 145 M voxels, 1.4 GB (2.4 % of them seen).
 Reading its layers takes slabs of rows (`navgrid.LAYER_VOXELS`), not arrays of the whole volume;
 growing it uses memory mapped apart, given back at once (`navgrid._grown`: the allocator kept the
-freed copies of every step); and only the latest version keeps its volume (`drop_volume`).
+freed copies of every step); and the volume of the state a job extends is read apart, for
+that job only.
 The service's peak on 151 frames of a street went from 14.6 to 5.1 GB.
 
-A version's depth, cloud, images and objects come from the mapper map it was committed with,
-never a later one: the store records the first version the current mapper map serves
-(`map.json → mapper_version`), and before a commit replaces that mapper map every version it
-serves that is not derived yet is derived from it (`Store.replacing`). A version whose mapper map
-is gone and that was never derived (its derivation failed) answers `version_gone`.
-It uses two interfaces only: the version record (`frames[]` with `name`, `camera_id`, `internal`,
+The derivation uses two interfaces only: the state's record (`frames[]` with `name`,
+`camera_id`, `internal`,
 `T_map_cam`, sigmas, `sha256`; `sim3`; `floor_z_m`) and the backend's `InternalMap`
 (`depth`, `image`, `cloud`, `objects` by internal frame name).
 
 ### Bird's-eye image
 
-`GET /api/maps/{name}/birdseye.png?version=` draws a version from above (`service.birdseye`,
+`GET /api/maps/{name}/birdseye.png` draws the map from above (`service.birdseye`,
 `mapping.birdseye.render`): an orthographic view along +z, image right map +x, image up map +y,
 1 cm per pixel or the smallest 1-2-5 step that keeps the drawn extent within 2000 px, with a
-24 px margin; the version's fused cloud (each pixel the highest point, the ceiling or roof above
+24 px margin; the fused cloud (each pixel the highest point, the ceiling or roof above
 the keyframe cameras left out), every confirmed or moved object of its objects read (not the
 struck ones) as its footprint outlined in its display `color` with its id. No camera is drawn
 (oms/2.25), and the extent is that of the cloud and the footprints (oms/2.26).
 `GET /api/maps/{name}/birdseye` [`Birdseye`] gives `width`, `height` and `pixel_to_map`, which
 maps a pixel's centre, by its column and row indices `(u, v)`, to map `(x, y) = A (u, v, 1)`. The
-PNG's text metadata records the same `map`, `map_version`, `pixel_to_map` and its inverse
-`map_to_pixel`, the version's `scale_source` and `scale_sigma_rel` (a JSON number or `null`; C2:
+PNG's text metadata records the same `map`, `updated_at`, `pixel_to_map` and its inverse
+`map_to_pixel`, the map's `scale_source` and `scale_sigma_rel` (a JSON number or `null`; C2:
 every metric output carries its scale), plus `Description`, `metres_per_pixel`
-and a `legend`. Both are drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`);
+and a `legend`. Both are drawn once per state and kept (`derived/birdseye.png`, `birdseye.json`);
 files kept from an earlier drawing (`service.birdseye.DRAWING`) are drawn again.
 
-### Operator console (O11, oms/2.20)
+### Operator console (O11)
 
 Specified in `specs/ui.md` and `specs/api.md` §10, and served: `capabilities` lists `O11`;
 `/ui/` answers the console's files (`service/ui/`, served by `service/console.py`; `GET /` and
@@ -3763,7 +3698,8 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | Grid: free, floor not observed (0) | `#f1f3f6` | diagonal hatch |
   | Grid: occupied | `#e5484d` (3.5:1 against free, 3.4:1 against unknown) | |
   | Grid: drop (`floor_observed` 3) | `#845ef7` (3.8:1 against free, 3.1:1 against unknown) | cross hatch |
-  | Input image's camera (ui.md §13) | `#00ff00` | dashed when stale |
+  | Input image's camera (ui.md §13) | `#00ff00` | a diamond; dashed when stale |
+  | Last camera (ui.md §14) | `#22d3ee` (9.0:1) | a triangle, larger than the diamond and drawn under it; dotted when `kept_at_prior`, dashed when stale, dash-dotted when both |
   | Weak scale in the status bar | `#ffb020` (8.9:1) | the word "weak" |
   | Control borders, legend mark edges | `#6b7382` (3.4:1; 3.0:1 on panels `#252932`) | |
 
@@ -3791,16 +3727,20 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   weak-scale bound 0.10, and the file budget 2 MiB.
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
-  for the console. Points are drawn 3 px wide (1-8 px, a control of the view), the input image's
-  camera as a 0.25 m frustum, dashed when stale. Objects are boxes in their display colour: a
+  for the console. Points are drawn 3 px wide (1-8 px, a control of the view). The input image's
+  camera is a frustum 0.25 m deep, the last camera one 0.35 m deep, drawn under it. When its
+  intrinsics are not known, the last camera is drawn without a frustum: from its centre, a line of
+  0.35 m along its optical axis and one of 0.175 m along its up (−y) axis (`geom.mjs`
+  `cameraAxes`). The lines of both are solid, dashed when stale (0.03 m, gap 0.02 m), dotted when
+  `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps 0.012 m;
+  `CAMERA_DASH_3D`). Objects are boxes in their display colour: a
   struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
   0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels ending "(struck)" or
   "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`). Both points reads,
-  the overview and the closer look, move to a new version at most every 30 s while following
-  (`load.mjs` `VersionHold`); until then they show the earlier version's points, marked stale.
-  The overview's box is the summary's `bounds_m`, so after the views move to a new version its
-  read waits for that version's summary (`view3d.mjs` `boxReady`): the previous version's
-  bounds are never read for it, and a new version with new bounds makes one read, not two.
+  the overview and the closer look, are sent again after a commit, at most every 30 s
+  (`reads.mjs` `MapReads.want`); until the new answer they show the earlier one, marked stale.
+  The overview's box is the summary's `bounds_m`, so its read waits for the summary read after
+  the commit: a commit that changes the bounds makes one read, not two.
 * **Grid layers.** A grid layer is drawn unsmoothed as a texture of K × K pixels per cell, K 4
   up to 250 000 cells, 3 up to 1.5 million, else 2 (`geom.mjs` `layerScale`), so the state
   layer's dots, hatch and cross show at every grid size (`stateTexel`).
@@ -3809,20 +3749,19 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400
   characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`), and only
   the `T_map_cam` of a job's `inputs[]` is left out, with a line saying so, but for the input
-  image's own (`withoutPoses`); no other value (a message, a name, a label) is ever shortened.
+  image's own and, in its panel, the last camera's (`withoutPoses`); no other value (a message, a name, a label) is ever shortened.
   The plan and 3-D
-  views list their other bodies (map summary, grid header, bird's-eye metadata, points reads), each with every field, its `map_version` in its title and,
-  while it is a previous version's body (the summary until the version shown's answers, a
-  grid, image or points read until the new one's), "(stale)" there and a stale note inside; the
+  views list their other bodies (map summary, grid header, bird's-eye metadata, points reads), each with every field, its `updated_at` and,
+  while a later commit is known and its own answer has not come, "(stale)" there and a stale note inside; the
   camera panel, drawn from the summary, likewise. Fields the console does not know are rows or
   table columns of their own, by name, in italics, with their raw value (a string as it is,
   anything else as its JSON: never rounded or given a unit by the name's suffix,
   `fields.mjs` `rawValue`). A body's own top-level fields are kept likewise in the panel drawn
-  from its lists: the objects (objects body), the versions view, the jobs view, the service view for the map list, and each map's line of the map picker for
+  from its lists: the objects (objects body), the jobs view, the service view for the map list, and each map's line of the map picker for
   its entry (`panels.mjs` `unknownFields`, `main.mjs` `entryExtra`). A field removed from a body
   removes its row or column, and a part that still cannot be drawn says so in that part while
   the rest of the page works. In the two views a removed list (a grid's `passages`, `frontiers`
-  or `regions`, `surfaces`, a versions body's `versions`) is read as empty, and a record that
+  or `regions`, `surfaces`) is read as empty, and a record that
   lacks a field it needs is left out of the drawing and of the picks, the rest drawn and
   pickable; a summary without `bounds_m` fits the plan view to a 10 m square, has no 3-D floor
   squares and no overview points read; an object without `color` is drawn in white
@@ -3838,7 +3777,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 * **Service not answering.** When the health poll gets no answer, a banner gives the time since
   when, the status bar says so, and the views keep what they show, marked by a dashed `#ffb020`
   outline, until the next answer. Nothing is dimmed (no opacity): a stale part keeps the
-  contrasts of ui.md §10, and a stale version in the status bar is italic and dash-underlined.
+  contrasts of ui.md §10, and a stale `updated_at` in the status bar is italic and dash-underlined.
   A disabled control keeps its `#6b7382` border, dashed.
 * **Job list.** Reading it deletes no job: a job past its keep time is left out of the list
   until the next submit removes it.
@@ -3847,6 +3786,10 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a located camera's position and height
   carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
   height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
+* **Last camera** (ui.md §14). `last_camera.mjs` holds the logic: the image of the map's last
+  update is found in the map's job list and that one job, whose `updated_at` is its commit's; the
+  service has no read or field for it. `last_switch.mjs` is the switch of both views, on by
+  default; off, neither read is sent for it.
 * **Changing maps and locating an image** (ui.md §12, §13). `images.mjs` (headers, cameras),
   `compose.mjs` (checks, request, split, following) and `located.mjs` (the located camera, then
   its job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
@@ -3876,9 +3819,9 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   apart and turning, committed in one update through the backend double (at least 500 kept), with
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
-  their random textures share no feature. Last run on 2026-12-27 on the serving machine (with
-  Playwright in an environment of its own, the project's venv untouched): all 15 tests pass. In
-  the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
+  their random textures share no feature. Last run on 2026-12-27 on the serving machine, on the
+  console and tests of oms/3.0 (with Playwright in an environment of its own, the project's venv
+  untouched): all 15 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
   on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
@@ -3886,15 +3829,15 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | # | Decision | Reason |
   | --- | --- | --- |
   | D1 | The operator is a second audience, not a second client. The console is one more consumer of the public API. | The operator then checks exactly what the skill's scripts read, and the scope test stays one question: which contract row needs it. |
-  | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only; no revert. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and version numbers, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. Revert is the skill's own decision (C5), with its gate. |
+  | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and object ids, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
-  | D4 | A job list. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. |
-  | D5 | The only camera shown is that of an image the operator gives (oms/2.25). | An answer gives a camera pose only for an image of its own request (high_level_spec.md §5). The operator's question is where one image stands, and whether to add it to the map. |
+  | D4 | A job list. | A rejected job commits nothing, so no other read tells of it; it is the first thing an operator looks for. |
+  | D5 | Two cameras are shown at most: that of an image the operator gives, and that of the map's last update. | The operator asks where one image stands, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second is read from that update's own job: no read or field is added for it, and it goes away with the job. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
   | D9 | The 3-D view uses the existing points read with a coarse voxel, and a 1 m box for a closer look. | There is no whole-map cloud read and none is added: the cap bounds the service's work and the page's memory. |
-  | D10 | Polling at 2 s, heavy reads one at a time and kept per version, no `wait_s`, no model work by viewing. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; reads of immutable versions need asking once. |
+  | D10 | Polling at 2 s, heavy reads one at a time and kept until the next commit, no `wait_s`, no model work by viewing. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; a state that has not changed needs reading once. |
   | D11 | The scripts are tested by Node's built-in runner with no package, plus optional browser tests; no coverage threshold for them. | The coordinate arithmetic is where such a page goes wrong, and it is testable without a browser. Node 20, on the serving machine, has no coverage threshold flag, and a package manager is excluded by D7. |
   | D12 | The console shows unknown fields raw and tolerates missing ones; pruning follows the skill alone. | The console must not freeze the API: a field no skill script reads can still be removed. |
 
@@ -3906,7 +3849,7 @@ priors and monocular depth, objects fused; ainex camera-only frames by MapAnythi
 0.6 and fusion 1.3 per frame, MapAnything's registration 1.9, checks 0.02 per frame, job overhead
 0.4; fusion per frame by class 1.0 (prior, depth image), 1.6 (prior, monocular), 6.0 (no prior,
 depth image), 8.5 (no prior, monocular: the client measured 5.8–11.2 s camera-only and 0.7–2.0 s
-with priors); commit and derivation 0.01 per keyframe of the committed version; locate 2.0 per
+with priors); commit and derivation 0.01 per keyframe of the committed map; locate 2.0 per
 frame and grid read 0.5 (the
 targets: measured values replace them as soon as the service has run them); frame analysis 1.5
 per frame (measured 1.3–1.7 s, *Frame analysis*); objects read 0.1 is a placeholder until its
@@ -3918,21 +3861,20 @@ A prediction adds up a job's phases, each measured as run (`Timings.predict_phas
 `registration_multiview_per_frame` × camera-only frames the multi-view engine gets +
 `fusion_per_frame_<class>` × frames kept of each class (`timings.fusion_class`: `prior` or `none`,
 `depth` or `mono`; each measured as the engine's fusion over its kept frames plus the objects and
-the save over every kept frame) + `commit_per_keyframe` × keyframes of the committed version (the
+the save over every kept frame) + `commit_per_keyframe` × keyframes of the committed map (the
 commit and its derivation grow with the map). `job_overhead` is what a job costs beyond those.
 `eta_s` = the remaining predicted time of the jobs ahead + the job's own (every frame counted as
 kept, the map's keyframes when it was queued); a dry run's `predicted_s` uses its own predicted
 checks and statuses (`registration` = overhead + checks + registration, `fusion` = fusion,
 commit and derivation). The reads' timings (`grid_read`, `objects_read`) are the whole read as
-the client waits for it, its body serialised, a first read of a version included.
+the client waits for it, its body serialised, a first read of a state included.
 
 ## Maps
 
 ### Folder layout
 
-A map is `<data>/oms/maps/<name>/`: `map.json`, `versions/<n>.json` with the files committed with
-each version, `derived/<n>/` (*Derived versions*) and the engine's own folder per version
-(*Versions and revert*):
+A map is `<data>/oms/maps/<name>/` and the state it names, `<data>/oms/states/<id>/` (*Map state*).
+The state's `mapper/` is the engine's own folder:
 
 | Path | Contents |
 |---|---|
@@ -3942,7 +3884,7 @@ each version, `derived/<n>/` (*Derived versions*) and the engine's own folder pe
 | `objects.json` | Object state (evidence, votes, ids). |
 | `stored_pairs.json` | The measured pairs of stored keyframes. |
 
-An update works on a clone (APFS `cp -c`, else a plain copy) that the commit renames into place, so an update killed
+An update works on a clone (APFS `cp -c`, else a plain copy) that the commit renames into the new state, so an update killed
 before its commit leaves the map untouched, and readers never lock. Keyframe files are immutable
 once written.
 
@@ -4204,7 +4146,7 @@ are not in this repository:
   after a cancel or a stop, and a rejected frame is an answer, not a failure. It is never silent: a
   warning in the service's log, `timings_s` of the job (`multiview_<engine>`, the seconds of every
   call by engine, failed ones and retries included: `multiview_mapanything` appears when it took
-  over) and the `method` of the frame in the stored version.
+  over) and the `method` of the frame in the stored state.
 * *Known limits, LoopMap, maps without priors.* Do not drive on such a map alone. On the rendered
   house 3.7 % of the obstacle cells are called free (1.5 % with a camera height; the target is
   1 %), and 0.85 m² of them lie over 10 cm from any blocked cell (MapAnything 0.46 m², which
@@ -4218,7 +4160,7 @@ are not in this repository:
 
 import-linter contracts in `pyproject.toml` and `tests/unit/test_ownership.py` enforce it:
 
-* `service` owns the HTTP layer (`server.sh`): routes, validation, jobs, versions, anchoring and
+* `service` owns the HTTP layer (`server.sh`): routes, validation, jobs, the maps' states, anchoring and
   per-input status. Nothing imports it; it reaches the models only through the mapping,
   reconstruction and segmentation APIs, and the inference server through its client and lock.
 * `mapping` owns registration, fusion, objects, the engine's store, the bird's-eye renderer and what a
@@ -4286,8 +4228,12 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
 `rpl_validate.py` (schema), `rpl_targets.py` (thresholds, baseline comparison) and
 `rpl_keyframes.py` (evaluation.md *Camera poses*: of the images sent, from each job's own `inputs[]`,
 or by locating the image again once a later job may have moved it; `frame.shift`, from at least 5
-images per pair of consecutive versions, located in both without a prior). `reads.atomic` compares
-whole answers of the objects read (without O8, of the bird's-eye metadata).
+images located without a prior just before and just after an update). `reads.atomic`
+(`rpl_reads.py`) repeats each kind of read of the map from the sending of an update until after
+its commit; an answer counts when its `updated_at` is one the map is known to have had, no older
+than any answer received before, and its body that of every other answer with the same
+`updated_at`. Both evaluators also check that `updated_at` rises with each commit and with nothing
+else.
 
 * `tools/replay_eval/replay_eval.py` replays recorded episodes against the simulator truth
   (`tools/replay_eval/README.md`).
@@ -4336,9 +4282,9 @@ whole answers of the objects read (without O8, of the bird's-eye metadata).
   map, every job of the run is answered by `GET /api/jobs/{id}`) and measures
   `operator.console_load`: two console sessions
   (`tools/replay_eval/rpl_console.py`, the reference session of ui.md §9 replayed request by
-  request at its periods, each following the latest version, on its own client and thread) run
+  request at its periods, each following the map's `updated_at`, on its own client and thread) run
   on each split run's map (a map of several updates; the run's `console_load` entry in the
-  result states its `map_version` and `keyframes`); from the moment the sessions start
+  result states its `updated_at` and `keyframes`); from the moment the sessions start
   (`--console-warmup-s`, default 0, so their opening heavy reads fall inside the measurement)
   the locate of up to 8 of its keyframes and its objects and grid reads are timed five times,
   against the same timed five times just before the sessions started (`ratio`: the larger of

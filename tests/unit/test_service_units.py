@@ -7,7 +7,6 @@ import asyncio
 import io
 import json
 import math
-import shutil
 import threading
 import time
 from pathlib import Path
@@ -31,7 +30,7 @@ from oh_my_slam.service.cameras import (
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import JOB_KEEP_S, Job, Jobs
 from oh_my_slam.service.store import Store
-from tests.fakes.service import CAMERA, pose, textured
+from tests.fakes.service import CAMERA, commit, pose, state, textured
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -44,15 +43,13 @@ def test_the_schema_is_the_spec_s() -> None:
     assert schema.document()["description"].startswith("Schema version " + schema.SCHEMA_VERSION)
 
 
-def test_the_schema_version_stays_in_the_oms_2_line() -> None:
-    """high_level_spec.md §7: no field was removed or renamed, so the body's version stays a
-    minor of oms/2 (the in-step narrowing and meaning changes recorded there included)."""
+def test_the_schema_version_is_of_the_oms_3_line() -> None:
+    """high_level_spec.md §7: oms/3.0 removed fields, so the major changed."""
     import re
 
     version = schema.defs()["SchemaVersion"]
-    assert version["pattern"] == "^oms/2\\.[0-9]+$"
+    assert version["pattern"] == "^oms/3\\.[0-9]+$"
     assert re.fullmatch(version["pattern"], schema.SCHEMA_VERSION)
-    assert "single-client in-step" in version["description"]
 
 
 def test_validation_names_the_deepest_failing_field() -> None:
@@ -355,74 +352,50 @@ def test_store_clones_and_clears(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     s = Store(tmp_path / "data")
     s.create()
     (s.work / "left").mkdir()
-    s.clear_scratch()
+    s.clean()
     assert list(s.work.iterdir()) == []
-    assert s.latest("m") is None and s.cameras("m") == {} and s.mask_digest("m", "c") is None
-    s.add_cameras("m", {"c": CAMERA}, {})
-    assert s.commit("m", {"engine": "anchored", "frames": []}, None) == 1
-    assert s.version("m")["version"] == 1 and s.require("m")["created_at"]
     assert st.utc(0.5) == "1970-01-01T00:00:00.500Z"
 
 
-def test_a_version_is_derived_from_its_own_mapper_map(tmp_path: Path,
-                                                     monkeypatch: pytest.MonkeyPatch) -> None:
-    """Before a commit replaces the mapper map, the versions it serves that are not derived yet
-    are derived from it; one whose mapper map is gone underived answers version_gone."""
+def test_a_state_is_derived_before_its_commit_from_its_own_mapper_map(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """high_level_spec.md §8: each state is derived in the commit that makes it, before the map
+    names it; a derivation that fails never fails the commit: the state's first read derives it.
+    What a state's derivation keeps in memory goes with the state."""
     from oh_my_slam.service.backend import InternalMap
     from oh_my_slam.service.derived import Derived
 
     s = Store(tmp_path / "data")
     s.create()
-    read: list[str] = []
+    read: list[tuple[str, str | None]] = []
 
     def read_map(p: Path) -> InternalMap:
-        read.append((p / "tag").read_text())
+        read.append((p.parent.name, (s.meta("m") or {}).get("state")))
         return InternalMap([], None, None, lambda name: None)
 
-    d = Derived(s, read_map)  # no worker: only reads and replacements derive
-    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0}
-
-    def mapper(tag: str) -> Path:
-        m = s.work / tag
-        m.mkdir()
-        (m / "tag").write_text(tag)
-        return m
-
-    s.add_cameras("m", {}, {})
-    assert s.commit("m", rec, None) == 1  # no mapper map yet: derived without one
-    assert read == [] and (d.dir("m") / "1" / "meta.json").exists()
-    assert s.commit("m", rec, mapper("A")) == 2
-    assert read == ["A"]  # derived from its own mapper map before it is published
-    assert s.mapper_version("m") == 2
-    assert s.commit("m", rec, None) == 3  # version 3 shares A
-    assert s.commit("m", rec, mapper("B")) == 4
-    assert read == ["A", "A", "B"]  # 2 and 3 were derived already when B replaced A
-    # a preparation that fails never fails the commit; a version neither prepared nor
-    # derived before its mapper map is replaced is gone, never derived from a later one
-    real = d._derive
-    monkeypatch.setattr(d, "_derive", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
-    assert s.commit("m", rec, mapper("C")) == 5
-    assert s.commit("m", rec, mapper("D")) == 6
-    monkeypatch.setattr(d, "_derive", real)
-    d.get("m", 6)  # its first read derives it, from its own mapper map
-    assert read[-1] == "D"
-    # O2: the replaced map is kept (``mappers/5``): version 5 is derived from it, never from a
-    # later one; once that map is gone too, the version is gone
-    assert (s.dir("m") / "mappers" / "5" / "tag").read_text() == "C"
-    shutil.copytree(s.dir("m") / "mappers" / "5", tmp_path / "keep5")
-    shutil.rmtree(s.dir("m") / "mappers" / "5")
-    with pytest.raises(ApiError) as e:
-        d.get("m", 5)
-    assert e.value.code == "version_gone"
-    shutil.copytree(tmp_path / "keep5", s.dir("m") / "mappers" / "5")
-    d.get("m", 5)
-    assert read[-1] == "C"
+    d = Derived(s, read_map)  # no worker: only commits and reads derive
+    rec = {"engine": "anchored", "frames": [], "sim3": Sim3().to_dict(), "floor_z_m": 0.0,
+           "scale_source": "priors", "scale_sigma_rel": 0.01}
+    commit(s, "m", rec)
+    one = state(s)
+    assert read == [(one.id, None)] and (one.derived / "meta.json").exists()
+    commit(s, "m", rec)
+    two = state(s)
+    assert read[1:] == [(two.id, one.id)] and set(d._states) == {two.id}
+    d.get(two)
+    assert len(read) == 2
+    with monkeypatch.context() as m:
+        m.setattr(d, "_derive", lambda *a: 1 / 0)
+        commit(s, "m", rec)
+    three = state(s)
+    assert len(read) == 2 and not three.derived.exists()
+    assert d.get(three).name == "m" and read[2:] == [(three.id, three.id)]
     # a mapper map that cannot be read: derived without one
-    bad = mapper("E")
-    (bad / "tag").unlink()
-    assert s.commit("m", rec, bad) == 7 and (d.dir("m") / "7" / "meta.json").exists()
-    assert d._read("nomap") is None  # no mapper map to read
-
+    monkeypatch.setattr(d, "read_map", lambda p: (_ for _ in ()).throw(OSError("gone")))
+    commit(s, "m", rec)
+    assert (state(s).derived / "meta.json").exists()
+    s.delete("m")
+    assert d._states == d._state_locks == {}
 
 
 # -- jobs ----------------------------------------------------------------------------------------
@@ -506,7 +479,7 @@ def test_timings_persist_and_predict(tmp_path: Path) -> None:
         + d["registration_multiview_per_frame"] + 2 * d["fusion_per_frame"]
         + 2 * d["commit_per_keyframe"])
     assert t.predict_phases(0, 0, 0, 0) == (0.0, 0.0)
-    # R25: fusion by class (trust class, depth kind), the commit per keyframe of the version
+    # R25: fusion by class (trust class, depth kind), the commit per keyframe of the map
     reg, fus = t.predict_phases(3, 1, 2, 2, {"prior_depth": 1, "none_mono": 2}, 100)
     assert fus == pytest.approx(2 / 3 * (d["fusion_per_frame_prior_depth"]
                                          + 2 * d["fusion_per_frame_none_mono"])

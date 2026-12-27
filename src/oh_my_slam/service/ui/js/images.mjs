@@ -1,6 +1,7 @@
 // What the update form (ui.md §12) reads from an image file in the browser, and the camera it
 // proposes from it: the size and EXIF of a JPEG or PNG from its headers, the order of the files,
-// the groups of images that share a camera, and the intrinsics of a group.
+// the groups of images that share a camera, and the intrinsics of a group. And the place and
+// instant a bird's-eye image carries in its own text metadata (ui.md §4).
 
 // {kind, width, height, focal35, orientation, problem} of a JPEG or PNG from its first bytes;
 // null when they end before the size (read more). `focal35` is the EXIF 35 mm-equivalent focal
@@ -9,8 +10,7 @@
 // is neither throws.
 export function imageInfo(bytes) {
   const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length >= 8 && png.every((b, i) => bytes[i] === b)) {
+  if (isPng(bytes)) {
     if (bytes.length < 26) return null;
     const depth = bytes[24], colour = bytes[25]; // colour 2 RGB, 3 palette, 6 RGB with alpha
     return { kind: 'png', width: v.getUint32(16), height: v.getUint32(20), focal35: null, orientation: 1,
@@ -35,6 +35,33 @@ export function imageInfo(bytes) {
     i = end;
   }
   return null;
+}
+
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const isPng = (bytes) => bytes.length >= 8 && PNG.every((b, i) => bytes[i] === b);
+
+// The `tEXt` entries of a PNG, keyword -> text (Latin-1).
+export function pngText(bytes) {
+  if (!isPng(bytes)) throw new Error('not a PNG image');
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out = {};
+  for (let i = 8; i + 8 <= bytes.length;) {
+    const start = i + 8, end = start + v.getUint32(i);
+    if (end > bytes.length) break;
+    if (ascii(bytes, i + 4, 4) === 'tEXt') {
+      const [key, ...text] = Array.from(bytes.subarray(start, end), (c) => String.fromCharCode(c)).join('').split('\0');
+      out[key] = text.join('\0');
+    }
+    i = end + 4; // the chunk's checksum
+  }
+  return out;
+}
+
+// The bird's-eye PNG (a Blob) as {png, updated_at, pixel_to_map}, the last two from its own text
+// metadata (map.md §8): the metadata read may be of another commit (ui.md §4).
+export async function birdseyeImage(png) {
+  const text = pngText(new Uint8Array(await png.arrayBuffer()));
+  return { png, updated_at: text.updated_at ?? null, pixel_to_map: text.pixel_to_map ? JSON.parse(text.pixel_to_map) : null };
 }
 
 function ascii(bytes, at, n) {

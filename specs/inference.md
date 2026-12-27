@@ -46,6 +46,6 @@ Part of the [high-level specification](../high_level_spec.md) (§8, §10).
     worker, with its state and queue length.
 
   When the inference server is down, an operation that needs it answers
-  `inference_unavailable`. Reads of committed versions never need it.
+  `inference_unavailable`. Reads of a map never need it.
 * **Restart.** A device out-of-memory error answers `out_of_memory` for that request. The server
   frees and recovers without a manual restart, and reports `degraded` until it has.

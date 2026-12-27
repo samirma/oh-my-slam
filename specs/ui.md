@@ -6,9 +6,10 @@ console and the two reads it needs (api.md §10) are group **O11**, added in oms
 ## 1. Purpose and limits
 
 The console is a web page, served by `server.sh`, on which the **operator** (the person who runs
-the robot) checks the map the robot acts on: what a version holds, how far its numbers can be
-trusted, what each update did to it, and what the service is doing. The operator also makes,
-extends and deletes maps on it (§12), and locates an image in one (§13).
+the robot) checks the map the robot acts on: what it holds, how far its numbers can be
+trusted, what each update did to it and where the last one was seen from (§14), and what the
+service is doing. The operator also makes, extends and deletes maps on it (§12), and locates an
+image in one (§13).
 
 * **Not a second client.** The console adds no map feature. Everything it shows comes from the
   public API of api.md: the reads the skill's scripts use, the two operator reads (api.md §10)
@@ -16,10 +17,10 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
   with its unit; the few values the console computes itself are defined here (§4, §6).
 * **Changes only on request.** The console changes a map only by the actions of §12 and by
   the update option of §13, each started by the operator; viewing changes nothing. It sends no
-  frame analysis or revert.
-* **One camera.** The only camera a view, list or panel shows is that of an image the operator
-  gives (§13; high_level_spec.md §5, Camera poses). The map's keyframes appear only as counts and
-  by name.
+  frame analysis.
+* **Two cameras.** The only cameras a view, list or panel shows are that of an image the operator
+  gives (§13) and that of the map's last update (§14; high_level_spec.md §5, Camera poses). The
+  map's keyframes appear only as counts and by name.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
   not, within the load bound of §9, until the operator uses an action of §12 or §13.
 * **Units.** Metres, degrees and seconds, with the unit written beside every number. Frames
@@ -47,10 +48,10 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
   * an `ETag`, and `Cache-Control: no-cache`: a conditional request answers 304, and a reload
     after the service was upgraded shows the new console.
 * **Availability.** The console needs the service only. With the inference server down it
-  still works: reads of committed versions never need it (inference.md).
+  still works: reads of a map never need it (inference.md).
 * **Capability.** `GET /api/health` lists `O11` when `/ui/` and the operator reads are served.
   The console reads `capabilities` and disables, with the reason, a part whose group is
-  missing: versions (O2), locating an image (O5), grid and points (O6), objects
+  missing: the last camera (O3 or O3-jobs), locating an image (O5), grid and points (O6), objects
   (O8), the actions of §12 and the update option of §13.
 * **Access.** As the API: the LAN is trusted, there is no authentication (api.md §1). The
   console gives no right the API does not: whoever can open it can already change a map through
@@ -61,22 +62,17 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
 
 ## 3. Page: selection, status bar, links
 
-* **Map picker.** Lists the maps of `GET /api/maps`: name, latest version, keyframes, objects,
-  the age of the last commit, and whether a job is active. Newest commit first, with a text
+* **Map picker.** Lists the maps of `GET /api/maps`: name, keyframes, objects, the age
+  of its last commit (`updated_at`), and whether a job is active. Newest commit first, with a text
   filter. A service with one map shows it selected.
-* **Version picker.** Lists the kept versions of `GET …/versions`. Two modes:
-  * **follow** (the default): the console shows the latest version and moves to each new one;
-  * **pinned**: it stays on the chosen version. When that version is no longer kept
-    (`version_gone`) the console says so and offers the latest; it never changes version
-    silently.
-* **One version per screen.** The console takes the version number from the map summary and
-  sends it as `?version=<n>` on every versioned read of the screen. It never relies on the
-  default "latest", so everything on a screen comes from one version (C3). Each panel names the
-  `map_version` of its body. While a new version loads, panels still showing the previous one
-  are marked stale.
+* **Current state.** The console shows the map's current state and moves on by itself after each
+  commit, within the limits of §9. The latest `updated_at` that any answer about the map gave,
+  a job's included, is the current one. Whatever is drawn from a read of the map with an earlier
+  `updated_at` is marked **stale** until its new read arrives. Each panel gives the `updated_at` of
+  its body.
 * **Status bar.** Always visible once a map is selected. It shows, from the map summary and
   health:
-  * the map, the version shown, whether it is the latest, its kind and age;
+  * the map and the age of its last commit;
   * `scale_source` and `scale_sigma_rel` (as a percentage), as prominent as the map's name. The
     scale is marked **weak** when `scale_source` is `monocular` or `scale_sigma_rel` is above
     0.10;
@@ -86,29 +82,32 @@ extends and deletes maps on it (§12), and locates an image in one (§13).
   * the map's active job, with its state and progress;
   * the service and inference states. When the service does not answer, a banner says since
     when, and what is on the screen stays, marked stale.
-* **Views.** Plan (§4), 3-D (§5), jobs (§7), versions and service (§8). The plan and 3-D views
-  have side lists of the version's objects, passages, regions and frontiers; an item chosen in a
+* **Views.** Plan (§4), 3-D (§5), jobs (§7) and service (§8). The plan and 3-D views
+  have side lists of the map's objects, passages, regions and frontiers; an item chosen in a
   list or in a view is highlighted in both and opens its detail panel (§6).
 * **Links.** The selection is the URL's fragment:
-  `#map=<name>&version=<n|latest>&view=<plan|3d|jobs|versions|service>&select=<kind>:<id>&job=<id>`,
+  `#map=<name>&view=<plan|3d|jobs|service>&select=<kind>:<id>&job=<id>&last_camera=off`,
   each value percent-encoded. Opening such a URL restores the selection, so the skill or a
   person can hand over a link to exactly what should be looked at. Unknown keys and kinds are
-  ignored.
+  ignored. `last_camera=off` is there while the switch of §14 is off; without the key, or with
+  another value, the switch is on.
 * **Raw body.** Every panel can show the JSON body it was drawn from, `schema` included. The
   base64 text of a binary array (`data`, api.schema.json `Binary`) may be cut to its first
   characters, with its full length stated beside it. The `T_map_cam` of a job's `inputs[]` is left
-  out, and the panel says so, but for the input image's own (§7, §13). No other value is shortened
-  or left out.
+  out, and the panel says so, but for the input image's own (§7, §13) and, in the last camera's
+  panel, that camera's own (§14). No other value is shortened or left out.
 * **Later minors.** A field the console does not know is shown in its panel by name with its
   raw value, and an enum value it does not know as that value; neither is dropped. Removing a
   field from a body never breaks the console: the row that showed it is absent.
 
 ## 4. Plan view
 
-The version seen from above: map +x to the right, +y up, as the bird's-eye image.
+The map seen from above: map +x to the right, +y up, as the bird's-eye image.
 
 * **Base layer**, one of:
-  * `image`: the bird's-eye PNG, placed by its `pixel_to_map` (map.md §8);
+  * `image`: the bird's-eye PNG, placed by the `pixel_to_map` and dated (§3) by the `updated_at`
+    of its own text metadata (map.md §8). The metadata read serves its panel only: a commit
+    between the two reads can make them differ;
   * `state`: the grid's `state` layer: unknown, free, occupied. A drop (`floor_observed` 3) is
     drawn apart from other occupied cells. A free cell is drawn differently for floor observed
     (1), free by rule (2) and floor not observed (0);
@@ -133,6 +132,8 @@ The version seen from above: map +x to the right, +y up, as the bird's-eye image
   * **frontiers**: `centre_m` with `length_m`;
   * **input image**: the camera of the image located (§13), a mark with a tick along its heading
     (§6), its name, and an optional circle of radius `sigma_pos_m`;
+  * **last camera**: the camera of the map's last update (§14), with the same parts in a mark of
+    its own; its switch is that of §14;
   * the map origin with its axes, a scale bar, and optional 1 m lines.
 * **Labels.** A label that would overlap another is left out, and the legend says so. Passages
   keep theirs first, then regions, objects, surfaces and frontiers. The label of the selected
@@ -151,13 +152,11 @@ The version seen from above: map +x to the right, +y up, as the bird's-eye image
   `blind_disc`, `height_cap_m`) sends one custom read when the operator applies it, never
   while a value is being typed or dragged. The header's echo (`cell_m`, `z_band_m`,
   `floor_z_m`, `floor_sigma_m`, `height_cap_m`, `blind_disc`) is shown beside the layer.
-* **Comparing versions.** The operator may choose a second kept version. Its objects are
-  drawn as ghosts.
 * **Moving about.** Pan, zoom by wheel or pinch, and a reset that fits `bounds_m`.
 
 ## 5. 3-D view
 
-The version in three dimensions, z up.
+The map in three dimensions, z up.
 
 * **Points.** One read of `GET …/points` over the summary's `bounds_m`, with `max_points`
   200 000 and `voxel_m` = L / 250 rounded to the centimetre and limited to 0.01–0.10 m, L being
@@ -171,28 +170,31 @@ The version in three dimensions, z up.
 * **Input image.** The camera of the image located (§13) as a frustum from its `T_map_cam` and
   the `fx`, `fy`, `cx`, `cy`, `width` and `height` it was sent with (distortion is not drawn), in
   the colour of the plan view.
+* **Last camera.** The camera of the map's last update (§14) from its `T_map_cam`, in the colour
+  of the plan view: a frustum like the input image's when its intrinsics are known (§14), else its
+  centre with a line along its optical axis and a shorter one along its up (−y) axis.
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
 * **Layers.** The input image's camera, the object boxes and the object labels are each switched
-  on or off (on by default); what is hidden cannot be picked and has no legend entry. The size of
-  the points on the screen can be set, from 1 to 8 px.
+  on or off (on by default), and the last camera by the switch of §14; what is hidden cannot be
+  picked and has no legend entry. The size of the points on the screen can be set, from 1 to 8 px.
 * **References.** The floor at `floor_z_m` as 1 m squares, and the map axes at the origin:
   x red, y green, z blue.
 * **Clip.** A height above which points are hidden, set in the browser with no request. By
   default, and with the slider fully raised, no point is hidden: the view shows the map's full
-  height, a taller later version included.
+  height, also after it has grown taller.
 * **Moving about.** Orbit with z kept up, pan, zoom, a top view and a fit to the bounds. A
-  click selects an object or the input image's camera.
+  click selects an object or either camera (§14 when both are at one place).
 * **Another map.** Selecting another map clears everything of the previous one at once, in this
-  view and in the plan, the input image included, and fits the view to the new map's bounds when
-  they are read. A new version of the same map keeps the view.
+  view and in the plan, both cameras included, and fits the view to the new map's bounds when
+  they are read. A commit of the same map leaves pan, zoom and orbit as they are, in both views.
 
 ## 6. Detail panels
 
-* **Camera pose**, of the input image (§13). `sigma_pos_m` and
+* **Camera pose**, of the input image (§13) and of the last camera (§14). `sigma_pos_m` and
   `sigma_rot_deg`, and from `T_map_cam`, with f, r and d the camera's z, x and y axes in the map
   frame:
-  * position x, y, z, and height above the floor, z − `floor_z_m`;
+  * position x, y, z, and height above the floor, z − the summary's `floor_z_m`;
   * heading: atan2(f_y, f_x), counter-clockwise from +x; not given when f is within 5° of
     vertical;
   * pitch: asin(f_z), positive upward;
@@ -200,7 +202,7 @@ The version in three dimensions, z up.
 * **Object.** Every field of the record (map.md §5): `id`, `label`, `label_scores`,
   `detected_as`, `score`, `detection_votes`, `state`, `centre_m`, `size_m`, `yaw_deg`,
   `sigma_centre_m`, `extent_seen` per axis, `mean_rgb` as a swatch beside the display `color`,
-  `moved_from_m`, `first_seen_version`, `last_seen_version`, `region`, `supported_by` and
+  `moved_from_m`, `region`, `supported_by` and
   `inside_of`, the last three as links to what they name.
 * **Surface, region, passage, frontier.** Every field of the record, with ids as links. For a
   support surface and a passage, each uncertainty is shown beside the estimate it belongs to,
@@ -215,11 +217,9 @@ The version in three dimensions, z up.
 
 * **List.** The jobs of `GET /api/jobs?limit=50`, of every map or of the selected one
   (`?map=`): state, map, start, duration, frames sent, status counts, `accepted`,
-  `failed_checks`, `error_code` and versions. Active jobs first, then the newest.
+  `failed_checks`, `error_code` and `updated_at`. Active jobs first, then the newest.
 * **A job.** From `GET /api/jobs/{id}`:
-  * state, `progress`, `eta_s`, `created_at`, `ended_at`;
-  * `base_version`, `provisional_version`, `result_version` and `latest_version`, each a link
-    that shows that version when non-null (`provisional_version` stays null with `O3-jobs`);
+  * state, `progress`, `eta_s`, `created_at`, `ended_at`, `updated_at`;
   * `scale_source`, `scale_sigma_rel`, and `timings_s` as a table of every stage it holds;
   * `focal_warnings` (oms/2.23), when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
@@ -228,8 +228,8 @@ The version in three dimensions, z up.
   residuals (as placed and as sent), `inlier_floor_share`, `depth_scale`, `stereo_scale`,
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
   `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
-  it means. Its `T_map_cam` is not shown, in the row or in the raw body: the console shows a
-  camera pose only for the input image (§13).
+  it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
+  image's (§13): the last camera's pose is in its own panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
@@ -242,25 +242,20 @@ The version in three dimensions, z up.
   and `detail`, `failed_checks`, `prior_gravity`'s `state`, a body link's `state` and `reason`,
   a locate's `reason`, an object's `state` and a passage's `kind` are data, one JSON file of the
   console. Every value the schema lists has an entry (§11).
-* **Active jobs.** A queued or running job is polled (§9). When it commits a version and the
-  console follows, the views move to it. It can be cancelled (§12).
-* **No version.** A job that ended without a commit is followed by what to try, in plain words
+* **Active jobs.** A queued or running job is polled (§9). It can be cancelled (§12).
+* **No commit.** A job that ended without a commit is followed by what to try, in plain words
   chosen from its inputs' reasons and `failed_checks`; one that was to make a new map says that
   no map was created.
 
-## 8. Versions and service views
+## 8. Service view
 
-* **Versions.** A table of `GET …/versions`: `version`, `kind`, `created_at`, `job_id` (a link
-  to the job when it is kept), `reverted_to`, `frames`, `objects`, with the latest marked. Two
-  actions per row: show it, and compare it with the version shown (§4). There is no revert:
-  undoing an update is the skill's own decision (C5).
-* **Service.** From `GET /api/health`:
-  * the service state and its build `version`;
-  * the inference server's state, device, memory in use against its cap, and error;
-  * each reported lane's state, queue length and oldest item's age (`worker` alone suffices
-    before `O3` is claimed, inference.md);
-  * `capabilities`;
-  * `timings`: per kind, median, p90, count and source.
+From `GET /api/health`:
+* the service state and its build `version`;
+* the inference server's state, device, memory in use against its cap, and error;
+* each reported lane's state, queue length and oldest item's age (`worker` alone suffices
+  before `O3` is claimed, inference.md);
+* `capabilities`;
+* `timings`: per kind, median, p90, count and source.
 
 ## 9. Load on the service
 
@@ -273,20 +268,24 @@ The console must never slow the robot's client. These limits hold per open page.
 * **Light reads** are the only ones polled: health, the map list, the selected map's summary,
   the job list and the watched job.
   * Each is sent at most once every 2 s, and only while the part that shows it is open.
+  * For the last camera (§14), the open plan or 3-D view needs the job list of the selected map
+    (`?map=<name>&limit=50`). One job list is polled at a time: that of an open dialog (§12) comes
+    first.
   * Nothing is polled while the page is hidden.
   * After a failed poll the period doubles, up to 30 s, and returns to 2 s at the first
     success.
-* **Heavy reads** are those of a version's content: versions, objects, grid,
-  bird's-eye image and metadata, and points.
+* **The last camera's job** (§14) has ended, so it is read once: its answer is kept while its map
+  is selected. A failed read is sent again with the periods of a failed poll.
+* **Heavy reads** are those of a map's content: objects, grid, bird's-eye image and metadata, and
+  points.
   * They are sent only for the part that is open, one at a time.
-  * A version is immutable, so a heavy read's answer is kept in the page for the version shown
-    and the one compared, and never asked twice while it is kept.
+  * An answer is kept in the page, and the same read is not sent again while its `updated_at` is
+    the map's current one (§3).
   * A map whose `created_at` changed was deleted and made again by another client. Nothing read
-    from the earlier one is kept, its input image (§13) included: the console says so and shows
-    the new one's latest version.
-  * When the console follows and the latest version changes, the open part's heavy reads are
-    sent again no more often than once every 5 s, and the points read no more often than once
-    every 30 s. Until then the part shows the earlier version, marked stale.
+    from the earlier one is kept, its input image (§13) and last camera (§14) included: the
+    console says so and shows the new one.
+  * After a commit the open part's heavy reads are sent again no more often than once every 5 s,
+    and the points read no more often than once every 30 s. Until then the part is stale (§3).
   * The grid is read with the default parameters and at most one custom set at a time (§4).
 * **In flight.** At most 4 requests at once. When the selection changes, the reads of the
   previous selection are cancelled or their answers dropped. A write (§12) or a locate (§13) is
@@ -295,9 +294,10 @@ The console must never slow the robot's client. These limits hold per open page.
   watched. The evaluator replays it to measure `operator.console_load` (evaluation.md):
   * every 2 s: health, the map list, the map summary, the job list with `limit=50`, and the
     watched job;
-  * at each new version, at most every 5 s, one after another: versions, objects, the
-    default grid, the bird's-eye metadata and its PNG;
-  * at each new version, at most every 30 s: points over the bounds with `max_points`
+  * at each commit, at most every 5 s, one after another: objects, the default grid, the
+    bird's-eye metadata and its PNG;
+  * at each commit, once: the job that made it;
+  * at each commit, at most every 30 s: points over the bounds with `max_points`
     200 000.
 
 ## 10. Legibility
@@ -305,16 +305,16 @@ The console must never slow the robot's client. These limits hold per open page.
 * **Theme.** A dark page on the background `#1d2027`, the one the objects' display colours are
   defined against (`README.md`, Display colours). The page's text has a contrast of at least
   4.5:1 with its background, and its controls and legend marks at least 3:1. The console's own
-  palette (grid states, the input image, the two colour scales) is recorded in
+  palette (grid states, the two cameras, the two colour scales) is recorded in
   `README.md`.
 * **Grid states.** The colours of unknown, free and occupied cells differ pairwise by a
   contrast of at least 3:1.
 * **Over a base layer.** A base layer has light and dark places. Every mark, line and label
   drawn over one has an edge of the opposite lightness, so it reads on both.
 * **Never by hue alone.** In every view that draws them, states that matter are also told
-  apart by shape, fill or dash: the input image's camera and whether it is stale, partial
-  extents, `struck` and `moved` objects, drops, free cells whose floor was not observed, narrow
-  passages.
+  apart by shape, fill or dash: the input image's camera and the last camera, whether each is
+  stale, whether the last camera's pose is `kept_at_prior`, partial extents, `struck` and `moved`
+  objects, drops, free cells whose floor was not observed, narrow passages.
 * **Legends.** Every layer and overlay that is on has its legend on the screen, with units.
 * **Numbers.** Lengths in metres with two decimals, three below 0.1 m; angles in degrees with
   one decimal; relative sigmas and shares as percentages with one decimal; durations in
@@ -357,19 +357,22 @@ They are tested in three ways.
   * decoding a binary array of every `dtype`, with its shape, NaN included;
   * the grid cell under a map point; map to screen and back, and a grid layer and the bird's-eye
     image placed on the screen, at several zooms, within the accuracy of §4;
+  * the bird's-eye image's place and `updated_at` read from the PNG's own text metadata, also when
+    a commit between the two reads gave the metadata read another `pixel_to_map` and `updated_at`;
   * heading, pitch, roll and height of §6, the near-vertical case included;
-  * an object's footprint and box corners, and the input image's frustum corners;
+  * an object's footprint and box corners, and the frustum corners of a camera with known intrinsics;
   * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
-    stays when another is selected, their versions and object counts equal, or when it is made
+    stays when another is selected, their `updated_at` and object counts equal, or when it is made
     again under its name (§9);
   * the measured distance with its sigma (§4);
   * the `voxel_m` of §5 and the number formats of §10;
   * the fragment of §3, written and read back, with names that hold `&`, `#`, `/`, spaces and
-    non-ASCII letters;
+    non-ASCII letters, and the switch of §14 on, off, absent and with an unknown value;
+  * what is current and what is stale (§3), from answers whose `updated_at` differ and arrive in
+    any order;
   * the limits of §9 against a fake clock and a fake `fetch`: periods, the hidden page, the
     back-off, one heavy read at a time, 4 in flight, the 5 s and 30 s spacings, no second
-    request for a kept answer, the cancelled selection, every path within api.md §2 and
-    `?version=` on every versioned read;
+    request for a kept answer, the cancelled selection, and every path within api.md §2;
   * an unknown field and an unknown enum value are shown, not dropped, and the console knows every
     field the schema gives a job and an input status;
   * of §12: the size, focal length and orientation read from JPEG and PNG headers; the cameras
@@ -377,24 +380,34 @@ They are tested in three ways.
     a map name, a priors file, labels and a height; the request built, valid against the
     schema; the split, its order and its stop at a failure; what disables each write; the
     dialogs' confirmations, a single submission, and the content kept after an error;
-  * of §13: the request built with the option off and on, valid against the schema, with
-    `version` only when it is off; the pose drawn after each outcome of
-    the locate and of the job, a job the gate rejected with a pose in its input included; an error
+  * of §13: the request built with the option off and on, valid against the schema; the pose
+    drawn after each outcome of the locate and of the job, a job the gate rejected with a pose in its input included; an error
     and a missing answer, which draw nothing new; what clears it and what marks it stale; the
-    form emptied by the job's commit whatever is drawn by then, and kept when changed since.
+    form emptied by the job's commit whatever is drawn by then, and kept when changed since;
+  * of §14: the job and the image chosen from a job list and a job, with rejected, failed,
+    cancelled and active jobs, a newest job that placed no image, a last input that was rejected,
+    and a job of a deleted map of the same name; each reason there is none, with the list or the
+    chosen job's read pending and failed, an empty list, and only jobs that did not commit; what a
+    click selects where both cameras are at one place; when it is stale and when `kept_at_prior`;
+    when its intrinsics are known; the raw body without the other images' poses; with the switch
+    off no request for it, with it on one read of each job and one job list polled at a time.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
   * on the `image` base layer an object's overlay lies on the footprint the bird's-eye image
     draws, within 2 pixels of the image (measured with one image pixel drawn as one screen
     pixel: the image's own outline is no finer than its pixels);
-  * a map with no input image shows no camera in the plan, in 3-D or in a list; an image
-    located without the option shows its camera in both views and leaves the map's latest version
-    as it was; with the option its job is in the jobs view, and after the commit the pose drawn is
-    the job's; a rejected image shows its reason and no camera;
+  * a map with neither an input image nor a last camera shows no camera in the plan, in 3-D or in
+    a list; an image located without the option shows its camera in both views and leaves the
+    map's `updated_at` as it was; with the option its job is in the jobs view, and after the
+    commit the pose drawn is the job's, with the last camera at the same place and the panel of
+    each within reach; a rejected image shows its reason and no camera;
+  * after an update sent by another client the last camera is drawn in both views, with its legend
+    entry and panel, and the views show the new state; a second update moves both on, with no
+    action of the operator. Switched off in one view, the camera is gone from both, also after a
+    reload, until it is switched on;
   * a frame name and a label that hold markup are shown as text;
-  * a link restores its selection; follow moves to a new version and pinned stays;
-    `version_gone` is told;
+  * a link restores its selection;
   * the requests of a session that only views are all `GET` and within the reference session of §9;
   * every control is reached with the keyboard;
   * a map is created from files, extended and deleted through the dialogs of §12, a dialog keeps
@@ -451,7 +464,7 @@ a request of the public API, sent only when the operator uses the control that n
   is disabled are told beside the buttons, whatever is scrolled; the details are brought into
   view when they arrive.
 * **Sending.** One update at a time, with its upload progress, then its job in the jobs view. The
-  map is selected when it commits; a pinned version stays.
+  map is selected when it commits.
 * **Large sets.** Images beyond the service's request limit are sent as several updates, in
   order, each after the one before has committed, telling which is under way. The first that
   fails stops the rest, which stay in the form. The dry run covers the first part only.
@@ -459,7 +472,7 @@ a request of the public API, sent only when the operator uses the control that n
 **No map.** Where a view would show a map and there is none, or none is chosen, it says so and
 offers a new one.
 
-**Deleting a map.** A dialog names the map, its kept versions, keyframes and objects, and says
+**Deleting a map.** A dialog names the map, its keyframes and objects, and says
 that it cannot be undone. The delete is enabled once the map's name is typed. Afterwards no map
 is selected and nothing read from the deleted one is kept.
 
@@ -476,22 +489,21 @@ of api.md §6.
 * **Input.** One JPEG or PNG, with its camera and an optional prior, all as in the update form
   (§12: Images, Orientation, Cameras, Priors).
 * **Add this image to the map.** A control, off by default: it is the request's `update_map`.
-  * Off, the image is located in the version shown, sent as `version`, and the map does not
-    change.
-  * On, it is located in the latest version and also sent as an update. The rules of §12 for an
+  * Off, the image is only located, and the map does not change.
+  * On, it is located and also sent as an update. The rules of §12 for an
     update then apply: the active jobs and their confirmation, and an unavailable action.
 * **Sending.** Only when the operator presses the control, once.
 * **Errors.** The Errors rule of §12 applies to every locate, with the option on or off, and
   nothing new is drawn. With the option on, a request that got no answer is told as one that may
   have started a job.
 * **Located.** The camera is drawn in the plan (§4) and in 3-D (§5), in a colour no other mark
-  has. Its panel gives the image's name, the version it was located in, the camera pose with its
+  has. Its panel gives the image's name, the `updated_at` it was located at, the camera pose with its
   sigmas (§6) and `ambiguity`. A non-null `ambiguity` is a warning in plain words, with the
   distance and angle to the other place that fits.
 * **Rejected.** The `reason` is told in plain words and nothing is drawn.
 * **With the update.** The job is shown in the jobs view (§7).
   * Once it commits with a pose for the image, the pose drawn is the job's: its `T_map_cam` and
-    sigmas, in its `result_version`, with the input's `status` in plain words. This holds for an
+    sigmas, as of the job's `updated_at`, with the input's `status` in plain words. This holds for an
     image that locate rejected too. The job gives no `ambiguity`: the locate's stays, marked as
     the locate's.
   * When the job ends without committing a pose for the image (the job rejected, failed or
@@ -500,6 +512,54 @@ of api.md §6.
   * The job is followed to its end, also once the image is cleared or replaced or another map is
     chosen: its commit empties the form (§12, Errors), unless the operator has changed the form
     since. The notice and the panel tell only of the image still drawn.
-* **Stale.** The camera is marked stale while the version shown is not the version of its pose.
+* **Stale.** The camera is marked stale once the map's `updated_at` is later than that of its pose:
+  the image is not located again by itself.
 * **Cleared** by the operator, by another image, or by choosing another map. It is not part of the
   URL's fragment (§3).
+
+## 14. Last camera
+
+The console shows where the camera of the selected map's last update stood (U10), whoever sent the
+update; normally it is the robot's.
+
+* **Switch.** One control for the plan and the 3-D view, on by default, for every map. It is
+  kept in the URL's fragment (§3), so it survives a reload and goes with a shared link. Off,
+  the camera is not drawn, has no legend entry and no panel, and no request is sent for it.
+* **The update.** From the map's job list (api.md §10), the job with the latest `updated_at` among
+  those that:
+  * are `committed`: a rejected, failed or cancelled job gives no pose, and a dry run is no job;
+  * placed an image: `statuses` counts at least one that is not `rejected`;
+  * are of this map, not of a deleted one of the same name: their `updated_at` is not before the
+    map's `created_at`.
+* **The image.** The last of that job's `inputs` (`GET /api/jobs/{id}`), in request order, that is
+  not `rejected`.
+* **One at a time.** The camera of a newer update replaces the one drawn, with no action of the
+  operator. No earlier camera, trail or list of them is shown.
+* **Drawing.** In the plan (§4) and in 3-D (§5), in a colour and a shape that no other mark has. A
+  `kept_at_prior` pose is drawn as less certain, in a way that differs from stale.
+* **Both cameras at one place.** This is the normal result of adding the located image to the map
+  (§13): its job is then the last update. Both cameras are drawn, each with its legend entry. The
+  last camera's mark is the larger, in 3-D too, and lies under the input image's, so both are
+  seen. If their labels overlap, the input image's is kept (§4, Labels). A click where both lie
+  selects the input image's camera; the line beside the switch opens the last camera's panel.
+* **Intrinsics.** A job does not name an image's camera. It is known only when the map summary
+  lists exactly one camera and its `updated_at` is not before the job's; otherwise the panel says
+  that it is not known, and 3-D draws the camera without its frustum (§5).
+* **Panel.** Opened by selecting the camera in either view, or by the line beside the switch; the
+  selection is not part of the URL's fragment. It gives the image's name; its `status`, `reason`
+  and `detail` in plain words, and for `kept_at_prior` that the images did not confirm the pose;
+  the update's age since `updated_at`; a link to the job; and the camera pose with its sigmas
+  (§6).
+* **Stale.** The camera is marked stale while the map's current `updated_at` (§3) is later than
+  that of every job in the list it was chosen from, or while the newly chosen job is still being
+  read.
+* **Beside the switch**, while it is on, one line gives the image's name and the update's age, and
+  opens the panel. When there is no last camera it says why, in plain words, by the first that
+  holds:
+  * the map has no committed update yet (the map list does not name it);
+  * the job list, or the chosen job, is not read yet or could not be;
+  * the list is `truncated`, and no update among the map's 50 newest jobs placed an image;
+  * the list holds committed jobs of this map, but none placed an image;
+  * no update was committed in the last 24 hours, the time a job is kept (api.md §4). This is also
+    the reason when the list is empty or holds only jobs that did not commit. A camera goes away
+    when its job leaves the list.

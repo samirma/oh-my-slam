@@ -50,37 +50,25 @@ def replayer(ep: Any, handler: Handler, caps: tuple[str, ...] = ("O1",), **opt: 
     return r
 
 
-def test_probe_warnings_and_consistency(ep: Any) -> None:
+def test_probe_warnings(ep: Any) -> None:
     stop = threading.Event()
 
     def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
         stop.set()
         raise err("internal", 500)
 
-    r = replayer(ep, handler, probe_interval_s=0.0)
-    r.probe_loop(stop)
+    r = replayer(ep, handler, caps=("O5",), probe_interval_s=0.0)
+    r.probe_frame = ep.frames(ep.events[0])[0]
+    r.probe_loop(stop, None, JobObs("s", [], 0.0))
     assert r.rec.warnings == ["probe: HTTP 500 internal: internal"]
-
-    calls: list[int] = []
-
-    def versions(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
-        v = kw["params"]["version"]
-        calls.append(v)
-        if v == 1:
-            raise err("version_gone", 410)
-        raise err("internal", 500)
-
-    r = replayer(ep, versions)
-    r.rec.digests = {1: "a", 2: "b"}
-    with pytest.raises(ApiError, match="internal"):
-        r.check_consistency()
-    assert calls == [1, 2] and r.rec.consistency == []
 
 
 def test_update_error_and_idle_probes(ep: Any) -> None:
     def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
         if route == "POST updates":
             raise err("invalid_request")
+        if route == "GET map":  # there is none
+            raise err("map_not_found", 404)
         raise AssertionError(route)
 
     r = replayer(ep, handler, probes=False)
@@ -126,7 +114,7 @@ def test_run_delete_errors_and_empty_events(ep: Any) -> None:
     assert rec.warnings == ["delete: HTTP 404 map_not_found: map_not_found"]
 
 
-def test_fallback_locates_and_single_version(tmp_path: Path) -> None:
+def test_fallback_locates(tmp_path: Path) -> None:
     root = tmp_path / "eps"
     sets = [synth.SetSpec("r1", "start", [(0, 0, 0), (0.2, 0, 0), (0.4, 0, 0), (0.6, 0, 0)])]
     syn = synth.build(root, sets=sets)  # four frames: nothing held out, no locate set
@@ -141,46 +129,27 @@ def test_fallback_locates_and_single_version(tmp_path: Path) -> None:
     res = json.loads(out.read_text())
     run = res["episodes"]["e041"]["runs"]["metric"]
     assert run["locates"] == 1
-    assert run["metrics"]["revert.latency"]["status"] == "pass"
-    # one job with no provisional phase commits versions 1 (provisional) and 2: revert ran
     assert res["overall"]["locate.recall"]["value"] == 1.0
 
 
-def test_final_reads_without_a_second_version(ep: Any) -> None:
-    routes: list[str] = []
-
-    def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
-        routes.append(route)
-        if route == "GET map":
-            return {"latest_version": 1}
-        if route == "GET versions":
-            return {"versions": []}
-        raise AssertionError(route)
-
-    r = replayer(ep, handler, caps=("O2",))
-    r.rec.frames[1] = {"frames": []}
-    r.final_reads()
-    assert "POST revert" not in routes and r.rec.revert_s is None
-
-
-def test_moved_keyframes_are_located_up_to_the_version_of_the_alignment(
+def test_moved_keyframes_are_located_until_the_map_is_aligned(
         ep: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """evaluation.md "Camera poses": located where a metric measures the version; final_reads
-    does so for the latest."""
+    """evaluation.md "Camera poses": located where a metric measures the map; final_reads does
+    so at the end."""
     r = replayer(ep, lambda *a: None)
-    placed: list[int] = []
+    placed: list[str] = []
 
     def update(event: Event, frames: Any) -> JobObs:
-        v = len(r.rec.jobs) + 1
-        r.rec.frames[v] = {"map_version": v, "frames": [], "unplaced": []}
-        return JobObs(event.set_key, [], 0.0, job={"result_version": v})
+        at = f"t{len(r.rec.jobs) + 1}"
+        r.rec.frames[at] = {"updated_at": at, "frames": [], "unplaced": []}
+        return JobObs(event.set_key, [], 0.0, job={"updated_at": at})
 
     monkeypatch.setattr(r, "update", update)
     monkeypatch.setattr(r, "final_reads", lambda: None)
-    monkeypatch.setattr(r.ledger, "place", lambda body: placed.append(body["map_version"]))
+    monkeypatch.setattr(r.ledger, "place", lambda body: placed.append(body["updated_at"]))
     r.aligned = lambda rec: len(rec.jobs) >= 2
     r.run()
-    assert len(r.rec.jobs) > 2 and placed == [1, 2]
+    assert len(r.rec.jobs) > 2 and placed == ["t1", "t2"]
 
 
 def test_idle_locate_per_frame_and_first(ep: Any) -> None:

@@ -10,6 +10,7 @@ import math
 import shutil
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
 from typing import Any, Protocol
@@ -29,13 +30,13 @@ from oh_my_slam.service import analyse, console, nav, openapi, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
 from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, same_camera
-from oh_my_slam.service.derived import Derived, DerivedVersion
+from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.prior_first import camera_only, classes
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
-from oh_my_slam.service.store import BOUNDS_OF_CLOUD, NAME, Store, check_name
+from oh_my_slam.service.store import BOUNDS_OF_CLOUD, NAME, State, Store, check_name
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import FrameWork, UpdateWork
 
@@ -47,7 +48,7 @@ JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md �
 UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
 ROTATION_TOLERANCE = 1e-3
-GRIDS_KEPT = 2  # the grids prepared for a new version: the robot's and an operator's console's
+GRIDS_KEPT = 2  # the grids prepared after a commit: the robot's and an operator's console's
 
 
 class InferenceState(Protocol):
@@ -67,8 +68,8 @@ class Service:
     stopping: bool = False
     started_at: float = field(default_factory=time.time)
     # the dry run of an update request (``Updater.dry_run``), None: not served
-    dry_run: Callable[[Any], dict[str, Any]] | None = None
-    derived: Derived | None = None  # the grid, points and locate inputs of each version
+    dry_run: Callable[[Any, State | None], dict[str, Any]] | None = None
+    derived: Derived | None = None  # the grid, points and locate inputs of each state
     ids: nav.Ids | None = None
     # frame analysis on the backend's models (``analyse.Analyser``), None: not served
     analyser: analyse.Analyser | None = None
@@ -212,22 +213,13 @@ def _usable(image: bytes, cam: dict[str, Any]) -> bool:
     return bool(rgb.shape[:2] == (cam["height"], cam["width"]))
 
 
-def _stored_frames(store: Store, name: str) -> dict[str, str]:
-    """The frames the map's latest version stores, name to camera id."""
-    latest = store.latest(name)
-    if latest is None:
-        return {}
-    return {str(r["name"]): str(r.get("camera_id", "")) for r in
-            store.version(name, latest)["frames"]}
-
-
 def check_bodies(req: dict[str, Any], cameras: dict[str, dict[str, Any]],
                  stored: dict[str, str], pending: dict[str, Any]) -> dict[int, bl.Body]:
     """The request's frames' body records (oms/2.15, api.md §4 "Body links"), each resolved
     with its camera's ``body_mount``; ``invalid_request`` naming the field when a mount is
     missing or not rigid, a motion is not rigid, its ``from`` names the frame itself, a frame
     of another camera, a request frame without ``body`` or no known frame (the request, the
-    map's latest version, a queued or running job: ``pending``, name to its ``FrameWork``), the
+    map's state, a queued or running job: ``pending``, name to its ``FrameWork``), the
     request's links form a cycle, or a ``none`` motion moved or is not standing at both ends."""
     frames = req["frames"]
     first: dict[str, int] = {}
@@ -315,14 +307,15 @@ def without_bodies(req: Any) -> Any:
                               if isinstance(f, dict) else f for f in frames]}
 
 
-def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, bytes],
+def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[str, bytes],
                 pending: dict[str, dict[str, Any]] | None = None,
                 pending_frames: dict[str, Any] | None = None) -> UpdateWork:
-    """The job of a valid ``UpdateRequest``, with the cameras (and ignore masks) it adds to the
+    """The job of a valid ``UpdateRequest`` of the map ``name``, whose state is ``base`` (None:
+    a new map), with the cameras (and ignore masks) it adds to the
     map, recorded when the job commits; ``invalid_request`` or ``camera_conflict`` otherwise. A
     frame may name a camera that an earlier job of the map, still queued or running, adds
     (``pending``): the job fails if that one does not commit it."""
-    known = store.cameras(name)
+    known = {} if base is None else base.cameras
     new: dict[str, dict[str, Any]] = {}
     masks: dict[str, tuple[str, bytes]] = {}
     part = FileParts(parts)
@@ -340,9 +333,9 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
         if "body_mount" in cam and not _rotation_ok(cam["body_mount"]["T_body_cam"]):
             raise invalid(f"{field}.body_mount.T_body_cam", f"{field}.body_mount.T_body_cam is "
                           "not a rigid transform (orthonormal rotation, last row 0 0 0 1)")
-        if cid in known:
+        if base is not None and cid in known:
             if not same_camera(known[cid], cam) or (
-                    digest is not None and digest != store.mask_digest(name, cid)):
+                    digest is not None and digest != base.mask_digest(cid)):
                 raise ApiError("camera_conflict", f"camera {cid!r} of map {name!r} is already "
                                "defined with other values: omit it, or use a new camera id",
                                {"field": field, "camera_id": cid, "known": known[cid]})
@@ -389,7 +382,9 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
                                 reject))
     # the bodies last (oms/2.15), their schema first: every earlier error keeps its precedence
     schema.validate("UpdateRequest", req)
-    bodies = check_bodies(req, cameras, _stored_frames(store, name), pending_frames or {})
+    stored = {} if base is None else {str(r["name"]): str(r.get("camera_id", ""))
+                                      for r in base.record["frames"]}
+    bodies = check_bodies(req, cameras, stored, pending_frames or {})
     for fw in frames:
         fw.body = bodies.get(fw.index)
     part.unreferenced()  # last: every other error keeps its precedence (api.md §1)
@@ -404,8 +399,8 @@ class Api:
     def __init__(self, service: Service) -> None:
         self.s = service
         # each map's last ``GRIDS_KEPT`` distinct grid requests with parameters of their own, the
-        # most recent last, computed again for every new version once it is published (map.md §6
-        # "Prepared answers"); in memory only
+        # most recent last, computed again right after each commit (map.md §6 "Prepared
+        # answers"); in memory only
         self.grid_asked: dict[str, tuple[nav.GridParams, ...]] = {}
 
     async def health(self, request: Request) -> Response:
@@ -471,24 +466,22 @@ class Api:
                            "for this upload — free disk space or send fewer frames",
                            {"free_bytes": free})
 
-    async def _update_work(self, name: str, req: dict[str, Any], parts: dict[str, bytes],
-                           dry: bool = False) -> UpdateWork:
-        """The job of an ``UpdateRequest`` (``update_work``), with the cameras and frames of the
-        map's queued and running jobs known to it."""
-        pending: dict[str, dict[str, Any]] = {}
-        pending_frames: dict[str, Any] = {}
+    def _known(self, request: Request, name: str
+               ) -> tuple[State | None, dict[str, dict[str, Any]], dict[str, Any]]:
+        """What an update of the map may name: the map's state (None: a new map), and the cameras
+        and frames of its queued and running jobs. The jobs first: one that commits meanwhile
+        has its frames in the state."""
+        cameras: dict[str, dict[str, Any]] = {}
+        frames: dict[str, Any] = {}
         for j in self.s.jobs.active_jobs(name):
-            pending.update(getattr(j.work, "cameras", None) or {})
-            pending_frames.update({fw.name: fw for fw in getattr(j.work, "frames", None) or []})
-        return await run_in_threadpool(update_work, self.s.store, name, req, parts,
-                                       None if dry else pending, pending_frames)
+            cameras.update(getattr(j.work, "cameras", None) or {})
+            frames.update({fw.name: fw for fw in getattr(j.work, "frames", None) or []})
+        return self._hold(request, self.s.store.reading_if_any(name)), cameras, frames
 
     def _submit(self, name: str, work: UpdateWork) -> Job:
         """The queued job of an update."""
-        latest = self.s.store.latest(name)
-        keyframes = len(self.s.store.version(name, latest)["frames"]) if latest else 0
         return self.s.jobs.submit(name, work, len(work.frames), camera_only(work), classes(work),
-                                  keyframes)
+                                  (self.s.store.meta(name) or {}).get("frames", 0))
 
     async def post_update(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
@@ -500,6 +493,8 @@ class Api:
         await run_in_threadpool(self.s.require_inference)
         if dry and self.s.dry_run is None:
             raise invalid("dry_run", "dry runs (?dry_run=1) are not served by this service")
+        # a dry run answers from the state the map has as it arrives (map.md §2 Reads)
+        known = self._known(request, name) if dry else None
         t0 = time.perf_counter()
         data = await read_body(request, self.s.upload_cap)
         self._room(data)
@@ -513,12 +508,14 @@ class Api:
             schema.validate("UpdateRequest", without_bodies(req))
         except ApiError as exc:
             raise schema.label_error(exc) from exc
-        work = await self._update_work(name, req, parts, dry)
+        base, cameras, frames = known or self._known(request, name)
+        work = await run_in_threadpool(update_work, name, base, req, parts,
+                                       None if dry else cameras, frames)
         _stage(request, "validate", t0)
         if dry:
             assert self.s.dry_run is not None
             t0 = time.perf_counter()
-            out = await run_in_threadpool(self.s.dry_run, work)
+            out = await run_in_threadpool(self.s.dry_run, work, base)
             _stage(request, "dry_run", t0)
             return body(out)
         self._own_name(name)  # again: nothing runs between this and the job that takes the name
@@ -544,88 +541,41 @@ class Api:
         job = self.s.jobs.cancel(request.path_params["id"])
         return JSONResponse(self.s.jobs.view(job))
 
-    def _version(self, request: Request) -> tuple[str, dict[str, Any], dict[str, Any]]:
-        name = check_name(request.path_params["name"])
-        raw = request.query_params.get("version")
-        n = None
-        if raw is not None:
-            n = whole(raw)
-            if n is None or n < 1:
-                raise invalid("version", "version must be a positive integer")
-        self.s.store.require(name)
-        n = self._hold(request, name, n)
-        return name, self.s.store.require(name), self.s.store.version(name, n)
+    @staticmethod
+    def _hold[T](request: Request, reading: AbstractContextManager[T]) -> T:
+        """A state kept until the request ends (``_wrap``)."""
+        stack: contextlib.ExitStack = request.scope.setdefault("oms_holds",
+                                                               contextlib.ExitStack())
+        return stack.enter_context(reading)
 
-    def _hold(self, request: Request, name: str, n: int | None) -> int:
-        """Retention keeps version ``n`` (None: the latest, read and held in one step) until the
-        request ends (map.md §2 Holds, ``_wrap``); returns it."""
-        stack = request.scope.setdefault("oms_holds", contextlib.ExitStack())
-        if n is not None:
-            stack.enter_context(self.s.store.hold(name, n))
-            return n
-        latest = stack.enter_context(self.s.store.hold_latest(name, required=True))
-        assert latest is not None  # else map_not_found
-        return int(latest)
+    def _state(self, request: Request) -> State:
+        """The state of the path's map as the request arrives, which answers it."""
+        return self._hold(request,
+                          self.s.store.reading(check_name(request.path_params["name"])))
+
+    async def _derive(self, state: State) -> DerivedState:
+        return await run_in_threadpool(self._derived().get, state)
 
     async def get_map(self, request: Request) -> Response:
-        name, meta, v = self._version(request)
-        return body(await self._summary(name, meta, v))
-
-    async def _bounds(self, name: str, v: dict[str, Any]) -> dict[str, Any]:
-        """A version's ``bounds_m``: the box of its cloud. A record from before ``bounds_of``
-        holds a box that covers the keyframe cameras too: its version's is taken from its derived
-        cloud instead."""
-        if v.get("bounds_of") == BOUNDS_OF_CLOUD:
-            return dict(v["bounds_m"])
-        dv = await run_in_threadpool(self._derived().get, name, v["version"])
-        return dict(await run_in_threadpool(dv.box))
-
-    async def _summary(self, name: str, meta: dict[str, Any], v: dict[str, Any]
-                       ) -> dict[str, Any]:
-        """A version's ``MapSummary`` (without ``schema``)."""
-        job = self.s.jobs.active_for(name)  # beside ``meta``, before the box may take a while
-        bounds = await self._bounds(name, v)
-        return ({
-            "map": name, "map_version": v["version"], "latest_version": meta["latest_version"],
-            "created_at": meta["created_at"], "frames": len(v["frames"]),
+        state = self._state(request)
+        v = state.record
+        job = self.s.jobs.active_for(state.map)  # as the state, before the box may take a while
+        # a state from before ``bounds_of`` holds a box that covers the keyframe cameras too: its
+        # box is taken from its cloud instead
+        bounds = v["bounds_m"] if v.get("bounds_of") == BOUNDS_OF_CLOUD else \
+            await run_in_threadpool((await self._derive(state)).box)
+        return body({
+            **state.header(), "created_at": v["created_at"], "frames": len(v["frames"]),
             "provisional_frames": sum(f["pose_state"] == "provisional" for f in v["frames"]),
-            "objects": v["objects"], "cameras": v.get("cameras", meta["cameras"]),
-            "bounds_m": bounds,
+            "objects": v["objects"], "cameras": v["cameras"], "bounds_m": bounds,
             "floor_z_m": v["floor_z_m"], "running_job": None if job is None else job.id,
-            # the version's label vocabulary (oms/2.3, map.md §5), without the defaults
+            # the map's label vocabulary (oms/2.3, map.md §5), without the defaults
             "labels": list(v.get("labels") or []),
-            "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"],
             # what the map's first update found (map.md §1, oms/2.24), when it found any
-            **({"prior_gravity": meta["prior_gravity"]} if meta.get("prior_gravity") else {})})
-
-    async def get_versions(self, request: Request) -> Response:
-        name = check_name(request.path_params["name"])
-        if "version" in request.query_params:
-            raise invalid("version", "GET …/versions takes no ?version: it lists every kept "
-                          "version, and latest_version names the newest")
-        # one version answers (high_level_spec.md §5): the latest, held so retention keeps it,
-        # and the versions kept up to it, never one a concurrent commit adds meanwhile
-        latest = self._hold(request, name, None)
-        versions = await run_in_threadpool(self.s.store.versions, name, latest)
-        return body({"map": name, "latest_version": latest, "versions": versions})
-
-    async def post_revert(self, request: Request) -> Response:
-        name = check_name(request.path_params["name"])
-        self.s.store.require(name)
-        media = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if media != "application/json":  # a request without images (api.md §1)
-            raise invalid("body", f"the body must be application/json, got {media or 'none'}")
-        data = await read_body(request, self.s.upload_cap)
-        req = schema.parse(data, "the body", "body")
-        schema.validate("RevertRequest", req)
-        with self.s.jobs.holding(name):  # map_busy while a job registers or fuses
-            n = await run_in_threadpool(self.s.store.revert, name, int(req["to_version"]))
-        self._hold(request, name, n)
-        return body(await self._summary(name, self.s.store.require(name),
-                                        self.s.store.version(name, n)))
+            **({"prior_gravity": v["prior_gravity"]} if v.get("prior_gravity") else {})})
 
     def _derived(self) -> Derived:
-        assert self.s.derived is not None, "the service derives versions (main.serve)"
+        assert self.s.derived is not None, "the service derives states (main.serve)"
         return self.s.derived
 
     def _ids(self) -> nav.Ids:
@@ -635,7 +585,7 @@ class Api:
 
     async def get_grid(self, request: Request) -> Response:
         t0 = time.perf_counter()
-        name, meta, v = self._version(request)
+        state = self._state(request)
         q = request.query_params
         cell = nav.number(q, "cell_m", nav.DEFAULT_CELL_M, nav.MIN_CELL_M, nav.MAX_CELL_M)
         z_min = nav.number(q, "z_min", nav.DEFAULT_Z_BAND[0])
@@ -650,17 +600,15 @@ class Api:
             raise invalid("z_max", f"z_max ({z_max}) must be above z_min ({z_min})")
         if cap <= 0:
             raise invalid("height_cap_m", f"height_cap_m ({cap}) must be above the floor (> 0)")
-        dv = await run_in_threadpool(self._derived().get, name, v["version"])
+        dv = await self._derive(state)
         _stage(request, "derive", t0)
         t1 = time.perf_counter()
         asked = (cell, z_min, z_max, foot, cap, disc)
         answer = await run_in_threadpool(nav.grid_answer, dv, self._ids(), *asked)
-        # the default one is computed before every publication; a look at an earlier version asks
-        # for no later one
-        if asked != nav.DEFAULT_GRID and v["version"] == meta["latest_version"]:
-            others = [p for p in self.grid_asked.get(name, ()) if p != asked]
-            self.grid_asked[name] = (*others, asked)[-GRIDS_KEPT:]
-        out = body(answer.body)
+        if asked != nav.DEFAULT_GRID:  # the default one is computed before every commit
+            others = [p for p in self.grid_asked.get(state.map, ()) if p != asked]
+            self.grid_asked[state.map] = (*others, asked)[-GRIDS_KEPT:]
+        out = body({**state.header(), **answer.body})
         _stage(request, "grid", t1)
         # what the client waits for: the whole read, the body serialised, a cold read too
         self.s.timings.add("grid_read", time.perf_counter() - t0)
@@ -668,17 +616,16 @@ class Api:
 
     async def get_objects(self, request: Request) -> Response:
         t0 = time.perf_counter()
-        name, _, v = self._version(request)
-        derived = self._derived()
-        dv = await run_in_threadpool(derived.get, name, v["version"])
-        got = await run_in_threadpool(objects_read.body, self.s.store, derived, self._ids(), dv)
-        out = body(got)
+        state = self._state(request)
+        dv = await self._derive(state)
+        out = body({**state.header(),
+                    **await run_in_threadpool(objects_read.content, self._ids(), dv)})
         _stage(request, "objects", t0)
         self.s.timings.add("objects_read", time.perf_counter() - t0)  # as the client waits
         return out
 
     async def get_points(self, request: Request) -> Response:
-        name, _, v = self._version(request)
+        state = self._state(request)
         q = request.query_params
         lo, hi = nav.vec3(q, "min"), nav.vec3(q, "max")
         if (hi < lo).any():
@@ -688,19 +635,18 @@ class Api:
         assert voxel is not None and cap is not None
         if cap != int(cap):
             raise invalid("max_points", "max_points must be an integer")
-        dv = await run_in_threadpool(self._derived().get, name, v["version"])
-        return body(await run_in_threadpool(nav.points, dv, lo, hi, voxel, int(cap)))
+        dv = await self._derive(state)
+        return body({**state.header(),
+                     **await run_in_threadpool(nav.points, dv, lo, hi, voxel, int(cap))})
 
     async def _birdseye(self, request: Request) -> tuple[bytes, dict[str, Any]]:
         t0 = time.perf_counter()
-        name, _, v = self._version(request)
-        derived = self._derived()
-        dv = await run_in_threadpool(derived.get, name, v["version"])
-        objects = await run_in_threadpool(objects_read.body, self.s.store, derived, self._ids(),
-                                          dv)
-        out = await run_in_threadpool(birdseye_read.read, dv, objects)
+        state = self._state(request)
+        dv = await self._derive(state)
+        objects = await run_in_threadpool(objects_read.content, self._ids(), dv)
+        png, meta = await run_in_threadpool(birdseye_read.read, dv, objects)
         _stage(request, "birdseye", t0)
-        return out
+        return png, {**state.header(), **meta}
 
     async def get_birdseye_png(self, request: Request) -> Response:
         png, _ = await self._birdseye(request)
@@ -713,8 +659,7 @@ class Api:
     async def post_locate(self, request: Request) -> Response:
         """Locate frames (api.md §6); with ``update_map``, also start an ordinary update with
         them: checked as one before anything runs, queued once locate has answered."""
-        name = check_name(request.path_params["name"])
-        self.s.store.require(name)
+        state = self._state(request)
         t0 = time.perf_counter()
         data = await read_body(request, self.s.upload_cap)
         parts = parse_multipart(request.headers.get("content-type", ""), data)
@@ -726,34 +671,29 @@ class Api:
         schema.validate("LocateRequest", req)
         adds = bool(req.get("update_map"))
         if adds:
-            if "version" in req:
-                raise invalid("update_map", "update_map: an update never starts from a chosen "
-                              "version: omit version, or update_map")
             await run_in_threadpool(self.s.require_inference)
             self._room(data)
-        # which map this is: the job of ``update_map`` starts on no other one of its name
-        made = self.s.store.require(name)["created_at"]
-        # the version it answers from, held from now until it ends (map.md §2 Holds)
-        # (JSON Schema's integer takes 8.0 too)
-        n = self._hold(request, name, int(req["version"]) if "version" in req else None)
-        frames = await run_in_threadpool(nav.locate_frames, self.s.store, name, req, parts)
-        work = await self._update_work(
-            name, {k: v for k, v in req.items() if k != "update_map"}, parts) if adds else None
-        if work is not None:
-            work.map_created_at = made
-        v = self.s.store.version(name, n)
-        dv = await run_in_threadpool(self._derived().get, name, v["version"])
+        frames = await run_in_threadpool(nav.locate_frames, state, req, parts)
+        work = None
+        if adds:
+            base, cameras, known = self._known(request, state.map)
+            work = await run_in_threadpool(
+                update_work, state.map, base, {k: v for k, v in req.items() if k != "update_map"},
+                parts, cameras, known)
+        dv = await self._derive(state)
         _stage(request, "prepare", t0)
         t0 = time.perf_counter()
         results = await run_in_threadpool(nav.locate, self._derived(), dv, frames)
         dt = time.perf_counter() - t0
         _stage(request, "locate", t0)
         self.s.timings.add("locate_per_frame", dt / len(frames), len(frames))
-        out = {"map": name, "map_version": v["version"], "scale_source": v["scale_source"],
-               "scale_sigma_rel": v["scale_sigma_rel"], "frames": results}
+        out = {**state.header(), "frames": results}
         if work is not None:
-            self.s.store.require(name, made)  # deleted meanwhile: this update makes no map
-            out["job"] = self._submit(name, work).queued_view
+            # its job adds to the map the frames were located in, never to another one of its
+            # name, nor makes one: that map may have been deleted meanwhile
+            work.map_created_at = state.record["created_at"]
+            self.s.store.require(state.map, work.map_created_at)
+            out["job"] = self._submit(state.map, work).queued_view
         return body(out)
 
     async def post_analyse(self, request: Request) -> Response:
@@ -772,21 +712,15 @@ class Api:
             schema.validate("AnalyseRequest", req)
         except ApiError as exc:
             raise schema.label_error(exc) from exc
-        dv = records = None
-        if "map" in req:
-            # the map's latest version, held until the answer ends (map.md §2 Holds): its
-            # cameras, vocabulary, scale, floor and objects
-            name = check_name(req["map"])
-            self.s.store.require(name)
-            n = self._hold(request, name, None)
-        work = await run_in_threadpool(analyse.work, self.s.store, req, parts)
-        if "map" in req:
-            derived = self._derived()
-            dv = at = await run_in_threadpool(derived.get, name, n)
+        state = dv = records = None
+        if "map" in req:  # its cameras, vocabulary, scale, floor and objects
+            state = self._hold(request, self.s.store.reading(check_name(req["map"])))
+        work = await run_in_threadpool(analyse.work, state, req, parts)
+        if state is not None:
+            dv = at = await self._derive(state)
 
             def records() -> list[dict[str, Any]]:
-                got: list[dict[str, Any]] = objects_read.body(self.s.store, derived,
-                                                              self._ids(), at)["objects"]
+                got: list[dict[str, Any]] = objects_read.content(self._ids(), at)["objects"]
                 return got
 
         _stage(request, "validate", t0)
@@ -821,8 +755,8 @@ def _wrap(handler: Callable[[Request], Awaitable[Response]]
                                            f"{exc}", {"stage": handler.__name__}))
         finally:
             holds = request.scope.pop("oms_holds", None)
-            if holds is not None:  # the versions the read used (``Api._hold``)
-                holds.close()
+            if holds is not None:  # the states it used, deleted now if replaced (``Api._hold``)
+                await run_in_threadpool(holds.close)
     return run
 
 
@@ -848,16 +782,16 @@ def create_app(service: Service) -> ASGIApp:
     if service.derived is not None:
         derived = service.derived
 
-        def reads(dv: DerivedVersion, files: dict[str, Any]) -> None:
-            """A version's default grid (5 cm) and objects answers, before it is published."""
+        def reads(dv: DerivedState) -> None:
+            """A state's default grid (5 cm) and objects answers, before its commit."""
             nav.grid_answer(dv, api._ids(), *nav.DEFAULT_GRID)
-            objects_read.body(service.store, derived, api._ids(), dv, files)
+            objects_read.content(api._ids(), dv)
 
-        def asked_grids(dv: DerivedVersion) -> None:
-            """The grids last asked for of the map, on its new version, the most recent first
+        def asked_grids(dv: DerivedState) -> None:
+            """The grids last asked for of the map, on its new state, the most recent first
             (map.md §6)."""
             for asked in reversed(api.grid_asked.get(dv.name, ())):
-                if derived._is_latest(dv):  # else a newer version's own turn comes
+                if service.store.is_current(dv.state):  # else a newer state's own turn comes
                     with contextlib.suppress(ApiError):  # this one refused: the other still is
                         nav.grid_answer(dv, api._ids(), *asked)
 

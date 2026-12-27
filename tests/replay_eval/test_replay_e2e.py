@@ -89,10 +89,10 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert res["label_rule"]["examples"]["Apple_1"] == "apple"
     assert ov["objects.label_agreement"]["value"] == 1.0
     runs = res["episodes"]["e041"]["runs"]
-    # evaluation.md "Camera poses": frame.shift locates images without a prior in each version
-    # and the one before it, and the result states how many were left out
+    # evaluation.md "Camera poses": frame.shift locates images without a prior before each
+    # update and after its commit, and the result states how many were left out
     pairs = runs["metric"]["info"]["frame_shift"]
-    assert pairs and all(p["to"] == p["from"] + 1 and p["images"] >= 1 for p in pairs)
+    assert pairs and all(p["updated_at"] and p["images"] >= 1 for p in pairs)
     assert ov["frame.shift"]["value"]["pos_m"] == pytest.approx(0.0, abs=1e-9)
     assert not any(p.endswith(("/frames", "/pose")) for _, p in fake.requests)
     assert ov["diag.prior_residual_m"]["value"] == pytest.approx(0.01)
@@ -107,7 +107,8 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
                 "reads.atomic", "contract.schema_valid", "contract.server_timing",
                 "grid.camera_cells_free", "features.region_set", "contract.band_as_asked",
                 "passages.door_recall", "passages.geometry", "objects.relations",
-                "contract.revert"):
+                "contract.updated_at_increases",
+                "contract.unchanged_without_commit"):
         assert ov[mid]["value"] == 1.0, (mid, ov[mid])
     assert ov["diag.ambiguity_null_on_right"]["value"] == 1.0
     assert ov["diag.locate_pos_error_m"]["status"] == "info"
@@ -226,7 +227,7 @@ def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
     (bad / "truth.jsonl").write_text('{"kind": "meta", "robot": "unknown_bot"}\n')
     houses = tmp_path / "houses"
     houses.mkdir()
-    cfg = base_config(syn, fail_route="/grid", busy_once=True)
+    cfg = base_config(syn, fail_route="/grid", unready_once=True)
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--house", str(houses), "--priors", "none",
                   "--no-probes", "--no-height", "--machine", "m4max", rc=1)
@@ -243,16 +244,15 @@ def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
 def test_retry_timeout_and_monocular(base_episode: tuple[Path, synth.Synth],
                                      tmp_path: Path) -> None:
     root, syn = base_episode
-    cfg = base_config(syn, busy_once=True, capabilities=["O1", "O2", "O4"], eta=None)
+    cfg = base_config(syn, unready_once=True, capabilities=["O1", "O2", "O4"], eta=None)
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--priors", "none", "--no-height",
                   "--retry-wait-s", "0", "--targets", str(write(tmp_path / "t.json", {"metrics": {
-                      "update.readable_latency": {"op": "<=", "value": 1e-9},
-                      "revert.latency": {"op": "<=", "value": 2.0}}})))
+                      "update.readable_latency": {"op": "<=", "value": 1e-9}}})))
     ov = res["overall"]
     assert ov["diag.scale_error_monocular"]["status"] == "info"
     assert ov["update.readable_latency"]["status"] == "fail"
-    assert ov["revert.latency"]["status"] == "pass"
+    assert "error" not in res["episodes"]["e041"]["runs"]["none"]  # the first answer was retried
     cfg = base_config(syn, durations=(0.0, 0.05, 30.0))
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r2.json", "--priors", "metric", "--job-timeout-s",

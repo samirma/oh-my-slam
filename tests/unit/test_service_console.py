@@ -249,7 +249,7 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
     """ui.md §1, §9, §12, §13 and D2, D10. Reads: the console's routes (paths.mjs ROUTES, which every
     path it reads must match, tests/ui/load.test.mjs) match the path of no endpoint but a GET one.
     Writes: WRITES holds an update, its dry run, the deletes of a map and of a job, and the locate
-    of an input image; no frame analysis, revert or any other write of the API, and no script but paths.mjs names one."""
+    of an input image; no frame analysis or any other write of the API, and no script but paths.mjs names one."""
     from oh_my_slam.service.routes import ENDPOINTS
 
     src = (UI / "js" / "paths.mjs").as_uri()
@@ -267,8 +267,8 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
     for route in routes:
         assert any(route.match(p) for p in gets), route.pattern  # each names a GET read
     writes = [e for e in ENDPOINTS if e.method != "GET"]
-    assert {e.handler for e in writes} >= {"post_update", "post_revert", "post_locate",
-                                           "delete_map", "post_analyse"}
+    assert {e.handler for e in writes} >= {"post_update", "post_locate", "delete_map",
+                                           "post_analyse"}
     for e in writes:
         p = _sample(e.path)
         # DELETE /api/maps/{name} and /api/jobs/{id} share their paths with reads
@@ -281,7 +281,7 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
                     ["POST", "/api/maps/m/locate"]]
     for m, path in sent:
         assert any(m == verb and w.match(path) for verb, w in patterns), path
-    write_words = re.compile(r"/(updates|revert|locate|analyse|cancel)\b|dry_run|"
+    write_words = re.compile(r"/(updates|locate|analyse|cancel)\b|dry_run|"
                              r"""\bmethod\s*:\s*['"](?!GET)|['"](POST|PUT|PATCH|DELETE)['"]""")
     for p in _files():
         if p.suffix in (".mjs", ".js", ".html") and p.name != "paths.mjs":
@@ -291,7 +291,7 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
 
 def test_every_read_of_the_page_goes_through_the_loader_with_the_limits_of_section_9() -> None:
     """ui.md §9 and D10: the page sends the API's reads through its one Loader (4 in flight, heavy
-    reads one at a time and kept per version) and polls through one PollSet of Pollers (2 s, backing
+    reads one at a time, their answers kept by reads.mjs) and polls through one PollSet of Pollers (2 s, backing
     off to 30 s, the spacing kept per name across a stop),
     both with the limits tests/ui/load.test.mjs checks; only the texts file is read around them."""
     main = _text(UI / "js" / "main.mjs")
@@ -319,7 +319,7 @@ def test_the_bird_s_eye_reads_have_no_layers_option_and_the_console_sends_none()
     reads = [e for e in ENDPOINTS if e.path.startswith("/api/maps/{name}/birdseye")]
     assert len(reads) == 2
     for e in reads:
-        assert {p.name for p in e.params} <= {"name", "version"}, e.path
+        assert {p.name for p in e.params} <= {"name"}, e.path
     paths = _text(UI / "js" / "paths.mjs")
     for line in paths.splitlines():
         if "birdseye" in line:
@@ -446,7 +446,8 @@ def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> Non
 
 # the modules that compute from a body: no page element, so Node's runner tests them as they are
 LOGIC = ("api.mjs", "compose.mjs", "fields.mjs", "format.mjs", "fragment.mjs", "geom.mjs",
-         "images.mjs", "load.mjs", "mat.mjs", "paths.mjs")
+         "images.mjs", "last_camera.mjs", "load.mjs", "located.mjs", "mat.mjs", "paths.mjs",
+         "reads.mjs")
 
 
 def test_the_logic_lives_in_modules_that_touch_no_page_element() -> None:
@@ -549,17 +550,17 @@ def test_the_map_list_is_empty_then_lists_committed_maps(ui: Console) -> None:
     assert ui.get("/api/maps", "Maps") == {"schema": schema.SCHEMA_VERSION, "maps": []}
     job = ui.update("b-map", 3)
     assert job["state"] == "committed"
-    ui.update("a-map", 2)
-    ui.update("a-map", 2, start=2)
+    first = ui.update("a-map", 2)
+    last = ui.update("a-map", 2, start=2)
     doc = ui.get("/api/maps", "Maps")
     assert [m["name"] for m in doc["maps"]] == ["a-map", "b-map"]
     a = doc["maps"][0]
-    versions = ui.get("/api/maps/a-map/versions", "Versions")["versions"]
-    assert a["latest_version"] == 2 and a["kept_versions"] == len(versions) == 2
-    assert a["frames"] == versions[-1]["frames"] and a["objects"] == versions[-1]["objects"]
-    assert a["updated_at"] == versions[-1]["created_at"]
     summary = ui.get("/api/maps/a-map", "MapSummary")
-    assert a["created_at"] == summary["created_at"]
+    assert a["created_at"] == first["updated_at"] < a["updated_at"] == last["updated_at"]
+    assert {k: summary[k] for k in ("created_at", "updated_at")} == {
+        k: a[k] for k in ("created_at", "updated_at")}
+    assert a["frames"] == 4
+    assert a["objects"] == len(ui.get("/api/maps/a-map/objects", "Objects")["objects"])
     assert a["running_job"] is None and a["active_jobs"] == 0
 
 
@@ -573,67 +574,17 @@ def test_the_map_list_names_active_jobs(ui: Console, monkeypatch: pytest.MonkeyP
     assert entry["running_job"] == "j1" and entry["active_jobs"] == 2
 
 
-def test_the_map_list_reads_only_the_index_and_skips_what_is_not_a_map(tmp_path: Path) -> None:
-    store = Store(tmp_path / "data")
-    store.create()
-    (store.maps / ".scratch").mkdir()  # not a map name
-    (store.maps / "file.txt").write_text("x")  # not a folder
-    (store.maps / "empty").mkdir()  # no map.json
-    (store.maps / "pending").mkdir()
-    (store.maps / "pending" / "map.json").write_text(json.dumps({"latest_version": None}))
-    old = store.maps / "old"  # committed before the index was kept
-    (old / "versions").mkdir(parents=True)
-    (old / "map.json").write_text(json.dumps({"latest_version": 1, "created_at": None,
-                                              "cameras": {}}))
-    (old / "versions" / "1.json").write_text(json.dumps({
-        "version": 1, "created_at": "2026-01-01T00:00:00Z", "frames": [{"name": "a"}],
-        "objects": 2, "scale_source": "metric_priors", "scale_sigma_rel": 0.01}))
-    gone = store.maps / "gone"  # its latest version file is missing
-    gone.mkdir()
-    (gone / "map.json").write_text(json.dumps({"latest_version": 3, "created_at": "x"}))
-    listed = [{
-        "name": "old", "latest_version": 1, "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z", "frames": 1, "objects": 2, "kept_versions": 1}]
-    before = (old / "map.json").read_text()
-    assert store.map_list() == listed
-    # a read: it wrote nothing (the service's start fills an index, ``index_versions``)
-    assert (old / "map.json").read_text() == before
-    (old / "versions" / "1.json").write_text("not json")  # unreadable: left out
-    assert store.map_list() == []
-    (old / "versions" / "1.json").write_text(json.dumps({
-        "version": 1, "created_at": "2026-01-01T00:00:00Z", "frames": [{"name": "a"}],
-        "objects": 2}))
-    store.index_versions("old")  # once indexed, no version's content is read
-    (old / "versions" / "1.json").write_text("not read")
-    assert store.map_list() == listed
-
-
-def test_the_service_start_indexes_versions_committed_before_the_index(tmp_path: Path) -> None:
-    store = Store(tmp_path / "data")
-    assert store.index_versions() == {}  # no maps folder yet
-    store.create()
-    (store.maps / "file.txt").write_text("x")  # not a map
-    (store.maps / "pending").mkdir()
-    (store.maps / "pending" / "map.json").write_text(json.dumps({"latest_version": None}))
-    old = store.maps / "old"
-    (old / "versions").mkdir(parents=True)
-    (old / "map.json").write_text(json.dumps({
-        "latest_version": 3, "created_at": "2026-01-01T00:00:00Z", "cameras": {},
-        "index": {"3": {"version": 3, "created_at": "2026-01-03T00:00:00Z", "kind": "update",
-                        "job_id": "j3", "reverted_to": None, "frames": 5, "objects": 0}}}))
-    for n in (1, 2, 3):
-        (old / "versions" / f"{n}.json").write_text(json.dumps({
-            "version": n, "created_at": f"2026-01-0{n}T00:00:00Z", "frames": [{"name": "a"}],
-            "job_id": f"j{n}"}))
-    (old / "versions" / "2.json").write_text("{broken")  # unreadable: never indexed
-    store.index_versions()
-    index = json.loads((old / "map.json").read_text())["index"]
-    assert sorted(index) == ["1", "3"] and index["1"]["job_id"] == "j1"
-    assert index["3"]["frames"] == 5  # an indexed version is not read again
-    before = (old / "map.json").stat().st_mtime_ns
-    assert store.index_versions("old") == index  # nothing new: map.json is not rewritten
-    assert (old / "map.json").stat().st_mtime_ns == before
-    assert store.index_versions("pending") == {}
+def test_the_map_list_skips_what_is_not_a_map(ui: Console) -> None:
+    ui.update("m", 2)
+    listed = ui.get("/api/maps", "Maps")
+    maps = ui.service.store.maps
+    (maps / ".scratch").mkdir()  # not a map name
+    (maps / "file.txt").write_text("x")  # not a folder
+    (maps / "empty").mkdir()  # no map.json
+    (maps / "pending").mkdir()
+    (maps / "pending" / "map.json").write_text("{}")  # nothing committed
+    assert ui.get("/api/maps", "Maps") == listed
+    assert [m["name"] for m in listed["maps"]] == ["m"]
 
 
 # -- the job list (api.md §10) -----------------------------------------------------------------
@@ -650,7 +601,7 @@ def test_the_job_list_is_newest_first_without_inputs(ui: Console) -> None:
     assert e["frames"] == 2 and e["statuses"] == {"registered": 2, "provisional": 0,
                                                    "kept_at_prior": 0, "rejected": 0}
     assert e["accepted"] is True and e["failed_checks"] == [] and e["error_code"] is None
-    assert e["result_version"] == first["result_version"] and e["state"] == "committed"
+    assert e["updated_at"] == first["updated_at"] and e["state"] == "committed"
     only = ui.get("/api/jobs?map=m", "Jobs")["jobs"]
     assert [j["job_id"] for j in only] == [first["job_id"]]
     assert ui.get("/api/jobs?map=nowhere", "Jobs") == {"schema": schema.SCHEMA_VERSION,
@@ -696,7 +647,7 @@ def test_job_entries_of_every_state(tmp_path: Path) -> None:
         assert schema.problems("JobEntry", e) == [], e
     q, f, r = entries
     assert q["statuses"] is None and q["frames"] == 3 and q["accepted"] is None
-    assert q["failed_checks"] == [] and q["error_code"] is None and q["ended_at"] is None
+    assert q["updated_at"] is None and q["failed_checks"] == [] and q["error_code"] is None and q["ended_at"] is None
     assert f["error_code"] == "internal" and f["statuses"]["rejected"] == 1
     assert r["accepted"] is False and r["failed_checks"] == ["max_rejected_share"]
     assert r["statuses"] == {"registered": 0, "provisional": 0, "kept_at_prior": 1, "rejected": 1}

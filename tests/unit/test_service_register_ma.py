@@ -20,7 +20,7 @@ from oh_my_slam.service import prior_first
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
 from oh_my_slam.service.update import FrameWork, UpdateWork
-from tests.fakes.service import FakeBackend
+from tests.fakes.service import FakeBackend, state
 from tests.synth.room import base_pose
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, frames_for, shot
@@ -83,7 +83,7 @@ def test_a_camera_only_map_turning_in_place(client: Client) -> None:
         cos = (np.trace(rel_true[:3, :3].T @ rel[:3, :3]) - 1) / 2
         assert np.degrees(np.arccos(min(1.0, cos))) < 0.5
         assert np.linalg.norm(rel[:3, 3] - rel_true[:3, 3]) < 0.02
-    v = client.service.store.version("m")
+    v = client.record("m")
     assert {f["method"] for f in v["frames"][1:]} == {"rotation"}
     assert job["quality"]["failed_checks"] == []
     # map.md §1: a rotation-only frame counts its rotation only, here none
@@ -123,7 +123,7 @@ def test_camera_only_frames_on_a_map_with_priors(client: Client) -> None:
     # origin (map.md §3); a frame registered on its prior and depth, at its own sigma
     from oh_my_slam.mapping.anchored import AnchoredMap
 
-    kfs = {k.name: k for k in AnchoredMap.load(client.service.store.mapper_dir("m")).keyframes}
+    kfs = {k.name: k for k in AnchoredMap.load(state(client.service.store).mapper).keyframes}
     assert kfs["n0"].multi_view and kfs["n0"].sigma_pos_m >= 0.15
     assert (kfs["n0"].placed or {})["solve"] < 0.01
     assert 0 < (kfs["a1"].placed or {})["solve"] <= kfs["a1"].sigma_pos_m
@@ -183,7 +183,7 @@ def test_camera_only_maps_record_depth_residuals(client: Client) -> None:
     nf, nfiles = ma_frames(client, [base_pose(0, -0.3), base_pose(0, 0.3)], tag="n", trust=None)
     job = client.update("m", nf, nfiles)
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 2
-    am = AnchoredMap.load(client.service.store.mapper_dir("m"))
+    am = AnchoredMap.load(state(client.service.store).mapper)
     assert len(am.scale.depth_residuals.get("sensor", [])) >= 2
 
 

@@ -261,8 +261,7 @@ export function edgePattern(struck, partial) {
 
 // The plan view's line dash (canvas setLineDash, pixels) of an object footprint's side (ui.md
 // §4, §10 "Never by hue alone"): solid; a side a partial axis crosses dashed; a struck record's
-// sides dotted, its partial sides dash-dotted. A version compared (ghost) is drawn with the same
-// dashes, thinner and grey, so its partial extents stay apart too.
+// sides dotted, its partial sides dash-dotted.
 export const PLAN_DASH = Object.freeze({ solid: [], partial: [6, 4], struck: [2, 4], struckPartial: [8, 3, 2, 3] });
 export function sideDash(struck, partial) {
   if (struck) return partial ? PLAN_DASH.struckPartial : PLAN_DASH.struck;
@@ -282,6 +281,34 @@ export function movedArrow3d(from, to, head = 0.1) {
     out.push([to, [to[0] + head * Math.cos(t), to[1] + head * Math.sin(t), to[2]]]);
   }
   return out;
+}
+
+// The dash of a camera's mark (ui.md §10 "Never by hue alone"): solid; dashed when stale; dotted
+// when its pose is uncertain (`kept_at_prior`); dash-dotted when both. `CAMERA_DASH` in the plan
+// view's pixels, `CAMERA_DASH_3D` in metres.
+export const CAMERA_DASH = Object.freeze({ solid: [], stale: [3, 2], uncertain: [1, 3], both: [6, 2, 1, 2] });
+export const CAMERA_DASH_3D = Object.freeze({ solid: null, stale: [0.03, 0.02], uncertain: [0.006, 0.014], both: [0.04, 0.012, 0.006, 0.012] });
+export function cameraDash(mark, dashes = CAMERA_DASH) {
+  return dashes[mark.stale && mark.uncertain ? 'both' : mark.stale ? 'stale' : mark.uncertain ? 'uncertain' : 'solid'];
+}
+
+// The corners of the last camera's mark in the plan view, as pixel offsets from its place on the
+// screen: a triangle of radius `r` with a corner along the heading (up when it has none). The
+// input image's diamond lies inside it.
+export function triangle(headingDeg, r) {
+  return [0, 120, 240].map((turn) => {
+    const a = ((headingDeg ?? 90) + turn) / DEG;
+    return [r * Math.cos(a), -r * Math.sin(a)];
+  });
+}
+
+// A camera whose intrinsics are not known, in the 3-D view (ui.md §5), as [start, end] pairs: a line
+// of `depth` metres along its optical axis and one half as long along its up (-y) axis.
+export function cameraAxes(T, depth) {
+  const c = position(T);
+  const { d, f } = axes(T);
+  const along = (v, len) => c.map((x, i) => x + v[i] * len);
+  return [[c, along(f, depth)], [c, along(d, -depth / 2)]];
 }
 
 // A camera's frustum (ui.md §5): its centre and the four image corners at depth `depth` metres,

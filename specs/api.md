@@ -5,11 +5,9 @@ Part of the [high-level specification](../high_level_spec.md) (§6). Every JSON 
 [`UpdateRequest`].
 
 ```sh
-server.sh [--port <n>] [--host <addr>] [--data <folder>] [--keep-versions <n>]
+server.sh [--port <n>] [--host <addr>] [--data <folder>]
 server.sh --status | --stop
 ```
-
-`--keep-versions` belongs to O2 (map.md §2).
 
 ## 1. Service
 
@@ -35,7 +33,7 @@ server.sh --status | --stop
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
-  * Every JSON response carries `schema` (the schema version, e.g. `"oms/2.9"`), except
+  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.0"`), except
     `/api/openapi.json`, which is an OpenAPI document.
   * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
     diagnostic request telemetry for operators and profilers, and is the stated exception to
@@ -45,8 +43,8 @@ server.sh --status | --stop
     `DryRun.predicted_s` predictions); a header figure that measures the same stage is the same
     measurement in the header's unit, not an independent timing, and no client-decision fact or
     estimate is taken from the header.
-  * No information the client acts on or uses to interpret an answer — a map or version id, job
-    id or state, pose, scale, object, grid value, status, uncertainty or error fact — is carried
+  * No information the client acts on or uses to interpret an answer — a map name or its
+    `updated_at`, job id or state, pose, scale, object, grid value, status, uncertainty or error fact — is carried
     only in headers. Other headers serve transport (`Location`, which duplicates `job_id` in
     the body, `ETag` and cache headers) or the diagnostic `Server-Timing` above.
 * **Access.** Requests from the LAN are accepted without authentication: the service is meant
@@ -70,16 +68,14 @@ serves them, in no group. Each other endpoint's group or groups are named below 
 | `POST /api/maps/{name}/updates?dry_run=1` | Check frames, write nothing (O10) | [`UpdateRequest`] → 200 [`DryRun`] |
 | `GET /api/jobs/{id}` | Job state and result (O3, or O3-jobs) | → [`Job`] |
 | `DELETE /api/jobs/{id}` | Cancel a job (O3, or O3-jobs) | → [`Job`] |
-| `GET /api/maps/{name}` | Map summary, with the version's label vocabulary (O1) | → [`MapSummary`] |
-| `GET /api/maps/{name}/versions` | Kept versions (O2) | → [`Versions`] |
-| `POST /api/maps/{name}/revert` | Commit a copy of a kept version (O2) | [`RevertRequest`] → [`MapSummary`] |
+| `GET /api/maps/{name}` | Map summary, with the map's label vocabulary (O1) | → [`MapSummary`] |
 | `GET /api/maps/{name}/objects` | Object records (O8) | → [`Objects`] |
 | `GET /api/maps/{name}/grid` | Navigation grid (O6) | → [`Grid`] |
 | `GET /api/maps/{name}/points` | Fused points inside a box (O6) | → [`Points`] |
 | `GET /api/maps/{name}/birdseye.png` | Bird's-eye image (O1) | → `image/png` |
 | `GET /api/maps/{name}/birdseye` | Its metadata (O1) | → [`Birdseye`] |
 | `POST /api/maps/{name}/locate` | Locate frames in the map (O5); with `update_map`, also start an update with them (§6; the update's groups too) | [`LocateRequest`] → [`Locate`] |
-| `DELETE /api/maps/{name}` | Delete the map and its versions (O2) | → 204 |
+| `DELETE /api/maps/{name}` | Delete the map (O2, §5) | → 204 |
 | `POST /api/frames/analyse` | Analyse one frame, no map change (O7) | [`AnalyseRequest`] → [`Analysis`] |
 
 Groups of §4's endpoints: non-dry-run `POST /api/maps/{name}/updates` is the `O1` update of the
@@ -87,17 +83,13 @@ anchored map and returns `O4` per-input statuses in `inputs[]`. When it runs an 
 that behaviour belongs to `O3`, or to its part `O3-jobs` (high_level_spec.md §12); `capabilities`
 lists `O3-jobs` instead of `O3` for that subset, and either entry serves `GET /api/jobs/{id}`,
 `DELETE /api/jobs/{id}` and polling the update. With neither `O3` nor `O3-jobs` an update commits
-one version and blocks fusion before answering `202` with that job (§12), so its `inputs[]` are in
+once, after a fusion that blocks, before answering `202` with that job (§12), so its `inputs[]` are in
 the `202` body. `accept_if` is `O9` (map.md §4), and `?dry_run=1` is `O10`. `O4` is per-input
-status in update and dry-run results; map deletion and retention are `O2` (§5, map.md §2).
+status in update and dry-run results; map deletion is `O2` (§5).
 
-Every `GET` under `/api/maps/{name}`, except `/versions`, accepts `?version=<n>` and names its
-version in `map_version`. `GET …/versions` lists every kept version (§5), so its response has no
-`map_version` (its `latest_version` names the newest), and a `?version` sent to it answers 400
-`invalid_request` with `details.field: "version"`.
-
-`GET /api/maps` and `GET /api/jobs` are not reads of one map: they take no `?version` and name
-no `map_version`.
+Every `GET` under `/api/maps/{name}`, a locate and a dry run answer from the map's current state and
+name it in `updated_at` (map.md §2, `updated_at` and Reads). No parameter or field asks for an
+earlier one.
 
 An unknown route answers HTTP 404 and a known route with another method HTTP 405, both with the
 error code `invalid_request` (§9).
@@ -106,9 +98,8 @@ error code `invalid_request` (§9).
 
 * **`cameras`** — a dictionary from `camera_id` to [`Camera`]. A camera already known to the map
   may be omitted; sending it again with other values is refused (`camera_conflict`). A camera
-  id, once defined, stays known to the map with its values: a revert does not roll the registry
-  back (map.md §2), and camera ids are never freed. A camera sent by an earlier job of the same
-  map that is still queued or running counts as known, so a later job may omit it. If that
+  id, once defined, stays known to the map with its values (map.md §2, Ids). A camera sent by an
+  earlier job of the same map that is still queued or running counts as known, so a later job may omit it. If that
   earlier job does not commit, the later job fails with `invalid_request`. A camera on a fixed
   mount may carry `body_mount` (oms/2.15, [`BodyMount`]), its pose in the robot's body frame
   (§4, Body links); it is one of the camera's values.
@@ -147,20 +138,16 @@ error code `invalid_request` (§9).
 
 ## 4. Updates (O3, O4, O9, O10)
 
-Only `O3` itself requires two phases, provisional frames and versions, and intermediate
-`fusing` versions (map.md §3). With `O3-jobs`, `provisional_version` stays null and
-`latest_version` equals `result_version`, both null until the single commit after fusion.
+Only `O3` itself requires two phases, provisional frames and commits during fusion (map.md §3).
+With `O3-jobs` a job commits once, after fusion.
 
 * **Starting a job.** `POST /api/maps/{name}/updates` creates the map if it does not exist. It
   answers `202` with the [`Job`] in state `queued`, and a `Location: /api/jobs/{id}` header that
   duplicates `job_id`. A locate with `update_map` also starts one (§6).
 * **Watching a job.** `GET /api/jobs/{id}` returns:
   * its state, `progress` and `eta_s`;
-  * `base_version`, the version its registration ran against (null for a new map, and while the
-    job is queued: a queued job's base is fixed when it starts, §5);
-  * `provisional_version` and `result_version`;
-  * `latest_version`, the newest version it has committed so far, intermediate `fusing`
-    versions included, or null before any;
+  * `updated_at`, the map's `updated_at` (map.md §2) that its last commit made; null while it has
+    committed nothing, so also in a job that ended without a commit;
   * `created_at` and `ended_at`. Once registration has run, the job also carries
   `inputs[]` and `quality`.
   * `timings_s`, the seconds the job spent per execution stage, a map of stage name to seconds.
@@ -188,8 +175,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
     answers at once, whatever `wait_s`.
   * Jobs are kept for 24 hours after they end, so that the client that sent one can read its
-    answer; the poses in its `inputs[]` are given only there. The `job_id` of a kept version
-    ([`VersionInfo`], §5) may therefore name a job no longer kept (`job_not_found`).
+    answer; the poses in its `inputs[]` are given only there.
 * **Cancelling a job.** `DELETE /api/jobs/{id}` answers `200` with the [`Job`] as it is at
   that moment, at once: it never waits for the job to end (map.md §3, Cancel).
   * A `queued` job is `cancelled` in that answer.
@@ -460,7 +446,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     Body links, kept frames; a frame that ends `rejected`, `prior_conflict` against its linked
     pose or `too_close`, may carry `used` too, its link having taken part) or `unused` with
     `reason`: `from_unknown` (the
-    `from` frame is neither in the request nor stored in the base version: rejected, reverted,
+    `from` frame is neither in the request nor stored in the map: rejected,
     or its job did not commit), `from_unconfirmed` (the `from` frame is not image-confirmed: a
     stored `kept_at_prior` frame, or a job frame that ends unregistered; since oms/2.16 also a
     keyframe marked suspect, map.md §4), `from_no_mount` (a stored `from` frame without a mount),
@@ -529,38 +515,28 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     Match graph).
 
   It also gives a predicted `quality`, without fusion (`drift_correction` included, map.md §4),
-  and `scale_source` and `scale_sigma_rel`. It accepts `labels` and reports in `labels` the vocabulary it would use
-  (map.md §5).
+  `scale_source` and `scale_sigma_rel`, and `updated_at` (null for a new map). It accepts `labels`
+  and reports in `labels` the vocabulary it would use (map.md §5).
 
-## 5. Versions and revert (O2)
+## 5. Deleting a map (O2)
 
-* `GET /api/maps/{name}/versions` lists the kept versions [`VersionInfo`]: `version`,
-  `created_at`, `kind` (`update`, `provisional`, `fusing`, `revert`), `job_id`, `frames` and
-  `objects`. Only `O3` requires publishing `provisional` and `fusing` versions; an
-  `O3-jobs` update publishes only its final `update` version.
-* `POST /api/maps/{name}/revert {to_version}` commits a new version equal to `to_version`, and
-  answers with the new summary.
-  * It is refused with `map_busy` while a job of that map is registering or fusing. While only
-    queued jobs exist (none running), it proceeds.
-  * A queued job then starts from the reverted version, and its `base_version` reports the
-    version it actually ran on.
-  * What a revert keeps and reuses is in map.md §2 (Revert).
-* `DELETE /api/maps/{name}` is refused with `map_busy` while a job of that map is queued,
-  registering or fusing: it never cancels a job. Unlike a revert, it is refused even while only
-  queued jobs exist.
-* Retention and the versions a job or a read holds are in map.md §2 (Retention).
+`DELETE /api/maps/{name}` deletes the map and answers `204`.
+* It is refused with `map_busy` while a job of that map is queued, registering or fusing: it never
+  cancels a job.
+* A read already running ends with its answer.
+* An update sent later under the same name makes a new map, with its own `created_at`.
 
 ## 6. Locate (O5)
 
-* **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, version?, update_map?}`
-  registers each frame against one version. The map does not change unless `update_map` is true
-  (Adding the frames to the map, below). A locate frame takes no `body` (§4, Body
+* **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, update_map?}`
+  registers each frame against the map's current state. The map does not change unless
+  `update_map` is true (Adding the frames to the map, below). A locate frame takes no `body` (§4, Body
   links, Validation). It may carry a `depth` part (oms/2.17), with the conventions and
   validation of an update frame's (§3): see Query depth, below. Unlike an update, locate answers
   `invalid_request` for a frame whose image does not decode or is not its camera's size
   (`details.field` `frames[i].image`), and for a `name` repeated in the request
   (`frames[i].name`).
-* **Response.** [`Locate`] gives `map_version`, `scale_source`, `scale_sigma_rel`, and one entry
+* **Response.** [`Locate`] gives `updated_at`, `scale_source`, `scale_sigma_rel`, and one entry
   per frame:
 
   | Field | Meaning |
@@ -653,8 +629,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 
     Locate uses the `none` column.
 * **Prior placement** (oms/2.18). A locate frame's prior is placed in the map exactly as an
-  update places it (map.md §1, Prior scale, Drift estimate, Odometry epochs), by the located
-  version's mapper map: a `metric` prior under the map's prior scale, a `drifting` prior through
+  update places it (map.md §1, Prior scale, Drift estimate, Odometry epochs), by that
+  state's mapper map: a `metric` prior under the map's prior scale, a `drifting` prior through
   the map's drift estimate (its odometry scale, its epoch: a prior of another epoch as sent)
   with the drift-grown sigma of map.md §1. That placed prior and its sigmas are what the
   conflict bound (§4: for a `drifting` prior σ_prior is the drift-grown sigma), the rivals'
@@ -697,9 +673,9 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 * **Floor points** (oms/2.13). The depth-consistency guard of registration (map.md §2,
   Texture-aliasing guards: each inlier against the frame's own depth) does not apply to a locate
   frame, even one that sends depth (Query depth tests whole hypotheses instead); the floor guard
-  does. With a map floor (the version's `floor_z_m`, when its record holds one), a map point
+  does. With a map floor (`floor_z_m`, when the map has one), a map point
   within max(0.06 m, 3 × hypot(`floor_sigma_m`, its height sigma)) of it is a floor point (its
-  height sigma: its depth's relative sigma, the version's `scale_sigma_rel` unless that is
+  height sigma: its depth's relative sigma, the map's `scale_sigma_rel` unless that is
   `monocular` and a per-point noise, `README.md`, times its keyframe camera's height above the
   floor), and
   repeated floor texture (planks, tiles, carpet) must not place a frame alone:
@@ -747,7 +723,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
     constant recorded in `README.md` (currently 15).
   * `no_overlap`: the frame has enough keypoints but gets no pose.
-* **Provisional frames (required once `O3` is claimed).** Locate works against a version
+* **Provisional frames (required once `O3` is claimed).** Locate works against a map
   whose newest frames are still provisional, and uses them as references.
 * **Frames kept at prior.** Locate never uses a `kept_at_prior` frame as a reference.
 * **Suspect keyframes** (oms/2.16). Locate never uses a keyframe the depth-consistency limit
@@ -771,8 +747,6 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     for the free disk) also apply, before anything runs: the request then answers the error and
     locates nothing. A name the map already holds is no error: the job rejects that frame as
     `duplicate`.
-  * `update_map: true` with `version` is `invalid_request` (`details.field: "update_map"`): an
-    update never starts from a chosen version.
   * The map must exist (`map_not_found`), and the job fails with `map_not_found` when, as it
     starts, the map the frames were located in was deleted, even if another one has its name.
     Making a map, `labels` and `accept_if` belong to the updates endpoint.
@@ -787,7 +761,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   `depth_scale_m`; with metric depth the outputs' scale is the depth's.
 * **Outputs.** `outputs` chooses any of:
   * `objects` — [`AnalysisObject`]: as map.md §5, plus `bbox_px` and `centre_cam_m`, without
-    the map-only fields (`state`, `moved_from_m`, versions, `region`, `supported_by`,
+    the map-only fields (`state`, `moved_from_m`, `region`, `supported_by`,
     `inside_of`, `label_scores`, `detection_votes`), which only [`MapObject`] carries;
   * `masks` (oms/2.7) — implies `objects`: each object also carries `mask`, its pixels in the
     image (`{size: [height, width], counts}`, COCO run-length encoding, column-major, compressed
@@ -958,8 +932,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | `invalid_request` | 405 | no | Method not allowed on a known route |
   | `camera_conflict` | 409 | no | Camera redefined with other values |
   | `map_not_found`, `job_not_found` | 404 | no | Unknown name or id |
-  | `version_gone` | 410 | no | Version no longer kept, or the map is in a format the service no longer reads (`details.reason` `old_format`, map.md §1) |
-  | `map_busy` | 409 | yes | Revert during a running job; delete during a queued or running job |
+  | `map_unreadable` | 410 | no | The map is stored in a format the service no longer reads (map.md §1): delete it and send its images again |
+  | `map_busy` | 409 | yes | Delete during a queued or running job (§5) |
   | `inference_unavailable` | 503 | yes | Inference server down or restarting |
   | `out_of_memory` | 503 | yes | Device memory exhausted; the server recovers |
   | `payload_too_large` | 413 | no | Upload over the cap or the free disk |
@@ -977,23 +951,21 @@ nothing. A service that serves them and the console lists `O11` in `capabilities
 
 They are outside the pruning rule of high_level_spec.md §1: the skill reads none of them.
 `SKILL.md` does not list them. It carries one line instead, the console's address and link
-form (`http://HOST:9091/ui/#map=<name>&version=<n>`, ui.md §3), so the skill can tell its user
+form (`http://HOST:9091/ui/#map=<name>`, ui.md §3), so the skill can tell its user
 where to look at the map.
 
-* **Map list.** `GET /api/maps` answers [`Maps`]: every map that has a committed version,
+* **Map list.** `GET /api/maps` answers [`Maps`]: every map that has a commit,
   ascending by name, each as a [`MapEntry`]:
 
   | Field | Meaning |
   | --- | --- |
   | `name` | The map's name. |
-  | `latest_version` | Its newest version. |
-  | `created_at`, `updated_at` | When the map was created, and when `latest_version` was committed. |
-  | `frames`, `objects` | The counts of `latest_version`, as its [`VersionInfo`] gives them. |
-  | `kept_versions` | How many versions `GET …/versions` lists. |
+  | `created_at`, `updated_at` | The instants of its first and last commits (map.md §2). |
+  | `frames`, `objects` | Its keyframes and object records, as the map summary counts them. |
   | `running_job` | As the map summary's. |
   | `active_jobs` | The map's queued and running jobs. |
 
-  * It is answered from the store's index: it reads no version's content, so its time does not
+  * It is answered from the store's index: it reads no map's content, so its time does not
     grow with the maps' sizes.
   * A data folder without maps answers an empty list, not an error.
   * A map whose first job has not committed is not listed: its job is in the job list.
@@ -1006,8 +978,7 @@ where to look at the map.
   * `limit` (default 50, at most 500) caps the list, and `truncated` says whether it did.
   * Each [`JobEntry`] is the job without its `inputs`, `quality`, `focal_warnings`,
     `scale_source`, `scale_sigma_rel` and `timings_s`: `job_id`, `map`, `state`, `progress`,
-    `eta_s`, `created_at`, `ended_at`, `base_version`, `provisional_version`, `result_version`,
-    `latest_version`, and:
+    `eta_s`, `created_at`, `ended_at`, `updated_at`, and:
 
     | Field | Meaning |
     | --- | --- |

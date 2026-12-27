@@ -37,7 +37,7 @@ from oh_my_slam.service.cameras import (
 )
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.timings import Timings
 
 JPEG_QUALITY = 95
@@ -74,7 +74,7 @@ class UpdateWork:
     frames: list[FrameWork]
     accept_if: dict[str, float] | None = None
     # the cameras the request adds to the map and their ignore masks (``camera_id -> (digest,
-    # PNG bytes)``): recorded with the version the job commits, never before
+    # PNG bytes)``): recorded with the state the job commits, never before
     cameras: dict[str, dict[str, Any]] = field(default_factory=dict)
     masks: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     # the request's ``labels`` (oms/2.3), added to the map's label vocabulary (map.md §5)
@@ -85,7 +85,7 @@ class UpdateWork:
 
 
 def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
-    """A version's label vocabulary (map.md §5, oms/2.3): the previous version's, then the
+    """A map's label vocabulary (map.md §5, oms/2.3): the base state's, then the
     update's ``labels`` it does not hold yet, compared case-insensitively, each trimmed; never the
     defaults (``segmentation.detect.vocabulary`` merges them for detection)."""
     out = list((prev or {}).get("labels") or [])
@@ -133,22 +133,20 @@ class Updater:
         t0 = time.perf_counter()
         job.state = "registering"
         workdir = self.store.work / job.id
-        # the job holds its base version, the latest as it starts (a revert committed while it
-        # was queued included), until it ends (map.md §2 Holds)
-        with self.store.hold_latest(w.map) as base:
-            job.base_version = base
-            changed()
-            try:
+        tm = job.timings_s
+        changed()
+        try:
+            # its base state, the current one as it starts, kept until it ends (map.md §2)
+            with self.store.reading_if_any(w.map) as base:
                 if w.map_created_at is not None:
                     self.store.require(w.map, w.map_created_at)
                 self.backend.require_inference()
-                self._run(job, w, workdir, changed)
-            except ApiError as exc:
-                job.state, job.error = "failed", exc.body()
-            finally:
-                shutil.rmtree(workdir, ignore_errors=True)
-                tm = job.timings_s
-                tm["total"] = round(time.perf_counter() - t0, 3)
+                self._run(job, w, base, workdir, changed)
+        except ApiError as exc:
+            job.state, job.error = "failed", exc.body()
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+            tm["total"] = round(time.perf_counter() - t0, 3)
         if job.state != "failed" and w.frames:
             # the phases a prediction adds up (``Timings.predict_phases``)
             self.timings.add("checks_per_frame", tm.get("checks", 0.0) / len(w.frames),
@@ -157,25 +155,27 @@ class Updater:
                                                  - tm.get("register", 0.0)
                                                  - tm.get("fusion", 0.0)
                                                  - tm.get("commit", 0.0), 0.0))
-            if "commit" in tm and job.result_version is not None:
-                # the commit and the version's derivation grow with the map
-                n = len(self.store.version(w.map, job.result_version)["frames"])
+            if "commit" in tm:  # it grows with the map, the state's derivation included
+                n = (self.store.meta(w.map) or {}).get("frames", 0)
                 self.timings.add("commit_per_keyframe", tm["commit"] / max(n, 1))
 
     # -- the job -------------------------------------------------------------------------------
 
-    def _frames(self, w: UpdateWork) -> tuple[list[_Frame], dict[str, NDArray[np.bool_] | None]]:
-        """The request's frames and the cameras' ignore masks: the map's committed cameras and
-        the request's own (``w.cameras``, ``w.masks``). A request camera that a version committed
-        since the request was accepted defines otherwise is ``camera_conflict``; a frame whose
-        camera came from an earlier job of the map that did not commit is ``invalid_request``."""
+    @staticmethod
+    def _frames(w: UpdateWork, base: State | None
+                ) -> tuple[list[_Frame], dict[str, NDArray[np.bool_] | None]]:
+        """The request's frames and the cameras' ignore masks: the cameras of the map's state
+        ``base`` and the request's own (``w.cameras``, ``w.masks``). A request camera that an
+        update committed since the request was accepted defines otherwise is ``camera_conflict``;
+        a frame whose camera came from an earlier job of the map that did not commit is
+        ``invalid_request``."""
         from oh_my_slam.service.cameras import same_camera
 
-        known = self.store.cameras(w.map)
+        known = {} if base is None else base.cameras
         for cid, cam in w.cameras.items():
             digest = w.masks[cid][0] if cid in w.masks else None
-            if cid in known and (not same_camera(known[cid], cam) or (
-                    digest is not None and digest != self.store.mask_digest(w.map, cid))):
+            if base is not None and cid in known and (not same_camera(known[cid], cam) or (
+                    digest is not None and digest != base.mask_digest(cid))):
                 raise ApiError("camera_conflict", f"camera {cid!r} of map {w.map!r} was defined "
                                "with other values by an update committed meanwhile: omit it, or "
                                "use a new camera id",
@@ -190,12 +190,9 @@ class Updater:
                                {"field": f"frames[{i}].camera_id"})
         masks: dict[str, NDArray[np.bool_] | None] = {}
         for cid in {f.camera_id for f in w.frames}:
-            if cid in w.masks:
-                masks[cid] = decode_mask(w.masks[cid][1], f"cameras.{cid}.ignore_mask")
-                continue
-            p = self.store.mask_path(w.map, cid)
-            masks[cid] = decode_mask(p.read_bytes(), f"cameras.{cid}.ignore_mask") \
-                if self.store.mask_digest(w.map, cid) else None
+            data = w.masks[cid][1] if cid in w.masks else None if base is None else base.mask(cid)
+            masks[cid] = None if data is None else decode_mask(
+                data, f"cameras.{cid}.ignore_mask")
         frames = [_Frame(f, Camera.from_json(cams[f.camera_id]),
                          hashlib.sha256(f.image).hexdigest()) for f in w.frames]
         return frames, masks
@@ -270,28 +267,25 @@ class Updater:
         else:
             fr.reason = r
 
-    def _run(self, job: Job, w: UpdateWork, workdir: Path, changed: Callable[[], None]) -> None:
+    def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
+             changed: Callable[[], None]) -> None:
         tm = job.timings_s
         t = time.perf_counter()
-        prev = self.store.version(w.map) if job.base_version else None
         indir = workdir / "in"
         indir.mkdir(parents=True, exist_ok=True)
-        frames, masks = self._frames(w)
-        self._check(frames, masks, prev, indir)
+        frames, masks = self._frames(w, base)
+        self._check(frames, masks, None if base is None else base.record, indir)
         tm["checks"] = round(time.perf_counter() - t, 3)
         tm["stored_pairs"] = 0.0  # api.md §4 (oms/2.4): the engine sets it when it measures any
         job.progress = 0.1
         changed()
         from oh_my_slam.service.prior_first import run_anchored
 
-        run_anchored(self, job, w, frames, prev, workdir, changed)
+        run_anchored(self, job, w, frames, base, workdir, changed)
 
-    def dry_run(self, w: UpdateWork) -> dict[str, Any]:
-        """The ``DryRun`` of an update request (``service.dry_run``): nothing is written."""
+    def dry_run(self, w: UpdateWork, base: State | None) -> dict[str, Any]:
+        """The ``DryRun`` of an update request on the map's state ``base``
+        (``service.dry_run``): nothing is written."""
         from oh_my_slam.service.dry_run import dry_run
 
-        return dry_run(self, w)
-
-    # -- anchoring -------------------------------------------------------------------------------
-
-    # -- result ----------------------------------------------------------------------------------
+        return dry_run(self, w, base)

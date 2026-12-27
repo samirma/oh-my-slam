@@ -78,7 +78,7 @@ def test_a_monocular_scale_sigma_is_the_measured_constant_whatever_the_frame_cou
         st.depth_residuals["mono"] = [0.2 * (-1) ** i for i in range(n)]
         st.estimate(0.0)
         assert (st.source, st.sigma_rel, st.k) == ("monocular", 0.65, 1.0)
-    # a state or a version the nominal 0.10 wrote reads as the constant; other sources as recorded
+    # a map the nominal 0.10 wrote reads as the constant; other sources as recorded
     old = {**an.ScaleState().to_json(), "sigma_rel": 0.1}
     assert an.ScaleState.from_json(old).sigma_rel == 0.65
     assert an.ScaleState.from_json({**old, "source": "camera_height"}).sigma_rel == 0.1

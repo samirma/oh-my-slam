@@ -1,9 +1,9 @@
 """Similarity transforms and the robust fit that anchors the map frame (map.md §1).
 
 The mapper keeps its own internal frame, which a rebuild may define again. The service frame is
-fixed by a map's first update and reached from the internal frame by one similarity per version,
+fixed by a map's first update and reached from the internal frame by one similarity per state,
 ``S`` (``x_map = s R x_internal + t``). Each update fits ``S`` to its *anchors*: camera poses
-whose map-frame value is known — the previous version's poses of the frames both versions hold,
+whose map-frame value is known — the previous state's poses of the frames both states hold,
 and the metric priors (or, on a map's first update without metric priors, the drifting ones). An
 anchor constrains the camera centre (``sigma_pos_m``) and its orientation (``sigma_rot_deg``).
 

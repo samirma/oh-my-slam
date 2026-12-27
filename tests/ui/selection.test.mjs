@@ -1,7 +1,6 @@
-// ui.md §7 and §9 in the page's state (main.mjs App), against a fake fetch: a job's version
-// link selects the job's map before showing the version; an item chosen again is closed; moving
-// to another view drops the reads the closed one queued; a followed version's heavy reads carry
-// their spacing; every polled read waits while the page is hidden.
+// ui.md §7 and §9 in the page's state (main.mjs App), against a fake fetch: an item
+// chosen again is closed; moving to another view drops the reads the closed one queued; the heavy
+// reads carry their spacing; every polled read waits while the page is hidden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
@@ -22,31 +21,16 @@ function setup() {
   globalThis.requestAnimationFrame = () => {};
   const send = new FakeSend();
   const app = new App();
-  app.loader = new Loader((p, o) => send.send(p, o));
+  app.loader = app.reads.loader = new Loader((p, o) => send.send(p, o));
   app.syncPollers = () => {}; // the polls are not under test here
-  Object.assign(app.state, { map: 'm', shown: 3 });
+  app.maps = [{ name: 'm', updated_at: '2026-12-27T10:00:00.000Z' }];
+  app.selectMap('m');
   return { app, send };
 }
 
 function teardown() {
   delete globalThis.document;
 }
-
-test("a job's version link selects the job's map, then shows that version in the plan view", () => {
-  const { app } = setup();
-  try {
-    app.maps = [{ name: 'm', latest_version: 3 }, { name: 'other', latest_version: 9 }];
-    app.state.view = 'jobs';
-    app.showVersion('other', 7);
-    assert.deepEqual([app.state.map, app.state.follow, app.state.pinned, app.state.shown, app.state.view], ['other', false, 7, 7, 'plan']);
-    app.showVersion('other', 8); // the same map: only the version changes
-    assert.deepEqual([app.state.map, app.state.pinned, app.state.shown], ['other', 8, 8]);
-    app.showVersion(undefined, 2); // a job body without its map: the map shown
-    assert.deepEqual([app.state.map, app.state.shown], ['other', 2]);
-  } finally {
-    teardown();
-  }
-});
 
 test('an item chosen again is closed', () => {
   const { app } = setup();
@@ -60,49 +44,43 @@ test('an item chosen again is closed', () => {
   }
 });
 
-test('moving to another view drops the heavy reads the closed one queued; the versions read stays', async () => {
+test('moving to another view drops the heavy reads the closed one queued', async () => {
   const { app, send } = setup();
+  const states = () => ['birdseye', 'objects', 'grid'].map((k) => app.reads.held(k).state);
   try {
-    app.want('birdseye'); // in flight
-    app.want('objects'); // queued
-    app.want('grid'); // queued
-    app.want('versions', 3); // queued: the version picker's, always open
+    app.read('birdseye'); // in flight
+    app.read('objects'); // queued
+    app.read('grid'); // queued
     await flush();
-    assert.deepEqual(send.paths(), ['/api/maps/m/birdseye?version=3']);
     app.setView('plan'); // the same view: nothing dropped
     await flush();
-    assert.equal(app.results.get(app.key('objects', 3, '')).state, 'loading');
+    assert.deepEqual(states(), ['loading', 'loading', 'loading']);
     app.setView('jobs');
     await flush();
-    assert.equal(app.results.has(app.key('objects', 3, '')), false);
-    assert.equal(app.results.has(app.key('grid', 3, '')), false);
-    assert.equal(app.results.get(app.key('versions', 3, '')).state, 'loading');
+    assert.deepEqual(states(), ['loading', 'none', 'none']);
     send.calls[0].resolve({});
     await flush();
-    assert.deepEqual(send.paths(), ['/api/maps/m/birdseye?version=3', '/api/maps/m/versions']);
+    assert.deepEqual(send.paths(), ['/api/maps/m/birdseye']);
     // a job opened from another view drops them too
     app.setView('plan');
-    app.want('objects');
+    app.read('grid'); // in flight
+    app.read('objects'); // queued
     app.showJob('j1');
     await flush();
-    assert.equal(app.results.has(app.key('objects', 3, '')), false);
-    assert.equal(app.state.view, 'jobs');
+    assert.deepEqual([...states(), app.state.view], ['ok', 'none', 'loading', 'jobs']);
   } finally {
     teardown();
   }
 });
 
-test("a followed version's heavy reads carry their spacing: 5 s per kind, 30 s for every points read", () => {
+test('the heavy reads carry their spacing: 5 s per kind, 30 s for points; a custom grid is beside the default one', () => {
   const { app } = setup();
   try {
-    assert.deepEqual(app.spaceOf('objects', 3), { group: 'm|objects|', ms: LIMITS.contentSpacingMs });
-    assert.deepEqual(app.spaceOf('grid', 3, { cell_m: 0.1 }), { group: 'm|grid|{"cell_m":0.1}', ms: 5000 });
-    assert.deepEqual(app.spaceOf('points', 3, { voxel: 0.04 }), { group: 'm|points', ms: LIMITS.pointsSpacingMs });
-    assert.deepEqual(app.spaceOf('points', 3, { voxel: 0.01 }), { group: 'm|points', ms: 30000 }); // the closer look too
-    app.state.compare = 2;
-    assert.equal(app.spaceOf('objects', 2), null); // the version compared is read when asked
-    app.state.follow = false;
-    assert.equal(app.spaceOf('objects', 3), null); // a pinned version too
+    const asked = [];
+    app.reads.want = (name, path, { spacing = LIMITS.contentSpacingMs, as = 'json' }) => asked.push([name, spacing, as]);
+    const box = { min: [0, 0, 0], max: [1, 1, 1], voxel: 0.04, maxPoints: 200000 };
+    for (const [kind, params] of [['objects'], ['grid'], ['grid', { cell_m: 0.1 }], ['birdseyePng'], ['points', box], ['closer', box]]) app.read(kind, params);
+    assert.deepEqual(asked, [['objects', 5000, 'json'], ['grid', 5000, 'json'], ['custom grid', 5000, 'json'], ['birdseyePng', 5000, 'blob'], ['points', 30000, 'json'], ['closer', 30000, 'json']]);
   } finally {
     teardown();
   }
@@ -114,15 +92,17 @@ test('every polled read is marked as such, so it waits in the queue while the pa
   try {
     const app = new App();
     const asked = [];
-    app.loader = { light: (path, opts) => { asked.push([path, opts]); return new Promise(() => {}); } };
+    app.loader = { cancel() {}, light: (path, opts) => { asked.push([path, opts]); return new Promise(() => {}); } };
     const started = [];
     app.polls = { sync: (want) => { for (const w of want.values()) { started.push(w.key); w.read(); } } };
-    Object.assign(app.state, { map: 'm', shown: 3, view: 'jobs', job: 'j1' });
+    app.maps = [{ name: 'm', updated_at: '2026-12-27T10:00:00.000Z' }];
+    app.selectMap('m');
+    Object.assign(app.state, { view: 'jobs', job: 'j1' });
     app.summary = { map: 'm', running_job: 'j2' };
     app.syncPollers();
     Object.assign(app.state, { view: 'plan' });
     app.syncPollers();
-    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m|3', 'jobs|null', 'job:0']));
+    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m', 'jobs|m', 'jobs|null', 'job:0']));
     assert.ok(asked.length >= 6 && asked.every(([, opts]) => opts && opts.poll === true), JSON.stringify(asked));
     // the loader of the page knows when it is hidden
     const page = new App();

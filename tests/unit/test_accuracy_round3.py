@@ -4,6 +4,7 @@ content only where its points vouch for it (map.md §1 "Keyframe depth scale")."
 
 from __future__ import annotations
 
+import copy
 import functools
 import math
 from dataclasses import replace
@@ -20,6 +21,8 @@ from oh_my_slam.mapping import navgrid as ng
 from oh_my_slam.mapping import standpoint as sp
 from oh_my_slam.mapping.anchored import AnchoredMap, Keyframe
 from oh_my_slam.mapping.anchored_objects import MapObject, ObjectMap, Sighting, Turn
+from oh_my_slam.service.store import State, clone_tree
+from tests.fakes.service import state
 from tests.synth import stereo as syn
 from tests.synth.room import base_pose
 from tests.unit import test_keyframe_scale as ks
@@ -84,7 +87,7 @@ def _seen(oid: int, label: str, at: dict[str, float], az: float = 0.0, half: flo
     u, w = np.meshgrid(d + math.radians(az), d)
     ray = np.stack([np.cos(u) * np.cos(w), np.sin(u) * np.cos(w), np.sin(w)], -1).reshape(-1, 3)
     c = [math.cos(math.radians(az)), math.sin(math.radians(az)), 0.0]
-    s = [Sighting(k, 1, [r * x for x in c], r, 225, [False] * 4, c, [0.0] * 3, 0.01, [rgb] * 3,
+    s = [Sighting(k, [r * x for x in c], r, 225, [False] * 4, c, [0.0] * 3, 0.01, [rgb] * 3,
                   label, 0.8, rel) for k, r in at.items()]
     o = MapObject(oid, {label: 0.8 * len(s)}, s,
                   np.concatenate([ray * r for r in at.values()]).astype(np.float32),
@@ -113,7 +116,7 @@ def test_one_thing_two_depths_put_apart_is_one_object(tmp_path: Path) -> None:
 
     om = ObjectMap(tmp_path)
     other = [_seen(i, "lamp", {"c": 2.0}, az=60.0 + 20.0 * i) for i in (8, 9)]
-    om.version, om.objects = 1, [near, beside, far, *other]
+    om.objects = [near, beside, far, *other]
     v = {k: ao.View(k, T, 0.01, K, np.zeros((2, 2), np.float32), np.zeros((2, 2, 3), np.uint8),
                     []) for k, T in POSES.items()}
     ev = {3: [("seen", 1.0, v["a"])], 5: [("seen", 1.0, v["b"]), ("seen", 1.0, v["c"])],
@@ -284,18 +287,25 @@ def test_only_cameras_that_give_evidence_keep_their_place(
     client.update("m", fr, files, cameras={"cam": CAM})
     svc = client.service.derived
     assert svc is not None
-    v = client.service.store.version("m")
+    now = state(client.service.store)
+    v = copy.deepcopy(now.record)
+
+    def derive(to: str) -> None:
+        svc._derive(State("m", tmp_path / to, v), None)
+
+    for to in ("d0", "d1", "d2"):
+        clone_tree(now.mapper, tmp_path / to / "mapper")
     seen: list[int] = []
     real = ng.stood_places
     monkeypatch.setattr(ng, "stood_places",
                         lambda st, z: (seen.append(len(st)), real(st, z))[1])
-    svc._derive("m", 1, v, tmp_path / "d0")
+    derive("d0")
     v["frames"][1]["height_inconsistent"] = True
-    svc._derive("m", 1, v, tmp_path / "d1")
-    im = svc.read_map(client.service.store.mapper_dir("m"))
+    derive("d1")
+    im = svc.read_map(now.mapper)
     none = v["frames"][2]["internal"]
     monkeypatch.setattr(svc, "read_map", lambda p: replace(im, depth=lambda n: (
         np.zeros((240, 320), np.float32) if n == none else im.depth(n))))
-    svc._derive("m", 1, v, tmp_path / "d2")
+    derive("d2")
     assert seen == [3, 2, 1]
-    assert len(svc._stands(v, client.service.store.cameras("m"))) == 3
+    assert len(svc._stands(v, now.cameras)) == 3

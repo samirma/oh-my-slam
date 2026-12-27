@@ -24,7 +24,6 @@
   "jobs.eta_accuracy": {"op": ">=", "value": 0.8, "unit": "share", "time_tolerance_rel": 0.3},
   "fusion.intermediate_interval": {"op": "<=", "value": 10.0, "unit": "s"},
   "inputs.reason_agreement": {"op": ">=", "value": 0.8, "unit": "share"},
-  "revert.latency": {"op": "<=", "value": 2.0, "unit": "s"},
   "gate.warping_rejected": {"op": ">=", "value": 1.0, "unit": "share"},
   "gate.others_accepted": {"op": ">=", "value": 0.9, "unit": "share"},
   "grid.floor_plan_agreement": {"op": ">=", "value": 0.9, "unit": "share"},

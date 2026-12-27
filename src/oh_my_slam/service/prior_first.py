@@ -3,7 +3,7 @@
 
 A map whose first update carries a metric or drifting prior on a frame the checks keep is
 anchored: its frames are placed by their priors and refined against the stored keyframes, and
-only the new keyframes are fused. Its versions record ``engine: anchored`` and the identity
+only the new keyframes are fused. Its states record ``engine: anchored`` and the identity
 similarity: the mapper's frame is the map frame, and stored poses never move.
 
 1. The checks (``update.Updater._check``) have run: frames they reject never reach the engine,
@@ -15,8 +15,7 @@ similarity: the mapper's frame is the map frame, and stored poses never move.
    map's mapper folder; the detections of every frame, asked after the depth, are fused into the
    map's objects for the new keyframes only (``fuse_objects``: ``mapping.anchored_objects``);
    the job reports one ``InputStatus`` per frame and the quality report; if the gate passes, the
-   clone is committed with the new version and its object records (``versions/<n>.objects.json``,
-   read by ``service.objects``)."""
+   clone is committed as the new state's mapper map, with its object records."""
 
 from __future__ import annotations
 
@@ -38,6 +37,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import register_ma, sigmas, standpoint
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import (
+    ENGINE,
     MIN_DEPTH_M,
     MONOCULAR_SIGMA_REL,
     TOO_CLOSE_M,
@@ -71,7 +71,7 @@ from oh_my_slam.service.store import (
     BOUNDS_OF_CLOUD,
     DEPTH_UNUSED,
     NO_STAND,
-    POSE_STATES,
+    State,
     clone_tree,
     cloud_box,
     depth_unused,
@@ -696,7 +696,7 @@ def _anchor_depth(am: AnchoredMap, k: Keyframe) -> Callable[[], Any]:
 
 
 def _unjudged(am: AnchoredMap | None, pl: Placement) -> dict[str, bool]:
-    """A version row's ``DEPTH_UNUSED`` entry (``store.depth_unused``): a keyframe the floor
+    """A frame row's ``DEPTH_UNUSED`` entry (``store.depth_unused``): a keyframe the floor
     check did not judge, whose depth gives locate no keypoint points (api.md §6, P30d)."""
     k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
     return depth_unused(k is not None and not k.lifts())
@@ -798,14 +798,12 @@ def job_bodies(frames: list[_Frame]) -> dict[str, Any]:
     return out
 
 
-def link_map(up: Updater, w: UpdateWork, frames: list[_Frame], prev: dict[str, Any] | None
-             ) -> AnchoredMap:
+def link_map(frames: list[_Frame], base: State | None, workdir: Path) -> AnchoredMap:
     """The map that the body links of a job whose frames the checks all rejected are reported
     against (``body_link``, api.md §4: from the request and the stored body records alone, as
     the dry run reports them): the stored mapper map's keyframes, read and never written, and
     the job's body records."""
-    src = up.store.mapper_dir(w.map)
-    am = AnchoredMap.load(src) if prev is not None and src.exists() else AnchoredMap(src)
+    am = AnchoredMap(workdir) if base is None else AnchoredMap.load(base.mapper)
     am.job_bodies = job_bodies(frames)
     am.set_bodies([])
     return am
@@ -930,8 +928,11 @@ def job_priors(frames: Sequence[_Frame]) -> list[dict[str, Any]]:
 
 
 def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
-                 prev: dict[str, Any] | None, workdir: Path,
+                 base: State | None, workdir: Path,
                  changed: Callable[[], None] = lambda: None) -> None:
+    """The job's frames that the checks keep, registered and fused on a clone of the map's state
+    ``base`` (None: a new map), and committed when the gate passes."""
+    prev = None if base is None else base.record
     tm = job.timings_s
     todo = [fr for fr in frames if fr.reason is None and fr.path is not None]
     placements: dict[int, Placement] = {}
@@ -955,16 +956,13 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
     labels = map_labels(prev, w.labels)
     if todo:
         t = time.perf_counter()
-        if prev is not None and up.store.mapper_dir(w.map).exists():
-            clone_tree(up.store.mapper_dir(w.map), mapper)
+        if base is not None:
+            clone_tree(base.mapper, mapper)
             am = AnchoredMap.load(mapper)
             k_prev = am.scale.k
             stored = list(am.keyframes)
         else:
             mapper.mkdir(parents=True, exist_ok=True)
-            # a new mapper map numbers its objects and surfaces past every id the map gave
-            # (a revert to a version without a stored mapper map: map.md §2 Revert)
-            up.store.seed_ids(w.map, mapper)
             am = AnchoredMap(mapper)
         am.begin_job()
         am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
@@ -1116,7 +1114,6 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             tm["depth_consistency"] = round(time.perf_counter() - t, 3)
             reg_s += tm["depth_consistency"]
             t = time.perf_counter()
-            version = (prev["version"] + 1) if prev else 1
             again = []  # the re-registered keyframes' objects: their stored image's detections
             for e in am.reregistered:  # confirmed from their stored image: it exists
                 if e.get("objects"):  # the too-close exception: its detections are in already
@@ -1128,8 +1125,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             if am.keyframes:  # else no origin: every frame with a prior was rejected
                 om, n_objects = fuse_objects(am, [(placements[fr.work.index], fr.ignore,
                                                    fr.path, dets[fr.work.index]) for fr in todo],
-                                             version, functools.partial(
-                                                 up.backend.look_closer, labels=labels), again,
+                                             functools.partial(up.backend.look_closer,
+                                                               labels=labels), again,
                                              functools.partial(standpoint.turned, am, pairs), labels)
             tm["objects"] = round(time.perf_counter() - t, 3)
             level = prior_level.measure(told, lambda fr: monos[fr.work.index].result())
@@ -1158,13 +1155,12 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
     # reported against the stored body records (``link_map``)
     links = am if am is not None or not any(
         fr.work.body is not None and fr.work.body.motion is not None for fr in frames) \
-        else link_map(up, w, frames, prev)
+        else link_map(frames, base, workdir)
     job.inputs = [_input(fr, placements.get(fr.work.index), links) for fr in frames]
     kept = [(fr, placements[fr.work.index]) for fr in todo
             if placements[fr.work.index].status != "rejected"]
-    version = (prev["version"] + 1) if prev else 1
-    # the stored frames at the poses this version would commit (their keyframes'), and how far
-    # each moved from the previous version: the gauge shift and ``previous_residuals``
+    # the stored frames at the poses this job would commit (their keyframes'), and how far each
+    # moved from the base state: the gauge shift and ``previous_residuals``
     by_id = {k.id: k for k in am.keyframes} if am is not None else {}
     again_ids = {e["keyframe"] for e in am.reregistered} if am is not None else set()
     # re-placed under a changed prior scale (map.md §1, oms/2.18): in ``replaced`` only
@@ -1188,8 +1184,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         row = r if k is None else {**r, "T_map_cam": k.T.tolist()}
         if k is not None and k.suspect is not None and "depth_suspect" not in row:
             # marked suspect by this job's depth consistency (map.md §4, oms/2.16): part of
-            # the version it commits
-            row = {**row, "depth_suspect": {"version": version, **k.suspect}}
+            # its commit
+            row = {**row, "depth_suspect": k.suspect}
         # (a re-placed keyframe's movement is in ``replaced`` only)
         shifts += [] if k is not None and k.id in moved_ids else [
             pose_residual(np.asarray(row["T_map_cam"]), np.asarray(r["T_map_cam"]))]
@@ -1201,7 +1197,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                      "internal": pl.keyframe, "T_map_cam": pl.T.tolist(),
                      "sigma_pos_m": pl.sigma_pos_m, "sigma_rot_deg": pl.sigma_rot_deg,
                      "pose_state": "fused" if pl.status == "registered" else "kept_at_prior",
-                     "added_version": version, "sha256": fr.sha, "inliers": pl.inliers,
+                     "sha256": fr.sha, "inliers": pl.inliers,
                      "method": pl.method, "depth_kind": _depth_kind(am, pl),
                      "prior": p if p is not None and p["trust"] == "metric" else None,
                      # the too-close exception (api.md §4): a kept frame whose in-range depth
@@ -1257,8 +1253,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         "depth_pairs": depth_rows,
         "suspect_keyframes": [] if am is None else standpoint.suspect_keyframes(am),
         "drift_correction": job_drift_correction(
-            am if am is not None or prev is None or not up.store.mapper_dir(w.map).exists()
-            else AnchoredMap.load(up.store.mapper_dir(w.map)), frames),
+            am if am is not None or base is None else AnchoredMap.load(base.mapper), frames),
         "prior_residuals": residual_stats(prior_res),
         "previous_residuals": residual_stats(shifts) if prev else None,
         "rejected_share": round(1.0 - len(kept) / len(frames), 4),
@@ -1280,7 +1275,7 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         return
     assert am is not None and om is not None
     floor, floor_sigma = om.floor_z, om.floor_sigma
-    record = {"kind": "update", "engine": "anchored", "job_id": job.id,
+    record = {"engine": ENGINE, "job_id": job.id,
               "sim3": Sim3().to_dict(), "scale_source": source,
               "scale_sigma_rel": round(sigma, 5),
               # the map's monocular depth scale k (raw model depth to map metres): frame
@@ -1288,10 +1283,9 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
               "mono_depth_scale": round(float(am.scale.k), 6),
               "frames": rows, "objects": n_objects,
               "floor_z_m": None if floor is None else round(floor, 4),
-              "floor_sigma_m": round(floor_sigma, 4), "pose_states": POSE_STATES,
+              "floor_sigma_m": round(floor_sigma, 4),
               "bounds_m": cloud_box(am.bounds()), "bounds_of": BOUNDS_OF_CLOUD,
               "points": len(am.cloud.keys), "labels": labels, "prior_gravity": level}
-    job.result_version = up.store.commit(w.map, record, mapper,
-                                         {"objects.json": om.records()}, w.cameras, w.masks)
+    job.updated_at = up.store.commit(w.map, record, mapper, om.records(), w.cameras, w.masks)
     job.state, job.progress = "committed", 1.0
     tm["commit"] = round(time.perf_counter() - t, 3)

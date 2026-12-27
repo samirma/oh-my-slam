@@ -169,10 +169,10 @@ export function updateRequest(frames, { cameras = {}, labels = [], height = null
   };
 }
 
-// The LocateRequest (api.md §6) of one frame, made as an update's: in `version` of the map, or,
-// with `update`, in the latest one and also added to the map (ui.md §13).
-export function locateRequest(frame, { cameras, height, sigma, update, version }) {
-  return { ...updateRequest([frame], { cameras, height, sigma }), ...(update ? { update_map: true } : { version }) };
+// The LocateRequest (api.md §6) of one frame, made as an update's; with `update` it is also added to
+// the map (ui.md §13).
+export function locateRequest(frame, { cameras, height, sigma, update }) {
+  return { ...updateRequest([frame], { cameras, height, sigma }), ...(update ? { update_map: true } : {}) };
 }
 
 // The multipart body (api.md §1) of a request and its images' Blobs, in frame order.
@@ -328,10 +328,10 @@ export function adviceKeys(inputs, failed = [], priors = null, gravity = null) {
 }
 
 // What a job that ended without a commit left, or null for any other: `noMap` when no map of its
-// name exists, so it made none, and the advice keys.
+// name exists, and the advice keys.
 export function jobOutcome(job, maps, priors = null) {
   if (!job || !['rejected', 'cancelled', 'failed'].includes(job.state)) return null;
-  const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map) && (job.base_version ?? null) === null;
+  const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map);
   const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), listOf(job.quality, 'failed_checks'), priors, job.quality && job.quality.prior_gravity) : [];
   return { noMap, advice };
 }
@@ -364,8 +364,7 @@ export function runLine(texts, run, maps, priors) {
   if (run.phase === 'sending') return line('info', run.sent < 1 ? 'run_sending' : 'run_sent');
   if (run.phase === 'waiting') return line('info', 'run_waiting', { state: words(texts, 'job_state', run.job.state) });
   if (run.phase === 'done') {
-    const job = run.jobs.at(-1);
-    return line('good', run.isNew ? 'run_created' : 'run_added', { version: job.result_version ?? '—', counts: statusCounts(run.jobs.flatMap((j) => listOf(j, 'inputs'))) });
+    return line('good', run.isNew ? 'run_created' : 'run_added', { counts: statusCounts(run.jobs.flatMap((j) => listOf(j, 'inputs'))) });
   }
   if (run.phase === 'stopped') return line('info', run.jobs.length ? 'run_stopped_after' : 'run_stopped');
   if (run.phase === 'failed') {

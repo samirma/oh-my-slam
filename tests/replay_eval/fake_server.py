@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, PngImagePlugin
 from rpl_labels import LabelRule
 from rpl_validate import Validator
 
@@ -27,13 +27,13 @@ from .synth import DOOR_Y, house
 
 ALL_CAPS = [f"O{i}" for i in range(1, 12)]
 VALIDATOR = Validator()
-NOW = "2026-11-09T10:00:00Z"
+NOW = "2026-11-09T10:00:00.000Z"
 PAGE = b"<!DOCTYPE html>\n<html><head><title>console</title></head><body></body></html>\n"
 TERMINAL = ("committed", "rejected", "cancelled", "failed")
 BIRDSEYE = {"width": 200, "height": 200, "pixel_to_map": [[0.1, 0.0, -10.0], [0.0, -0.1, 10.0]]}
 
 
-def birdseye_png(meta: dict[str, Any], objs: dict[str, Any]) -> bytes:
+def birdseye_png(meta: dict[str, Any], objs: dict[str, Any], updated_at: str) -> bytes:
     """The bird's-eye image of ``meta``: the present objects' footprints, outlined as the service
     draws them (2 px, in each object's colour)."""
     img = Image.new("RGB", (meta["width"], meta["height"]), (0x15, 0x17, 0x1C))
@@ -49,7 +49,9 @@ def birdseye_png(meta: dict[str, Any], objs: dict[str, Any]) -> bytes:
         draw.line([tuple(np.linalg.solve(A[:, :2], p - A[:, 2])) for p in xy],
                   fill=tuple(o["color"]), width=2)
     out = io.BytesIO()
-    img.save(out, "PNG")
+    text = PngImagePlugin.PngInfo()
+    text.add_text("updated_at", updated_at)
+    img.save(out, "PNG", pnginfo=text)
     return out.getvalue()
 
 
@@ -97,7 +99,7 @@ class Config:
     invalid_health: bool = False
     no_server_timing: bool = False
     fail_route: str | None = None  # answer 500 internal on this path suffix
-    busy_once: bool = False  # the first revert answers map_busy (retryable)
+    unready_once: bool = False  # the first map summary answers inference_unavailable (retryable)
     eta: float | None = 0.19
     floor_world_z: float = 0.0  # the world z of the plane the grid reports as floor_z_m
     # analyse with labels: labels answered with no object, and labels whose object is placed
@@ -118,8 +120,7 @@ class Job:
     created: float
     gated: bool
     state: str = "queued"
-    provisional: int | None = None
-    result: int | None = None
+    updated_at: str | None = None
     cancelled: bool = False
 
 
@@ -127,8 +128,8 @@ class Job:
 class MapState:
     sim: Sim
     cameras: dict[str, Any] = field(default_factory=dict)
-    versions: list[dict[str, Any]] = field(default_factory=list)  # each: frames list, kind, ...
     frames: dict[str, dict[str, Any]] = field(default_factory=dict)
+    updated_at: str = ""  # its last commit
     moved: float = 0.0  # move_on_update, summed
 
 
@@ -140,7 +141,9 @@ class Fake:
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self.requests: list[tuple[str, str]] = []
-        self.revert_calls = 0
+        self.commits = 0
+        self.grids: dict[str, dict[str, Any]] = {}
+        self.unready = cfg.unready_once
         self.accept_ifs: list[Any] = []
         self.priors: list[Any] = []
         self.locate_priors: list[Any] = []
@@ -164,15 +167,14 @@ class Fake:
         self.server.server_close()
 
     # ---- the map model ----------------------------------------------------------------------
-    def commit(self, name: str, kind: str, job: Job | None) -> int:
-        m = self.maps[name]
-        v = len(m.versions) + 1
-        m.versions.append({"version": v, "kind": kind, "job_id": job.id if job else None,
-                           "moved": m.moved, "frames": [dict(r) for r in m.frames.values()]})
-        return v
+    def commit(self, job: Job) -> None:
+        self.commits += 1
+        job.updated_at = self.maps[job.map].updated_at = \
+            f"2026-11-09T10:{self.commits // 60:02d}:{self.commits % 60:02d}.000Z"
 
     def advance(self, job: Job) -> None:
-        """Move a job through its states by elapsed time, committing its versions."""
+        """Move a job through its states by elapsed time, with the commit of its registration
+        and that of its fusion (O3)."""
         if job.state in ("committed", "rejected", "cancelled", "failed"):
             return
         if job.cancelled:  # its next checkpoint
@@ -189,15 +191,15 @@ class Fake:
             if job.map not in self.maps:
                 self.maps[job.map] = MapState(self.pending_sim.pop(job.map))
             m = self.maps[job.map]
-            m.moved += self.cfg.move_on_update if m.versions else 0.0
+            m.moved += self.cfg.move_on_update if m.updated_at else 0.0
             for i in job.inputs:
                 if i["status"] != "rejected":
                     m.frames[i["name"]] = {
                         "name": i["name"], "camera_id": i["camera_id"]}
-            job.provisional = self.commit(job.map, "provisional", job)
+            self.commit(job)
             job.state = "fusing"
         if age >= q + r + f and job.state == "fusing":
-            job.result = self.commit(job.map, "update", job)
+            self.commit(job)
             job.state = "committed"
 
     def advance_all(self) -> None:
@@ -230,16 +232,14 @@ class Fake:
 
     def job_body(self, job: Job) -> dict[str, Any]:
         registered = job.state not in ("queued",)
-        return {"schema": "oms/2.15", "job_id": job.id, "map": job.map, "state": job.state,
+        return {"schema": "oms/3.0", "job_id": job.id, "map": job.map, "state": job.state,
                 "progress": 1.0 if job.state == "committed" else 0.5,
-                "eta_s": self.cfg.eta, "created_at": NOW, "base_version": None,
-                "provisional_version": job.provisional, "result_version": job.result,
+                "eta_s": self.cfg.eta, "created_at": NOW, "updated_at": job.updated_at,
                 "inputs": [{k: v for k, v in i.items() if k != "camera_id"}
                            for i in job.inputs] if registered else None,
                 "quality": self.quality(job) if registered else None,
                 "scale_source": "priors", "scale_sigma_rel": 0.01,
                 "timings_s": {"registration": 0.05}, "error": None,
-                "latest_version": job.result or job.provisional,
                 "ended_at": NOW if job.state in ("committed", "rejected", "cancelled") else None}
 
     def job_entry(self, job: Job) -> dict[str, Any]:
@@ -249,29 +249,26 @@ class Fake:
             k: sum(i["status"] == k for i in b["inputs"])
             for k in ("registered", "provisional", "kept_at_prior", "rejected")}
         return {**{k: b[k] for k in ("job_id", "map", "state", "progress", "eta_s",
-                                     "created_at", "ended_at", "base_version",
-                                     "provisional_version", "result_version",
-                                     "latest_version")},
+                                     "created_at", "ended_at", "updated_at")},
                 "frames": len(job.names), "statuses": counts, "accepted": None,
                 "failed_checks": [], "error_code": None}
 
     def map_list(self) -> dict[str, Any]:
         """The map list (O11)."""
-        return {"schema": "oms/2.20", "maps": [
-            {"name": n, "latest_version": len(m.versions), "created_at": NOW,
-             "updated_at": NOW, "frames": len(m.versions[-1]["frames"]), "objects": 4,
-             "kept_versions": len(m.versions), "running_job": None,
+        return {"schema": "oms/3.0", "maps": [
+            {"name": n, "created_at": NOW, "updated_at": m.updated_at,
+             "frames": len(m.frames), "objects": 4, "running_job": None,
              "active_jobs": sum(j.map == n and j.state not in TERMINAL
                                 for j in self.jobs.values())}
-            for n, m in sorted(self.maps.items()) if m.versions]}
+            for n, m in sorted(self.maps.items()) if m.updated_at]}
 
     def points(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
-        v = self.version_of(name, q)
+        m = self.maps[name]
 
         def empty(dtype: str, cols: int | None) -> dict[str, Any]:
             return {"dtype": dtype, "shape": [0] if cols is None else [0, cols], "data": ""}
 
-        return {"schema": "oms/2.20", "map": name, "map_version": v["version"],
+        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
                 "box_min_m": [float(x) for x in q["min"][0].split(",")],
                 "box_max_m": [float(x) for x in q["max"][0].split(",")],
                 "voxel_m": float(q.get("voxel_m", ["0.01"])[0]), "truncated": False,
@@ -282,7 +279,7 @@ class Fake:
     def health(self) -> dict[str, Any]:
         stat = {"median_s": 0.1, "p90_s": 0.2, "count": 0, "source": "default"}
         body: dict[str, Any] = {
-            "schema": "oms/2.15", "version": "fake-1", "service": "ready",
+            "schema": "oms/3.0", "version": "fake-1", "service": "ready",
             "inference": {"state": "ready", "device": "mps", "memory_used_gb": 1.0,
                           "memory_cap_gb": 10.0, "error": None},
             "lanes": {"worker": {"state": "idle", "queued": 0, "oldest_s": None}},
@@ -294,24 +291,13 @@ class Fake:
             del body["lanes"]
         return body
 
-    def version_of(self, name: str, query: dict[str, list[str]]) -> dict[str, Any]:
-        m = self.maps[name]
-        if "version" in query:
-            v = int(query["version"][0])
-            if v < 1 or v > len(m.versions):
-                raise FakeError(410, "version_gone", "version gone")
-            return m.versions[v - 1]
-        return m.versions[-1]
-
     def scale(self, name: str) -> dict[str, Any]:
         return {"scale_source": "priors", "scale_sigma_rel": 0.01}
 
-    def summary(self, name: str, v: dict[str, Any] | None = None) -> dict[str, Any]:
+    def summary(self, name: str) -> dict[str, Any]:
         m = self.maps[name]
-        v = v or m.versions[-1]
-        return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
-                "latest_version": len(m.versions), "created_at": NOW,
-                "frames": len(v["frames"]), "provisional_frames": 0, "objects": 4,
+        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
+                "created_at": NOW, "frames": len(m.frames), "provisional_frames": 0, "objects": 4,
                 "cameras": m.cameras, "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]},
                 "floor_z_m": 0.0, "running_job": None, "labels": [], **self.scale(name)}
 
@@ -319,8 +305,14 @@ class Fake:
         return float(m.sim.to_map([x, y, 0.0])[2])
 
     def grid(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
+        """Its content depends on the map frame and the query alone: computed once for each."""
         m = self.maps[name]
-        v = self.version_of(name, q)
+        key = json.dumps([m.sim.s, m.sim.yaw_deg, m.sim.t, q])
+        if key not in self.grids:
+            self.grids[key] = self.grid_content(m, q)
+        return {**self.grids[key], "map": name, "updated_at": m.updated_at}
+
+    def grid_content(self, m: MapState, q: dict[str, list[str]]) -> dict[str, Any]:
         cell = float(q.get("cell_m", ["0.05"])[0])
         band = [float(q.get("z_min", ["0.05"])[0]), float(q.get("z_max", ["1.8"])[0])]
         corners = np.array([m.sim.to_map([x, y, 0]) for x in (-0.5, 7.5) for y in (-0.5, 3.5)])
@@ -353,12 +345,11 @@ class Fake:
                     "data": base64.b64encode(a.astype(a.dtype.newbyteorder("<")).tobytes())
                     .decode()}
 
-        return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
-                "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
+        return {"schema": "oms/3.0", "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
                 "z_band_m": band, "floor_z_m": float(m.sim.to_map([0.0, 0.0, self.cfg.floor_world_z])[2]),
                 "floor_sigma_m": 0.01, "height_cap_m": float(band[1]),
                 **({"blind_disc": q["blind_disc"][0]} if "blind_disc" in q else {}),
-                **self.scale(name),
+                "scale_source": "priors", "scale_sigma_rel": 0.01,
                 "layers": {"state": b64(state), "observations": b64(observed),
                            "height_m": b64(np.full((rows, cols), np.nan, np.float32)),
                            "floor_observed": b64(floor)},
@@ -373,9 +364,8 @@ class Fake:
                               {"id": 2, "centre_m": [1e3, 1e3], "length_m": 1.0,
                                "region": None}]}
 
-    def objects(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
+    def objects(self, name: str) -> dict[str, Any]:
         m = self.maps[name]
-        v = self.version_of(name, q)
         floor_h = self.world_floor_map_z(m, 2.0, 2.5)
         truth = {"DiningTable": (1, [2.0, 2.5, 0.4]), "Mug": (2, [2.0, 2.5, 0.85]),
                  "Bowl": (3, [2.3, 2.5, 0.83]), "Apple": (4, [2.3, 2.5, 0.86]),
@@ -394,16 +384,16 @@ class Fake:
                 "sigma_centre_m": 0.02, "extent_seen": {"x": "full", "y": "full", "z": "partial"},
                 "mean_rgb": [10, 20, 30], "color": [1, 2, 3], "state": "confirmed",
                 "detection_votes": [{"label": label, "share": 1.0}],
-                "moved_from_m": None, "first_seen_version": 1, "last_seen_version": v["version"],
+                "moved_from_m": None,
                 "region": 1 if w[0] < 4 else 2,
-                "supported_by": None if sup is None else {**sup, "verified_version": 1},
-                "inside_of": {"id": 3, "verified_version": 1} if label == "Apple" else None})
+                "supported_by": None if sup is None else sup,
+                "inside_of": {"id": 3} if label == "Apple" else None})
         out.append({**out[0], "id": 9, "state": "struck"})
         surfaces = [{"id": 1, "height_m": floor_h, "area_m2": 20.0,
                      "polygon_m": [[0, 0], [1, 0], [1, 1]]},
                     {"id": 2, "height_m": floor_h + 0.8 / m.sim.s, "area_m2": 1.0,
                      "polygon_m": [[0, 0], [1, 0], [1, 1]]}]
-        return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
+        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
                 **self.scale(name), "objects": out, "surfaces": surfaces}
 
     def locate(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
@@ -412,7 +402,6 @@ class Fake:
             raise FakeError(400, "invalid_request", errors[0])
         self.locate_priors.extend(f.get("prior") for f in req["frames"])
         m = self.maps[name]
-        v = self.version_of(name, {"version": [req["version"]]} if "version" in req else {})
         out = []
         for f in req["frames"]:
             n = f["name"]
@@ -426,7 +415,7 @@ class Fake:
             Tw = T.copy()
             Tw[0, 3] += self.cfg.locate_offset.get(n, 0.0)
             Tm = m.sim.pose_to_map(Tw)
-            Tm[0, 3] += v["moved"]
+            Tm[0, 3] += m.moved
             amb = {"pos_m": 0.5, "rot_deg": 90.0} if n in self.cfg.ambiguous else None
             out.append({**base, "status": "located", "reason": None,
                         "rivals": [] if amb is None else [{**amb, "support": 0.5}],
@@ -434,11 +423,11 @@ class Fake:
                         "sigma_rot_deg": 0.5, "inlier_ratio": 0.8, "ambiguity": amb,
                         "consistent_with_prior": True if "prior" in f else None,
                         "height_consistent": None})
-        return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
+        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
                 **self.scale(name), "frames": out}
 
     def analyse(self, req: dict[str, Any]) -> dict[str, Any]:
-        body: dict[str, Any] = {"schema": "oms/2.15", "scale_source": "priors",
+        body: dict[str, Any] = {"schema": "oms/3.0", "scale_source": "priors",
                                 "scale_sigma_rel": 0.01}
         if "T_map_cam" not in req:
             return {**body, "frame": "gravity_camera", "range_scan": []}
@@ -550,7 +539,7 @@ class Fake:
                     status, body = fake.route(method, path, q, self)
                     self.send(status, body)
                 except FakeError as e:
-                    self.send(e.status, {"schema": "oms/2.15", "error": {
+                    self.send(e.status, {"schema": "oms/3.0", "error": {
                         "code": e.code, "message": e.message, "retryable": e.retryable,
                         "details": {}}})
 
@@ -579,7 +568,7 @@ class Fake:
             with self.lock:
                 jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
                 limit = int(q.get("limit", ["50"])[0])
-                return 200, {"schema": "oms/2.20", "jobs": [self.job_entry(j)
+                return 200, {"schema": "oms/3.0", "jobs": [self.job_entry(j)
                                                              for j in jobs[:limit]],
                              "truncated": len(jobs) > limit}
         if path == "/api/frames/analyse":
@@ -617,36 +606,21 @@ class Fake:
                 del self.maps[name]
                 return 204, None
             if tail == "":
+                if self.unready:
+                    self.unready = False
+                    raise FakeError(503, "inference_unavailable", "starting", True)
                 return 200, self.summary(name)
             if tail == "birdseye.png":
-                return 200, birdseye_png(BIRDSEYE, self.objects(name, q))
+                return 200, birdseye_png(BIRDSEYE, self.objects(name), m.updated_at)
             if tail == "points":
                 return 200, self.points(name, q)
             if tail == "grid":
                 return 200, self.grid(name, q)
             if tail == "objects":
-                return 200, self.objects(name, q)
+                return 200, self.objects(name)
             if tail == "birdseye":
-                v = self.version_of(name, q)
-                return 200, {"schema": "oms/2.15", "map": name, "map_version": v["version"],
+                        return 200, {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
                              **BIRDSEYE, **self.scale(name)}
-            if tail == "versions":
-                return 200, {"schema": "oms/2.15", "map": name,
-                             "latest_version": len(m.versions),
-                             "versions": [{"version": v["version"], "created_at": NOW,
-                                           "kind": v["kind"], "job_id": v["job_id"],
-                                           "frames": len(v["frames"]), "objects": 0}
-                                          for v in m.versions]}
-        if tail == "revert":
-            req, _ = h.body()
-            with self.lock:
-                self.revert_calls += 1
-                if self.cfg.busy_once and self.revert_calls == 1:
-                    raise FakeError(409, "map_busy", "busy", True)
-                old = m.versions[int(req["to_version"]) - 1]
-                m.frames = {r["name"]: dict(r) for r in old["frames"]}
-                self.commit(name, "revert", None)
-                return 200, self.summary(name)
         if tail == "locate":
             req, _ = h.body()
             with self.lock:
@@ -685,7 +659,7 @@ class Fake:
                                "camera_id": f["camera_id"]})
             if dry:
                 job = Job("dry", name, [], inputs, 0.0, False)
-                return 200, {"schema": "oms/2.15", "map": name, "base_version": None,
+                return 200, {"schema": "oms/3.0", "map": name, "updated_at": self.maps[name].updated_at if name in self.maps else None,
                              "frames": [{"name": i["name"], "features": 500,
                                          "map_inliers": None, "neighbour_inliers": [],
                                          "plain": False, "too_close": False,

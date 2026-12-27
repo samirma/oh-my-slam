@@ -1,34 +1,25 @@
-"""Maps on disk: cameras, versions and the mapper's own map.
+"""Maps on disk: each map's current state (map.md §2).
 
-Under ``<data>/oms/maps/<name>/``:
+* ``<data>/oms/maps/<name>/map.json`` — which state is the map's (``state``, its folder's name
+  below), the instants of its first and last commits (``created_at``, ``updated_at``), the job
+  that made the last one and the counts of the map list. Replacing this file is the commit;
+* ``<data>/oms/maps/<name>/ids.json`` — the ids the grid gave regions, passages and frontiers
+  (``nav.Ids``);
+* ``<data>/oms/states/<id>/`` — a state, whole and never changed once its map names it:
+  ``state.json`` (its frames with their map-frame poses and sigmas, the similarity from the
+  mapper's internal frame (``anchor.Sim3``), the scale and its source, the cameras (``Camera``
+  bodies as sent) with their ignore masks' digests, the counts), ``objects.json`` (its object
+  records and surfaces), ``masks/<camera_id>.png``, ``mapper/`` (the mapper's map,
+  ``mapping.anchored``; an update works on a clone of it) and ``derived/`` (``derived``).
 
-* ``map.json`` — the cameras (``Camera`` bodies as sent) of its committed versions, their ignore
-  masks' digests, the creation time and the latest version; a job's new cameras are recorded
-  with the version it commits, so a rejected or failed job leaves none;
-* ``masks/<camera_id>.png`` — ignore masks;
-* ``versions/<n>.json`` — version *n*, immutable once written: its frames with their map-frame
-  poses and sigmas, the similarity from the mapper's internal frame (``anchor.Sim3``), the scale
-  and its source, the cameras known at that version, and the counts a summary reads;
-* ``mapper/`` — the mapper's map of the latest version (``mapping.anchored``), in its internal
-  frame. An update works on a clone of it and moves the clone into place when it commits;
-* ``mappers/<k>/`` — the mapper maps a commit replaced (O2, map.md §2), each named by the first
-  version it served: it serves the versions from ``k`` to the next one's first, a revert clones
-  it back. Kept while a kept version uses it; clones share their unchanged files (APFS), so a
-  version costs only what changed.
-
-Retention (``--keep-versions``, map.md §2): after each commit the versions older than the last
-``keep`` are deleted (their record, their own files, their derived reads), except a held one
-(``hold``: a job holds its base version, a read the version it answers from, until it ends; a held
-version does not count toward ``keep`` and goes at the first commit after its last hold ended).
-
-Commits of one map are serialised (``_commit_lock``: a job's, a revert's), so two reverts never
-take the same version number; reads never take that lock.
-
-Every file is written atomically; a version is written before ``map.json`` names it, so a read
-always sees a complete version."""
+A commit writes a new state's folder, then replaces ``map.json``: a service stopped at any point
+of it restarts with the old state or the new one, and deletes the folder no map names
+(``clean``). A state that a commit replaced, or whose map was deleted, stays while a read or a
+job uses it (``reading``) and is deleted when the last one ends."""
 
 from __future__ import annotations
 
+import calendar
 import contextlib
 import json
 import re
@@ -38,6 +29,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,52 +37,51 @@ import numpy as np
 from numpy.typing import NDArray
 
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
+from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping.anchored import ENGINE, recorded_scale_sigma
-from oh_my_slam.service import object_ids
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.routes import MAP_NAME
 
+log = get_logger("oh_my_slam.service.store")
+
 NAME = re.compile(MAP_NAME)  # matched in full: ``$`` alone would take a final newline
 ROOT = "oms"  # under --data, beside what the earlier tools keep there
-# a version record's ``pose_states``: its frames' ``pose_state`` follows oms/2.2 (a frame kept at
-# its prior is ``kept_at_prior``). Earlier records named such frames ``provisional``, before the
-# O3 two-phase state existed: they are read as ``kept_at_prior`` (``version``)
-POSE_STATES = "oms/2.2"
-# a version frame row's key: a frame kept at a prior its images contradict (``detail``
+MAP, IDS = "map.json", "ids.json"  # a map's files
+STATE, OBJECTS, MASKS = "state.json", "objects.json", "masks"  # a state's
+# a state's frame row's key: a frame kept at a prior its images contradict (``detail``
 # ``conflict_unsupported``, whatever its reason) makes no camera stand and no near blind disc
 # (map.md §6 "Unconfirmed frames", P30b/P30c; ``derived``) until a later job confirms it
 NO_STAND = "no_stand"
 
 
 def no_stand(conflict: bool) -> dict[str, bool]:
-    """A version frame row's ``NO_STAND`` entry: present only on such a frame."""
+    """A state's frame row's ``NO_STAND`` entry: present only on such a frame."""
     return {NO_STAND: True} if conflict else {}
 
 
-# a version frame row's key: a keyframe the floor check did not judge (``floor_not_judged``),
+# a state's frame row's key: a keyframe the floor check did not judge (``floor_not_judged``),
 # whose depth lifts no later frame, in registration or in locate (api.md §6, P30d; ``derived``)
 DEPTH_UNUSED = "depth_unused"
 
 
 def depth_unused(unjudged: bool) -> dict[str, bool]:
-    """A version frame row's ``DEPTH_UNUSED`` entry: present only on such a frame."""
+    """A state's frame row's ``DEPTH_UNUSED`` entry: present only on such a frame."""
     return {DEPTH_UNUSED: True} if unjudged else {}
 
 
-# a version frame row's key: the relative sigma of a monocular keyframe's own depth scale (the
+# a state's frame row's key: the relative sigma of a monocular keyframe's own depth scale (the
 # floor check's, ``Keyframe.own_scale_sigma``), which locate's reference scale takes in place of
 # the map's (api.md §6 "Reference scale", oms/2.12; ``derived``)
 OWN_SCALE_SIGMA = "depth_scale_sigma_rel"
 
 
 def own_scale_sigma(sigma: float | None) -> dict[str, float]:
-    """A version frame row's ``OWN_SCALE_SIGMA`` entry: present only on such a frame."""
+    """A state's frame row's ``OWN_SCALE_SIGMA`` entry: present only on such a frame."""
     return {} if sigma is None else {OWN_SCALE_SIGMA: round(sigma, 5)}
 
 
-# a version record's ``bounds_of``: its ``bounds_m`` is ``cloud_box`` of the map's cloud. An
-# earlier record has no such key and its box covers the keyframe cameras too: it is not served
-# (``app.Api._bounds``)
+# a state's ``bounds_of``: its ``bounds_m`` is ``cloud_box`` of the map's cloud. An earlier one has
+# no such key and its box covers the keyframe cameras too: it is not served (``app.Api.get_map``)
 BOUNDS_OF_CLOUD = "cloud"
 
 
@@ -101,8 +92,22 @@ def cloud_box(xyz: NDArray[Any]) -> dict[str, list[float]]:
     return {"min": pts.min(0).round(4).tolist(), "max": pts.max(0).round(4).tolist()}
 
 
+def _utc_ms(ms: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms // 1000)) + f".{ms % 1000:03d}Z"
+
+
 def utc(t: float) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+    return _utc_ms(int(t * 1000))
+
+
+def commit_instant(last: str | None) -> str:
+    """The ``updated_at`` of a commit made now, after the map's ``last`` one: now, but at least
+    a millisecond after ``last``, whatever the clock does (map.md §2)."""
+    now = int(time.time() * 1000)
+    if last is not None:
+        t = calendar.timegm(time.strptime(last[:19], "%Y-%m-%dT%H:%M:%S")) * 1000
+        now = max(now, t + int(last[20:23]) + 1)
+    return _utc_ms(now)
 
 
 def check_name(name: str) -> str:
@@ -110,11 +115,6 @@ def check_name(name: str) -> str:
         raise invalid("name", f"map name {name!r}: 1-64 characters of letters, digits, '.', '_' "
                       "and '-', starting with a letter or digit")
     return name
-
-
-def latest_plus(meta: dict[str, Any]) -> int:
-    """One past a map's latest version."""
-    return int(meta.get("latest_version") or 0) + 1
 
 
 def clone_tree(src: Path, dst: Path) -> None:
@@ -125,66 +125,101 @@ def clone_tree(src: Path, dst: Path) -> None:
         shutil.copytree(src, dst, symlinks=True)
 
 
-DEFAULT_KEEP_VERSIONS = 20  # versions kept per map (``--keep-versions``, README)
 def read_scale(d: dict[str, Any]) -> dict[str, Any]:
-    """``d`` (a version record, a job record) with its ``scale_sigma_rel``
-    as it reads now: a ``monocular`` scale reads the constant, also when it was stored before
-    oms/2.12 as the nominal one (map.md §1). The one place reads of a stored scale go through;
-    the stored file is never rewritten."""
+    """``d`` (a state, a job record) with its ``scale_sigma_rel`` as it reads now: a
+    ``monocular`` scale reads the constant, also when it was stored before oms/2.12 as the
+    nominal one (map.md §1). The one place reads of a stored scale go through; the stored file
+    is never rewritten."""
     if d.get("scale_source") is not None and d.get("scale_sigma_rel") is not None:
         d["scale_sigma_rel"] = recorded_scale_sigma(str(d["scale_source"]),
                                                     d["scale_sigma_rel"])
     return d
 
 
-def _info(record: dict[str, Any]) -> dict[str, Any]:
-    """A version's ``VersionInfo`` (api.md §5) from its record."""
-    return {"version": record["version"], "created_at": record["created_at"],
-            "kind": record.get("kind") or "update", "job_id": record.get("job_id"),
-            "reverted_to": record.get("reverted_to"), "frames": len(record.get("frames", [])),
-            "objects": int(record.get("objects") or 0)}
+@dataclass
+class State:
+    """One state of a map: everything a read of it answers from (``Store.reading``)."""
+
+    map: str
+    dir: Path
+    record: dict[str, Any]  # ``state.json``
+
+    @property
+    def id(self) -> str:
+        return self.dir.name
+
+    @property
+    def updated_at(self) -> str:
+        return str(self.record["updated_at"])
+
+    @property
+    def cameras(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = self.record["cameras"]
+        return out
+
+    def mask_digest(self, camera_id: str) -> str | None:
+        out: str | None = self.record["masks"].get(camera_id)
+        return out
+
+    def mask(self, camera_id: str) -> bytes | None:
+        """A camera's ignore mask (PNG), None without one."""
+        if self.mask_digest(camera_id) is None:
+            return None
+        return (self.dir / MASKS / f"{camera_id}.png").read_bytes()
+
+    @property
+    def mapper(self) -> Path:
+        return self.dir / "mapper"
+
+    @property
+    def derived(self) -> Path:
+        return self.dir / "derived"
+
+    def objects(self) -> dict[str, Any]:
+        """Its object records and surfaces as committed (``ObjectMap.records``)."""
+        out: dict[str, Any] = json.loads((self.dir / OBJECTS).read_text())
+        return out
+
+    def header(self) -> dict[str, Any]:
+        """What every answer about the map says of the state it comes from."""
+        return {"map": self.map, "updated_at": self.updated_at,
+                "scale_source": self.record["scale_source"],
+                "scale_sigma_rel": self.record["scale_sigma_rel"]}
 
 
 class Store:
-    def __init__(self, data: Path, keep_versions: int = DEFAULT_KEEP_VERSIONS) -> None:
-        self.keep_versions = max(int(keep_versions), 1)
-        # (map, version) -> reads using it now: retention does not delete it (``hold``)
-        self._holds: dict[tuple[str, int], int] = {}
-        # called with (map, version) once retention deleted a version (``derived`` forgets it)
-        self.pruned: list[Callable[[str, int], None]] = []
+    def __init__(self, data: Path) -> None:
         self.root = Path(data).expanduser() / ROOT
         self.maps = self.root / "maps"
+        self.states = self.root / "states"
         self.jobs = self.root / "jobs"
         self.work = self.root / "work"
-        self.trash = self.root / "trash"
-        self._lock = threading.RLock()
-        # guards ``_holds`` only and is never held across file work: a read takes its hold
-        # without waiting for a commit or retention (high_level_spec.md §8)
-        self._holds_lock = threading.Lock()
-        self._commit_locks: dict[str, threading.RLock] = {}  # per map (``_commit_lock``)
-        # called with (map, version) once a version is committed (``derived`` derives the grid,
-        # points and locate inputs from it); a listener's failure never fails the commit
-        self.listeners: list[Callable[[str, int], None]] = []
-        # called with (map, first, last) before a commit replaces the mapper map that versions
-        # first..last were committed with (``derived`` derives them from it first)
-        self.replacing: list[Callable[[str, int, int], None]] = []
-        # called with (map, version, record, mapper map, cameras, JSON files) before a version is
-        # published
-        # (``derived`` derives it there, so a read never derives: high_level_spec.md §8); a
-        # listener's failure never fails the commit (the read then derives it)
-        self.preparing: list[Callable[[str, int, dict[str, Any], Path, dict[str, Any],
-                                       dict[str, Any]], None]] \
-            = []
+        # state id -> the reads and jobs using it now, and those of them that are no map's any
+        # more. Their lock is never held across slow file work: a read never waits for a commit
+        self._holds: dict[str, int] = {}
+        self._replaced: set[str] = set()
+        self._lock = threading.Lock()
+        # called with (new state, the one it replaces or None) before the commit takes effect
+        # (``derived`` derives it there, so a read never derives: high_level_spec.md §8); then
+        # with the map's name once it has; and with a state's id once it was deleted. A
+        # listener's failure never fails a commit
+        self.preparing: list[Callable[[State, State | None], None]] = []
+        self.listeners: list[Callable[[str], None]] = []
+        self.dropped: list[Callable[[str], None]] = []
 
     def create(self) -> None:
-        for d in (self.maps, self.jobs, self.work, self.trash):
+        for d in (self.maps, self.states, self.jobs, self.work):
             d.mkdir(parents=True, exist_ok=True)
 
-    def clear_scratch(self) -> None:
-        """What a stopped service left in ``work`` and ``trash``."""
-        for d in (self.work, self.trash):
-            shutil.rmtree(d, ignore_errors=True)
-            d.mkdir(parents=True, exist_ok=True)
+    def clean(self) -> None:
+        """At the service's start: what a stopped one left in ``work``, and the states no map
+        names (replaced ones still in use then, those of a commit that did not end)."""
+        shutil.rmtree(self.work, ignore_errors=True)
+        self.work.mkdir(parents=True, exist_ok=True)
+        named = {m.get("state") for m in self.committed().values()}
+        for d in self.states.iterdir():
+            if d.name not in named:
+                shutil.rmtree(d, ignore_errors=True)
 
     # -- maps ----------------------------------------------------------------------------------
 
@@ -196,26 +231,23 @@ class Store:
         return {p.name for p in self.maps.iterdir()} if self.maps.is_dir() else set()
 
     def meta(self, name: str) -> dict[str, Any] | None:
-        """The map's metadata, None without such a map. A disk may ignore case (macOS):
+        """The map's ``map.json``, None without such a map. A disk may ignore case (macOS):
         ``HOME`` then opens the folder of ``home``, which is another map's."""
         try:
-            out: dict[str, Any] = json.loads((self.dir(name) / "map.json").read_text())
-        except FileNotFoundError:
+            out: dict[str, Any] = json.loads((self.dir(name) / MAP).read_text())
+        except (FileNotFoundError, NotADirectoryError):
             return None
         return out if name in self.names() else None
 
-    def _write_meta(self, name: str, meta: dict[str, Any]) -> None:
-        atomic_write_json(self.dir(name) / "map.json", meta)
-
-    def latest(self, name: str) -> int | None:
-        meta = self.meta(name)
-        return None if meta is None else meta.get("latest_version")
-
     def require(self, name: str, created_at: str | None = None) -> dict[str, Any]:
-        """The map's metadata; ``map_not_found`` unless a version was committed, or when the map
-        is not the one made at ``created_at`` (deleted, then made again under its name)."""
+        """The map's ``map.json``; ``map_not_found`` without a commit, or when the map is not
+        the one made at ``created_at`` (deleted, then made again under its name);
+        ``map_unreadable`` for a map with versions that the start could not even list
+        (``adopt``): an update must not begin another one over its files."""
         meta = self.meta(name)
-        if meta is None or not meta.get("latest_version"):
+        if meta is not None and meta.get("latest_version") and not meta.get("updated_at"):
+            raise _unreadable(name)
+        if meta is None or not meta.get("updated_at"):
             raise ApiError("map_not_found", f"no map named {name!r}: an update creates it "
                            f"(POST /api/maps/{name}/updates)", {"map": name})
         if created_at is not None and meta["created_at"] != created_at:
@@ -223,477 +255,169 @@ class Store:
                            "another one has its name now", {"map": name})
         return meta
 
-    def version(self, name: str, n: int | None = None) -> dict[str, Any]:
-        """Version ``n`` (default: the latest committed) of a map; ``version_gone`` when it is no
-        longer kept, or the map is in the format of the removed COLMAP mapper: every read, update,
-        dry run and revert starts here."""
-        meta = self.require(name)
-        latest = int(meta["latest_version"])
-        if n is None:
-            n = latest
-        if n < 1 or n > latest:
-            raise invalid("version", f"version {n} of map {name!r} does not exist (latest is "
-                          f"{latest})", latest_version=latest)
-        out = self._record(name, n, latest)
-        if out.get("engine") != ENGINE:
-            raise ApiError("version_gone", f"map {name!r} was made by a mapper this service no "
-                           "longer has, and cannot be opened: delete it and send its photos "
-                           "again", {"map": name, "version": n, "latest_version": latest,
-                                     "reason": "old_format"})
-        if out.get("pose_states") != POSE_STATES:
-            for r in out.get("frames", []):
-                if r.get("pose_state") == "provisional":
-                    r["pose_state"] = "kept_at_prior"
-        return read_scale(out)
-
-    def _record(self, name: str, n: int, latest: int) -> dict[str, Any]:
-        """The stored record of version ``n``, whatever engine made it (the map list and the
-        version list show a map that can no longer be opened, so that it can be deleted)."""
-        try:
-            out: dict[str, Any] = json.loads((self.dir(name) / "versions" / f"{n}.json")
-                                             .read_text())
-        except FileNotFoundError as exc:
-            raise ApiError("version_gone", f"version {n} of map {name!r} is no longer kept",
-                           {"map": name, "version": n, "latest_version": latest}) from exc
+    def committed(self) -> dict[str, dict[str, Any]]:
+        """The ``map.json`` of every map that has a commit, ascending by name; a map in a format
+        the service no longer reads included."""
+        out = {}
+        for name in sorted(n for n in self.names() if NAME.fullmatch(n)):
+            meta = self.meta(name)  # None: a scratch entry, or deleted meanwhile
+            if meta is not None and meta.get("updated_at"):
+                out[name] = meta
         return out
-
-    def version_file(self, name: str, n: int, fname: str) -> Path:
-        """A file committed with version ``n`` (``commit``'s ``files``)."""
-        return self.dir(name) / "versions" / f"{n}.{fname}"
-
-    def cameras(self, name: str) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = (self.meta(name) or {}).get("cameras", {})
-        return out
-
-    def mask_digest(self, name: str, camera_id: str) -> str | None:
-        out: str | None = (self.meta(name) or {}).get("masks", {}).get(camera_id)
-        return out
-
-    def mask_path(self, name: str, camera_id: str) -> Path:
-        return self.dir(name) / "masks" / f"{camera_id}.png"
-
-    def add_cameras(self, name: str, cameras: dict[str, dict[str, Any]],
-                    masks: dict[str, tuple[str, bytes]]) -> dict[str, Any]:
-        """Record new cameras of a map (creating its folder), with their ignore masks
-        (``camera_id -> (digest, PNG bytes)``); returns the map's metadata."""
-        with self._lock:
-            meta = self.meta(name) or {"name": name, "cameras": {}, "masks": {},
-                                        "latest_version": None, "created_at": None}
-            for cid, (digest, data) in masks.items():
-                atomic_write_bytes(self.mask_path(name, cid), data)
-                meta["masks"][cid] = digest
-            meta["cameras"].update(cameras)
-            self._write_meta(name, meta)
-            return meta
-
-    def mapper_dir(self, name: str) -> Path:
-        return self.dir(name) / "mapper"
-
-    def snapshot(self, name: str, dest: Path, holds: contextlib.ExitStack | None = None
-                 ) -> dict[str, Any] | None:
-        """The latest committed version of a map (None before any) and its mapper map cloned
-        to ``dest``, both read under the commit lock: one version, even while a job commits
-        the next (a dry run reads it while a job runs). ``holds`` holds that version until it
-        closes (map.md §2 Holds)."""
-        with self._lock:
-            n = self.latest(name)
-            if not n:
-                return None
-            if holds is not None:
-                holds.enter_context(self.hold(name, n))
-            v = self.version(name, n)
-            if self.mapper_dir(name).exists():
-                clone_tree(self.mapper_dir(name), dest)
-            return v
-
-    @contextlib.contextmanager
-    def _commit_lock(self, name: str) -> Iterator[None]:
-        """The lock serialising the commits of one map (a job's, a revert's)."""
-        with self._lock:
-            lock = self._commit_locks.setdefault(name, threading.RLock())
-        with lock:
-            yield
-
-    def commit(self, name: str, record: dict[str, Any], mapper: Path | None,
-               files: dict[str, Any] | None = None,
-               cameras: dict[str, dict[str, Any]] | None = None,
-               masks: dict[str, tuple[str, bytes]] | None = None,
-               no_mapper: bool = False) -> int:
-        """Commit a new version (``_commit``), serialised with the map's other commits."""
-        with self._commit_lock(name):
-            return self._commit(name, record, mapper, files, cameras, masks, no_mapper)
-
-    def _commit(self, name: str, record: dict[str, Any], mapper: Path | None,
-                files: dict[str, Any] | None, cameras: dict[str, dict[str, Any]] | None,
-                masks: dict[str, tuple[str, bytes]] | None, no_mapper: bool) -> int:
-        """Commit a new version: ``record`` (its ``version``, ``created_at`` and ``cameras``
-        set here), the version's JSON ``files`` (``versions/<n>.<file name>``: the objects of an
-        anchored map), the job's new ``cameras`` and their ignore ``masks`` (creating the map)
-        and the mapper map ``mapper`` moved into place. Returns the version.
-
-        Before the mapper map is replaced, ``replacing`` listeners get the versions the current
-        one serves (``mapper_version`` to the latest): what is derived from the mapper map of a
-        version is derived from that version's, never from a later one. The replaced map is
-        kept under ``mappers/`` (a revert clones it back). A version's ``cameras`` are the map's
-        camera registry at its commit, a revert's too (map.md §2 Revert: camera ids are never
-        freed). When a revert's target had no mapper map, ``no_mapper``: the version then has
-        none."""
-        if mapper is not None or no_mapper:
-            self._replacing(name)
-        self._prepare(name, record, mapper if not no_mapper else self.work / "no-mapper",
-                      cameras or {}, files or {})
-        with self._lock:
-            meta = self.add_cameras(name, cameras or {}, masks or {})
-            n = int(meta.get("latest_version") or 0) + 1
-            now = time.time()
-            record = {**record, "version": n, "created_at": utc(now),
-                      "cameras": dict(meta["cameras"])}
-            if "mappers" not in meta:  # the history starts (an earlier map: from its latest)
-                known = self.mapper_dir(name).exists()
-                first = (self.mapper_version(name) or n - 1) if known else 0
-                meta["mappers"] = [first] if known else []
-                meta["mappers_since"] = first if known else 1
-            if mapper is not None or no_mapper:
-                current = self.mapper_dir(name)
-                if current.exists():
-                    dest = self.dir(name) / "mappers" / str(self.mapper_version(name) or n - 1)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    current.rename(dest)  # one map per first version
-                if mapper is not None:
-                    mapper.rename(current)
-                meta["mapper_version"] = n
-                # the first versions of the mapper maps in order; negative: from it, none
-                meta["mappers"] = [*meta["mappers"], n if mapper is not None else -n]
-            for fname, data in (files or {}).items():
-                atomic_write_json(self.version_file(name, n, fname), data)
-            atomic_write_json(self.dir(name) / "versions" / f"{n}.json", record)
-            meta["latest_version"] = n
-            if record.get("prior_gravity") is not None:  # the map frame's (map.md §1), for good
-                meta["prior_gravity"] = record["prior_gravity"]
-            meta["created_at"] = meta.get("created_at") or utc(now)
-            meta["index"] = {**meta.get("index", {}), str(n): _info(record)}
-            self._write_meta(name, meta)
-        shutil.rmtree(self.trash, ignore_errors=True)
-        self.trash.mkdir(parents=True, exist_ok=True)
-        self.committed(name, n)
-        self.prune(name)
-        return n
-
-    # -- versions (O2) -------------------------------------------------------------------------
-
-    def kept(self, name: str) -> list[int]:
-        """The kept versions of a map, ascending."""
-        d = self.dir(name) / "versions"
-        return sorted(int(p.stem) for p in d.glob("*.json") if p.stem.isdigit())
-
-    def versions(self, name: str, upto: int | None = None) -> list[dict[str, Any]]:
-        """The kept versions' ``VersionInfo`` (api.md §5), ascending; ``upto``: those up to
-        that version only, so a list read while a job commits the next version answers from the
-        version it names (high_level_spec.md §5: reads are atomic)."""
-        meta = self.require(name)
-        index = meta.get("index", {})
-        out = []
-        for n in self.kept(name):
-            if upto is not None and n > upto:
-                continue  # committed after the version the answer names
-            info = index.get(str(n))
-            if info is None:  # a version committed before the index was kept
-                try:
-                    info = _info(self._record(name, n, n))
-                except ApiError:
-                    continue  # deleted meanwhile
-            out.append(info)
-        return out
-
-    def index_versions(self, name: str | None = None) -> dict[str, Any]:
-        """Fill the index of map ``name`` (default: every map) with the kept versions committed
-        before the index was kept, reading each such version once and recording it in
-        ``map.json``; the service's start fills every map's, so the map list never reads a
-        version's content (api.md §10). Returns the index of ``name`` (``{}`` without it)."""
-        if name is None:
-            for d in sorted(self.maps.iterdir()) if self.maps.is_dir() else []:
-                if d.is_dir() and NAME.fullmatch(d.name):
-                    self.index_versions(d.name)
-            return {}
-        with self._commit_lock(name), self._lock:
-            meta = self.meta(name)
-            if meta is None or not meta.get("latest_version"):
-                return {}
-            index = dict(meta.get("index", {}))
-            missing = [n for n in self.kept(name) if str(n) not in index]
-            for n in missing:
-                try:
-                    index[str(n)] = _info(self._record(name, n, n))
-                except (ApiError, ValueError):
-                    continue  # deleted meanwhile, or unreadable: never indexed
-            if len(index) > len(meta.get("index", {})):
-                meta["index"] = index
-                self._write_meta(name, meta)
-            return index
 
     def map_list(self) -> list[dict[str, Any]]:
-        """The maps with a committed version, ascending by name (the map list, api.md §10),
-        answered from each ``map.json`` and its index, never from a version's content: name,
-        latest version, creation and commit times, the latest version's counts and how many
-        versions are kept. A map deleted meanwhile is left out. It is a read: it takes no
-        lock and writes nothing (api.md §10); only the service's start fills an index
-        (``index_versions``)."""
-        out = []
-        for d in sorted(self.maps.iterdir(), key=lambda p: p.name):
-            if not d.is_dir() or not NAME.fullmatch(d.name):
-                continue  # a scratch entry, never a map
-            meta = self.meta(d.name)
-            if meta is None or not meta.get("latest_version"):
-                continue  # a map whose first job has not committed: the job list has it
-            n = int(meta["latest_version"])
-            info = meta.get("index", {}).get(str(n))
-            if info is None:  # an index the service's start did not fill: read, never written
-                try:
-                    info = _info(self._record(d.name, n, n))
-                except (ApiError, ValueError):
-                    continue  # its latest version is gone, or unreadable
-            out.append({"name": d.name, "latest_version": n,
-                        "created_at": meta.get("created_at") or info["created_at"],
-                        "updated_at": info["created_at"], "frames": int(info["frames"]),
-                        "objects": int(info["objects"]),
-                        "kept_versions": max(len(self.kept(d.name)), 1)})
-        return out
+        """The map list (api.md §10), from each ``map.json`` alone."""
+        return [{"name": name, **{k: m[k] for k in ("created_at", "updated_at", "frames",
+                                                    "objects")}}
+                for name, m in self.committed().items()]
 
-    def mapper_for(self, name: str, n: int) -> Path | None:
-        """The mapper map version ``n`` was committed with (None: it had none);
-        ``version_gone`` when it is no longer kept (replaced before versions kept theirs)."""
-        meta = self.require(name)
-        gone = ApiError("version_gone", f"version {n} of map {name!r} is no longer kept: its "
-                        "mapper map is gone", {"map": name, "version": n,
-                                               "latest_version": meta["latest_version"]})
-        if "mappers" not in meta:  # no commit kept the history yet: the current map only
-            current = self.mapper_version(name)
-            if not self.mapper_dir(name).exists():
-                return None
-            if current > n:  # 0: unknown, as before (the current map)
-                raise gone
-            return self.mapper_dir(name)
-        if n < int(meta.get("mappers_since") or 1):
-            raise gone
-        firsts = [k for k in meta["mappers"] if abs(k) <= n]
-        k = max(firsts, key=abs) if firsts else -1
-        if k < 0:
-            return None
-        path = self.mapper_dir(name) if k == self.mapper_version(name) and k == max(
-            abs(j) for j in meta["mappers"]) else self.dir(name) / "mappers" / str(k)
-        if not path.exists():
-            raise gone
-        return path
+    def commits(self) -> dict[str, str]:
+        """The job that made each map's last commit, with the commit's ``updated_at``."""
+        return {str(m.get("job_id")): m["updated_at"] for m in self.committed().values()}
 
-    def _release(self, key: tuple[str, int]) -> None:
-        with self._holds_lock:
-            left = self._holds.pop(key) - 1
-            if left:
-                self._holds[key] = left
+    # -- states --------------------------------------------------------------------------------
 
     @contextlib.contextmanager
-    def hold(self, name: str, n: int) -> Iterator[None]:
-        """Version ``n`` of a map is used by a read or a job: retention keeps it until it ends
-        (map.md §2 Holds). It takes ``_holds_lock`` only, never the commit or retention work's
-        ``_lock``: a read never waits for an update (high_level_spec.md §8)."""
-        with self._holds_lock:
-            self._holds[(name, n)] = self._holds.get((name, n), 0) + 1
-        try:
-            yield
-        finally:
-            self._release((name, n))
-
-    @contextlib.contextmanager
-    def hold_latest(self, name: str, required: bool = False) -> Iterator[int | None]:
-        """The latest version of a map (None before any; ``required``: ``map_not_found``), held
-        as ``hold`` does: reading it and taking the hold are one step under ``_holds_lock``,
-        which retention takes to choose what it deletes, so no commit prunes it in between
-        (``--keep-versions 1``; a commit names its version in ``map.json`` before it prunes)."""
-        with self._holds_lock:
-            n = self.latest(name)
-            if not n and required:
-                self.require(name)
-            if n:
-                self._holds[(name, n)] = self._holds.get((name, n), 0) + 1
-        try:
-            yield n
-        finally:
-            if n:
-                self._release((name, n))
-
-    def revert(self, name: str, to_version: int) -> int:
-        """Commit a new version whose content equals ``to_version`` (map.md §2 Revert): its
-        record (frames and poses, the similarity, scale, floor, objects, label vocabulary), its
-        own files and a clone of the mapper map it was committed with, so updates continue from
-        it in the same map frame (never re-gauged). The camera registry is not rolled back, and
-        the clone numbers new objects past every id the map has given (``object_ids``). The
-        derived reads are the target's (``Derived.prepare``). The caller keeps jobs of the map
-        from starting meanwhile (``Jobs.holding``); two reverts of a map are serialised."""
-        with self._commit_lock(name):
-            return self._revert(name, to_version)
-
-    def _revert(self, name: str, to_version: int) -> int:
-        meta = self.require(name)
-        latest = int(meta["latest_version"])
-        if to_version < 1 or to_version > latest:
-            raise invalid("to_version", f"version {to_version} of map {name!r} does not exist "
-                          f"(latest is {latest})", latest_version=latest)
-        with self.hold(name, to_version):
-            try:
-                src = self.version(name, to_version)
-            except ApiError as exc:
-                raise ApiError(exc.code, exc.message, {**exc.details, "field": "to_version"}
-                               ) from exc
-            source = self.mapper_for(name, to_version)
-            # every object and surface id the map has given: the current map's counts, the
-            # target's, and the marks of an earlier revert (the ids of the versions it reverted
-            # away)
-            current = self.mapper_dir(name)
-            mark = self.id_marks(name).max(
-                object_ids.next_ids(current if current.exists() else None)).max(
-                object_ids.next_ids(source))
-            with self._lock:
-                fresh = self.meta(name) or meta
-                fresh["next_object_id"], fresh["next_surface_id"] = mark.objects, mark.surfaces
-                self._write_meta(name, fresh)
-            mapper = None
-            if source is not None:
-                mapper = self.work / f"revert-{uuid.uuid4().hex}"
-                clone_tree(source, mapper)
-                object_ids.reserve(mapper, mark)
-            files = {}
-            prefix = f"{to_version}."
-            for p in sorted((self.dir(name) / "versions").glob(f"{to_version}.*.json")):
-                files[p.name[len(prefix):]] = json.loads(p.read_text())
-            record = {k: v for k, v in src.items()
-                      if k not in ("version", "created_at", "cameras")}
-            record.update(kind="revert", job_id=None, reverted_to=to_version)
-            try:
-                return self._commit(name, record, mapper, files, None, None,
-                                    no_mapper=source is None)
-            finally:
-                if mapper is not None:
-                    shutil.rmtree(mapper, ignore_errors=True)
-
-    def id_marks(self, name: str) -> object_ids.Ids:
-        """The object and surface id high-water marks a revert recorded (map.md §2 Revert)."""
-        meta = self.meta(name) or {}
-        return object_ids.Ids(int(meta.get("next_object_id") or 1),
-                              int(meta.get("next_surface_id") or 1))
-
-    def seed_ids(self, name: str, mapper: Path) -> bool:
-        """Before a job builds a new mapper map in ``mapper`` for a map that has versions but
-        no stored mapper map (a revert to a version from before mapper maps were kept): seed it
-        with the recorded high-water marks, so ids never repeat (map.md §2 Revert). False when
-        there is nothing to seed (no mark recorded)."""
-        marks = self.id_marks(name)
-        if marks == object_ids.Ids():
-            return False
-        object_ids.seed(mapper, marks)
-        return True
-
-    def prune(self, name: str) -> None:
-        """Retention (map.md §2): delete the versions older than the last ``keep_versions``,
-        except those a read holds, and the mapper maps no kept version uses."""
-        gone = []
+    def reading(self, name: str) -> Iterator[State]:
+        """The map's current state, kept until the caller ends, whatever is committed or deleted
+        meanwhile (map.md §2 Reads): reading which one it is and taking it are one step.
+        ``map_not_found``, or ``map_unreadable`` for a map in a format the service no longer
+        reads."""
         with self._lock:
-            meta = self.meta(name)
-            if meta is None or not meta.get("latest_version"):
-                return
-            kept = self.kept(name)
-            last = kept[-self.keep_versions:]
-            with self._holds_lock:
-                old = [n for n in kept if n not in last and (name, n) not in self._holds]
-            if not old:
-                return
-            stay = [n for n in kept if n not in old]
-            vdir = self.dir(name) / "versions"
-            for n in old:
-                (vdir / f"{n}.json").unlink(missing_ok=True)
-                for p in vdir.glob(f"{n}.*.json"):
-                    p.unlink(missing_ok=True)
-                d = self.dir(name) / "derived" / str(n)
-                if d.exists():
-                    d.rename(self.trash / f"{name}-{n}-{uuid.uuid4().hex}")
-                gone.append(n)
-            meta["index"] = {k: v for k, v in meta.get("index", {}).items()
-                             if int(k) not in old}
-            # the mapper maps no kept version uses: their range holds no kept version
-            firsts = sorted(abs(k) for k in meta.get("mappers", []))
-            for i, k in enumerate(firsts):
-                end = firsts[i + 1] if i + 1 < len(firsts) else latest_plus(meta)
-                path = self.dir(name) / "mappers" / str(k)
-                if path.exists() and not any(k <= n < end for n in stay):
-                    path.rename(self.trash / f"{name}-m{k}-{uuid.uuid4().hex}")
-            self._write_meta(name, meta)
-        shutil.rmtree(self.trash, ignore_errors=True)
-        self.trash.mkdir(parents=True, exist_ok=True)
-        for n in gone:
-            for listener in self.pruned:
-                try:
-                    listener(name, n)
-                except Exception:
-                    from oh_my_slam.core.log import get_logger
+            sid = str(self.require(name).get("state"))
+            self._holds[sid] = self._holds.get(sid, 0) + 1
+        try:
+            yield self._load(name, sid)
+        finally:
+            with self._lock:
+                self._holds[sid] -= 1
+                last = not self._holds[sid]
+                if last:
+                    del self._holds[sid]
+                    last = sid in self._replaced
+                    self._replaced.discard(sid)
+            if last:
+                self._drop(sid)
 
-                    get_logger("oh_my_slam.service.store").exception(
-                        "pruned listener failed for %s version %d", name, n)
-
-    def mapper_version(self, name: str) -> int:
-        """The first version the current mapper map serves: it holds the content of every
-        version from it to the latest (a version committed without a mapper map keeps it). 0 for
-        a map written before this was recorded."""
-        return int((self.meta(name) or {}).get("mapper_version") or 0)
-
-    def _replacing(self, name: str) -> None:
-        latest = self.latest(name)
-        if not latest:
-            return
-        first = self.mapper_version(name) or latest  # unknown: the latest at least
-        for listener in self.replacing:
+    @contextlib.contextmanager
+    def reading_if_any(self, name: str) -> Iterator[State | None]:
+        """``reading``, None for a map that is not there: an update then makes it."""
+        with contextlib.ExitStack() as stack:
             try:
-                listener(name, first, latest)
-            except Exception:
-                from oh_my_slam.core.log import get_logger
+                state = stack.enter_context(self.reading(name))
+            except ApiError as exc:
+                if exc.code != "map_not_found":
+                    raise
+                state = None
+            yield state
 
-                get_logger("oh_my_slam.service.store").exception(
-                    "replacing listener failed for %s versions %d-%d", name, first, latest)
+    def _load(self, name: str, sid: str) -> State:
+        d = self.states / sid
+        try:
+            record: dict[str, Any] = json.loads((d / STATE).read_text())
+        except FileNotFoundError:
+            record = {}
+        if record.get("engine") != ENGINE:
+            raise _unreadable(name)
+        return State(name, d, read_scale(record))
 
-    def _prepare(self, name: str, record: dict[str, Any], mapper: Path | None,
-                 cameras: dict[str, dict[str, Any]], files: dict[str, Any]) -> None:
-        """The ``preparing`` listeners on the version about to be committed: its number (the
-        map's commits are serialised), its record as it will read (``version``, ``cameras``),
-        the mapper map it is committed with (the current one when none), the map's cameras and
-        the version's JSON files."""
-        n = int((self.meta(name) or {}).get("latest_version") or 0) + 1
-        cams = {**self.cameras(name), **cameras}
-        full = {**record, "version": n, "cameras": cams}
-        for listener in self.preparing:
+    def is_current(self, state: State) -> bool:
+        return (self.meta(state.map) or {}).get("state") == state.id
+
+    def commit(self, name: str, record: dict[str, Any], mapper: Path, objects: dict[str, Any],
+               cameras: dict[str, dict[str, Any]] | None = None,
+               masks: dict[str, tuple[str, bytes]] | None = None) -> str:
+        """Replace the map's state (creating the map), and return its new ``updated_at``. The
+        new state is ``record``, the ``objects`` records, the mapper map ``mapper`` moved into
+        place, and the cameras and ignore masks of the state it replaces with the job's new
+        ``cameras`` and ``masks`` (``camera_id -> (digest, PNG bytes)``). One job commits at a
+        time (``jobs``)."""
+        d = self.states / uuid.uuid4().hex
+        with self.reading_if_any(name) as base:
+            d.mkdir(parents=True)
+            self.dir(name).mkdir(exist_ok=True)  # the ids its first grid gives (``nav.Ids``)
+            if base is None:  # a first commit that a stop cut short may have given some
+                (self.dir(name) / IDS).unlink(missing_ok=True)
             try:
-                listener(name, n, full, mapper or self.mapper_dir(name), cams, files)
-            except Exception:
-                from oh_my_slam.core.log import get_logger
+                at = self._write(State(name, d, record), base, mapper, objects, cameras or {},
+                                 masks or {})
+            except BaseException:
+                self._drop(d.name)
+                if base is None:
+                    shutil.rmtree(self.dir(name), ignore_errors=True)
+                raise
+            if base is not None:
+                self._retire(base.id)
+        _tell(self.listeners, name)
+        return at
 
-                get_logger("oh_my_slam.service.store").exception(
-                    "preparing listener failed for %s version %d", name, n)
-
-    def committed(self, name: str, n: int) -> None:
-        """Tell the listeners that version ``n`` of map ``name`` is committed."""
-        from oh_my_slam.core.log import get_logger
-
-        for listener in self.listeners:
-            try:
-                listener(name, n)
-            except Exception:
-                get_logger("oh_my_slam.service.store").exception(
-                    "commit listener failed for %s version %d", name, n)
+    def _write(self, state: State, base: State | None, mapper: Path, objects: dict[str, Any],
+               cameras: dict[str, dict[str, Any]], masks: dict[str, tuple[str, bytes]]) -> str:
+        """``commit``: the new state's folder, then the map's ``map.json`` that names it."""
+        d = state.dir
+        old: dict[str, Any] = {} if base is None else base.record
+        if base is not None and (base.dir / MASKS).exists():
+            clone_tree(base.dir / MASKS, d / MASKS)
+        for cid, (_, data) in masks.items():
+            atomic_write_bytes(d / MASKS / f"{cid}.png", data)
+        mapper.rename(state.mapper)
+        atomic_write_json(d / OBJECTS, objects)
+        state.record = {
+            **state.record, "cameras": {**old.get("cameras", {}), **cameras},
+            "masks": {**old.get("masks", {}), **{c: digest for c, (digest, _) in masks.items()}},
+            # what the map's first update found (map.md §1), for good
+            "prior_gravity": state.record.get("prior_gravity") or old.get("prior_gravity")}
+        _tell(self.preparing, state, base)
+        at = commit_instant(old.get("updated_at"))
+        state.record.update(created_at=old.get("created_at", at), updated_at=at)
+        atomic_write_json(d / STATE, state.record)
+        atomic_write_json(self.dir(state.map) / MAP, map_entry(state))
+        return at
 
     def delete(self, name: str) -> bool:
-        """Remove a map and its versions; False when there is none."""
+        """Remove a map; False when there is none. A read of it already running ends with its
+        answer."""
+        gone = self.work / f"deleted-{uuid.uuid4().hex}"
         with self._lock:
-            d = self.dir(name)
             if name not in self.names():  # not only another spelling of it (``meta``)
                 return False
-            gone = self.trash / f"{name}-{uuid.uuid4().hex}"
-            d.rename(gone)
+            sid = (self.meta(name) or {}).get("state")
+            self.dir(name).rename(gone)
         shutil.rmtree(gone, ignore_errors=True)
+        if sid is not None:
+            self._retire(sid)
         return True
+
+    def _retire(self, sid: str) -> None:
+        """A state no map names any more: deleted now, or once its last use ends."""
+        with self._lock:
+            used = sid in self._holds
+            if used:
+                self._replaced.add(sid)
+        if not used:
+            self._drop(sid)
+
+    def _drop(self, sid: str) -> None:
+        shutil.rmtree(self.states / sid, ignore_errors=True)
+        _tell(self.dropped, sid)
+
+
+def _unreadable(name: str) -> ApiError:
+    return ApiError("map_unreadable", f"map {name!r} is stored in a format this service "
+                    "does not read: delete it and send its images again", {"map": name})
+
+
+def map_entry(state: State) -> dict[str, Any]:
+    """The ``map.json`` that makes ``state`` its map's."""
+    r = state.record
+    return {"state": state.id, "created_at": r["created_at"], "updated_at": r["updated_at"],
+            "job_id": r.get("job_id"), "frames": len(r["frames"]),
+            "objects": int(r.get("objects") or 0)}
+
+
+def _tell(listeners: list[Callable[..., None]], *args: Any) -> None:
+    for listener in listeners:
+        try:
+            listener(*args)
+        except Exception:
+            log.exception("a listener of the map store failed")

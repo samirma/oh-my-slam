@@ -6,10 +6,13 @@ world frame (``truth``), its depth and its detections."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
 import math
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,50 @@ from oh_my_slam.service.backend import (
     Mono,
     MvView,
 )
+from oh_my_slam.service.store import STATE, State, Store, clone_tree
+
+
+def state(store: Store, name: str = "m") -> State:
+    """The map's state now (its files stay until the next commit)."""
+    with store.reading(name) as now:
+        return now
+
+
+def record(store: Store, name: str = "m") -> dict[str, Any]:
+    """What the map's state stores of its keyframes and their poses, which no request returns."""
+    return state(store, name).record
+
+
+def recommit(store: Store, name: str, change: Callable[[dict[str, Any]], Any],
+             to: str | None = None) -> str:
+    """Commit a copy of the map's state with its record changed by ``change``, to the map ``to``
+    (default: the same map); its ``updated_at``."""
+    with store.reading(name) as now:
+        rec, mapper = copy.deepcopy(now.record), store.work / uuid.uuid4().hex
+        clone_tree(now.mapper, mapper)
+        change(rec)
+        masks = {c: (d, now.mask(c) or b"") for c, d in rec["masks"].items()}
+        return store.commit(to or name, rec, mapper, now.objects(), rec["cameras"], masks)
+
+
+def rewrite(service: Any, name: str, change: Callable[[dict[str, Any]], Any]) -> Path:
+    """The map's state's record changed on disk, as an earlier release stored it, and read again
+    as after a restart; the file."""
+    path = state(service.store, name).dir / STATE
+    rec = json.loads(path.read_text())
+    change(rec)
+    path.write_text(json.dumps(rec))
+    with service.derived._lock:
+        service.derived._states.clear()
+    return path
+
+
+def commit(store: Store, name: str, rec: dict[str, Any], cameras: dict[str, Any] | None = None,
+           masks: dict[str, tuple[str, bytes]] | None = None) -> str:
+    """Commit a state without content: its record as given, an empty mapper map, no object."""
+    mapper = store.work / uuid.uuid4().hex
+    mapper.mkdir()
+    return store.commit(name, rec, mapper, {"objects": [], "surfaces": []}, cameras, masks)
 
 
 def textured(seed: int, w: int = 320, h: int = 240) -> bytes:

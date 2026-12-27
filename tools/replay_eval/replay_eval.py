@@ -161,8 +161,7 @@ def job_brief(rec: Record) -> list[dict[str, Any]]:
         inputs = j.job.get("inputs") or []
         out.append({
             "set": j.set_key, "frames": len(j.names), "job_id": j.job_id,
-            "state": j.job.get("state"), "provisional_version": j.job.get("provisional_version"),
-            "result_version": j.job.get("result_version"),
+            "state": j.job.get("state"), "updated_at": j.job.get("updated_at"),
             "readable_s": None if j.t_readable is None else j.t_readable - j.t_start,
             "total_s": None if j.t_end is None else j.t_end - j.t_start,
             "rejected": {i["name"]: i["reason"] for i in inputs if i["status"] == "rejected"},

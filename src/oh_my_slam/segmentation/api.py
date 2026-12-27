@@ -110,7 +110,7 @@ def trim_support(inst: LiftedInstance, depth: NDArray[Any], K: Intrinsics, valid
 # object (``lift.SUPPORT_MAX_SHARE``). The floor strips of that room: 100 % of their points; the
 # room's real detections at most 12 %. A floor covering (a rug, a mat) or what may lie flat on
 # the floor (a towel, a book) is no floor-standing class and is kept. On a map the band is the
-# version's floor band (map.md §5: ``core.constants.floor_band_m``, at least 6 cm): a
+# map's floor band (map.md §5: ``core.constants.floor_band_m``, at least 6 cm): a
 # floor-standing object must rise above it. The rule judges only what stands on the floor
 # estimate: an object on another support, a worktop above or a lower floor more than the band
 # below, keeps its detection whatever its height, and no support surface becomes an object.

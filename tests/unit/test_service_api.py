@@ -31,6 +31,8 @@ from tests.fakes.service import (
     plain,
     png16,
     pose,
+    record,
+    state,
     textured,
 )
 
@@ -60,9 +62,11 @@ class Client:
         assert r.status_code == status, r.text
         return self.check(r, name)
 
-    def version(self, name: str, n: int | None = None) -> dict[str, Any]:
-        """A version's stored record: its keyframes and their poses, which no request returns."""
-        return self.service.store.version(name, n)
+    def record(self, name: str) -> dict[str, Any]:
+        return record(self.service.store, name)
+
+    def updated_at(self, name: str = "m") -> str:
+        return str(self.get(f"/api/maps/{name}", "MapSummary")["updated_at"])
 
     def post_update(self, name: str, request: dict[str, Any], files: dict[str, bytes],
                     status: int = 202, query: str = "") -> Any:
@@ -156,11 +160,10 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
                                  "/api/maps/{name}/grid", "/api/maps/{name}/points",
                                  "/api/maps/{name}/locate",
                                  "/api/maps/{name}/objects", "/api/maps/{name}/birdseye.png",
-                                 "/api/maps/{name}/birdseye", "/api/maps/{name}/versions",
-                                 "/api/maps/{name}/revert", "/api/frames/analyse"}
-    revert = doc["paths"]["/api/maps/{name}/revert"]["post"]
-    assert revert["requestBody"]["content"]["application/json"]["schema"] == {
-        "$ref": "#/components/schemas/RevertRequest"}
+                                 "/api/maps/{name}/birdseye", "/api/frames/analyse"}
+    # no request asks for a state but the current one (api.md §2)
+    assert not any("version" in p["name"] for ops in doc["paths"].values()
+                   for op in ops.values() for p in op.get("parameters", []))
     png = doc["paths"]["/api/maps/{name}/birdseye.png"]["get"]["responses"]["200"]
     assert png["content"] == {"image/png": {"schema": {"type": "string", "format": "binary"}}}
     assert set(doc["components"]["schemas"]) == set(schema.defs())
@@ -173,7 +176,7 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     assert body["properties"]["request"] == {"$ref": "#/components/schemas/UpdateRequest"}
     assert "409" in post["responses"] and "503" in post["responses"]
     assert doc["paths"]["/api/maps/{name}"]["delete"]["responses"]["204"] == {
-        "description": "Delete the map and its versions; map_busy while a job of the map is queued "
+        "description": "Delete the map; map_busy while a job of the map is queued "
         "or running (never cancels a job)"}
 
 
@@ -211,8 +214,7 @@ def test_a_rejected_job_records_no_camera(client: Client) -> None:
     assert job["state"] == "rejected" and job["inputs"][0]["reason"] == "plain"
     assert job["quality"]["failed_checks"] == ["hard_limit"]
     # a rejected job records no camera: the same id with other values is no camera_conflict
-    assert client.service.store.mask_digest("m", "cam") is None
-    assert client.service.store.cameras("m") == {}
+    assert client.service.store.names() == set()
     known = client.backend.add(textured(43), WORLD[0])
     job = client.update("m", [{"name": "a", "image": "a", "camera_id": "cam",
                                "prior": metric(0, WORLD[0])}], {"a": known},
@@ -274,7 +276,7 @@ def test_a_later_job_rejected_before_the_mapper_reports_scale_ratio_1(client: Cl
 def test_a_job_without_a_usable_frame_is_rejected_and_makes_no_map(client: Client) -> None:
     job = client.update("m", [{"name": "w", "image": "w", "camera_id": "cam"}], {"w": plain()},
                         {"cam": CAMERA})
-    assert job["state"] == "rejected" and job["result_version"] is None
+    assert job["state"] == "rejected" and job["updated_at"] is None
     assert job["inputs"][0]["reason"] == "plain"
     assert job["quality"]["failed_checks"] == ["hard_limit"]
     assert client.get("/api/maps/m", status=404)["error"]["code"] == "map_not_found"
@@ -289,18 +291,17 @@ def test_later_updates_keep_the_frame_and_report_no_gauge_shift(client: Client) 
     first = client.update("m", frames, files, {"cam": CAMERA})
     frames, files, _ = frames_of(client, 3, start=3)
     job = client.update("m", frames, files)  # the camera is known: omitted
-    assert job["state"] == "committed" and job["result_version"] == 2 and job["base_version"] == 1
+    assert job["state"] == "committed" and job["updated_at"] > first["updated_at"]
     g = job["quality"]["gauge_shift"]
     assert g["translation_m"] < 1e-6 and g["rotation_deg"] < 1e-3 and g["scale_ratio"] == 1.0
     assert job["quality"]["previous_residuals"]["count"] == 3
     assert job["quality"]["scale_ratio_vs_prev"] == 1.0
-    fr = client.version("m")
-    assert len(fr["frames"]) == 6 and fr["version"] == 2
+    fr = client.record("m")
+    assert len(fr["frames"]) == 6 and fr["updated_at"] == job["updated_at"]
     assert np.allclose(fr["frames"][0]["T_map_cam"], first["inputs"][0]["T_map_cam"], atol=1e-5)
-    assert [f["added_version"] for f in fr["frames"]] == [1, 1, 1, 2, 2, 2]
-    old = client.version("m", 1)
-    assert len(old["frames"]) == 3 and old["version"] == 1
-    assert client.get("/api/maps/m?version=1", "MapSummary")["latest_version"] == 2
+    summary = client.get("/api/maps/m", "MapSummary")
+    assert summary["updated_at"] == job["updated_at"] and summary["frames"] == 6
+    assert summary["created_at"] == first["updated_at"]
 
 
 def test_a_name_or_an_image_already_in_the_map_is_a_duplicate(client: Client) -> None:
@@ -328,15 +329,15 @@ def test_a_name_the_map_holds_is_a_duplicate_whatever_the_image(client: Client) 
 
 def test_accept_if_rejects_without_committing(client: Client) -> None:
     frames, files, _ = frames_of(client, 3)
-    client.update("m", frames, files, {"cam": CAMERA})
+    before = client.update("m", frames, files, {"cam": CAMERA})["updated_at"]
     frames, files, _ = frames_of(client, 2, start=3)
     files["w"] = plain()
     frames.append({"name": "w", "image": "w", "camera_id": "cam"})
     job = client.update("m", frames, files, accept_if={"max_rejected_share": 0.1})
-    assert job["state"] == "rejected" and job["result_version"] is None
+    assert job["state"] == "rejected" and job["updated_at"] is None
     assert job["quality"]["accepted"] is False
     assert job["quality"]["failed_checks"] == ["max_rejected_share"]
-    assert client.get("/api/maps/m", "MapSummary")["latest_version"] == 1
+    assert client.updated_at() == before
     job = client.update("m", frames[:1], named(frames[:1], files),
                         accept_if={"max_residual_m": 10.0})
     assert job["state"] == "committed"
@@ -558,14 +559,13 @@ def test_health_counts_a_queued_job_before_the_worker_takes_it(client: Client) -
     assert h["state"] == "idle" and h["queued"] == 1 and h["oldest_s"] >= 0
 
 
-def test_versions_that_do_not_exist_or_are_gone(client: Client) -> None:
+def test_a_map_without_its_state_is_unreadable_until_it_is_deleted(client: Client) -> None:
     frames, files, _ = frames_of(client, 1)
     client.update("m", frames, files, {"cam": CAMERA})
-    for q in ("0", "x", "7"):
-        doc = client.get(f"/api/maps/m?version={q}", status=400)
-        assert doc["error"]["details"]["field"] == "version"
-    (client.service.store.dir("m") / "versions" / "1.json").unlink()
-    assert client.get("/api/maps/m", status=410)["error"]["code"] == "version_gone"
+    (state(client.service.store).dir / "state.json").unlink()
+    e = client.get("/api/maps/m", status=410)["error"]
+    assert e["code"] == "map_unreadable" and not e["retryable"]
+    assert client.http.delete("/api/maps/m").status_code == 204
 
 
 def test_delete_removes_a_map(client: Client) -> None:
@@ -623,7 +623,7 @@ def test_eta_counts_the_queue_ahead_and_the_job_s_own_frames(
     assert running["eta_s"] <= 20.0 and running["ended_at"] is None
     gate.set()
     done = client.wait(j2["job_id"])
-    assert done["eta_s"] == 0.0 and done["ended_at"] and done["latest_version"] == 2
+    assert done["eta_s"] == 0.0 and done["ended_at"] and done["updated_at"] == client.updated_at()
 
 
 def test_a_frame_mask_is_combined_with_the_camera_s(client: Client) -> None:
@@ -681,7 +681,7 @@ def test_depth_images_outrank_drifting_priors_for_the_scale(client: Client) -> N
 def test_cameras_are_recorded_by_the_commit_and_may_come_from_a_pending_job(
         client: Client) -> None:
     """A request may name a camera an earlier, still active job of the map sends; it fails if
-    that job does not commit it. A camera a version committed meanwhile with other values fails
+    that job does not commit it. A camera a job committed meanwhile with other values fails
     the job with camera_conflict."""
     from oh_my_slam.service.errors import ApiError
     from oh_my_slam.service.jobs import Job
@@ -702,26 +702,10 @@ def test_cameras_are_recorded_by_the_commit_and_may_come_from_a_pending_job(
     w = UpdateWork("p", [], None, {"cam": other})
     updater = jobs.runner
     with pytest.raises(ApiError) as e:
-        updater._frames(w)  # type: ignore[attr-defined]
+        updater._frames(w, state(client.service.store, "p"))  # type: ignore[attr-defined]
     assert e.value.code == "camera_conflict"
     w = UpdateWork("p", [], None, {"cam": CAMERA}, {"cam": (hashlib.sha256(b"m").hexdigest(),
                                                             b"m")})
     with pytest.raises(ApiError) as e:
-        updater._frames(w)  # type: ignore[attr-defined]
+        updater._frames(w, state(client.service.store, "p"))  # type: ignore[attr-defined]
     assert e.value.code == "camera_conflict"  # the same values, another mask
-
-
-def test_old_versions_read_kept_frames_as_kept_at_prior(client: Client) -> None:
-    from oh_my_slam.service.store import POSE_STATES
-
-    frames, files, _ = frames_of(client, 2)
-    client.update("m", frames, files, {"cam": CAMERA})
-    s = client.service.store
-    rec = {k: v for k, v in s.version("m").items() if k not in ("version", "created_at")}
-    rows = [dict(r) for r in rec["frames"]]
-    rows[1]["pose_state"] = "provisional"  # a kept frame, as oms/2.1 named it
-    rec.pop("pose_states", None)
-    n = s.commit("m", {**rec, "frames": rows}, None)
-    assert [r["pose_state"] for r in s.version("m", n)["frames"]] == ["fused", "kept_at_prior"]
-    m = s.commit("m", {**rec, "frames": rows, "pose_states": POSE_STATES}, None)
-    assert s.version("m", m)["frames"][1]["pose_state"] == "provisional"  # the O3 state

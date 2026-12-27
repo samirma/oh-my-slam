@@ -473,9 +473,9 @@ def test_a_cancel_stops_the_fusion_between_two_keyframes(tmp_path: Path) -> None
 
     done: Future[Any] = Future()
     done.set_result([])
-    om, n = fuse_objects(m, [(pls[0], None, None, done)], 1, lambda *a: [])
+    om, n = fuse_objects(m, [(pls[0], None, None, done)], lambda *a: [])
     assert n == 0 and om.objects == []
-    om, n = fuse_objects(m, [], 1, lambda *a: [])
+    om, n = fuse_objects(m, [], lambda *a: [])
     assert n == 0
 
 

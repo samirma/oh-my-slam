@@ -15,9 +15,9 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     priors below never applies;
   * the priors must be gravity-aligned with z up (Level priors, below);
   * if every prior-carrying frame of the first update is `rejected`, the update is rejected:
-    job state `rejected`, `quality.failed_checks` holding `prior_frames_rejected`, no version
-    committed and no map created. A frame `kept_at_prior` is not rejected. An engine that cannot
-    tie kept frames to the priors' frame, on a first update where no prior-carrying frame
+    job state `rejected`, `quality.failed_checks` holding `prior_frames_rejected`,
+    nothing committed and no map created. A frame `kept_at_prior` is not rejected. An engine
+    that cannot tie kept frames to the priors' frame, on a first update where no prior-carrying frame
     registers, may reject the update the same way (`prior_frames_rejected`).
 * **Level priors** (oms/2.24). The first update, whichever engine maps it, and its dry run
   measure the up direction that several of its photos show and compare it with the priors' +z;
@@ -134,7 +134,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
         because a chain uses only strictly stronger pairs). The measurement never uses the
         stored or committed poses, and the chain never falls back to committed rotations: a
         pair whose chain still cannot be measured is the degenerate case above. A measurement
-        is cached per version and reused across jobs while both stored frames are unchanged.
+        is cached with the map and reused across jobs while both stored frames are unchanged.
         The seconds spent are reported as the job's `timings_s.stored_pairs` (api.md §4);
   * a rotation-only hypothesis takes the standpoint's position sigma, and the position test
     (api.md §4) uses it;
@@ -144,15 +144,18 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * sigmas stay honest: the containment targets (evaluation.md) apply.
 * **Every engine.** These apply to every engine: calibrated sigmas (their 3-D RMS meaning and
   containment calibration mean the same thing on every engine), the `rotation_inconsistent`
-  limit (§4), the robust drift estimate across versions, drift-grown sigmas for kept frames,
+  limit (§4), the robust drift estimate across updates, drift-grown sigmas for kept frames,
   object `state` and `moved_from_m` (§5, Movement and removal), acceptance of an update whose
   frames are all `kept_at_prior` (§4) and the too-close content exception (§2, What a frame
   contributes). MapAnything's placements are no points fit and are not tested by the guards of
   §2 (Texture-aliasing guards).
 * **Maps in an earlier format.** A map whose format the service no longer reads is not opened,
-  converted or rebuilt: every read, update, dry run, locate and revert of it answers
-  `version_gone` with `details.reason` `old_format` (api.md §9). It stays listed and can be
-  deleted.
+  converted or rebuilt: every read, update, dry run, locate and frame analysis on it answers
+  `map_unreadable` (api.md §9). It stays listed and can be deleted.
+* **Maps with versions** (stored before oms/3.0). The newest version is the map's state, and its
+  commit's instant the `updated_at`; the older ones are deleted when the service starts. A job
+  stored before oms/3.0 that committed has as `updated_at` the instant its version was committed,
+  or its `ended_at` when that version is no longer stored.
 * **Without priors, with a camera height** (`height_above_floor_m`): z = 0 is the floor plane,
   the same convention as with priors. The origin is straight below the first registered
   frame's optical centre; +z is up, gravity-aligned; +x is from the first camera, as above.
@@ -162,11 +165,11 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   (Re-registration, §2; `quality.reregistered`), or a changed prior scale re-places it
   (oms/2.18; Re-placement, below; `quality.replaced`). `quality.gauge_shift` and
   `quality.previous_residuals` leave out both movements and compare every other keyframe of the
-  previous version, `kept_at_prior` ones included, with its pose in the version that would be
+  job's base state (§2), `kept_at_prior` ones included, with its pose in the state that would be
   committed. `gauge_shift` is the median translation (m) and rotation (deg), its `scale_ratio`
   always 1. Both therefore read about 0: they are the check that nothing else moved the map.
-* **Residuals against the previous version.** `quality.previous_residuals` covers the earlier
-  keyframes only: its `count` is at most the previous version's keyframe count. A stored
+* **Residuals against the base state.** `quality.previous_residuals` covers the earlier
+  keyframes only: its `count` is at most the base state's keyframe count. A stored
   keyframe that moves beyond tolerance shows in `previous_residuals.max_m` / `max_deg` and is
   gated by `max_residual_m` (§4).
 * **New-frame displacement.** How far the service moves the update's new frames from what was
@@ -240,7 +243,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * The **fit sigma** of an estimate, position and rotation, is the RMS of its fit's inliers'
     combined sigmas, hypot(prior, image), over the root of their count. Only an accepted fit sets
     it (0 before one), and it is not the closing sigma below.
-  * A first estimate, when the map has none yet, and a change of the estimate between versions
+  * A first estimate, when the map has none yet, and a change of the estimate between updates
     larger than 3 × the new fit's fit sigma, both need the same robust support: min(3, n) supporting
     inliers and at least 50 % of n, where n counts every `drifting`-prior frame of the job that
     can support it, whatever its final status among the three outcomes above (plus the
@@ -366,7 +369,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     frame (a linked frame's independent points fit, where Body links allows one, counts by that
     fit only). The inliers of a fit that this job changes support at once, because they define
     the estimate. The job's other confirmed `drifting` frames, the non-inliers, join the
-    support only from the commit of the version that registered them, never within the job that
+    support only from the commit of the job that registered them, never within the job that
     registered them, so no frame loosens its own bound; this holds on every engine, also when
     the job's drift change was refused. The fit's outliers never join the support. The set has
     no count bound, and resets to the new fit's inliers whenever the estimate changes. The
@@ -441,8 +444,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     deterministically; one below `REPLACE_MIN_M` (`README.md`, 0.01 m) is not applied, and a
     keyframe left in place passes Δ_ref = 0 to the keyframes that rest on it. The
     drift estimate's reference moves with the keyframe that defines it, and the cloud is fused
-    again from the keyframes at their new poses. Versions are immutable: the re-placement is
-    part of the version the job commits. The job lists every moved keyframe, stored or its own,
+    again from the keyframes at their new poses. The re-placement is part of the job's commit. The
+    job lists every moved keyframe, stored or its own,
     in `quality.replaced` (§4); a stored keyframe's movement is excluded from
     `previous_residuals` and `gauge_shift`. A job's own frames report their re-placed poses
     with their residuals against their priors as placed under the new scale. A keyframe stored
@@ -517,8 +520,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   residuals cannot reveal an error common to them all. For `monocular` (oms/2.12), it is
   a constant measured against truth and recorded in `README.md` with its evidence, one sigma of the
   scale's natural logarithm, that never shrinks with the number of frames, since a scene's frames
-  share the model's error; the monocular scale bound of the floor check is a separate constant. A version committed before oms/2.12
-  with a `monocular` scale reads with that constant too, in every response.
+  share the model's error; the monocular scale bound of the floor check is a separate constant. A map last
+  updated before oms/2.12 with a `monocular` scale reads with that constant too, in every response.
   It is one sigma: the relative error of any horizontal distance, in every
   direction, stays within 3 × `scale_sigma_rel`. A later update may refine the scale:
   `quality.scale_ratio_vs_prev` reports the change.
@@ -593,7 +596,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     no cloud points, grid evidence, object sightings or evidence of absence.
     When the fallback does not qualify, retain the existing scale or exclusion. Persist
     the applied fallback factor, sigma and excluded cells separately from later
-    remeasurements: only adding or re-registering the frame selects them, for the new version.
+    remeasurements: only adding or re-registering the frame selects them.
     This substitution affects neither registration nor locate: the keyframe's depth lifts
     later frames' points fits at k (§2), never at its measured scale. Applying it gives no
     vote for k and changes neither `scale_source` nor `scale_sigma_rel`. Independently
@@ -669,14 +672,13 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     (`duplicate` name aside, `unusable_image` or any other check) and one of the other engine
     included: a frame linking `from` it in the same job has `from_unconfirmed`, and paths
     compose through it. A frame the job rejects is not stored, so a later job's frame linking
-    `from` it has `from_unknown` (api.md §4). A revert
-    restores the records with the frames. A frame stored before oms/2.15 has none
+    `from` it has `from_unknown` (api.md §4). A frame stored before oms/2.15 has none
     (`from_no_mount`).
 
-## 2. Versions (O2)
+## 2. Map state (O2)
 
-* **Versions.** Every commit creates version *n + 1*: integers from 1, never reused, immutable
-  once written. A version holds:
+* **State.** A map has one current state, which each commit replaces as a whole. A job's **base
+  state** is the current one when its registration starts. A state holds:
   * the frames as registered, each marked `provisional` (registered, not yet fused; only once
     `O3` itself is claimed, §3), `fused`, or `kept_at_prior` (at its prior, unconfirmed by the
     images). Their camera poses are internal (high_level_spec.md §5, Camera poses);
@@ -726,7 +728,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     measures a disagreement; where the frame has no such term, on the committed pose.
   * **Sent height in registration** (oms/2.4). When a frame sends `height_above_floor_m` with
     `height_sigma_m` and the map has a floor (§6: `floor_z_m` from priors or a camera height,
-    the base version's, or on a first update the floor those define), the height is a
+    the base state's, or on a first update the floor those define), the height is a
     z measurement in the pose refinement: the camera's z is the floor + the height, weighted by
     hypot(`height_sigma_m`, the floor's own sigma). The floor is z = 0 when priors fixed the map
     frame, unless the observed plane nearest it lies beyond max(0.06 m, 3 × `floor_sigma_m`)
@@ -799,7 +801,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     withheld. The check comes before the floor estimate (§6), which is made from the kept
     frames only.
   * Only image-confirmed keyframes are registration references for new
-    frames; `kept_at_prior` frames of earlier versions are not, nor are frames that end the job
+    frames; `kept_at_prior` frames of earlier updates are not, nor are frames that end the job
     kept. Within a job, a job frame counts as an edge once it is registered (match graph,
     below). A keyframe marked suspect by the depth-consistency limit (oms/2.16, §4) is no
     reference either, from the round of the job that marks it on: not for new frames,
@@ -855,7 +857,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        test does not apply. A locate query is not tested here, even one that sends a depth image
        (oms/2.17): its depth tests whole pose hypotheses instead (api.md §6, Query depth).
     2. **Floor points.** With a map floor (`floor_z_m` from priors, a camera height or the base
-       version, §6; on a first update without one, none), a map point is a floor point when it
+       state, §6; on a first update without one, none), a map point is a floor point when it
        lies within max(0.06 m, 3 × hypot(the floor's sigma, the point's height sigma)) of the
        floor as its reference keyframe's lifted depth places it. The point's height sigma is
        its depth's relative sigma (its scale sigma, as in guard 1, once a source other than
@@ -909,7 +911,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     confirmed map. A frame kept for a failed check is eligible too. It is confirmed by its images
     only, never by depth, and only when its fitted pose passes the prior checks (api.md §4);
     otherwise it stays `kept_at_prior` and is not listed in `quality.reregistered`. If its images
-    confirm it, its pose leaves `kept_at_prior` in that version (it becomes a registered pose,
+    confirm it, its pose leaves `kept_at_prior` in that commit (it becomes a registered pose,
     `provisional` then `fused` with `O3`, directly `fused` with a single commit), and from
     then on it counts normally: it feeds occupancy,
     heights, the cloud, objects and free-by-rule cells (a frame kept with `detail`
@@ -990,7 +992,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     4. A frame is kept with `no_overlap` only if its component cannot be placed at all. A lone
        frame, with no edge at the registration minimum, cannot be placed: with a prior it is
        `kept_at_prior`, reason `no_overlap`, `detail` `no_image_pose`.
-    5. `kept_at_prior` frames of earlier versions are not references, and a job frame counts
+    5. `kept_at_prior` frames of earlier updates are not references, and a job frame counts
        as an edge only once it is registered. An earlier kept frame that qualifies goes through
        re-registration (above), so the same job can confirm it.
     6. **Pose duplicates.** After the registration fixed point, one pose-duplicate pass covers
@@ -1058,34 +1060,21 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **Glass.** Apply normal depth and fusion rules without automatically masking windows.
   Depth may place the scene beyond a pane on the pane itself in the cloud and grid.
   Neither glass detection nor reliable geometry behind glass is guaranteed.
-* **Reads.**
-  * A read without `?version=` answers from the latest committed version at the moment the
-    request arrives.
-  * Each answer comes from one version and names it in `map_version`, even while later
-    versions are committed.
-  * A version that is no longer kept answers `version_gone`.
-* **Revert.** `revert {to_version}` commits a new version whose content equals `to_version`.
-  History stays linear and readers never see a version change in place.
-  * It does not roll back the map's camera registry: a camera id, once defined, stays known
-    with its values, and camera ids are never freed. The map summary's `cameras` lists the
-    registry as of that version's commit, so a revert version lists every camera defined so
-    far, including those defined after `to_version`.
-  * Object ids and surface ids are unique across the map's whole version history and never
-    reused, even after a revert: an object or surface created later never takes an id held in a
-    version that was reverted away. When a revert's target has no stored mapper map, the map
-    records an id high-water mark for objects and surfaces, and the next mapper map numbers from
-    it, so ids never repeat. `first_seen_version` and `last_seen_version` are version numbers of
-    that history.
-  * It reuses the target's derived reads (grid, cloud, locate index) instead of re-deriving
-    them, so `revert.latency` (evaluation.md) holds.
-* **Retention (`--keep-versions`).** The service keeps at least the last *N* versions of each
-  map (default 20, recorded in `README.md`). Older ones are deleted, except a held one.
-  * **Holds.** A job holds its base version, the version its registration ran against. A read
-    holds the version it answers from, a dry run or a locate with `version` included, until it
-    ends. A held version does not count toward *N*: a held version older than the newest *N* is
-    kept in addition. It is deleted at the first commit after its last hold ends.
-  * **Sharing.** Kept versions share the parts a version does not change: the mapper's map and
-    the derived reads (grid, cloud, locate index). A version costs only what changed.
+* **`updated_at`.** The instant of the map's last commit, in UTC to the millisecond. It strictly
+  increases from commit to commit of a map, whatever the clock does: a commit whose clock reads no
+  later than the last `updated_at` takes the millisecond after it. So two answers about a map with
+  the same `updated_at` come from the same state, and another one tells that the map changed.
+  Nothing else numbers or names a state. `created_at` is the instant of the map's first commit:
+  another value tells that the map was deleted and made again.
+* **Reads.** A read, a locate and a dry run answer from the state that is current when the request
+  arrives, whole, however many commits happen meanwhile, and name it in `updated_at`.
+* **Commits.** A commit is atomic: a service stopped or killed at any point of it restarts with the
+  old state or the new one, never a mixture. A dry run, and a job that ends without a commit, leave
+  the state exactly as it was.
+* **Storage.** The store keeps the current state only. A state that a commit replaced stays while a
+  running read or job uses it, and is then deleted, at the latest when the service next starts.
+* **Ids.** Object ids and surface ids are unique over the map's life and never reused. A camera id,
+  once defined by a commit, stays known with its values and is never freed.
 
 ## 3. Update jobs (O3)
 
@@ -1100,19 +1089,19 @@ becomes a job with a `job_id`. A job goes through these states:
 | State | Meaning |
 | --- | --- |
 | `queued` | Waiting for the map's earlier jobs. |
-| `registering` | Phase 1: registers every new frame against the version current when the phase starts, and computes the quality report. If the gate (§4) passes, it commits a version that holds the new frames provisionally, and the reads answer with them from then on. |
-| `fusing` | Phase 2: fuses depth into the cloud and the free space, then updates the objects, the registration and the scale. While it lasts longer than the interval in `README.md` (default 10 s), it commits an intermediate version (`kind: fusing`) at that interval, so the grid and objects grow during fusion. It commits the final version. |
-| `committed` | Done. `result_version` is the final version. |
-| `rejected` | The gate failed, or every prior-carrying frame of a map's first update was rejected (§1). No version was committed, and `quality` states why. |
+| `registering` | Phase 1: registers every new frame against the base state (§2), and computes the quality report. If the gate (§4) passes, it commits the new frames provisionally, and the reads answer with them from then on. |
+| `fusing` | Phase 2: fuses depth into the cloud and the free space, then updates the objects, the registration and the scale. While it lasts longer than the interval in `README.md` (default 10 s), it commits at that interval, so the grid and objects grow during fusion. It commits again when fusion ends. |
+| `committed` | Done: its last commit is made. |
+| `rejected` | The gate failed, or every prior-carrying frame of a map's first update was rejected (§1). Nothing was committed, and `quality` states why. |
 | `cancelled` | Cancelled by `DELETE /api/jobs/{id}`, see below. |
 | `failed` | Ended by an error. Whatever was committed stays as is; `error` says what happened. |
 
 * **Cancel.**
   * A job cancelled before its registration commits (while `queued` or `registering`) commits
-    nothing. A job that commits one version (`O3-jobs`, high_level_spec.md §12) has no other
+    nothing. A job that commits once (`O3-jobs`, high_level_spec.md §12) has no other
     case.
-  * A job cancelled during fusion keeps its provisional version as the map's latest. The
-    frames stay provisional, and the next job fuses them.
+  * A job cancelled during fusion keeps what it has committed. Its frames stay provisional, and
+    the next job fuses them.
 * **Progress.** Each job reports `progress` (0–1) and `eta_s` for its current phase.
 * **What ends a job.** A client disconnect never cancels a job. Only a cancel or a stop of the
   service ends it. A job still running when the service stops is `failed` on restart.
@@ -1140,14 +1129,12 @@ becomes a job with a `job_id`. A job goes through these states:
     observations** to reduce noise; replacing the earlier observation does not mean discarding
     agreeing samples or averaging across a real change. Stale content at a place the latest observation shows to hold something else, or
     nothing, never survives because it was once fused.
-  * An object id or surface id persists for the lifetime of the map and is never reused, not
-    even after a revert (§2).
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
   gives the same objects within the evaluator's targets: the objects of each split run are
   judged against the one-job run's (`objects.centre_error` and `objects.label_agreement`,
   after the similarity the evaluator fits on the camera centres the two runs answered for the
-  same images), and each run's own map frame stays within `frame.shift` between its consecutive
-  versions.
+  same images), and each run's own map frame stays within `frame.shift` over each of its
+  updates.
 
 ## 4. Quality report and gate (O9)
 
@@ -1228,7 +1215,7 @@ becomes a job with a `job_id`. A job goes through these states:
     order: how far it moved in the map. Empty when none; a dry run predicts it. A stored
     keyframe's movement here is not in `previous_residuals` or `gauge_shift`;
   * the anchor residuals (median and max, in m and deg, against metric priors and, over earlier
-    keyframes only, against the previous version);
+    keyframes only, against the base state);
   * `rejected_share`: inputs rejected over inputs sent;
   * `low_confidence_share`: registered inputs whose pose sigma exceeds the threshold in
     `README.md`;
@@ -1300,7 +1287,7 @@ becomes a job with a `job_id`. A job goes through these states:
       stored image-confirmed keyframes, where both carry sensor depth images and the two can
       share a view under their committed poses (the test is in `README.md`). A frame kept at
       its prior without image confirmation is not paired, nor is a stored keyframe marked
-      suspect by an earlier version (below).
+      suspect by an earlier update (below).
     * Each view's depth points are mapped into the other under the pair's **committed**
       relative pose (§1, Depth agreement). A point is a contradiction only when the other view
       would see through it by more than the depth tolerance of the depth confirmation (a
@@ -1381,9 +1368,9 @@ becomes a job with a `job_id`. A job goes through these states:
         failing pair that involves no suspect keyframe remains on the committed poses at the
         job's end.
       A one-frame update whose frame fails is rejected whole: the empty set is its only
-      consistent part. Frames rejected in an update that commits are not part of the version.
+      consistent part. Frames rejected in an update that commits are not stored.
     * **Suspect stored keyframes** (oms/2.16). A stored keyframe (image-confirmed in the base
-      version, with a sensor depth image, not re-registered in this job) is marked **suspect**
+      state, with a sensor depth image, not re-registered in this job) is marked **suspect**
       instead of rejecting the new frames that contradict it when at least
       `SUSPECT_MIN_FRAMES` (`README.md`: 3) of the update's frames each:
       * fail their pair with it;
@@ -1404,9 +1391,7 @@ becomes a job with a `job_id`. A job goes through these states:
       * Its pairs in this job reject nothing (`quality.depth_pairs` `outcome`
         `keyframe_suspect`); the job reports it in `quality.suspect_keyframes` with the
         frames that contradicted it (api.md §4).
-      * The mark is part of the version the job commits (versions are immutable: the base
-        version keeps the keyframe unmarked) and of the mapper's store; a revert to an earlier
-        version returns to that version's marks. It is never removed by a later update, and the
+      * The mark is part of the job's commit. It is never removed by a later update, and the
         keyframe is never deleted.
       * From then on the keyframe is not paired by the depth-consistency limit, and it is no
         registration reference: not for new frames, re-registration, the pose-duplicate pass,
@@ -1430,38 +1415,30 @@ where its row allows omission.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Positive integer, unique across the map's whole version history and never reused, even after a revert (§2). |
+| `id` | Positive integer (§2, Ids). |
 | `label`, `detected_as[]`, `score` | Label chosen (Label choice, below), labels it was detected as, and confidence. |
-| `label_scores[]` | Optional (oms/2.4). Up to the 3 best label candidates of the record, `{label, score}`, in the order of the label choice (below): the first is `label` (whose score is always above 0, §5 Label choice), the rest follow by score, highest first. `score` is the label's `detection_votes[].share` (same count, same denominator, same ignored-pixel rule), in 0–1, so the scores sum to at most 1. Present whenever the version's label vocabulary holds client labels (§5, Label vocabulary); otherwise it may be omitted. A label with no share is no candidate: the list holds fewer than 3 entries when fewer labels got votes. Map objects only; frame analysis does not carry it. |
+| `label_scores[]` | Optional (oms/2.4). Up to the 3 best label candidates of the record, `{label, score}`, in the order of the label choice (below): the first is `label` (whose score is always above 0, §5 Label choice), the rest follow by score, highest first. `score` is the label's `detection_votes[].share` (same count, same denominator, same ignored-pixel rule), in 0–1, so the scores sum to at most 1. Present whenever the map's label vocabulary holds client labels (§5, Label vocabulary); otherwise it may be omitted. A label with no share is no candidate: the list holds fewer than 3 entries when fewer labels got votes. Map objects only; frame analysis does not carry it. |
 | `detection_votes[]` | `{label, share}`, highest share first: `share` is the number of frames that gave that label over the number of image-confirmed frames whose view frustum contains the object's box centre and that gives a view of it (Ignored pixels, below), detected or not, plus every confirmed frame that detected the object even with the box centre outside its frustum (`kept_at_prior` frames excluded, except a frame kept only for `too_close` with a `metric` prior, which counts as a confirmed frame here, §2 What a frame contributes), so shares sum to at most 1 and may sum to less. Map objects only; frame analysis does not carry it. |
 | `centre_m`, `size_m`, `yaw_deg` | Upright oriented box in the map frame: z is up, x is the longer horizontal side. |
 | `sigma_centre_m` | One-sigma uncertainty of the centre. Its formula is in `README.md`. |
 | `extent_seen {x, y, z}` | `full` or `partial` per box axis, from the views that bound it. A view of the object's top seen uncut (an elevation threshold, a constant in `README.md`), together with a support plane measured under its footprint, makes `z` `full`: the support plane bounds the bottom; the support may be measured from other views. The other rules per axis are unchanged. |
 | `mean_rgb` | Observed colour: robust mean of the object's pixels in sRGB 0–255, from the views that saw it best. |
 | `color` | Display colour only: a pure function of `id`. |
-| `state` | `confirmed` (seen again where it was), `moved` (seen elsewhere: `moved_from_m` gives the earlier centre), or `struck` (seen gone; kept for one version, then removed). Applies on every engine (Movement and removal below). |
-| `first_seen_version`, `last_seen_version` | Real version numbers of the map's history where it first and last appeared; a revert version carries the values of `to_version`. |
+| `state` | `confirmed` (seen again where it was), `moved` (seen elsewhere: `moved_from_m` gives the earlier centre), or `struck` (seen gone; removed by the map's next update). Applies on every engine (Movement and removal below). |
 | `region` | The grid region (§6) of the object, or null. It is set when its centre or footprint lies in a region or on its boundary; the region chosen is the one its footprint overlaps most. An object on a wall, such as a door or a shelf, belongs to the region it was seen from. Null only when it touches no region. |
-| `supported_by` | `{kind: surface \| object, id, verified_version}` for the support surface or object it rests on, or null. |
-| `inside_of` | `{id, verified_version}` when its centre lies within another object's concave interior (a bowl, a drawer, a box), or null. |
+| `supported_by` | `{kind: surface \| object, id}` for the support surface or object it rests on, or null. |
+| `inside_of` | `{id}` when its centre lies within another object's concave interior (a bowl, a drawer, a box), or null. |
 
 **Movement and removal.** The engine reports the row's three states from its own object-tracking
-evidence, never a hard-coded `confirmed` and never invented geometry. A `struck` object is omitted
-from every later version except a revert version whose target version holds it (revert copies its
-target's records, map.md §2). No move leaves two records with one id, and no removed or moved id
-is reused. The `state`, `moved_from_m` and `struck` bookkeeping is committed with each
-  version's object data (or its immutable mapper snapshot) so older-version reads and reverts
-  never read a later mutable object state.
+evidence, never a hard-coded `confirmed` and never invented geometry. No move leaves
+two records with one id.
 
 `Objects` also lists `surfaces[]`: the horizontal support planes estimated from the fused
 points, such as the floor, table tops, counters and shelves. Each has `id`, `height_m`,
-`polygon_m` and `area_m2`, and from oms/2.20 also `sigma_height_m` and `sigma_polygon_m` (these
-two are optional in `api.schema.json` so earlier minors' bodies validate, and are present on
-every surface estimated from oms/2.20 onward). Reads and reverts preserve their absence on
-older stored estimates: the uncertainty is unknown and a discretisation floor cannot replace
-it. A surface `id` is a positive integer, unique across the map's whole
-version history and never reused, even after a revert (§2). An arm descends to and places on
-these heights.
+`polygon_m` and `area_m2`, and, when estimated from oms/2.20 onward, `sigma_height_m` and
+`sigma_polygon_m`. An older stored estimate is read without these two: its uncertainty is unknown
+and a discretisation floor cannot replace it. A surface `id` is a positive integer (§2, Ids). An
+arm descends to and places on these heights.
 * `sigma_height_m` is the 1-σ standard deviation of `height_m` in map metres: it combines the
   plane points' robust height spread and sample size (median standard error) with the
   common-mode vertical terms from observing keyframes' committed position/height sigmas and the
@@ -1479,14 +1456,14 @@ these heights.
   recorded in `README.md` (high_level_spec.md §1).
 
 * **Label vocabulary.** An update request's `labels` (api.md §3) are added to the map's
-  vocabulary, which is stored with the version: the union of the labels of all its updates,
+  vocabulary, which is part of its state: the union of the labels of all its updates,
   equal labels kept once, in their first form.
   Detection on the map, in fusion and in any later re-detection, prompts with the default
   vocabulary (`README.md`, `default_labels.txt`) merged with the map's vocabulary, duplicates
   removed from the prompt list. Two labels are equal when their Unicode case-folded forms are
   equal after trimming, reading `_` as a space and collapsing whitespace runs to one space. A
   label equal to a default stays in the stored vocabulary and in `MapSummary.labels`: it is
-  dropped only from the prompt list. The map summary reports the version's vocabulary
+  dropped only from the prompt list. The map summary reports the map's vocabulary
   read-only, and a dry run the vocabulary it would use.
 * **Label choice.** A record's `label` is the engine's own choice among the labels of its
   `detection_votes` (its evidence rule, `README.md`; it need not be the highest `share`), with
@@ -1520,7 +1497,7 @@ these heights.
   `leaves[].object_id`. A door object is a leaf: thin (< 0.20 m), vertical and at least 0.6 m
   tall. Detections of a doorway, a gate or an opening are not objects; they may only hint a
   passage.
-* **Floor height.** Objects use the grid's floor estimate: one estimate per version, with the
+* **Floor height.** Objects use the grid's floor estimate: one estimate per state, with the
   same `floor_z_m` and `floor_sigma_m`, so boxes and grid agree.
 * **Floor band.** A surface within max(0.06 m, 3 × `floor_sigma_m`) of `floor_z_m`, above or
   below it, is floor (§6): it never makes a floor-standing object. The minimum object height
@@ -1563,13 +1540,13 @@ the band, is free if it was seen through below the overhang, and unknown otherwi
 inside the band make a cell occupied. `floor_observed` (below) says whether the floor itself was
 seen there.
 
-**Prepared answers.** A new version's first grid request should not pay for the computation. The
-default grid is computed before the version is published. The last two distinct parameter sets
-asked for on the map's latest version are computed again for each new version, right after it is
-published: two, so that an operator's grid does not displace the robot's. The job and the commit
+**Prepared answers.** The first grid request after a commit should not pay for the computation. The
+default grid is computed before the commit takes effect. The last two distinct parameter sets
+asked for on the map are computed again right after each commit: two, so that an operator's grid
+does not displace the robot's. The job and the commit
 never wait for them, and a request that arrives meanwhile waits for that computation instead of
 starting a second one. What was asked is not kept across a service restart. Region, passage and
-frontier ids are assigned at a version's first computation, whoever asks for it.
+frontier ids are assigned when a state's grid is first computed, whoever asks for it.
 
 **Parameters.**
 * `cell_m`: the cell size.
@@ -1596,11 +1573,11 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
     among the points more than the step above the nearest one, until there is none; a plane found
     so must stand out, its layer denser by a factor (`README.md`) than the layers just above and
     below it, as a slice of a wall is not. Without a large plane, it is the lowest dense layer
-    below the cameras. This estimate reads the version's content alone, whatever the order of the
-    updates; the version's floor also depends on the previous one (Floor across versions, below).
+    below the cameras. This estimate reads the map's content alone, whatever the order of the
+    updates; the map's floor also depends on the one before it (Floor across updates, below).
 
-  **Floor across versions** (oms/2.5). On every map, whatever fixed its frame, a version keeps
-  the previous version's `floor_z_m` unless the new estimate (by whichever of the rules above
+  **Floor across updates** (oms/2.5). On every map, whatever fixed its frame, an update keeps
+  the base state's `floor_z_m` unless the new estimate (by whichever of the rules above
   applies) differs from it by more than max(0.06 m, 3 × the new estimate's `floor_sigma_m`).
 
   Other planes, such as the room floor seen past a worktop's edge, are support surfaces
@@ -1630,7 +1607,7 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
   is. The band classifies by the height of the surface, the height of the points that make it,
   never by the centre of the voxel that holds them: the result does not depend on where the
   floor falls in the grid's voxels. Existing volumes derived before oms/2.4 without surface
-  heights retain their voxel-centre approximation on reads and reverts. Rebuild from frames
+  heights retain their voxel-centre approximation on reads. Rebuild from frames
   before extending such a volume for a new update.
 
   **Floor sigma** (oms/2.4). `floor_sigma_m` is a robust standard deviation of the heights of
@@ -1645,7 +1622,7 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
   or the band's `z_max` when the request gives one. Echoed in the header.
 
 **Header.**
-* `map_version`, `origin_m` (the corner of cell [0, 0]), `cell_m`, `shape [rows (y), cols (x)]`,
+* `updated_at`, `origin_m` (the corner of cell [0, 0]), `cell_m`, `shape [rows (y), cols (x)]`,
   `z_band_m`, `floor_z_m`, `floor_sigma_m` and `height_cap_m`. `z_band_m` and `height_cap_m`
   are relative to `floor_z_m`, as the request's `z_min` and `z_max` are. `floor_z_m` is the
   floor's absolute map-frame z, and `floor_sigma_m` the robust standard deviation of the floor
@@ -1706,9 +1683,7 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
     `opening`. (`narrow` is no longer a kind: see below.)
   * `narrow`: true when `width_m` is below 2 × `footprint_radius_m`, false when not, null when
     that parameter is not given.
-  * From oms/2.20 each passage also carries `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m`
-    (optional in `api.schema.json` so earlier minors' bodies validate, and present on every
-    passage from oms/2.20):
+  * `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` (oms/2.20):
     * `sigma_centre_m` is the 1-σ horizontal position uncertainty of `centre_m` as a 2-D RMS
       (`sqrt(trace Σ_xy)`, metres).
     * `sigma_jambs_m` is the larger of the two `jambs_m` points' horizontal 2-D RMS position
@@ -1718,7 +1693,7 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
       jambs together and cancel in width, while shifts across the gap change it).
     These combine the grid's jamb-cell boundary discretisation (floor `cell_m / √12` per
     coordinate), the observation support of the jamb cells (occupied observation evidence in
-    the grid layers), observing poses' and depth's position errors and the version's
+    the grid layers), observing poses' and depth's position errors and the map's
     `scale_sigma_rel` over horizontal offsets from the map-frame origin (x = y = 0), with the covariance
     between `centre_m` and the jambs respected (centre is their midpoint, so its variance is a
     quarter of the sum including covariance). Exact estimators and constants live in
@@ -1728,7 +1703,7 @@ frontier ids are assigned at a version's first computation, whoever asks for it.
   has `id`, `centre_m`, `length_m` and `region`. `region` is set whenever the frontier borders a
   region, and is null only for a frontier that touches none.
 
-**Identifiers.** Region and passage ids are stable between versions where the geometry did not
+**Identifiers.** Region and passage ids are stable across updates where the geometry did not
 change, so the skill can refer to "the kitchen" across updates.
 
 ## 7. Points near a place (O6)
@@ -1743,14 +1718,15 @@ There is no whole-map cloud read.
 
 ## 8. Bird's-eye image (O1)
 
-`GET /api/maps/{name}/birdseye.png` draws the version seen from above:
+`GET /api/maps/{name}/birdseye.png` draws the map seen from above:
 * the cloud, and the footprints of the present objects (`confirmed` or `moved`) with their ids.
   `struck` objects are not drawn;
 * no camera. The image covers the cloud and those footprints, nothing else (the origin when there
   are none), and a ceiling is left out (`README.md`);
-* the PNG's text metadata records `map_version` and `pixel_to_map`, an affine map from pixel to
+* the PNG's text metadata (`tEXt` entries of these names) records `updated_at`, and
+  `pixel_to_map` as the JSON of the same field of [`Birdseye`], an affine map from pixel to
   map x, y: (u, v) are integer column and row indices, and `pixel_to_map` maps them to the
   centre of pixel (u, v).
 
-`GET /api/maps/{name}/birdseye` returns the same metadata as JSON, with the version's
+`GET /api/maps/{name}/birdseye` returns the same metadata as JSON, with the map's
 `scale_source` and `scale_sigma_rel`.

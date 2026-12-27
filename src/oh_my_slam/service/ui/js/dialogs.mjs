@@ -113,8 +113,7 @@ export class DeleteDialog {
   refresh() {
     const { app } = this;
     const entry = (app.maps || []).find((m) => m.name === this.entry.name) || this.entry;
-    fill(this.facts, say(app.texts, 'delete_facts', { map: entry.name, versions: fmt.count(entry.kept_versions), latest: fmt.count(entry.latest_version),
-      frames: fmt.count(entry.frames), objects: fmt.count(entry.objects), updated: fmt.instant(entry.updated_at) }));
+    fill(this.facts, say(app.texts, 'delete_facts', { map: entry.name, frames: fmt.count(entry.frames), objects: fmt.count(entry.objects), updated: fmt.instant(entry.updated_at) }));
     const jobs = activeJobs(app.activeBody, entry.name);
     redraw(this.jobs, jobs.map((j) => [j.job_id, j.state, j.progress]), () => (jobs.length ? [h('p', { class: 'warn' }, say(app.texts, 'delete_jobs')), jobList(app.texts, jobs)] : []));
     const why = this.reason();

@@ -1,5 +1,5 @@
 """Round 16 (P29, P29a, P29b, oms/2.5): drifting priors fused by calibrated sigmas, the monocular noise
-floor, the sent height measured from z 0 when priors fixed the frame, the floor across versions,
+floor, the sent height measured from z 0 when priors fixed the frame, the floor across updates,
 the drift estimate weighed against the priors as sent, a monocular frame beyond the scale bound
 not judged by the floor check (it keeps k and its pose, its content is excluded: P29b),
 ``quality.drift_correction``, a real plane extent for the floor,
@@ -176,7 +176,7 @@ def test_an_observed_camera_only_floor_at_z0_carries_the_scale_term(
     monkeypatch.setattr(an, "floor_candidates", lambda *a, **k: [below])
     got = m.map_floor()
     assert got is not None and got[0] == 0.0 and got[2] == m.scale_summary()[1] > 0
-    m.floor_prev = 0.0  # the previous version's z 0, kept: the convention
+    m.floor_prev = 0.0  # the previous state's z 0, kept: the convention
     monkeypatch.setattr(an, "FLOOR_BAND_SIGMAS", 1e6)  # a plane 1 mm up is accepted
     monkeypatch.setattr(an, "floor_candidates", lambda *a, **k: [below - 0.001])
     assert m._floor_estimate()[0] == pytest.approx(0.001)
@@ -184,13 +184,13 @@ def test_an_observed_camera_only_floor_at_z0_carries_the_scale_term(
     assert got is not None and got[0] == 0.0 and got[2] == 0.0
 
 
-# -- P29 S3: the floor across versions --------------------------------------------------------------
+# -- P29 S3: the floor across updates ---------------------------------------------------------------
 
 
-def test_a_version_keeps_the_previous_floor_within_the_band(tmp_path: Path) -> None:
-    """map.md §6 "Floor across versions" (oms/2.5), on every map: the previous ``floor_z_m``
+def test_an_update_keeps_the_previous_floor_within_the_band(tmp_path: Path) -> None:
+    """map.md §6 "Floor across updates" (oms/2.5), on every map: the previous ``floor_z_m``
     stays while the new estimate lies within max(0.06 m, 3 × its floor_sigma_m) of it, and it
-    is written with the version (``state.json``)."""
+    is written with the map (``state.json``)."""
     m = _sensor_map(tmp_path)
     _lifted(m, 0.10)
     est = m._floor_estimate()[0]
@@ -491,7 +491,7 @@ def test_unjudged_frames_give_no_objects(tmp_path: Path, monkeypatch: pytest.Mon
         fut.set_result([])
         futures.append(fut)
     frames = [(pl, None, Path("kf.jpg"), fut) for pl, fut in zip(pls, futures, strict=True)]
-    fuse_objects(m, frames, 2, lambda path, regions, dets, size: dets)
+    fuse_objects(m, frames, lambda path, regions, dets, size: dets)
     unjudged = {k.id for k in m.keyframes if k.name in half}
     assert seen and unjudged.isdisjoint(seen[0]) and len(seen[0]) == len(m.keyframes) - 2
 
@@ -605,7 +605,7 @@ def test_a_gated_job_reports_the_poses_it_would_commit(client: Client) -> None: 
     """api.md §4 (oms/2.5): on a job ``accept_if`` rejects, the frames keep their statuses and
     ``T_map_cam``, sigmas and prior residuals are those the job would have committed; a rejected
     frame has none. Committed, ``max_displacement_m`` is the largest prior residual and the
-    poses are the version's."""
+    poses are the map's."""
     poses = [base_pose(0), base_pose(30.0)]
     for name in ("g", "c"):
         fr, files = frames_for(client, poses[:1], tag="a")
@@ -630,7 +630,7 @@ def test_a_gated_job_reports_the_poses_it_would_commit(client: Client) -> None: 
     res = [r["prior_residual_m"] for r in done["inputs"]
            if r["status"] == "registered" and r["prior_residual_m"] is not None]
     assert q["max_displacement_m"] == max(res)
-    frames = {f["name"]: f for f in client.version("c")["frames"]}
+    frames = {f["name"]: f for f in client.record("c")["frames"]}
     for r in done["inputs"]:
         if r["status"] == "registered":
             assert np.allclose(frames[r["name"]]["T_map_cam"], r["T_map_cam"], atol=1e-5)
@@ -672,7 +672,7 @@ def _behind_map(c: Client, name: str, u_scale: float) -> tuple[dict[str, Any], d
 def test_the_service_withholds_an_unjudged_frames_content_but_not_its_stand(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """P29b, prior-first engine: the unjudged frame ``s3`` keeps its registration and pose, is no
-    rejection and is not in ``floor_inconsistent``, but its version row has no content: it gives
+    rejection and is not in ``floor_inconsistent``, but its row in the map has no content: it gives
     no occupancy, no free space from its depth, no floor seen; it still marks free-by-rule cells
     (its stand). A dry run predicts the same quality as the job. Its own depth scale is not
     measured here (oms/2.14: as without a baseline; the next test measures it)."""
@@ -691,7 +691,7 @@ def test_the_service_withholds_an_unjudged_frames_content_but_not_its_stand(
     for key in ("height_inconsistent", "rejected_share", "reregistered"):
         assert d["quality"][key] == job["quality"][key]
     assert [r["predicted_status"] for r in d["frames"]] == ["registered"] * 4
-    rec = {f["name"]: f for f in client.service.store.version("m")["frames"]}
+    rec = {f["name"]: f for f in client.record("m")["frames"]}
     assert not rec["s3"]["content"] and rec["s3"]["floor_inconsistent"]
     assert rec["s2"]["content"] and not rec["s2"]["floor_inconsistent"]
     # the grid: what the control sees through s3 is missing, its stand is free by rule
@@ -724,7 +724,7 @@ def test_a_measured_scale_judges_the_frame_beyond_the_bound(client: Client) -> N
     assert all(rows[n]["stereo_scale"]["judged"] is False for n in ("s0", "s1", "s2"))
     pred = {f["name"]: f for f in d["frames"]}
     assert pred["s3"]["stereo_scale"]["judged"] is True
-    rec = {f["name"]: f for f in client.service.store.version("m")["frames"]}
+    rec = {f["name"]: f for f in client.record("m")["frames"]}
     assert rec["s3"]["content"] and not rec["s3"]["floor_inconsistent"]
 
 
@@ -804,7 +804,7 @@ def test_the_service_log_holds_job_and_locate_summaries(client: Client,  # noqa:
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200, r.text
     loc = [ln for ln in lines if "locate summary" in ln]
-    assert loc and "[locate m v1]" in loc[-1]
+    assert loc and "[locate m]" in loc[-1]
     got = json.loads(loc[-1].split("locate summary ", 1)[1])
     res = r.json()["frames"][0]
     assert got["name"] == "q" and got["sigma_pos_m"] == res["sigma_pos_m"]

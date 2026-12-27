@@ -52,10 +52,7 @@ def build(version: str) -> dict[str, Any]:
                               # its capability groups (api.md §2); "base" when in none
                               "tags": list(e.groups) or ["base"],
                               "parameters": [_param(p) for p in e.params], "responses": {}}
-        if e.request and not e.multipart:
-            op["requestBody"] = {"required": True,
-                                 "content": {"application/json": {"schema": _ref(e.request)}}}
-        elif e.request:  # a body that carries images: multipart
+        if e.request:  # a body that carries images: multipart
             op["description"] = UPLOAD_NOTE
             op["requestBody"] = {"required": True, "content": {"multipart/form-data": {
                 "schema": {"type": "object", "required": ["request"],

@@ -91,14 +91,13 @@ up to 500 keyframes.
 | `scale.error_metric` | C2 | Scale error with `metric` priors |
 | `scale.error_camera_height` | C2 | Scale error with camera height only |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, without priors and with a camera height (`height_above_floor_m`), \|`floor_z_m`\| ≤ 0.02 m |
-| `frame.shift` | C1 | Map-frame shift between consecutive versions: the same image located in both, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
-| `update.readable_latency` | C3 | Upload to first version containing the frame (`provisional_version` with `O3`, final commit with `O3-jobs` or other single-commit updates) |
+| `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
+| `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the registration's commit with `O3`, the only one with `O3-jobs`) |
 | `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
-| `reads.atomic` | C3 | Share of reads during an update answered from one version |
+| `reads.atomic` | C3 | Share of reads sent during an update that answer from one state (Atomic reads, below) |
 | `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time; camera-only dry runs (no priors) included |
-| `fusion.intermediate_interval` | C3 | Only when `O3` itself is claimed: longest interval between intermediate versions while fusion lasts longer than it |
+| `fusion.intermediate_interval` | C3 | Only when `O3` itself is claimed: longest interval between commits while fusion lasts longer than it |
 | `inputs.reason_agreement` | C4 | Share of rejected inputs whose `reason` agrees with the truth (bare wall, too close, no overlap) |
-| `revert.latency` | C5 | Revert latency |
 | `gate.warping_rejected` | C6 | Share of the warping updates rejected by the gate parameters below |
 | `gate.others_accepted` | C6 | Share of the other updates of the passing episodes accepted at those thresholds |
 | `grid.floor_plan_agreement` | C9 | Share of observed cells agreeing with the floor plan (free inside rooms, occupied at walls) |
@@ -109,11 +108,11 @@ up to 500 keyframes.
 | `grid.floor_false_obstacles` | C9 | Service-occupied cells and floor-standing objects lower than 0.06 m on open floor: cells that are free floor in the truth floor plan with no object or fixture, restricted to cells inside some keyframe camera's view frustum within the height band (unseen floor counts neither way) (map.md §5–§6) |
 | `grid.unconfirmed_occupancy` | C9, C10 | Computed with truth: occupied cells and floor-standing objects on truth open floor that lie inside the view of `kept_at_prior` frames only, and of no confirmed frame (a frame kept only for `too_close` with a `metric` prior counts as confirmed here, map.md §2); a frame's view is bounded by the floor-plan walls |
 | `grid.drops` | C9 | Cells over a truth drop (a surface below the floor band, such as the room floor past a raised top) observed by some keyframe: share marked `occupied` with `floor_observed` 3; and, with `blind_disc` `footprint`, the number of free-by-rule cells over any truth drop |
-| `grid.id_stability` | C9 | Share of regions and passages whose id is unchanged between consecutive versions where their geometry did not change |
+| `grid.id_stability` | C9 | Share of regions and passages whose id is unchanged over an update where their geometry did not change |
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
 | `grid.band_occupied` | C9 | Share of cells holding an obstacle between the band's `z_min` and the requested `z_max` marked `occupied` |
 | `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): the large horizontal plane nearest the priors' origin height, else the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
-| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a committed version, house-sized map, each. Precomputing the locate index and read answers at commit counts toward `update.readable_latency`, not this metric |
+| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. Precomputing the locate index and read answers at commit counts toward `update.readable_latency`, not this metric |
 | `objects.support_height` | C10 | Support height error of objects on a surface (`supported_by` surface `height_m`) |
 | `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |
@@ -130,17 +129,27 @@ up to 500 keyframes.
 image the evaluator sent:
 * **In the map frame**, where a metric needs an image's pose (the alignment to the truth, the
   sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` the
-  update answered for that image in its `inputs[]`. When a metric measures a later version and a
-  job in between lists the image in `quality.reregistered` or `quality.replaced`, or reports
-  `quality.rebuilt` true, the evaluator sends the image again, to locate in that version, and
-  uses that answer.
+  update answered for that image in its `inputs[]`. When a metric measures the map after a later
+  job, and a job in between lists the image in `quality.reregistered` or `quality.replaced`, or reports
+  `quality.rebuilt` true, the evaluator sends the image again, to locate in the map as it then
+  is, and uses that answer.
   * When the image is not located, it is left out only where its pose in the map is itself
     measured. It still counts as held by the map and, where a grid metric asks what the map's
     images see, it sees from its truth pose.
-* **`frame.shift`** locates images of earlier updates, without a prior, in each version and in the
-  one before it (locate's `version`): at least 5 per pair of versions, spread over the updates the
-  older version holds, or all when it holds fewer. An image not located in both is left
-  out, and the result states how many were.
+* **`frame.shift`** locates images of earlier updates, without a prior, before each update and
+  after its commit: at least 5 per update, spread over the updates the map then holds, or all when
+  it holds fewer. An image not located both times is left out, and the result states how many were.
+
+**Before and after an update.** Only the map's current state can be read. What a metric compares
+over an update (`frame.shift`, `grid.id_stability`, `objects.id_stability`, `update.later_wins`)
+is therefore read or located before the update is sent and again after its commit, and the
+evaluator sends no other update of that map in between.
+
+**Atomic reads.** For `reads.atomic` the evaluator repeats each kind of read of a map from the
+sending of an update that is not its first until after its commit. A read counts as answered from one state when its
+`updated_at` is one the map is known to have had (the one before the update, or one the job
+reported), is not older than that of any answer received before the read was sent, and its body
+equals that of every other answer to the same read with that `updated_at`, `running_job` apart.
 
 **Interactive latency under load.** `interactive.latency_under_load` is one metric id with the
 two target parts `ratio` and `abs_s` in `examples/targets.json`; O10 has no separate metric id.
@@ -183,7 +192,7 @@ parameters of the measurement:
 (high_level_spec.md §2) from a client, with no browser and no simulator truth, so either
 evaluator may run them. A console session is the reference session of ui.md §9, replayed
 request by request at its stated periods: it is the most one console page asks while it only
-views. Two run at once for `operator.console_load`, each following the latest version. The
+views. Two run at once for `operator.console_load`. The
 sessions are a parameter of the measurement, like the gate parameters.
 * **Lists.** For `operator.lists_latency` the evaluator brings the data folder to 50 maps and
   100 kept jobs through the public API, in the cheapest way: one-frame updates as fresh maps,
@@ -223,7 +232,9 @@ interleaved split.
 
 The evaluator checks these too; the target for each is zero violations:
 * schema validity of every response against `api.schema.json`;
-* reads atomic per version;
+* atomic reads (as `reads.atomic`), and an `updated_at` that increases with every commit;
+* a dry run, and a job that ends without a commit, leaving the map's `updated_at` and objects read
+  as they were;
 * a job continuing after its client disconnects;
 * `Server-Timing` present;
 * bird's-eye `pixel_to_map` agreeing with the objects' footprints;

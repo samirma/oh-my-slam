@@ -458,30 +458,13 @@ def test_a_locate_prior_is_placed_through_the_drift_estimate(tmp_path: Path) -> 
     assert nav.prior_residual(fr, P.tolist(), q.prior) == (pytest.approx(0.1), 0.0)
 
 
-def test_the_placer_is_read_once_per_version(tmp_path: Path) -> None:
-    from types import SimpleNamespace
-
-    from oh_my_slam.service import nav
-    from oh_my_slam.service.errors import ApiError
+def test_the_placer_is_read_once_per_state(tmp_path: Path) -> None:
+    from oh_my_slam.service.derived import DerivedState
+    from oh_my_slam.service.store import State
 
     _drifted_map(tmp_path / "mapper")
-    calls: list[int] = []
-
-    def mapper_for(name: str, n: int) -> Path | None:
-        calls.append(n)
-        if n == 2:
-            raise ApiError("version_gone", "gone", {})
-        return None if n == 3 else tmp_path / "mapper"
-
-    store = SimpleNamespace(dir=lambda name: tmp_path, mapper_for=mapper_for)
-    derived = SimpleNamespace(store=store)
-    nav._PLACERS.clear()
-    got = nav.placer(derived, SimpleNamespace(name="m", version=1))  # type: ignore[arg-type]
-    assert got is not None and got.pscale.applied
-    assert nav.placer(derived, SimpleNamespace(name="m", version=1)) is got  # type: ignore[arg-type]
-    assert nav.placer(derived, SimpleNamespace(name="m", version=2)) is None  # type: ignore[arg-type]
-    assert nav.placer(derived, SimpleNamespace(name="m", version=3)) is None  # type: ignore[arg-type]
-    assert calls == [1, 2, 3]
-    for v in range(4, 4 + nav.PLACERS_KEPT):
-        nav.placer(derived, SimpleNamespace(name="m", version=v))  # type: ignore[arg-type]
-    assert len(nav._PLACERS) == nav.PLACERS_KEPT
+    ds = DerivedState(State("m", tmp_path, {}), {}, [])
+    got = ds.placer
+    assert got is not None and got.pscale.applied and ds.placer is got
+    # a mapper map that cannot be read: priors are used as sent
+    assert DerivedState(State("m", tmp_path / "none", {}), {}, []).placer is None

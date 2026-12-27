@@ -813,7 +813,7 @@ def stored_pairs(views: Sequence[View], pairs: Pairs, cand: list[tuple[int, int,
     """The stored-to-stored pairs a chain of ``cand``'s pairs involving stored keyframes may
     need (map.md §1 "Stored-to-stored pairs", P27): every pair of stored keyframes that are
     ends of such a pair and can share a view (``close``), measurable, each measured from their
-    own images (``Pairs.stored``: cached per version). None with fewer than two such ends."""
+    own images (``Pairs.stored``: cached per map). None with fewer than two such ends."""
     ends = sorted({k for i, j, _ in cand for k in (i, j) if views[k].stored},
                   key=lambda k: natural_key(views[k].name))
     out = []
@@ -1516,7 +1516,7 @@ def _depth_views(am: AnchoredMap, placed: list[Placement], marked: set[str]
                  ) -> tuple[list[tuple[Keyframe, DepthImage]], list[Keyframe], dict[str, Placement]]:
     """The views the limit pairs (map.md §4): the update's registered keyframes ``placed``
     with sensor depth, in canonical order, then the stored image-confirmed ones with sensor
-    depth, a keyframe marked suspect by an earlier version left out (one marked in this job,
+    depth, a keyframe marked suspect by an earlier job left out (one marked in this job,
     ``marked``, kept: its pairs are reported). Returns the views, the new keyframes and the
     placements by keyframe id."""
     pls = {pl.keyframe: pl for pl in placed if pl.status == "registered"
@@ -1570,7 +1570,7 @@ def depth_consistency(am: AnchoredMap, placed: list[Placement]
     (image-confirmed) frames ``placed`` (their keyframes) with each other and with the stored
     image-confirmed keyframes, where both carry sensor depth images (``depth_pairs``; a frame
     kept at its prior is never paired, a monocular one never tested, a keyframe marked suspect
-    by an earlier version neither). It fails when the resolution found no consistent part
+    by an earlier job neither). It fails when the resolution found no consistent part
     (``AnchoredMap.depth_whole``) or a failing pair involves no keyframe this job marked
     suspect. Returns that and ``quality.depth_pairs``: the resolution's rows of every round
     (``AnchoredMap.depth_rows``; a pair as last evaluated), the committed poses' last. It reads

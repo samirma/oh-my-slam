@@ -18,6 +18,7 @@ import pytest
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import standpoint as sp
+from tests.fakes.service import state
 from tests.synth.room import Room, base_pose, render
 from tests.unit.test_service_prior_first import client  # noqa: F401
 
@@ -27,7 +28,7 @@ from tests.unit.test_service_prior_first import client  # noqa: F401
 def test_a_label_without_a_share_is_never_chosen() -> None:
     """map.md §5 "Label choice" (P25a): the engine's own choice stays (it need not be the best
     share), but one with no share (share 0, or no entry) gives way to the best-share label, on
-    every version; then the client-label rule applies; the first ``label_scores`` entry always
+    every update; then the client-label rule applies; the first ``label_scores`` entry always
     has a score above 0."""
     from oh_my_slam.service.objects import chosen_label, label_scores, with_label_scores
 
@@ -57,11 +58,11 @@ def test_a_label_without_a_share_is_never_chosen() -> None:
                         []) == "frame"
     assert chosen_label({"label": "x", "detection_votes": [{"label": "door", "share": 1.0}]},
                         []) == "door"  # no size: no shape to test
-    answer = {"objects": [{"label": "jar", "detection_votes": votes}]}
-    got = with_label_scores(answer, [])
-    assert got["objects"][0]["label"] == "cup" and "label_scores" not in got["objects"][0]
+    o = {"label": "jar", "detection_votes": votes}
+    got = with_label_scores(o, [])
+    assert got["label"] == "cup" and "label_scores" not in got
     for vocab in (["mug"], ["jar"], ["vase"]):
-        rec = with_label_scores(answer, vocab)["objects"][0]
+        rec = with_label_scores(o, vocab)
         assert rec["label_scores"][0]["score"] > 0.0
         assert rec["label_scores"][0]["label"] == rec["label"]
     assert label_scores({"label": "cup", "detection_votes": votes})[0]["score"] == 0.6
@@ -687,7 +688,7 @@ def test_a_job_measures_the_stored_pairs_its_chains_need(
     assert job["state"] == "committed", job["quality"]
     tm = job["timings_s"]
     assert measured and 0.0 < tm["stored_pairs"] <= tm["register"]
-    path = client.service.store.mapper_dir("m") / an.PAIRS_JSON
+    path = state(client.service.store).mapper / an.PAIRS_JSON
     assert path.exists() and len(json.loads(path.read_text())) >= len(set(measured))
 
 

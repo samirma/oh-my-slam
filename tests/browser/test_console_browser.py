@@ -1,16 +1,18 @@
 """The operator console in a browser (specs/ui.md §11 "In a browser"), against the service with
-its offline mapper double: every view draws with no script error and no refused load; a map with no
-input image shows no camera in the plan, in 3-D or in a list; an image located without the option
-shows its camera in both views and leaves the latest version as it was; with the option its job is
-in the jobs view and after the commit the pose drawn is the job's; a rejected image shows its
-reason and no camera; a frame name that holds markup is shown as text; a link restores its selection; follow moves to a new
-version and pinned stays; ``version_gone`` is told; on the ``image`` base layer an object's
-overlay lies on the footprint the bird's-eye image draws, within 2 px; an object label that holds
-markup is shown as text; a viewing session's requests are all ``GET`` of the console's files and of the
-reads of ui.md §9, within its reference session; every control is reached with the keyboard; a
-link to a map of 500 keyframes has its plan view drawn with objects within 3 s of
-the navigation's start (ui.md §10 "Time to first view"); and the operator's writes (ui.md §12): a map
-created from files, extended and deleted, a queued job cancelled, the dialogs' focus.
+its offline mapper double: every view draws with no script error and no refused load; a map with
+neither an input image nor a last camera shows no camera in the plan, in 3-D or in a list; an image
+located without the option shows its camera in both views and leaves the map's ``updated_at`` as it
+was; with the option its job is in the jobs view and after the commit the pose drawn is the job's,
+with the last camera at the same place; a rejected image shows its reason and no camera; the camera
+of another client's update is drawn in both views, a second update moves it and the views on, and
+its switch takes it from both, also after a reload; a frame name that holds markup is shown as
+text; a link restores its selection; on the ``image`` base layer an object's overlay lies on the
+footprint the bird's-eye image draws, within 2 px; an object label that holds markup is shown as
+text; a viewing session's requests are all ``GET`` of the console's files and of the reads of ui.md
+§9, within its reference session; every control is reached with the keyboard; a link to a map of
+500 keyframes has its plan view drawn with objects within 3 s of the navigation's start (ui.md §10
+"Time to first view"); and the operator's writes (ui.md §12): a map created from files, extended
+and deleted, a queued job cancelled, the dialogs' focus.
 
 Through Playwright (Edge, else Chrome, else its own Chromium); skipped when it or a browser is
 missing. The server listens on an ephemeral port of the loopback (never a fixed one)."""
@@ -58,12 +60,13 @@ sync_api = pytest.importorskip("playwright.sync_api")
 
 MARKUP = "<b>bold</b>&<i>x</i>"  # a frame name a client may send: shown as text, never markup
 # the reads a console page may send (ui.md §9, api.md §2 and §10), and its own files
-ALLOWED = re.compile(r"^/($|favicon\.ico$|ui/.*|api/(health|maps|jobs|jobs/[^/]+|maps/[^/]+(/(versions|"
+ALLOWED = re.compile(r"^/($|favicon\.ico$|ui/.*|api/(health|maps|jobs|jobs/[^/]+|maps/[^/]+(/("
                      r"objects|grid|points|birdseye|birdseye\.png))?))$")
 POSES = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.6)]
 LABEL = "<b>cup</b><i>x</i>"  # an object label that holds markup: shown as text
 SELECT_RGB = (0x5A, 0xD1, 0xFF)  # the plan view's selection colour (plan.mjs PALETTE.select)
 IMAGE_RGB = (0x00, 0xFF, 0x00)  # the input image's colour, no other mark's (plan.mjs PALETTE.image)
+LAST_RGB = (0x22, 0xD3, 0xEE)  # the last camera's (PALETTE.last)
 
 
 def objects(backend: FakeBackend) -> None:
@@ -82,7 +85,7 @@ def objects(backend: FakeBackend) -> None:
 
 
 def listed_objects(mp: pytest.MonkeyPatch, backend: FakeBackend) -> None:
-    """Every version lists ``backend.objects``: the images show none to detect."""
+    """Every commit lists ``backend.objects``: the images show none to detect."""
     from oh_my_slam.mapping.anchored_objects import ObjectMap
 
     def records(self: ObjectMap) -> dict[str, Any]:
@@ -90,16 +93,17 @@ def listed_objects(mp: pytest.MonkeyPatch, backend: FakeBackend) -> None:
             {"id": o["id"], "label": o["label"], "detected_as": [], "score": o["score"],
              "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
              "extent_seen": 1.0, "mean_rgb": [200, 40, 40], "detection_votes": [],
-             "state": "confirmed", "moved_from_m": None, "first_seen_version": 1,
-             "last_seen_version": 1, "supported_by": None, "inside_of": None, "seen_from": []}
+             "state": "confirmed", "moved_from_m": None, "supported_by": None, "inside_of": None, "seen_from": []}
             for o in backend.objects]}
 
     mp.setattr(ObjectMap, "records", records)
 
 
 class Site:
-    def __init__(self, http: TestClient, backend: FakeBackend, store: Store, url: str) -> None:
+    def __init__(self, http: TestClient, backend: FakeBackend, store: Store, url: str,
+                 jobs: Jobs) -> None:
         self.http = http
+        self.jobs = jobs
         self.backend = backend
         self.store = store
         self.url = url
@@ -132,6 +136,20 @@ class Site:
                 return doc
             assert time.monotonic() < deadline, doc
 
+    def updated_at(self, name: str) -> str:
+        """The instant of the map's last commit."""
+        return str(self.http.get(f"/api/maps/{name}").json()["updated_at"])
+
+    def frames(self, name: str) -> list[dict[str, Any]]:
+        """The map's keyframes as the store holds them."""
+        with self.store.reading(name) as state:
+            return list(state.record["frames"])
+
+    def forget_jobs(self, name: str) -> None:
+        """The map's jobs are no longer kept (24 h after their end, api.md §4)."""
+        for job in [j for j in self.jobs._jobs.values() if j.map == name]:
+            del self.jobs._jobs[job.id]
+
 
 @contextlib.contextmanager
 def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
@@ -159,7 +177,7 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     with pytest.MonkeyPatch.context() as mp, TestClient(app) as http:
         placed_at_priors(mp)  # these random textures share no feature
         listed_objects(mp, backend)
-        s = Site(http, backend, store, f"http://127.0.0.1:{port}")
+        s = Site(http, backend, store, f"http://127.0.0.1:{port}", jobs)
         build(s)
         thread.start()
         deadline = time.monotonic() + 10
@@ -180,10 +198,10 @@ def site(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
         s.commit("house", ["f3", "f4"])
         s.commit("lab", ["g0", "g1", "g2"])
         s.commit("shop", ["k0", "k1", "k2"])
-        s.commit("attic", ["a0", "a1"])
-        s.commit("attic", ["a2"])
+        s.commit("attic", ["a0", "a1", "a2"])
         s.commit("yard", ["y0", "y1", "y2"])
         s.commit("den", ["den-a", "den-b", "den-c"])
+        s.forget_jobs("den")
         s.commit("loft", ["loft-a", "loft-b", "loft-c"])
 
     backend = FakeBackend()
@@ -200,7 +218,7 @@ HOUSE_OBJECTS = 24
 def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
     """A synthetic house-sized map: ``HOUSE_KEYFRAMES`` keyframes on a 12 m square, 0.5 m apart
     and turning, and ``HOUSE_OBJECTS`` objects spread over it. The first four are an update's;
-    the version the page opens is committed with the others added as copies of their rows at
+    the state the page opens is committed with the others added as copies of their rows at
     places of their own (the engine takes minutes for 500 frames)."""
     side = 24
     poses = [pose((i * 37) % 360, (i % side) * 0.5, (i // side) * 0.5) for i in range(HOUSE_KEYFRAMES)]
@@ -222,13 +240,13 @@ def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
 
     def build(s: Site) -> None:
         s.commit("big", [f"k{i:03d}" for i in range(4)], poses[:4])
-        rec = s.store.version("big")
+        mapper = s.store.work / "house"
+        with s.store.reading("big") as state:
+            rec, objs = state.record, state.objects()
+            shutil.copytree(state.mapper, mapper)
         rows = [{**rec["frames"][i % 4], "name": f"k{i:03d}", "T_map_cam": T.tolist()}
                 for i, T in enumerate(poses)]
-        mapper = s.store.work / "house"
-        shutil.copytree(s.store.mapper_dir("big"), mapper)
-        objs = json.loads(s.store.version_file("big", 1, "objects.json").read_text())
-        s.store.commit("big", {**rec, "frames": rows}, mapper, {"objects.json": objs})
+        s.store.commit("big", {**rec, "frames": rows}, mapper, objs)
 
     with serve(Path(tmp_path_factory.mktemp("big")) / "data", backend, build) as s:
         yield s
@@ -313,13 +331,19 @@ def status(pg: Any) -> str:
     return str(pg.locator("#status").inner_text())
 
 
+def until_at(pg: Any, updated_at: str, timeout: float = 20) -> None:
+    """Wait until the page shows the map as of ``updated_at``: its status bar and its objects."""
+    until(pg, f"omsConsole.summary && omsConsole.summary.updated_at === {json.dumps(updated_at)} "
+              "&& omsConsole.reads.held('objects').at === omsConsole.summary.updated_at", timeout)
+
+
 def test_every_view_draws_with_no_script_error_and_viewing_only_gets(site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/")
     assert urlsplit(pg.url).path == "/ui/"
     pg.select_option("#map-picker", "house")
     until(pg, "document.getElementById('status').innerText.includes('scale')")
     assert re.search(r"scale \S+ ± [\d.]+ %", status(pg))  # the scale and its sigma in sight
-    for view in ("plan", "3d", "jobs", "versions", "service"):
+    for view in ("plan", "3d", "jobs", "service"):
         pg.click(f"#tabs button[data-view='{view}']")
         until(pg, f"location.hash.includes('view={view}')")
         pg.wait_for_timeout(500)
@@ -341,38 +365,28 @@ def test_a_frame_name_with_markup_is_shown_as_text(site: Site, page: Page) -> No
     job = next(j["job_id"] for j in site.http.get("/api/jobs").json()["jobs"] if j["map"] == "house"
                and any(i["name"] == MARKUP for i in
                        site.http.get(f"/api/jobs/{j['job_id']}").json()["inputs"]))
-    pg = page.open(f"{site.url}/ui/" + frag(map="house", version="latest", view="jobs", job=job))
+    pg = page.open(f"{site.url}/ui/" + frag(map="house", view="jobs", job=job))
     side = pg.locator("#side")
     side.get_by_role("cell", name=MARKUP, exact=True).wait_for()
     assert side.locator("b, i").count() == 0  # never inserted as markup
     locate_image(pg, site.shots["house", MARKUP], name=MARKUP)
     panel = pg.locator("#side .image-panel")
     panel.get_by_text(f"Input image: {MARKUP}").wait_for()
-    pg.locator("#notice").get_by_text(f"{MARKUP} was located in version").wait_for()
+    pg.locator("#notice").get_by_text(f"{MARKUP} was located in the map").wait_for()
     assert pg.locator("#side b, #side i, #notice b, #notice i").count() == 0
     assert page.errors == []
 
 
-def test_a_link_restores_its_selection_and_pinned_stays_while_follow_moves(
-        site: Site, browser: Any) -> None:
-    pinned, follow = Page(browser), Page(browser)
-    try:
-        p1 = pinned.open(f"{site.url}/ui/" + frag(map="house", version=1, view="plan",
-                                                  select="object:3"))
-        p1.locator("#side").get_by_text("Object #3").wait_for()
-        assert p1.locator("#version-picker").input_value() == "1"
-        until(p1, "document.getElementById('status').innerText.includes('version 1')")
-        p2 = follow.open(f"{site.url}/ui/" + frag(map="house", version="latest", view="plan"))
-        until(p2, "document.getElementById('status').innerText.includes('version 2')")
-        site.commit("house", ["f5"])  # version 3
-        # follow moves within the polls and the 5 s spacing of ui.md §9; pinned never does
-        until(p2, "document.getElementById('status').innerText.includes('version 3')", timeout=20)
-        assert "version 1" in status(p1)
-        assert p1.locator("#version-picker").input_value() == "1"
-        assert pinned.errors == [] and follow.errors == []
-    finally:
-        pinned.close()
-        follow.close()
+def test_a_link_restores_its_selection(site: Site, page: Page) -> None:
+    """Also one made when maps had versions: its ``version`` is ignored."""
+    for old in ({}, {"version": 1}):
+        page.page.goto("about:blank")
+        pg = page.open(f"{site.url}/ui/" + frag(map="house", **old, view="3d", select="object:3"))
+        pg.locator("#side").get_by_text("Object #3").wait_for()
+        assert pg.locator("#map-picker").input_value() == "house"
+        assert pg.locator("canvas[data-key='3d-canvas']").count() == 1
+        until(pg, "!location.hash.includes('version')")
+    assert page.errors == []
 
 
 # a control's name, the same for the list of controls and for the focused element; the console
@@ -404,16 +418,15 @@ def tab_to(pg: Any, name: str | Callable[[str], bool], limit: int = 400) -> None
             return
     raise AssertionError(f"{name} is never reached with the Tab key")
 # the controls each view must hold, so that an empty list of controls cannot pass
-HEADER = ("map-filter", "map-picker", "version-picker", "new-map", "add-images",
-          "locate-image", "delete-map", "plan", "3d", "jobs", "versions", "service")
+HEADER = ("map-filter", "map-picker", "new-map", "add-images", "locate-image", "delete-map",
+          "plan", "3d", "jobs", "service")
 IN_VIEW = {
-    "plan": ("plan-canvas", "plan-base", "plan-compare", "plan-measure", "plan-fit",
+    "plan": ("plan-canvas", "plan-base", "plan-measure", "plan-fit", "plan-last", "plan-last-open",
              "plan-ov-image", "plan-ov-sigma", "grid-cell_m", "grid-blind_disc", "grid-apply",
              "grid-default", "list-objects", "item-object-3", "raw-list-objects", "raw-detail"),
-    "3d": ("3d-canvas", "3d-colour", "3d-clip", "3d-fit", "3d-show-image", "list-objects",
-           "item-object-3", "raw-list-objects", "raw-detail"),
+    "3d": ("3d-canvas", "3d-colour", "3d-clip", "3d-fit", "3d-show-image", "3d-last", "3d-last-open",
+           "list-objects", "item-object-3", "raw-list-objects", "raw-detail"),
     "jobs": ("jobs-mine", "input-filter", "raw-jobs", "raw-job"),
-    "versions": ("show-1", "show-2", "cmp-1", "raw-versions"),
     "service": ("raw-health",),
 }
 
@@ -423,17 +436,10 @@ def test_every_control_is_reached_with_the_keyboard(site: Site, page: Page) -> N
     included, takes the focus from the Tab key alone."""
     job = next(j["job_id"] for j in site.http.get("/api/jobs").json()["jobs"]
                if j["map"] == "house")
-    # the job panel's controls drawn from its body: its version links (ui.md §7)
-    body = site.http.get(f"/api/jobs/{job}").json()
-    links = tuple(f"v-{body[k]}" for k in ("base_version", "provisional_version",
-                                           "result_version", "latest_version")
-                  if body.get(k) is not None)
-    assert links
-    in_view = {**IN_VIEW, "jobs": IN_VIEW["jobs"] + links}
-    for view, expected in in_view.items():
+    for view, expected in IN_VIEW.items():
         # an object selected (its panel beside the plan and 3-D views) and a job (its panel
         # beside the jobs view)
-        pg = page.open(f"{site.url}/ui/" + frag(map="house", version="latest", view=view,
+        pg = page.open(f"{site.url}/ui/" + frag(map="house", view=view,
                                                 select="object:3", job=job))
         pg.reload()  # a new fragment on the same document is a hash change, not a load
         until(pg, "document.getElementById('map-picker').value === 'house' "
@@ -459,30 +465,8 @@ def test_every_control_is_reached_with_the_keyboard(site: Site, page: Page) -> N
     until(pg, "location.hash.includes('view=jobs')")
 
 
-def test_a_pinned_version_no_longer_kept_is_told_and_the_latest_offered(
-        site: Site, page: Page) -> None:
-    pg = page.open(f"{site.url}/ui/" + frag(map="attic", version=1, view="plan"))
-    until(pg, "document.getElementById('status').innerText.includes('version 1')")
-    keep = site.store.keep_versions
-    site.store.keep_versions = 1
-    try:
-        site.store.prune("attic")  # retention drops version 1 behind the pinned page
-    finally:
-        site.store.keep_versions = keep
-    banner = pg.locator("#banner")
-    banner.get_by_text("no longer kept (version_gone)").wait_for(timeout=15000)
-    assert "version 1" in status(pg)  # never moved silently
-    # the banner's button, drawn only now, is reached and used with the keyboard (ui.md §11)
-    tab_to(pg, "banner-latest")
-    pg.keyboard.press("Enter")
-    until(pg, "document.getElementById('status').innerText.includes('version 2')")
-    until(pg, "location.hash.includes('version=latest')")
-    assert banner.is_hidden()
-    assert page.errors == []
-
-
 def test_an_object_label_with_markup_is_shown_as_text(site: Site, page: Page) -> None:
-    pg = page.open(f"{site.url}/ui/" + frag(map="shop", version="latest", view="plan",
+    pg = page.open(f"{site.url}/ui/" + frag(map="shop", view="plan",
                                             select="object:3"))
     side = pg.locator("#side")
     side.get_by_text(LABEL).first.wait_for()
@@ -525,8 +509,8 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
     from PIL import Image
 
     colour = tuple(site.http.get("/api/maps/shop/objects").json()["objects"][0]["color"])
-    pg = page.open(f"{site.url}/ui/" + frag(map="shop", version="latest", view="plan",
-                                            select="object:3"))
+    pg = page.open(f"{site.url}/ui/" + frag(  # no last camera: its colour is near the selection's
+        map="shop", view="plan", select="object:3", last_camera="off"))
     until(pg, "document.getElementById('status').innerText.includes('scale')")
     canvas = pg.locator("canvas[data-key='plan-canvas']")
     assert pg.locator("select[data-key='plan-base']").input_value() == "image"
@@ -567,7 +551,8 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
 def locate_image(pg: Any, image: bytes, name: str | None = None, prior: Any = None,
                  add: bool = False) -> None:
     """Locate ``image`` in the map chosen, through the dialog; the page has answered on return."""
-    until(pg, "!document.getElementById('locate-image').disabled")
+    until(pg, "window.omsConsole && omsConsole.health "
+              "&& !document.getElementById('locate-image').disabled")
     pg.click("#locate-image")
     option = pg.locator("[data-key='form-adding']")
     assert not option.is_checked()  # off by default
@@ -588,28 +573,30 @@ def locate_image(pg: Any, image: bytes, name: str | None = None, prior: Any = No
     until(pg, "document.querySelector('dialog') === null")
 
 
-def image_marks(pg: Any, key: str) -> Any:
-    """Where the canvas ``key`` shows the input image's colour (its page pixels, labels included)."""
+def marks(pg: Any, key: str, rgb: tuple[int, int, int] = IMAGE_RGB) -> Any:
+    """Where the canvas ``key`` shows a camera's colour, the input image's or ``rgb`` (its page
+    pixels, labels included)."""
     from PIL import Image
 
     png = pg.locator(f"canvas[data-key='{key}']").screenshot()
-    return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), IMAGE_RGB, 40)
+    return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), rgb, 40)
 
 
-def camera_drawn(pg: Any, view: str) -> None:
-    """The input image's camera is drawn in ``view``: in the plan its diamond is where its pose
-    is; in 3-D its frustum and its name are."""
+def camera_drawn(pg: Any, view: str, last: bool = False) -> None:
+    """The input image's camera, or the last one, is drawn in ``view``: in the plan its mark is
+    where its pose is; in 3-D its lines and its name are."""
+    camera, rgb = ("lastCamera", LAST_RGB) if last else ("located", IMAGE_RGB)
     pg.click(f"#tabs button[data-view='{view}']")
     pg.locator(f"canvas[data-key='{'3d' if view == '3d' else 'plan'}-canvas']").wait_for()
     deadline = time.monotonic() + 15
     while True:
-        marks = image_marks(pg, f"{view}-canvas")
-        if view == "plan":  # the filled diamond, 7 px from its centre to each corner
+        seen = marks(pg, f"{view}-canvas", rgb)
+        if view == "plan":  # filled: the diamond's corners are 7 px from its centre, the triangle's 15
             x, y = (round(v) for v in pg.evaluate(
-                "() => { const p = omsConsole.plan, T = omsConsole.located.pose.T; "
+                f"() => {{ const p = omsConsole.plan, T = omsConsole.{camera}.pose.T; "
                 "return p.S(T[0][3], T[1][3]); }"))
-            marks = marks[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]
-        if marks.sum() >= 25:
+            seen = seen[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]
+        if seen.sum() >= 25:
             return
         assert time.monotonic() < deadline, f"no camera is drawn in {view}"
         pg.wait_for_timeout(200)
@@ -617,7 +604,7 @@ def camera_drawn(pg: Any, view: str) -> None:
 
 def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
     """No camera in the plan, in 3-D or in a list, once each view has drawn map ``name``."""
-    frames = [f["name"] for f in site.store.version(name)["frames"]]
+    frames = [f["name"] for f in site.frames(name)]
     assert frames
     for view, ready in (("plan", "omsConsole.plan"), ("3d", "omsConsole.view3d")):
         pg.click(f"#tabs button[data-view='{view}']")
@@ -625,8 +612,11 @@ def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
               timeout=20)
         pg.locator("#side [data-key='item-object-3']").wait_for()
         pg.wait_for_timeout(500)  # drawn
-        assert image_marks(pg, f"{view}-canvas").sum() == 0, view
-        assert "its camera" not in pg.locator("#view .legend").inner_text()
+        for rgb in (IMAGE_RGB, LAST_RGB):
+            assert marks(pg, f"{view}-canvas", rgb).sum() == 0, (view, rgb)
+        legend = pg.locator("#view .legend").inner_text()
+        assert "its camera" not in legend and "last camera" not in legend
+        assert "No update was committed in the last 24 hours" in pg.locator(".last-switch").inner_text()
         side = pg.locator("#side").inner_text()
         assert not [f for f in frames if f in side]
 
@@ -639,9 +629,9 @@ def writes_of(page: Page) -> list[tuple[str, str]]:
     return [(m, urlsplit(u).path) for m, u in page.requests if m != "GET"]
 
 
-def test_a_map_with_no_input_image_shows_no_camera(site: Site, page: Page) -> None:
-    pg = page.open(f"{site.url}/ui/" + frag(map="den", version="latest", view="plan"))
-    until(pg, "document.getElementById('status').innerText.includes('version 1')")
+def test_a_map_with_neither_camera_shows_none(site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/ui/" + frag(map="den", view="plan"))
+    until_at(pg, site.updated_at("den"))
     no_camera_drawn(site, pg, "den")
     assert pg.locator(".image-panel").count() == 0
     assert writes_of(page) == [] and page.errors == []
@@ -650,12 +640,13 @@ def test_a_map_with_no_input_image_shows_no_camera(site: Site, page: Page) -> No
 def test_an_image_located_shows_its_camera_and_leaves_the_map_as_it_was(
         site: Site, page: Page) -> None:
     jobs = len(site.http.get("/api/jobs?map=den").json()["jobs"])
-    pg = page.open(f"{site.url}/ui/" + frag(map="den", version="latest", view="plan"))
+    before = site.updated_at("den")
+    pg = page.open(f"{site.url}/ui/" + frag(map="den", view="plan"))
     locate_image(pg, site.shots["den", "den-b"])
     panel = pg.locator("#side .image-panel")
-    panel.get_by_text("query.jpg was located in version 1.").wait_for()
+    panel.get_by_text("query.jpg was located in the map.").wait_for()
     text = panel.inner_text()
-    assert "Camera pose, located in version 1" in text
+    assert "Camera pose, located in the map of " in text
     for row in ("position x, y, z", "heading", "pitch", "roll"):  # each value with its sigma
         assert re.search(rf"{row}\s+[^\n]*±", text), (row, text)
     shot = poses_shown(pg)
@@ -666,7 +657,7 @@ def test_an_image_located_shows_its_camera_and_leaves_the_map_as_it_was(
     camera_drawn(pg, "3d")
     assert "query" not in urlsplit(pg.url).fragment  # not part of the link (ui.md §13)
     assert writes_of(page) == [("POST", "/api/maps/den/locate")]
-    assert site.http.get("/api/maps/den").json()["latest_version"] == 1
+    assert site.updated_at("den") == before
     assert len(site.http.get("/api/jobs?map=den").json()["jobs"]) == jobs
     # cleared, with the keyboard: no camera again
     tab_to(pg, "image-clear")
@@ -691,14 +682,15 @@ def test_an_image_also_added_shows_its_job_and_then_the_pose_the_job_committed(
     image = site.shots["loft", "loft-b"]
     prior = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
     prior[0, 3] += 0.04
-    pg = page.open(f"{site.url}/ui/" + frag(map="loft", version="latest", view="plan"))
+    before = site.updated_at("loft")
+    pg = page.open(f"{site.url}/ui/" + frag(map="loft", view="plan"))
     try:
         locate_image(pg, image, add=True, prior={
             "trust": "metric", "T_map_cam": prior.tolist(), "sigma_pos_m": 0.05, "sigma_rot_deg": 2})
         panel = pg.locator("#side .image-panel")
         panel.get_by_text("The image is also being added to the map").wait_for()
         located = poses_shown(pg)
-        assert (located["from"], located["version"]) == ("locate", 1)
+        assert (located["from"], located["at"]) == ("locate", before)
         camera_drawn(pg, "plan")
         job = pg.evaluate("() => omsConsole.located.job.job_id")
         pg.click("[data-key='image-job']")  # its job, in the jobs view
@@ -707,39 +699,100 @@ def test_an_image_also_added_shows_its_job_and_then_the_pose_the_job_committed(
         pg.locator("#side").get_by_text(f"Job {job}").first.wait_for()
     finally:
         release.set()
-    pg.locator("#notice").get_by_text("query.jpg was added to the map: it is in version 2."
-                                      ).wait_for()
+    pg.locator("#notice").get_by_text("query.jpg was added to the map.").wait_for()
     doc = site.http.get(f"/api/jobs/{job}").json()
-    assert (doc["state"], doc["result_version"]) == ("committed", 2)
+    assert doc["state"] == "committed" and doc["updated_at"] == site.updated_at("loft") > before
     committed = next(i for i in doc["inputs"] if i["name"] == "query.jpg")
-    until(pg, "document.getElementById('status').innerText.includes('version 2')", timeout=20)
+    pg.click("#tabs button[data-view='plan']")
+    until_at(pg, doc["updated_at"])
     for view in ("plan", "3d"):
         camera_drawn(pg, view)
-    panel.get_by_text("Camera pose, as added in version 2").wait_for()
+    panel.get_by_text("Camera pose, as added to the map of ").wait_for()
     drawn = poses_shown(pg)
-    assert (drawn["from"], drawn["version"]) == ("job", 2)
+    assert (drawn["from"], drawn["at"]) == ("job", doc["updated_at"])
     assert drawn["T"] == committed["T_map_cam"] != located["T"]
     assert drawn["sigmaPos"] == committed["sigma_pos_m"]
+    # its job is the last update: both cameras are at one place, the panel of each within reach
+    until(pg, "omsConsole.lastCamera && !omsConsole.lastCamera.stale")
+    assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == drawn["T"]
+    pg.click("#tabs button[data-view='plan']")
+    legend = pg.locator("#view .legend")
+    legend.get_by_text("input image: its camera").wait_for()
+    assert "last camera" in legend.inner_text()
+    pg.click("[data-key='plan-last-open']")
+    pg.locator("#side .last-panel").get_by_text("Last camera: query.jpg").wait_for()
+    assert pg.locator("#side .image-panel").count() == 1
     assert writes_of(page) == [("POST", "/api/maps/loft/locate")]
     assert page.errors == []
 
 
 def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
         site: Site, page: Page) -> None:
-    pg = page.open(f"{site.url}/ui/" + frag(map="den", version="latest", view="plan"))
+    before = site.updated_at("den")
+    pg = page.open(f"{site.url}/ui/" + frag(map="den", view="plan"))
     locate_image(pg, textured(7000))  # it shows nothing the map holds
     panel = pg.locator("#side .image-panel")
-    panel.get_by_text("query.jpg could not be located in version 1.").wait_for()
+    panel.get_by_text("query.jpg could not be located in the map.").wait_for()
     assert "The image shows too little of what the map holds" in panel.inner_text()
     assert "Camera pose" not in panel.inner_text()
     assert pg.evaluate("() => omsConsole.located.pose") is None
     no_camera_drawn(site, pg, "den")
-    assert site.http.get("/api/maps/den").json()["latest_version"] == 1
+    assert site.updated_at("den") == before
     assert page.errors == []
 
 
+# -- the last camera (ui.md §14) -----------------------------------------------------------------
+
+
+def test_the_camera_of_another_client_s_update_is_drawn_and_moves_on_until_switched_off(
+        site: Site, page: Page) -> None:
+    pg = page.open(f"{site.url}/ui/" + frag(map="attic", view="plan"))
+    until(pg, "omsConsole.lastCamera && omsConsole.lastCamera.name === 'a2'")
+    # away from the map's origin, whose axes are drawn over a camera
+    for name, view, T in (("a3", "plan", pose(80, 1.2, -0.8)), ("a4", "3d", pose(100, 1.6, -1.2))):
+        pg.click(f"#tabs button[data-view='{view}']")
+        doc = site.commit("attic", [name], [T])  # with no action of the operator
+        until(pg, f"omsConsole.lastCamera.name === '{name}' && !omsConsole.lastCamera.stale",
+              timeout=20)
+        assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == doc["inputs"][-1]["T_map_cam"]
+        until_at(pg, doc["updated_at"])
+    for view in ("plan", "3d"):
+        camera_drawn(pg, view, last=True)
+        assert "last camera: that of the map's last update" in pg.locator("#view .legend").inner_text()
+        pg.click(f"[data-key='{view}-last-open']")
+        panel = pg.locator("#side .last-panel")
+        panel.get_by_text("Last camera: a4").wait_for()
+        assert re.search(r"position x, y, z\s+[^\n]*±", panel.inner_text())
+        assert "last_camera" not in pg.url and "select" not in urlsplit(pg.url).fragment
+        pg.click(f"[data-key='{view}-last-open']")  # chosen again: closed
+
+    def gone() -> None:
+        for view in ("plan", "3d"):
+            pg.click(f"#tabs button[data-view='{view}']")
+            pg.locator(f"canvas[data-key='{view}-canvas']").wait_for()
+            pg.wait_for_timeout(500)
+            assert not pg.locator(f"[data-key='{view}-last']").is_checked()
+            assert marks(pg, f"{view}-canvas", LAST_RGB).sum() == 0, view
+            assert "last camera:" not in pg.locator("#view .legend").inner_text()
+
+    pg.click("[data-key='3d-last']")  # off in one view: gone from both
+    gone()
+    assert "last_camera=off" in urlsplit(pg.url).fragment
+    page.requests.clear()
+    pg.reload()
+    until(pg, "window.omsConsole && omsConsole.summary")
+    gone()
+    pg.wait_for_timeout(2500)
+    assert not [u for _, u in page.requests if urlsplit(u).path.startswith("/api/jobs")]
+    pg.click("[data-key='3d-last']")
+    camera_drawn(pg, "3d", last=True)
+    camera_drawn(pg, "plan", last=True)
+    assert "last_camera" not in pg.url
+    assert writes_of(page) == [] and page.errors == []
+
+
 LIGHT = {"health", "maps", "summary", "jobs"}  # polled (ui.md §9)
-HEAVY = {"versions", "objects", "grid", "birdseye", "birdseye.png", "points"}
+HEAVY = {"objects", "grid", "birdseye", "birdseye.png", "points"}
 
 
 def _kind(path: str) -> str | None:
@@ -755,11 +808,14 @@ def _kind(path: str) -> str | None:
 
 
 def test_a_session_stays_within_the_reference_session(site: Site, page: Page) -> None:
-    pg = page.open(f"{site.url}/ui/" + frag(map="yard", version="latest", view="plan"))
-    until(pg, "document.getElementById('status').innerText.includes('version 1')")
+    pg = page.open(f"{site.url}/ui/" + frag(map="yard", view="plan"))
+    until_at(pg, site.updated_at("yard"))
+    until(pg, "omsConsole.lastCamera")
+    before = site.http.get("/api/jobs?map=yard").json()["jobs"][0]["job_id"]
     pg.wait_for_timeout(1000)
-    job_id = site.commit("yard", ["y3"])["job_id"]  # a new version while the page follows
-    until(pg, "document.getElementById('status').innerText.includes('version 2')", timeout=20)
+    made = site.commit("yard", ["y3"])  # a commit of another client while the page shows the map
+    until_at(pg, made["updated_at"])
+    until(pg, "omsConsole.lastCamera.name === 'y3'")
     pg.click("#tabs button[data-view='3d']")
     pg.wait_for_timeout(5000)
     assert page.errors == []
@@ -773,37 +829,30 @@ def test_a_session_stays_within_the_reference_session(site: Site, page: Page) ->
         assert kind in LIGHT | HEAVY | {"job"}, url
         if kind == "jobs":
             assert parse_qs(parts.query)["limit"] == ["50"], url
-        if kind == "job":  # only the job of the map followed, read while it runs (ui.md §9)
-            assert parts.path == f"/api/jobs/{job_id}", url
-        if kind == "grid":  # the default grid: no parameter but the version
-            assert set(parse_qs(parts.query)) == {"version"}, url
-        if kind in HEAVY - {"versions"} or kind == "summary":
-            assert "version" in parse_qs(parts.query), url  # one version per screen
+            assert parse_qs(parts.query)["map"] == ["yard"], url  # the last camera's (ui.md §14)
+        if kind == "job":  # the last camera's, and the map's job while it runs (ui.md §9)
+            assert parts.path.rsplit("/", 1)[1] in (before, made["job_id"]), url
+        if kind in ("grid", "summary"):  # the default grid: no parameter
+            assert parts.query == "", url
     # every request of the session is a GET, the console's own files included
     for method, url in page.requests:
         if urlsplit(url).scheme not in ("blob", "data"):  # made in the page from an answer
             assert method == "GET", (method, url)
     # light reads, the job list and the watched job among them: each at most once every 2 s
-    for kind in LIGHT | {"job"}:
-        starts = [s for u, s, _ in spans if _kind(urlsplit(u).path) == kind]
-        gaps = np.diff(starts)
-        assert (gaps >= 1900).all(), (kind, gaps)
-    # heavy reads: one at a time, each answer of a version asked once
+    for url in {u for u, _, _ in spans if _kind(urlsplit(u).path) in LIGHT | {"job"}}:
+        gaps = np.diff([s for u, s, _ in spans if u == url])
+        assert (gaps >= 1900).all(), (url, gaps)
+    assert sum(urlsplit(u).path.endswith(before) for u, _, _ in spans) == 1  # ended: read once
+    # heavy reads: one at a time, each once per state of the map (two were shown)
     heavy = [(u, s, e) for u, s, e in spans if _kind(urlsplit(u).path) in HEAVY]
     for (_, _, e0), (u1, s1, _) in itertools.pairwise(heavy):
         assert s1 >= e0 - 5, f"{u1} sent while another heavy read was in flight"
-    asked = [u for u, _, _ in heavy if _kind(urlsplit(u).path) != "versions"]
-    assert len(asked) == len(set(asked)), sorted(asked)
-    # a new version's reads come at least 5 s after the previous version's, points after 30 s
-    firsts: dict[str, float] = {}
-    for u, s, _ in heavy:
-        v = parse_qs(urlsplit(u).query).get("version", [""])[0]
-        if v and _kind(urlsplit(u).path) != "points":
-            firsts.setdefault(v, s)
-    if "1" in firsts and "2" in firsts:
-        assert firsts["2"] - firsts["1"] >= 4900, firsts
-    points = [s for u, s, _ in heavy if _kind(urlsplit(u).path) == "points"]
-    assert (np.diff(points) >= 29900).all(), points
+    for url in {u for u, _, _ in heavy}:
+        starts = [s for u, s, _ in heavy if u == url]
+        assert len(starts) <= 2, url
+        # after a commit no sooner than 5 s after the read before, points 30 s
+        gap = 29900 if _kind(urlsplit(url).path) == "points" else 4900
+        assert (np.diff(starts) >= gap).all(), (url, np.diff(starts))
     for u, _, _ in heavy:
         if _kind(urlsplit(u).path) == "points":
             assert int(parse_qs(urlsplit(u).query)["max_points"][0]) <= 200000, u
@@ -825,7 +874,7 @@ def test_the_first_view_of_a_house_sized_map_is_drawn_within_3_s(
     assert big_house.http.get("/api/maps/big").json()["frames"] >= HOUSE_KEYFRAMES
     n_objects = len(big_house.http.get("/api/maps/big/objects").json()["objects"])
     assert n_objects == HOUSE_OBJECTS
-    pg = page.open(f"{big_house.url}/ui/" + frag(map="big", version="latest", view="plan"))
+    pg = page.open(f"{big_house.url}/ui/" + frag(map="big", view="plan"))
     drawn = """(() => {
       const p = window.omsConsole && window.omsConsole.plan;
       const d = p && p.d;
@@ -869,7 +918,8 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
         p.write_bytes(image)
         files.append(str(p))
     pg = page.open(f"{site.url}/ui/")
-    until(pg, "!document.getElementById('new-map').disabled")
+    # enabled in the page's HTML too, before the script listens to it
+    until(pg, "window.omsConsole && omsConsole.health && !document.getElementById('new-map').disabled")
     pg.focus("#new-map")
     pg.keyboard.press("Enter")
     pg.locator("dialog").wait_for()
@@ -886,13 +936,13 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
     pg.locator("#form-status").get_by_text("would be accepted").wait_for()
     pg.click("[data-key='form-send']")
     until(pg, "document.getElementById('map-picker').value === 'created'", timeout=30)
-    pg.get_by_text("Map created created: version 1").wait_for()
+    pg.get_by_text("Map created created.").wait_for()
     pg.click("#add-images")
     pg.set_input_files("[data-key='form-images']", files[2:])
     until(pg, "!document.querySelector('[data-key=\"form-send\"]').disabled")
     pg.click("[data-key='form-send']")
-    pg.get_by_text("Images added to created: version 2").wait_for()
-    frames = site.store.version("created")["frames"]
+    pg.get_by_text("Images added to created: ").wait_for()
+    frames = site.frames("created")
     assert [f["name"] for f in frames] == ["shot1.jpg", "shot2.jpg", "shot3.jpg"]
     assert len({f["camera_id"] for f in frames}) == 1  # the map's camera, used again
     pg.click("#delete-map")

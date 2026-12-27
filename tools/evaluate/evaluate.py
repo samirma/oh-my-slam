@@ -43,8 +43,9 @@ from rpl_console import PARAMETERS as CONSOLE
 from rpl_console import Consoles, parameters
 from rpl_floorplan import poly_distance
 from rpl_geometry import umeyama
-from rpl_keyframes import Ledger, held, version_read
+from rpl_keyframes import Ledger, held
 from rpl_metrics import fusion_per_frame, grid_id_matches, layer
+from rpl_reads import AtomicReads, commits, content
 from rpl_targets import DEFAULT_TARGETS, Targets, compare, judge, reduce
 from rpl_validate import DEFAULT_SCHEMA, Validator
 
@@ -56,7 +57,7 @@ SERVING = "serving"  # --machine of the serving machine (high_level_spec.md sect
 TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 SPLITS = ("single", "halves", "interleaved", "per_frame")
-MATCH_M = 0.3  # objects of two versions (one map frame) are the same within this distance
+MATCH_M = 0.3  # objects read before and after an update are the same within this distance
 PAIR_M = 0.5  # objects of two runs (aligned) are paired within this distance
 LOCATE_BATCH = 8
 
@@ -67,7 +68,7 @@ REDUCE = {
     "locate.recall": "share", "grid.id_stability": "share", "features.region_set": "share",
     "grid.camera_cells_free": "share", "objects.id_stability": "share",
     "objects.label_agreement": "share", "objects.centre_error": "median",
-    "revert.latency": "max", "operator.lists_latency": "max",
+    "operator.lists_latency": "max",
 }
 PARTS = {
     "frame.shift": {"pos_m": "median", "rot_deg": "median"},
@@ -88,10 +89,10 @@ BASIS = {
     "objects.centre_error": "split runs against the one-update run, aligned on shared keyframes "
                             "(no truth)",
     "objects.label_agreement": "split runs against the one-update run, paired by geometry",
-    "frame.shift": "images of earlier updates located without a prior in each version and the "
-                   "one before it, beyond the stated gauge shift; each run's frame_shift states "
-                   "the images tried and left out per pair",
-    "objects.id_stability": "present objects at the same place in consecutive versions",
+    "frame.shift": "images of earlier updates located without a prior before each update and "
+                   "after its commit, beyond the stated gauge shift; each run's frame_shift "
+                   "states the images tried and left out per update",
+    "objects.id_stability": "present objects at the same place before and after an update",
     "update.later_wins": "office_sequence split runs, examples/ground_truth absent objects",
     "operator.lists_latency": "GET /api/maps and GET /api/jobs (limit 100) after the data "
                               "folder was topped up to 50 maps (one-frame filler maps beside "
@@ -125,7 +126,7 @@ NOT_MEASURED = {
     "objects.support_height": TRUTH, "objects.relations": TRUTH,
     "analysis.range_scan_error": TRUTH + " (floor-plan walls)",
     "analysis.label_match": TRUTH + " (the truth objects in view and their centres)",
-    "fusion.intermediate_interval": "needs O3 (intermediate fusing versions)",
+    "fusion.intermediate_interval": "needs O3 (commits while fusing)",
 }
 
 
@@ -373,8 +374,8 @@ def present(objs: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def object_ids(a: dict[str, Any], b: dict[str, Any], s: Samples) -> None:
-    """objects.id_stability: a present object of version ``a`` found at the same place with the
-    same label in ``b`` keeps its id."""
+    """objects.id_stability: a present object of the objects read ``a`` found at the same place with
+    the same label in the one after the next update, ``b``, keeps its id."""
     for o in present(a):
         same = [p for p in present(b) if p["label"] == o["label"] and np.linalg.norm(
             np.asarray(p["centre_m"]) - np.asarray(o["centre_m"])) <= MATCH_M]
@@ -533,12 +534,12 @@ def compare_runs(one: dict[str, Any], other: dict[str, Any], s: Samples) -> None
             s.add("objects.centre_error", dist)
 
 
-def later_wins(versions: list[dict[str, Any]], absent: list[str], s: Samples) -> None:
-    """update.later_wins on a split run: the absent objects present after the first job are
+def later_wins(reads: list[dict[str, Any]], absent: list[str], s: Samples) -> None:
+    """update.later_wins on a split run's objects reads, one per update: the absent objects present after the first job are
     struck or gone at the end; the other objects present then keep their ids and boxes."""
-    if len(versions) < 2:
+    if len(reads) < 2:
         return
-    first, last = versions[0], versions[-1]
+    first, last = reads[0], reads[-1]
     final = {o["id"]: o for o in present(last)}
     for o in present(first):
         if o["label"] in absent:
@@ -577,9 +578,10 @@ class Runner:
         self.name, self.path = map_name, f"/api/maps/{map_name}"
         self.opt = opt
         self.s = Samples()
-        self.frames: dict[int, dict[str, Any]] = {}
+        # after each committed job: the map's keyframes, and its objects and grid read then
+        self.frames: list[dict[str, Any]] = []
         self.objects: list[dict[str, Any]] = []
-        self.grids: dict[int, dict[str, Any]] = {}
+        self.grids: list[dict[str, Any]] = []
         self.idle_locate: list[float] = []
         self.busy_locate: list[float] = []  # locates during updates without console sessions
         # locates during the update that ran beside the two console sessions (evaluation.md
@@ -593,7 +595,7 @@ class Runner:
         self.probe: Path | None = None
         self.console_info: dict[str, Any] | None = None  # operator.console_load's map, stated
         self.ledger = Ledger(self.locate_again if "O5" in caps else None)
-        self.shifts: list[dict[str, Any]] = []  # frame.shift: the images of each pair, stated
+        self.shifts: list[dict[str, Any]] = []  # frame.shift: the images of each update, stated
 
     def body(self, paths: list[Path]) -> tuple[dict[str, Any], list[Part]]:
         parts = [(f"f{i}", p.name, p.read_bytes(),
@@ -609,12 +611,9 @@ class Runner:
                                  body=body, parts=parts)
         return dict(res), sec / len(paths)
 
-    def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
-        """Images of earlier updates located in ``version`` (evaluation.md "Camera poses")."""
-        body, parts = self.body([self.c.folder / n for n in names])
-        res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
-                               body={**body, "version": version}, parts=parts)
-        return list(res["frames"])
+    def locate_again(self, names: list[str]) -> list[dict[str, Any]]:
+        """Images of earlier updates located (evaluation.md "Camera poses")."""
+        return list(self.locate([self.c.folder / n for n in names])[0]["frames"])
 
     def dry_run(self, paths: list[Path]) -> float:
         """A dry run of ``paths`` (O10), its seconds per frame."""
@@ -623,10 +622,10 @@ class Runner:
                                params={"dry_run": 1}, body=body, parts=parts)
         return sec / len(paths)
 
-    def beside_job(self, job: dict[str, Any], sessions: bool, seen: dict[int, Any]) -> None:
-        """One read and timed locate (and dry run) beside a job still running, before its next poll."""
+    def beside_job(self, job: dict[str, Any], sessions: bool, reads: AtomicReads | None) -> None:
+        """One timed locate (and dry run) and a round of reads beside a job still running, before
+        its next poll."""
         with contextlib.suppress(ApiError):  # the map may not exist yet
-            seen.setdefault(*version_read(self.api, self.path, self.caps))
             if "O5" in self.caps and self.probe is not None and job["state"] not in TERMINAL:
                 _, sec = self.locate([self.probe])
                 if sessions:  # its own group (under_load_ratios)
@@ -639,19 +638,25 @@ class Runner:
                 sec = self.dry_run([self.probe])
                 self.busy_dry.append(sec)
                 self.s.add("interactive.latency_under_load#abs_s", sec)
+        if reads is not None:
+            reads.round(self.api, job["job_id"])
 
     def job(self, paths: list[Path], disconnect: bool, sessions: bool = False) -> dict[str, Any]:
         body, parts = self.body(paths)
-        dry = None
+        dry, before = None, content(self.api, self.path, self.caps)
         if "O10" in self.caps:
             dry, _ = self.api.call("POST", self.path + "/updates", "POST dry run", "DryRun",
                                    params={"dry_run": 1}, body=body, parts=parts)
+            self.s.check("contract.unchanged_without_commit",
+                         content(self.api, self.path, self.caps) == before)
         if "O5" in self.caps and self.probe is not None:
             _, sec = self.locate([self.probe])
             self.idle_locate.append(sec)
             self.s.add("locate.latency_idle", sec)
         if "O10" in self.caps and self.probe is not None:
             self.idle_dry.append(self.dry_run([self.probe]))
+        self.ledger.before_update()
+        reads = AtomicReads(self.api, self.path, self.caps) if before is not None else None
         t0 = time.monotonic()
         api = self.api
         if disconnect:  # the job must go on after its client hangs up
@@ -662,42 +667,38 @@ class Runner:
             api.session.close()
         t_post = time.monotonic()
         eta, job_id = job.get("eta_s"), str(job["job_id"])
-        t_readable, t_fusing, seen = None, None, {}
+        t_readable, t_fusing = None, None
         while job["state"] not in TERMINAL:
             if time.monotonic() - t0 > self.opt.job_timeout_s:
                 break
             # measure beside the running job before the long poll: a job that ends during the
             # poll must not leave the update without a single timed locate
-            self.beside_job(job, sessions, seen)
+            self.beside_job(job, sessions, reads)
             job, _ = self.api.call("GET", f"/api/jobs/{job_id}", "GET job", "Job",
                                    params={"wait_s": self.opt.wait_s})
-            if t_readable is None and (job.get("provisional_version") or job.get(
-                    "result_version")):
+            if t_readable is None and job.get("updated_at"):
                 t_readable = time.monotonic()
+            if reads is not None:
+                reads.reported(job.get("updated_at"))
             if t_fusing is None and job["state"] == "fusing":
                 t_fusing = time.monotonic()
         t_end = time.monotonic()
-        if t_readable is None and job.get("result_version"):
-            t_readable = t_end
         if disconnect:
             self.s.check("contract.job_survives_disconnect", job["state"] in TERMINAL - {"failed"})
-        for v, d in seen.items():  # reads atomic: the same version reads the same again
-            try:
-                again = version_read(self.api, self.path, self.caps, v)
-            except ApiError as e:
-                if e.code != "version_gone":
-                    raise
-                continue
-            ok = again == (v, d)
-            self.s.add("reads.atomic", ok)
-            self.s.check("contract.reads_atomic", ok)
+        if reads is not None:  # until after the commit: the new state's reads twice
+            for _ in range(2):
+                reads.round(self.api)
+            for ok in reads.results():
+                self.s.add("reads.atomic", ok)
+                self.s.check("contract.reads_atomic", ok)
+        for name, ok in commits(job, before, content(self.api, self.path, self.caps)).items():
+            self.s.check(name, ok)
         if t_readable is not None:
             self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
         if job["state"] == "committed":
-            after = self.ledger.commit(job, lambda _: "cam")
-            self.frames[int(job["result_version"])] = after
-            per = fusion_per_frame(job, t0, t_fusing, t_end, len(held(after)))
+            self.frames.append(self.ledger.commit(job, lambda _: "cam"))
+            per = fusion_per_frame(job, t0, t_fusing, t_end, len(held(self.frames[-1])))
             if per is not None:
                 self.s.add("fusion.time_per_frame", per)
             measured = t_end - t_post
@@ -712,7 +713,7 @@ class Runner:
         if kept:
             self.probe = next(p for p in paths if p.name == kept[-1]["name"])
         self.jobs.append({"frames": len(paths), "job_id": job_id, "state": job["state"],
-                          "result_version": job.get("result_version"),
+                          "updated_at": job.get("updated_at"),
                           "seconds": round(t_end - t0, 3),
                           "rejected": {i["name"]: i["reason"] for i in job.get("inputs") or []
                                        if i["status"] == "rejected"},
@@ -725,28 +726,27 @@ class Runner:
             if on and "O11" in self.caps \
             else contextlib.nullcontext()
 
-    def read_latencies(self, version: int) -> list[float]:
+    def read_latencies(self) -> list[float]:
         """The seconds of the reads ``reads.latency`` times: objects and the grid."""
         out = []
         if "O8" in self.caps:
-            _, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
-                                   params={"version": version})
+            _, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects")
             out.append(sec)
         if "O6" in self.caps:
             lo, hi = self.opt.z_band_m
             _, sec = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params={
-                "version": version, "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
+                "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
             out.append(sec)
         return out
 
-    def console_load(self, version: int, mine: list[Path], keyframes: int) -> None:
+    def console_load(self, mine: list[Path], keyframes: int) -> None:
         """operator.console_load (evaluation.md "Console load"): the locate latency per frame of
-        ``mine`` and the read latencies of ``version`` (a map of several updates, ``keyframes``
+        ``mine`` and the read latencies of the map (one of several updates, ``keyframes``
         keyframes, stated in the result), timed at least 5 times just before two console sessions
         start and at least 5 times from the moment they start, as ratio of the medians (the
         larger of locate's and the reads') and absolute."""
         repeats = max(5, self.opt.console_repeats)
-        self.console_info = {"map_version": version, "keyframes": keyframes,
+        self.console_info = {"keyframes": keyframes,
                              "located_frames": len(mine), "timings": repeats,
                              "warmup_s": self.opt.console_warmup_s}
 
@@ -756,7 +756,7 @@ class Runner:
             for _ in range(repeats):
                 if mine and "O5" in self.caps:
                     loc.append(self.locate(mine)[1])
-                rd.extend(self.read_latencies(version))
+                rd.extend(self.read_latencies())
             return loc, rd
 
         idle = measure()
@@ -787,36 +787,35 @@ class Runner:
                 ok = False
             self.s.check("contract.o11_jobs_answered", ok)
 
-    def reads(self, version: int) -> None:
+    def reads(self) -> None:
+        """The reads of a map just updated, timed and measured."""
         objs = None
         if "O8" in self.caps:
-            objs, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
-                                      params={"version": version})
+            objs, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects")
             self.s.add("reads.latency", sec)
             self.objects.append(objs)
         if "O6" in self.caps:
             lo, hi = self.opt.z_band_m
             grid, sec = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params={
-                "version": version, "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
+                "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
             self.s.add("reads.latency", sec)
-            self.grids[version] = grid
+            self.grids.append(grid)
             region_set(grid, objs, self.s)
-            self.ledger.place(self.frames[version])
-            camera_cells(grid, self.frames[version], {"cam": self.cam}, self.s)
+            self.ledger.place(self.frames[-1])
+            camera_cells(grid, self.frames[-1], {"cam": self.cam}, self.s)
         if "O1" in self.caps and objs is not None:
-            meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye",
-                                    params={"version": version})
-            png, _ = self.api.call("GET", self.path + "/birdseye.png", "GET birdseye.png",
-                                   params={"version": version})
+            meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye")
+            png, _ = self.api.call("GET", self.path + "/birdseye.png", "GET birdseye.png")
             self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs, png))
 
-    def frame_shift(self, job: dict[str, Any]) -> None:
-        """frame.shift of the job just committed; the images of each pair stated in the result."""
-        for pair in self.ledger.shifts(job):
-            for pos, rot in pair.pop("samples"):
+    def frame_shift(self) -> None:
+        """frame.shift of the job just committed; its images stated in the result."""
+        shift = self.ledger.shift()
+        if shift is not None:
+            for pos, rot in shift.pop("samples"):
                 self.s.add("frame.shift#pos_m", pos)
                 self.s.add("frame.shift#rot_deg", rot)
-            self.shifts.append(pair)
+            self.shifts.append(shift)
 
     def under_load_ratios(self) -> dict[str, Any] | None:
         """interactive.latency_under_load#ratio over the run's idle median: one for the updates
@@ -856,47 +855,37 @@ class Runner:
             with self.consoles(beside):
                 job = self.job([paths[i] for i in idx], disconnect=k == 0,
                                sessions=beside and "O11" in self.caps)
-            v = job.get("result_version")
-            if v is not None:
-                self.reads(int(v))
-                self.frame_shift(job)
-        versions = sorted(self.frames)
-        if versions:
-            self.ledger.place(self.frames[versions[-1]])
-        for a, b in itertools.pairwise(versions):
-            if a in self.grids and b in self.grids:
-                for ok in grid_id_matches(self.grids[a], self.grids[b]):
-                    self.s.add("grid.id_stability", ok)
+            if job["state"] == "committed":
+                self.reads()
+                self.frame_shift()
+        last = self.frames[-1] if self.frames else None  # the map's keyframes now
+        if last is not None:
+            self.ledger.place(last)
+        for a, b in itertools.pairwise(self.grids):
+            for ok in grid_id_matches(a, b):
+                self.s.add("grid.id_stability", ok)
         for a, b in itertools.pairwise(self.objects):
             object_ids(a, b, self.s)
         beside_sessions = self.under_load_ratios()
-        if versions and "O5" in self.caps:
-            kf = set(held(self.frames[versions[-1]]))
+        if last is not None and "O5" in self.caps:
+            kf = set(held(last))
             mine = [p for p in paths if p.name in kf][:LOCATE_BATCH]
             if mine:
                 res, sec = self.locate(mine)
                 self.s.add("locate.latency_idle", sec)
                 for r in res["frames"]:
                     self.s.add("locate.recall", r["status"] == "located")
-        if versions and "O11" in self.caps:
+        if last is not None and "O11" in self.caps:
             self.operator_contracts()
             if self.how != "single":  # on the maps of several updates
-                kf = set(held(self.frames[versions[-1]]))
-                self.console_load(versions[-1], [p for p in paths if p.name in kf][
-                    :LOCATE_BATCH], len(kf))
-        if "O2" in self.caps and len(versions) >= 2:
-            t = time.monotonic()
-            res, _ = self.api.call("POST", self.path + "/revert", "POST revert", "MapSummary",
-                                   body={"to_version": versions[-2]})
-            self.s.add("revert.latency", time.monotonic() - t)
-            self.s.check("contract.revert", int(res["map_version"]) > versions[-1])
+                kf = set(held(last))
+                self.console_load([p for p in paths if p.name in kf][:LOCATE_BATCH], len(kf))
         if self.how != "single" and self.c.absent:
             later_wins(self.objects, self.c.absent, self.s)
         turned = None
-        if versions and self.c.heading is not None:
-            turned = headings(self.frames[versions[-1]], self.c.heading, self.c.same_heading)
-        return {"split": self.how, "jobs": self.jobs, "versions": versions,
-                "frames": self.frames[versions[-1]] if versions else None,
+        if last is not None and self.c.heading is not None:
+            turned = headings(last, self.c.heading, self.c.same_heading)
+        return {"split": self.how, "jobs": self.jobs, "frames": last,
                 "objects": self.objects[-1] if self.objects else None,
                 "console_load": self.console_info, "update_beside_sessions": beside_sessions,
                 "headings": turned, "frame_shift": self.shifts}
@@ -1008,7 +997,7 @@ def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Sample
             while job["state"] not in TERMINAL and time.monotonic() - t0 < opt.job_timeout_s:
                 job, _ = api.call("GET", f"/api/jobs/{job['job_id']}", "GET job", "Job",
                                   params={"wait_s": opt.wait_s})
-                if job.get("result_version"):
+                if job.get("updated_at"):
                     s.add("update.readable_latency", time.monotonic() - t0)
         elif r["route"] == "POST locate":
             s.add("locate.latency_idle", sec / max(1, len(r["body"]["frames"])))

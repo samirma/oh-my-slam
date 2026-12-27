@@ -10,9 +10,8 @@ them (a tiled wall seen one tile off), so that the images alone hold a second hy
 from __future__ import annotations
 
 import io
-import json
 import math
-from pathlib import Path
+import shutil
 from typing import Any
 
 import numpy as np
@@ -23,8 +22,8 @@ from oh_my_slam.mapping import relocalize as rl
 from oh_my_slam.service import nav as nav_mod
 from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.derived import Derived, sensor_grid
-from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.store import DEPTH_UNUSED
+from oh_my_slam.service.store import DEPTH_UNUSED, State
+from tests.fakes.service import rewrite, state
 from tests.synth import rooms
 from tests.unit.test_service_nav import Nav, _png, nav, room_map  # noqa: F401  (fixtures)
 
@@ -360,44 +359,37 @@ def test_sensor_grid_takes_only_a_sensor_depth_in_use() -> None:
     assert sensor_grid(f, _internal(None), sim) is None
 
 
-def _sensor_map(app: Nav) -> tuple[Path, dict[str, Any]]:
-    """The room map's version 1 with every frame recorded as a sensor-depth keyframe, its
-    derived reads removed (derived again by the next reader)."""
-    import shutil
-
-    store = app.service.store
-    vfile = next(p for p in store.dir("room").rglob("1.json") if "versions" in p.parts)
-    rec = json.loads(vfile.read_text())
-    for f in rec["frames"]:
-        f["depth_kind"] = "sensor"
-    vfile.write_text(json.dumps(rec))
-    shutil.rmtree(store.dir("room") / "derived" / "1")
-    return vfile, rec
+def _sensor_map(app: Nav) -> State:
+    """The room map's state with every frame recorded as a sensor-depth keyframe, its derived
+    reads removed (derived again by the next reader)."""
+    rewrite(app.service, "room", lambda rec: [
+        f.update(depth_kind="sensor") for f in rec["frames"]])
+    now = state(app.service.store, "room")
+    shutil.rmtree(now.derived)
+    return now
 
 
 def test_the_index_keeps_the_sensor_depth_and_reads_an_older_index_from_the_mapper(
         room_map: tuple[Nav, Any, Any],  # noqa: F811
         monkeypatch: pytest.MonkeyPatch) -> None:
     app, _, _ = room_map
-    _sensor_map(app)
-    store = app.service.store
+    now, store = _sensor_map(app), app.service.store
     derived = Derived(store, app.backend.read)
-    idx = derived.index(derived.get("room", 1))
+    idx = derived.index(derived.get(now))
     assert idx.keyframes and all(k.sensor is not None and k.sensor_K is not None
                                  for k in idx.keyframes)
     k = idx.keyframes[0]
     assert k.sensor is not None and k.sensor_K is not None
     assert max(k.sensor.shape) <= rl.SENSOR_SIDE
     assert k.sensor_K[0, 2] == pytest.approx(k.sensor.shape[1] / 2.0)
-    z = np.load(store.dir("room") / "derived" / "1" / "locate.npz")
+    path = now.derived / "locate.npz"
+    z = np.load(path)
     assert "sensor" in z.files and "s0" in z.files
-    # an index written before oms/2.17: the grids from the version's mapper map
-    path = store.dir("room") / "derived" / "1" / "locate.npz"
+    # an index written before oms/2.17: the grids from the state's mapper map
     kept = {name: z[name] for name in z.files if not name.startswith("s")}
-    path.unlink()  # a shared blob's link: replaced, not written through
     np.savez(path, **kept)
     again = Derived(store, app.backend.read)
-    idx2 = again.index(again.get("room", 1))
+    idx2 = again.index(again.get(now))
     assert all(k.sensor is not None for k in idx2.keyframes)
     assert np.allclose(idx2.keyframes[0].sensor, k.sensor, atol=0.01)
     from oh_my_slam.service import derived as derived_mod
@@ -405,13 +397,10 @@ def test_the_index_keeps_the_sensor_depth_and_reads_an_older_index_from_the_mapp
     with monkeypatch.context() as m:  # a keyframe without one there keeps none
         m.setattr(derived_mod, "sensor_grid", lambda f, internal, sim: None)
         fourth = Derived(store, app.backend.read)
-        assert all(k.sensor is None for k in fourth.index(fourth.get("room", 1)).keyframes)
-    # ... and none when that map is gone or unreadable
-    for broken in (lambda name, n: None,
-                   lambda name, n: (_ for _ in ()).throw(ApiError("version_gone", "gone", {}))):
-        monkeypatch.setattr(store, "mapper_for", broken)
-        third = Derived(store, app.backend.read)
-        assert all(k.sensor is None for k in third.index(third.get("room", 1)).keyframes)
+        assert all(k.sensor is None for k in fourth.index(fourth.get(now)).keyframes)
+    # ... and none when that map cannot be read
+    third = Derived(store, lambda p: (_ for _ in ()).throw(OSError("unreadable (test)")))
+    assert all(k.sensor is None for k in third.index(third.get(now)).keyframes)
 
 
 def test_a_rival_planted_at_another_depth_through_the_service_index(

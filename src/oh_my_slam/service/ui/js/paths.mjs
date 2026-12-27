@@ -1,6 +1,5 @@
-// Every request path the console sends: the reads (ui.md §9), GETs of routes of api.md §2 with
-// `?version=<n>` on every versioned one so that one screen is one version (ui.md §3), and the
-// writes and the locate an operator asks for (ui.md §12, §13).
+// Every request path the console sends: the reads (ui.md §9), GETs of routes of api.md §2, and
+// the writes and the locate an operator asks for (ui.md §12, §13).
 
 const q = encodeURIComponent;
 const m = (map) => `/api/maps/${q(map)}`;
@@ -10,28 +9,22 @@ export const paths = {
   maps: () => '/api/maps',
   jobs: (map = null, limit = 50) => `/api/jobs?${map ? `map=${q(map)}&` : ''}limit=${limit}`,
   job: (id) => `/api/jobs/${q(id)}`,
-  versions: (map) => `${m(map)}/versions`,
-  // versioned reads
-  summary: (map, v) => `${m(map)}?version=${v}`,
-  objects: (map, v) => `${m(map)}/objects?version=${v}`,
-  grid: (map, v, params = null) => {
-    let extra = '';
-    for (const [k, val] of Object.entries(params || {})) {
-      if (val !== null && val !== undefined && val !== '') extra += `&${q(k)}=${q(String(val))}`;
-    }
-    return `${m(map)}/grid?version=${v}${extra}`;
+  summary: (map) => m(map),
+  objects: (map) => `${m(map)}/objects`,
+  grid: (map, params = null) => {
+    const sent = Object.entries(params || {}).filter(([, v]) => v !== null && v !== undefined && v !== '');
+    return `${m(map)}/grid${sent.length ? '?' : ''}${sent.map(([k, v]) => `${q(k)}=${q(String(v))}`).join('&')}`;
   },
-  birdseye: (map, v) => `${m(map)}/birdseye?version=${v}`,
-  birdseyePng: (map, v) => `${m(map)}/birdseye.png?version=${v}`,
-  points: (map, v, min, max, voxel, maxPoints) =>
-    `${m(map)}/points?version=${v}&min=${min.map(String).join(',')}&max=${max.map(String).join(',')}` +
-    `&voxel_m=${voxel}&max_points=${maxPoints}`,
+  birdseye: (map) => `${m(map)}/birdseye`,
+  birdseyePng: (map) => `${m(map)}/birdseye.png`,
+  points: (map, { min, max, voxel, maxPoints }) =>
+    `${m(map)}/points?min=${min.join(',')}&max=${max.join(',')}&voxel_m=${voxel}&max_points=${maxPoints}`,
 };
 
 // The GET routes of api.md §2 the console may call, as patterns of the path without its query.
 export const ROUTES = [
   /^\/api\/health$/, /^\/api\/maps$/, /^\/api\/jobs$/, /^\/api\/jobs\/[^/]+$/,
-  /^\/api\/maps\/[^/]+$/, /^\/api\/maps\/[^/]+\/(versions|objects|grid|points|birdseye|birdseye\.png)$/,
+  /^\/api\/maps\/[^/]+$/, /^\/api\/maps\/[^/]+\/(objects|grid|points|birdseye|birdseye\.png)$/,
 ];
 
 // The writes (ui.md §12) and the locate (§13), each as [method, path].

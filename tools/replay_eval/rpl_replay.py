@@ -13,7 +13,8 @@ from rpl_api import Api, ApiError, Part
 from rpl_episode import Episode, Event, Frame
 from rpl_geometry import Arr, inv_T
 from rpl_images import mime
-from rpl_keyframes import Ledger, held, version_read
+from rpl_keyframes import Ledger, held
+from rpl_reads import AtomicReads, commits, content
 
 TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 # the gate the skill sends (specs/evaluation.md, C6); an empty accept_if checks nothing
@@ -66,18 +67,17 @@ class JobObs:
     error: str | None = None
     job_id_recorded: str | None = None  # v2: the episode's job
     recorded_s: float | None = None  # v2: its measured time in the episode
-    versions_seen: list[tuple[float, int]] = field(default_factory=list)  # job latest_version
+    commits_seen: list[tuple[float, str]] = field(default_factory=list)  # job updated_at
     priors: dict[str, dict[str, Any]] = field(default_factory=dict)  # frame name -> prior sent
 
     def observe(self, t: float, job: dict[str, Any]) -> None:
         self.job = job
         self.states.append((t, str(job["state"])))
-        if job.get("latest_version") is not None:
-            self.versions_seen.append((t, int(job["latest_version"])))
+        if job.get("updated_at") is not None:
+            self.commits_seen.append((t, str(job["updated_at"])))
         if self.t_fusing is None and job["state"] == "fusing":
             self.t_fusing = t
-        if self.t_readable is None and (job.get("provisional_version") is not None
-                                        or job.get("result_version") is not None):
+        if self.t_readable is None and job.get("updated_at") is not None:
             self.t_readable = t
         if job["state"] in TERMINAL:
             self.t_end = t
@@ -99,12 +99,13 @@ class Record:
     capabilities: list[str]
     sent: list[str] = field(default_factory=list)
     jobs: list[JobObs] = field(default_factory=list)
-    # the keyframes of each committed version (rpl_keyframes.Ledger.commit)
-    frames: dict[int, dict[str, Any]] = field(default_factory=dict)
-    shifts: list[dict[str, Any]] = field(default_factory=list)  # frame.shift (Ledger.shifts)
-    objects: dict[int, dict[str, Any]] = field(default_factory=dict)
+    # by the updated_at of each committed job: the map's keyframes (rpl_keyframes.Ledger.commit),
+    # and its objects and grid read then
+    frames: dict[str, dict[str, Any]] = field(default_factory=dict)
+    shifts: list[dict[str, Any]] = field(default_factory=list)  # frame.shift (Ledger.shift)
+    objects: dict[str, dict[str, Any]] = field(default_factory=dict)
     locates: list[LocateObs] = field(default_factory=list)
-    probe_versions: list[tuple[float, int]] = field(default_factory=list)
+    probe_commits: list[tuple[float, str]] = field(default_factory=list)  # updated_at read
     consistency: list[bool] = field(default_factory=list)
     busy_locate_s: list[float] = field(default_factory=list)
     idle_locate_s: list[float] = field(default_factory=list)  # per frame of each request
@@ -117,18 +118,14 @@ class Record:
     grid: dict[str, Any] | None = None
     grid_s: float | None = None
     grid_band: tuple[float, float] = (0.05, 1.8)
-    grids: dict[int, dict[str, Any]] = field(default_factory=dict)  # per committed version
+    grids: dict[str, dict[str, Any]] = field(default_factory=dict)
     grid_footprint: dict[str, Any] | None = None  # the final grid with blind_disc footprint
     objects_s: float | None = None
     analyses: list[tuple[str, list[list[float]], dict[str, Any]]] = field(default_factory=list)
-    revert_s: float | None = None
-    revert_ok: bool | None = None
+    contracts: list[tuple[str, bool]] = field(default_factory=list)  # (rpl_reads.commits)
     summary: dict[str, Any] | None = None
-    versions: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
     timings_s: dict[str, float] = field(default_factory=dict)
-    digests: dict[int, str] = field(default_factory=dict)
-    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class Replayer:
@@ -145,7 +142,7 @@ class Replayer:
         # analysis.label_match: the truth labels of the objects in a frame's view, sent as
         # labels with the keyframes' analyses (none: no labels)
         self.labels_for: Callable[[Frame], list[str]] | None = None
-        # whether the record fixes the map's alignment: its poses are measured up to that version
+        # whether the record fixes the map's alignment: its poses are measured up to then
         self.aligned: Callable[[Record], bool] = lambda rec: False
 
     # ---- requests -------------------------------------------------------------------------
@@ -217,14 +214,13 @@ class Replayer:
                                         body=body, parts=parts)
         return dict(res), s
 
-    def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
-        """Images of earlier updates located in ``version``, without a prior (evaluation.md
-        "Camera poses")."""
+    def locate_again(self, names: list[str]) -> list[dict[str, Any]]:
+        """Images of earlier updates located without a prior (evaluation.md "Camera poses")."""
         body, parts = self.body_and_parts([self.by_name[n] for n in names])
         for entry in body["frames"]:
             entry["prior"] = {"trust": "none"}
         res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
-                               body={**body, "version": version}, parts=parts)
+                               body=body, parts=parts)
         return list(res["frames"])
 
     def analyse(self, f: Frame, T_map_cam: list[list[float]] | None = None,
@@ -250,25 +246,22 @@ class Replayer:
                                       params={"dry_run": 1}, body=body, parts=parts)
         return s / len(frames)
 
-    def grid_at(self, version: int | None, footprint: bool = False) -> tuple[dict[str, Any], float]:
+    def read_grid(self, footprint: bool = False) -> tuple[dict[str, Any], float]:
         lo, hi = self.opt.z_band_m
         params: dict[str, Any] = {"cell_m": self.opt.grid_cell_m, "z_min": lo, "z_max": hi}
         if footprint:
             params.update(blind_disc="footprint", footprint_radius_m=self.opt.footprint_radius_m)
-        if version is not None:
-            params["version"] = version
         body, s = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params=params)
         return dict(body), s
 
     # ---- probes while a job runs -------------------------------------------------------------
-    def probe_loop(self, stop: threading.Event) -> None:
+    def probe_loop(self, stop: threading.Event, reads: AtomicReads | None, obs: JobObs) -> None:
         api = self.api.clone()
         while not stop.wait(self.opt.probe_interval_s):
             try:
-                v, d = version_read(api, self.path, self.caps)
-                with self.rec.lock:
-                    self.rec.probe_versions.append((time.monotonic(), v))
-                    self.rec.digests.setdefault(v, d)
+                if reads is not None:
+                    reads.round(api, obs.job_id)
+                    self.rec.probe_commits.append((time.monotonic(), reads.newest))
                 if self.probe_frame is not None and "O5" in self.caps:
                     _, s = self.locate([self.probe_frame], api)
                     self.rec.busy_locate_s.append(s)
@@ -278,22 +271,7 @@ class Replayer:
                 if self.probe_frame is not None and "O10" in self.caps:
                     self.rec.busy_dry_s.append(self.dry_run([self.probe_frame], api))
             except ApiError as e:
-                if e.code != "map_not_found":
-                    self.rec.warnings.append(f"probe: {e}")
-
-    def check_consistency(self) -> None:
-        """Each version a probe read is read again by number: the same content (C3)."""
-        with self.rec.lock:
-            pending = dict(self.rec.digests)
-            self.rec.digests.clear()
-        for v, d in sorted(pending.items()):
-            try:
-                again = version_read(self.api, self.path, self.caps, v)
-            except ApiError as e:
-                if e.code != "version_gone":
-                    raise
-                continue
-            self.rec.consistency.append(again == (v, d))
+                self.rec.warnings.append(f"probe: {e}")
 
     # ---- one update -----------------------------------------------------------------------
     def update(self, event: Event, frames: list[Frame]) -> JobObs:
@@ -305,12 +283,17 @@ class Replayer:
                      job_id_recorded=event.job_id, recorded_s=event.measured_s)
         obs.priors = {e["name"]: e["prior"] for e in body["frames"]
                       if e.get("prior", {}).get("trust", "none") != "none"}
+        before = content(self.api, self.path, self.caps)
         if "O10" in self.caps:
             obs.dry, obs.dry_s = self.api.call("POST", self.path + "/updates", "POST dry run",
                                                "DryRun", params={"dry_run": 1}, body=body,
                                                parts=parts)
+            self.rec.contracts.append(("contract.unchanged_without_commit",
+                                       content(self.api, self.path, self.caps) == before))
+        self.ledger.before_update()
+        reads = AtomicReads(self.api, self.path, self.caps) if before is not None else None
         stop = threading.Event()
-        prober = threading.Thread(target=self.probe_loop, args=(stop,), daemon=True)
+        prober = threading.Thread(target=self.probe_loop, args=(stop, reads, obs), daemon=True)
         if self.opt.probes:
             prober.start()
         job: dict[str, Any] = {}
@@ -346,20 +329,24 @@ class Replayer:
             if prober.is_alive():
                 prober.join()
         self.rec.sent.extend(obs.names)
-        self.check_consistency()
-        result = job.get("result_version")
-        if result is not None:
-            self.rec.frames[int(result)] = self.ledger.commit(
-                job, lambda n: self.by_name[n].camera_id)
-        if result is not None and "O8" in self.caps:
-            objs, _ = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
-                                    params={"version": result})
-            self.rec.objects[int(result)] = objs
-        if result is not None and "O6" in self.caps:  # grid.id_stability: one grid per version
-            self.rec.grids[int(result)] = self.grid_at(int(result))[0]
+        if reads is not None:  # until after the commit: the new state's reads twice
+            for _, seen in obs.commits_seen:
+                reads.reported(seen)
+            for _ in range(2):
+                reads.round(self.api)
+            self.rec.consistency += reads.results()
+        self.rec.contracts += commits(job, before, content(self.api, self.path, self.caps)).items()
+        at = job.get("updated_at")
+        if at is not None:
+            self.rec.frames[at] = self.ledger.commit(job, lambda n: self.by_name[n].camera_id)
+            if "O8" in self.caps:
+                objs, _ = self.api.call("GET", self.path + "/objects", "GET objects", "Objects")
+                self.rec.objects[at] = objs
+            if "O6" in self.caps:  # grid.id_stability: one grid per update
+                self.rec.grids[at] = self.read_grid()[0]
         self.idle_probes(job)
-        if result is not None:
-            self.rec.shifts += self.ledger.shifts(job)
+        if at is not None and (shift := self.ledger.shift()) is not None:
+            self.rec.shifts.append(shift)
         return obs
 
     def idle_probes(self, job: dict[str, Any]) -> None:
@@ -413,15 +400,15 @@ class Replayer:
                 if self.anchor_run is None:
                     self.anchor_run = frames[0].run
                 self.rec.jobs.append(self.update(event, frames))
-                result = self.rec.jobs[-1].job.get("result_version")
-                if result is not None and not aligned:
-                    self.ledger.place(self.rec.frames[int(result)])
+                at = self.rec.jobs[-1].job.get("updated_at")
+                if at is not None and not aligned:
+                    self.ledger.place(self.rec.frames[at])
                     aligned = self.aligned(self.rec)
             elif "O5" in self.caps and self.anchor_run is not None:
                 self.plan_locate(frames, "plan")
         self.rec.timings_s["replay_s"] = time.monotonic() - t0
         t1 = time.monotonic()
-        if self.rec.jobs and any(j.job.get("result_version") for j in self.rec.jobs):
+        if self.rec.jobs and any(j.job.get("updated_at") for j in self.rec.jobs):
             self.final_reads()
         self.rec.timings_s["final_reads_s"] = time.monotonic() - t1
         if not self.opt.keep:
@@ -446,15 +433,14 @@ class Replayer:
         if "O6" in self.caps:
             lo, hi = self.opt.z_band_m
             self.rec.grid_band = (lo, hi)
-            self.rec.grid, self.rec.grid_s = self.grid_at(None)
-            self.rec.grids[int(self.rec.grid["map_version"])] = self.rec.grid
+            self.rec.grid, self.rec.grid_s = self.read_grid()
+            self.rec.grids[self.rec.grid["updated_at"]] = self.rec.grid
             if self.ep.worktop_bounds is not None:  # grid.drops#free_by_rule
-                self.rec.grid_footprint, _ = self.grid_at(int(self.rec.grid["map_version"]),
-                                                          footprint=True)
+                self.rec.grid_footprint, _ = self.read_grid(footprint=True)
         if "O8" in self.caps:
             objs, self.rec.objects_s = self.api.call("GET", self.path + "/objects",
                                                      "GET objects", "Objects")
-            self.rec.objects[int(objs["map_version"])] = objs
+            self.rec.objects[objs["updated_at"]] = objs
         if "O7" in self.caps and keyframes and self.opt.range_scans > 0:
             pick = np.unique(np.linspace(0, len(keyframes) - 1,
                                          self.opt.range_scans).round().astype(int))
@@ -464,12 +450,3 @@ class Replayer:
                 res, _ = self.analyse(f, r["T_map_cam"], labels=None if self.labels_for is None
                                       else self.labels_for(f))
                 self.rec.analyses.append((r["name"], r["T_map_cam"], res))
-        if "O2" in self.caps:
-            self.rec.versions, _ = self.api.call("GET", self.path + "/versions",
-                                                 "GET versions", "Versions")
-            newest = int(summary["latest_version"])
-            if newest >= 2:
-                res, self.rec.revert_s = self.api.call(
-                    "POST", self.path + "/revert", "POST revert", "MapSummary",
-                    body={"to_version": newest - 1})
-                self.rec.revert_ok = int(res["map_version"]) == newest + 1

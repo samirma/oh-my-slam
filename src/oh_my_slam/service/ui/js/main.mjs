@@ -1,33 +1,37 @@
-// The operator console's page (specs/ui.md): the selection (map, version, view, item) kept in
+// The operator console's page (specs/ui.md): the selection (map, view, item) kept in
 // the URL's fragment, the status bar, the pickers and the views. Every read goes through
 // api.mjs `get`, under the limits of load.mjs; every write (ui.md §12) and the locate (§13)
 // through its `send`, only from a control the operator uses.
 
 import { get, ReadError, send } from './api.mjs';
-import { Cancelled, LIMITS, Loader, PollSet, Spacer } from './load.mjs';
+import { Cancelled, LIMITS, Loader, PollSet } from './load.mjs';
+import { MapReads } from './reads.mjs';
 import { paths, writes } from './paths.mjs';
 import { readFragment, writeFragment } from './fragment.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { JOB_ACTIVE, committedVersion, downBanner, entryExtra, has, jobEnded, levelWarning, mapLine, mapsShown, versionOptions, versionsNote, weakScale } from './fields.mjs';
+import { JOB_ACTIVE, downBanner, entryExtra, has, jobEnded, levelWarning, listOf, mapLine, mapsShown, weakScale } from './fields.mjs';
+import { birdseyeImage } from './images.mjs';
 import { PlanView } from './plan.mjs';
 import { View3d } from './view3d.mjs';
-import { renderJobs, renderService, renderSide, renderVersions } from './panels.mjs';
+import { renderJobs, renderService, renderSide } from './panels.mjs';
 import { UpdateRun, runLine, say, writeOff } from './compose.mjs';
 import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
 import { UpdateForm } from './update_form.mjs';
 import { LocateForm } from './locate_form.mjs';
 import { locatedOutcome } from './located.mjs';
+import { LAST, LastCamera } from './last_camera.mjs';
 
 const LIGHT_POLLS = 5; // the polls kept at once: the reference session's light reads (ui.md §9)
-const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, versions: 'O2', service: null };
+const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, service: null };
+const MAP_VIEWS = ['plan', '3d']; // the views that show the map
 
 export class App {
   constructor() {
     // a polled read waits in the queue while the page is hidden (ui.md §9)
     this.loader = new Loader(get, { hidden: () => typeof document !== 'undefined' && Boolean(document.hidden) });
     this.texts = {};
-    this.state = { map: null, follow: true, pinned: null, shown: null, compare: null, view: 'plan', select: null, job: null };
+    this.state = { map: null, view: 'plan', select: null, job: null };
     this.health = null;
     this.healthError = null; // the last health poll's error, until one answers
     this.downSince = null; // when the service stopped answering
@@ -43,13 +47,9 @@ export class App {
     this.jobErrors = new Map(); // job id -> the last failed read of a watched job, until one answers
     this.jobIds = []; // the watched jobs that have not ended: they share the job polls (syncPollers)
     this.jobReads = new Map(); // job id -> {name, at, period}: the poll that read it last, when, and the job's own period
-    this.gone = null; // a pinned version no longer kept
-    this.results = new Map(); // key -> {state, body, error}
-    this.lastGood = new Map(); // kind -> {map, version, body}: what a panel shows while loading
+    this.reads = new MapReads(this.loader, () => this.changed()); // the selected map's heavy reads, and its current state
+    this.last = new LastCamera(); // the camera of the map's last update, and its switch (ui.md §14)
     this.polls = new PollSet({ hidden: () => document.hidden }); // the polls of ui.md §9, by name
-    this.versionSpacer = new Spacer(LIMITS.contentSpacingMs);
-    this.versionsSpacer = new Spacer(LIMITS.contentSpacingMs); // the versions read at a new latest
-    this.versionsAt = null; // {map, version}: the latest version the versions read is asked at
     this.rendering = false;
     this.planOptions = { gridParams: null };
     // the writes (ui.md §12)
@@ -84,96 +84,62 @@ export class App {
     return this.has(group) ? null : `This view needs ${group}, which this service does not serve (capabilities): it is disabled.`;
   }
 
-  key(kind, version, extra = '') {
-    return `${this.state.map}|${kind}|${version}|${extra}`;
+  // A heavy read of the selected map (ui.md §9), sent when it is due (reads.mjs): 'objects',
+  // 'grid', 'birdseye', 'birdseyePng', 'points' or 'closer' (the closer look's points), with its
+  // parameters. A custom grid is a read of its own, beside the default one.
+  read(kind, params = null, ready = true) {
+    const { map } = this.state;
+    if (!map) return this.reads.held(kind);
+    const points = kind === 'points' || kind === 'closer';
+    return this.reads.want(kind === 'grid' && params ? 'custom grid' : kind, points ? paths.points(map, params) : paths[kind](map, params), {
+      ready, ...(points ? { spacing: LIMITS.pointsSpacingMs } : {}),
+      ...(kind === 'birdseyePng' ? { as: 'blob', decode: birdseyeImage } : {}) });
   }
 
-  // A heavy read of `kind` at `version` (default: the version shown): {state, body, error},
-  // asked once and kept per version (ui.md §9).
-  want(kind, version = this.state.shown, extra = null) {
-    if (!this.state.map || !version) return { state: 'none' };
-    const key = this.key(kind, version, extra ? JSON.stringify(extra) : '');
-    const got = this.results.get(key);
-    if (got) return got;
-    const map = this.state.map;
-    const as = kind === 'birdseyePng' ? 'blob' : 'json';
-    const path = kind === 'grid' ? paths.grid(map, version, extra)
-      : kind === 'points' ? paths.points(map, version, extra.min, extra.max, extra.voxel, extra.maxPoints)
-        : paths[kind](map, version);
-    const entry = { state: 'loading' };
-    this.results.set(key, entry);
-    this.loader.heavy(path, { as, key, version, space: this.spaceOf(kind, version, extra) }).then((body) => {
-      if (this.results.get(key) !== entry) return;
-      this.results.set(key, { state: 'ok', body });
-      this.changed();
-    }, (exc) => {
-      if (this.results.get(key) !== entry) return;
-      if (exc instanceof Cancelled) {
-        this.results.delete(key);
-      } else {
-        this.results.set(key, { state: 'error', error: exc });
-        if (exc.code === 'version_gone' && version === this.state.shown) this.versionGone(version);
-      }
-      this.changed();
-    });
-    return entry;
+  // The entry of a map in the map list, or null: a map is listed once it has a commit.
+  entry(map) {
+    return (this.maps || []).find((m) => m.name === map) ?? null;
   }
 
-  // The spacing of a heavy read (ui.md §9): while the console follows, a read of the version it
-  // follows is sent no sooner than 5 s after the same read of the previous version (30 s for
-  // the points reads, the overview and the closer look together), whenever it reaches the head
-  // of the queue; a pinned version and the one compared are read when asked.
-  spaceOf(kind, version, extra = null) {
-    if (!this.state.follow || version === this.state.compare) return null;
-    const points = kind === 'points';
-    const group = points ? `${this.state.map}|points` : `${this.state.map}|${kind}|${extra ? JSON.stringify(extra) : ''}`;
-    return { group, ms: points ? LIMITS.pointsSpacingMs : LIMITS.contentSpacingMs };
+  // The selected map's summary as a read, stale once the map has changed since; null for none yet.
+  summaryRead() {
+    const body = this.summary && this.summary.map === this.state.map ? this.summary : null;
+    return body && { state: 'ok', body, at: body.updated_at, stale: has(body, 'updated_at') && this.reads.stale(body.updated_at) };
   }
 
-  // As `want` for the version shown, but while it loads (or failed) the last answer of the
-  // same kind for this map is given, marked stale (ui.md §3).
-  shown(kind, extra = null) {
-    const r = this.want(kind, this.state.shown, extra);
-    const tag = `${kind}|${extra ? JSON.stringify(extra) : ''}`;
-    if (r.state === 'ok') {
-      this.lastGood.set(tag, { map: this.state.map, version: this.state.shown, body: r.body });
-      return { ...r, version: this.state.shown, stale: false };
-    }
-    const prev = this.lastGood.get(tag);
-    if (prev && prev.map === this.state.map) return { ...r, body: prev.body, version: prev.version, stale: true };
-    return { ...r, version: this.state.shown, stale: false };
+  // -- the last camera (ui.md §14) ---------------------------------------------------------------
+
+  // Whether it can be known: it is read from the jobs.
+  get lastServed() {
+    return this.has('O3') || this.has('O3-jobs');
   }
 
-  // The version the versions read is asked at: the latest, moving to a new latest at most every
-  // 5 s (ui.md §9), the read kept per version as the other heavy reads.
-  versionsVersion() {
-    const latest = this.latestOf(this.state.map) || this.state.shown;
-    if (!this.versionsAt || this.versionsAt.map !== this.state.map || this.versionsAt.version === null) {
-      this.versionsAt = { map: this.state.map, version: latest };
-      if (latest) this.versionsSpacer.last = Date.now();
-    } else if (latest && latest !== this.versionsAt.version) {
-      this.versionsSpacer.run(() => {
-        this.versionsAt = { map: this.state.map, version: this.latestOf(this.state.map) || this.state.shown };
-        this.changed();
-      });
-    }
-    return this.versionsAt.version;
+  // Whether the selected map has no commit yet: the map list was read and does not name it.
+  get uncommitted() {
+    return Boolean(this.state.map && this.maps && !this.entry(this.state.map));
   }
 
-  // Following, with a newer latest version than the one shown: until the views move to it
-  // (at most every 5 s, ui.md §9) they show the earlier version, marked stale.
-  behind() {
-    const latest = this.latestOf(this.state.map);
-    return Boolean(this.state.follow && this.state.shown && latest && latest > this.state.shown);
+  // Whether its reads are wanted: its switch is on and a view that draws it is open, on a map.
+  get lastOpen() {
+    return this.last.on && this.lastServed && MAP_VIEWS.includes(this.state.view) && this.reads.current !== null;
   }
 
-  staleText() {
-    return this.behind() ? `Showing version ${this.state.shown} (stale): version ${this.latestOf(this.state.map)} is newer and loads within 5 s.` : null;
+  // The camera to draw, or null.
+  get lastCamera() {
+    const s = this.summaryRead();
+    return this.lastServed ? this.last.mark(this.reads, s && s.body) : null;
   }
 
-  latestOf(map) {
-    const e = (this.maps || []).find((m) => m.name === map);
-    return e ? e.latest_version : null;
+  switchLast(on) {
+    this.last.on = on;
+    if (!on && this.state.select && this.state.select.kind === LAST) this.state.select = null;
+    this.syncPollers();
+    this.changed();
+  }
+
+  // The cameras a view draws, in drawing order: the input image's (`withImage`) over the last one.
+  cameras(withImage) {
+    return [this.lastCamera, withImage && this.located ? this.located.mark(this.reads) : null].filter(Boolean);
   }
 
   // -- selection ---------------------------------------------------------------------------
@@ -181,90 +147,26 @@ export class App {
   selectMap(name) {
     if (name === this.state.map) return;
     this.loader.cancel();
-    this.results.clear();
-    this.lastGood.clear();
-    this.versionSpacer.cancel();
-    this.versionsSpacer.cancel();
-    this.versionsAt = null;
-    Object.assign(this.state, { map: name, shown: null, pinned: null, follow: true, compare: null, select: null });
+    this.reads.reset(name);
+    this.last.reset();
+    Object.assign(this.state, { map: name, select: null });
     this.summary = null;
     this.summaryError = null;
     this.clearLocated();
-    this.gone = null;
     this.planOptions.gridParams = null;
     if (!this.jobsAll) this.jobs = null; // the previous map's jobs
     // the views drop what they hold of the previous map and fit the new one
     if (this.plan) this.plan.reset();
     if (this.view3d) this.view3d.reset();
-    this.syncVersion();
+    this.sawEntry();
     this.syncPollers();
     this.changed();
   }
 
-  // The version to show: the pinned one, else the latest (moving to a new latest at most every
-  // 5 s, ui.md §9).
-  syncVersion() {
-    const latest = this.latestOf(this.state.map);
-    if (!this.state.follow) {
-      if (this.state.shown !== this.state.pinned) this.setShown(this.state.pinned);
-      return;
-    }
-    if (!latest || latest === this.state.shown) return;
-    if (this.state.shown === null) {
-      this.versionSpacer.last = Date.now();
-      this.setShown(latest);
-    } else {
-      this.versionSpacer.run(() => this.setShown(this.latestOf(this.state.map)));
-    }
-  }
-
-  setShown(n) {
-    if (!n || n === this.state.shown) return;
-    this.state.shown = n;
-    this.gone = null;
-    const keep = new Set([n, this.state.compare].filter(Boolean));
-    this.loader.retain(keep);
-    for (const k of [...this.results.keys()]) {
-      const v = Number(k.split('|')[2]);
-      if (!keep.has(v) && !k.includes('|versions|')) this.results.delete(k);
-    }
-    this.syncPollers();
-    this.changed();
-  }
-
-  follow() {
-    this.state.follow = true;
-    this.state.pinned = null;
-    this.gone = null;
-    this.versionSpacer.cancel();
-    this.setShown(this.latestOf(this.state.map));
-    this.changed();
-  }
-
-  // A pinned console stays on its version: a move to a new latest queued while following is
-  // dropped, so it never changes the version shown behind the picker (ui.md §3).
-  pin(n) {
-    this.state.follow = false;
-    this.state.pinned = n;
-    this.versionSpacer.cancel();
-    this.setShown(n);
-    this.changed();
-  }
-
-  compare(n) {
-    this.state.compare = n || null;
-    this.loader.retain(new Set([this.state.shown, this.state.compare].filter(Boolean)));
-    this.changed();
-  }
-
-  versionGone(n) {
-    if (this.state.follow) {
-      this.state.shown = null;
-      this.syncVersion();
-      return;
-    }
-    this.gone = n;
-    this.changed();
+  // What the map list says of the selected map: its current state.
+  sawEntry() {
+    const e = this.entry(this.state.map);
+    if (e) this.reads.saw(e.name, e.updated_at);
   }
 
   // Choose an item: chosen again in a list or a view it is deselected.
@@ -291,23 +193,14 @@ export class App {
   }
 
   // Heavy reads are sent only for the part that is open (ui.md §9): moving to another view, the
-  // reads the closed one queued are never sent (the open one asks again for those it shows);
-  // the versions read of the version picker, always open, stays.
+  // reads the closed one queued are never sent (the open one asks again for those it shows).
   leaveView(view) {
-    if (view === this.state.view) return;
-    this.loader.drop((j) => typeof j.key === 'string' && !j.key.includes('|versions|'));
+    if (view !== this.state.view) this.reads.closeAll();
   }
 
-  // Show version `n` of map `map` (a job's version link, ui.md §7): that map selected first when
-  // it is not the one shown, then the version pinned, in the plan view.
-  showVersion(map, n) {
-    if (map && map !== this.state.map) this.selectMap(map);
-    this.pin(n);
-    this.setView('plan');
-  }
-
-  // -- polls (ui.md §9): health and the map list always, the summary of the map shown, the
-  // job list in the jobs view, the jobs watched while active; at most LIGHT_POLLS of them, the
+  // -- polls (ui.md §9): health and the map list always, the summary of the map shown, one job
+  // list (the jobs view's, an open dialog's, or the selected map's for its last camera), the jobs
+  // watched while active, and the last camera's until it is read; at most LIGHT_POLLS of them, the
   // watched jobs taking turns in what the others leave
 
   syncPollers() {
@@ -316,20 +209,21 @@ export class App {
     const poll = (path) => this.loader.light(path, { poll: true });
     want.set('health', { key: 'health', read: () => poll(paths.health()), ok: (b) => this.onHealth(b), err: (e) => this.onHealthError(e) });
     want.set('maps', { key: this.mapsEpoch ? `maps|${this.mapsEpoch}` : 'maps', read: () => poll(paths.maps()), ok: (b) => this.onMaps(b), err: (e) => { this.mapsError = e; this.changed(); } });
-    const { map, shown, view } = this.state;
-    if (map && shown) {
-      want.set('summary', { key: `summary|${map}|${shown}`, read: () => poll(paths.summary(map, shown)), ok: (b) => this.onSummary(b), err: (e) => this.onSummaryError(e, shown) });
+    const { map, view } = this.state;
+    if (map && this.reads.current !== null) {
+      want.set('summary', { key: `summary|${map}`, read: () => poll(paths.summary(map)), ok: (b) => this.onSummary(b), err: (e) => { this.summaryError = e; this.changed(); } });
     }
-    // a dialog needs every map's active jobs (ui.md §12), whatever the jobs view is filtered to
-    if (view === 'jobs' || this.modal) {
-      const filter = this.jobsAll || this.modal ? null : map;
-      want.set('jobs', { key: `jobs|${filter}`, read: () => poll(paths.jobs(filter, 50)), ok: (b) => this.onJobs(b, filter), err: (e) => { this.jobsError = e; this.changed(); } });
+    // a dialog needs every map's active jobs (ui.md §12), whatever else is open
+    if (view === 'jobs' || this.modal || this.lastOpen) {
+      const filter = this.modal || (view === 'jobs' && this.jobsAll) ? null : map;
+      want.set('jobs', { key: `jobs|${filter}`, read: () => poll(paths.jobs(filter, 50)), ok: (b) => this.onJobs(b, filter), err: (e) => this.onJobsError(e, filter) });
     }
     const watch = new Set();
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
     if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
     for (const image of this.adds) watch.add(image.waiting);
+    if (this.lastOpen && this.last.wanted) watch.add(this.last.wanted); // it has ended: read once
     this.jobIds = [...watch].filter((id) => !jobEnded(this.watched.get(id), this.jobErrors.get(id)));
     const jobs = this.jobIds.length;
     const free = LIGHT_POLLS - want.size;
@@ -346,7 +240,7 @@ export class App {
         err: kept((e) => { const r = this.jobReads.get(id); r.period = Math.min(r.period * 2, LIMITS.maxPollMs); this.onJobError(id, e); }),
       });
     }
-    // a read polled anew (a new version, map or filter, or its part reopened): its spacing holds
+    // a read polled anew (a new map or filter, or its part reopened): its spacing holds
     this.polls.sync(want);
   }
 
@@ -383,8 +277,10 @@ export class App {
     this.mapsBody = b;
     this.mapsError = null;
     for (const m of b.maps) if (this.madeAgain(m)) this.startAgain(m.name);
+    const first = this.reads.current === null;
     if (!this.state.map && this.maps.length === 1) this.selectMap(this.maps[0].name);
-    else this.syncVersion();
+    else this.sawEntry();
+    if (first && this.reads.current !== null) this.syncPollers();
     this.changed();
   }
 
@@ -392,44 +288,44 @@ export class App {
     if (filter === null) this.activeBody = b;
     if (filter === (this.jobsAll ? null : this.state.map)) this.jobs = b;
     this.jobsError = null;
+    const { map } = this.state;
+    for (const j of listOf(b, 'jobs')) if (j.map === map && this.reads.current !== null) this.reads.saw(map, j.updated_at);
+    if (map && filter === map) {
+      this.last.onList(b, this.madeAt.get(map));
+      this.last.onJob(this.watched.get(this.last.wanted)); // when it was read already
+      this.syncPollers();
+    }
+    this.changed();
+  }
+
+  onJobsError(e, filter) {
+    if (this.state.view === 'jobs' || this.modal) this.jobsError = e;
+    if (filter !== null && filter === this.state.map) this.last.listError = e;
     this.changed();
   }
 
   onSummary(b) {
     if (b.map !== this.state.map) return;
     if (this.madeAgain({ name: b.map, created_at: b.created_at })) {
-      const e = (this.maps || []).find((m) => m.name === b.map);
-      if (e) e.latest_version = b.latest_version; // the list has the earlier map's
+      const e = this.entry(b.map);
+      if (e) Object.assign(e, { created_at: b.created_at, updated_at: b.updated_at }); // the list has the earlier map's
       this.startAgain(b.map);
       return;
     }
     const job = this.summary && this.summary.running_job;
     this.summary = b;
     this.summaryError = null;
-    if (this.state.follow && b.latest_version > (this.state.shown || 0) && this.maps) {
-      const e = this.maps.find((m) => m.name === b.map);
-      if (e) e.latest_version = Math.max(e.latest_version, b.latest_version);
-      this.syncVersion();
-    }
+    this.reads.saw(b.map, b.updated_at);
     if (job !== b.running_job) this.syncPollers();
     this.changed();
   }
 
-  onSummaryError(e, version) {
-    this.summaryError = e;
-    if (e.code === 'version_gone' && version === this.state.shown) this.versionGone(version);
-    this.changed();
-  }
-
   onJob(b) {
-    // a watched job that committed a version of the map shown: while following, the views move
-    // to it (ui.md §7 "Active jobs"), within the 5 s spacing of a new version's reads (§9)
-    const map = this.maps && this.maps.find((m) => m.name === b.map);
-    const committed = committedVersion(b);
-    if (map && committed !== null && committed > (map.latest_version || 0)) map.latest_version = committed;
-    if (map && b.map === this.state.map && this.state.follow) this.syncVersion();
+    this.last.onJob(b);
     if (this.run) this.run.onJob(b);
     this.followLocated((image) => image.onJob(b));
+    // a watched job that committed: the views move on (ui.md §7 "Active jobs")
+    if (b.map === this.state.map && this.reads.current !== null) this.reads.saw(b.map, b.updated_at);
     if (!JOB_ACTIVE.includes(b.state)) this.syncPollers();
     this.changed();
   }
@@ -439,6 +335,7 @@ export class App {
   // or is no longer kept (job_not_found).
   onJobError(id, e) {
     this.jobErrors.set(id, e);
+    if (id === this.last.wanted) this.last.jobError = e;
     const got = this.watched.get(id);
     if (!got || typeof got.state !== 'string') this.watched.set(id, { error: e, job_id: id });
     if (jobEnded(this.watched.get(id), e)) {
@@ -485,7 +382,7 @@ export class App {
   }
 
   openDelete() {
-    const entry = (this.maps || []).find((m) => m.name === this.state.map);
+    const entry = this.entry(this.state.map);
     if (entry && !this.modal) this.openModal(new DeleteDialog(this, entry));
   }
 
@@ -496,7 +393,7 @@ export class App {
   // The form again after an update that failed, with what it still holds.
   reopenForm() {
     const { map } = this.run;
-    const exists = this.latestOf(map) !== null;
+    const exists = this.entry(map) !== null;
     if (exists) this.selectMap(map);
     this.openForm(!exists);
   }
@@ -522,8 +419,9 @@ export class App {
       this.state.job = image.job.job_id; // the one the jobs view opens
     }
     if (image.map === this.state.map) {
+      this.reads.saw(image.map, image.body.updated_at);
       this.located = image;
-      if (!['plan', '3d'].includes(this.state.view)) this.setView('plan');
+      if (!MAP_VIEWS.includes(this.state.view)) this.setView('plan');
     }
     if (image.job) this.onJob(image.job); // it may have ended already
     this.syncPollers();
@@ -604,17 +502,17 @@ export class App {
     this.changed();
   }
 
-  // Nothing read from a deleted map is kept: a new map of its name starts at version 1 again.
+  // Nothing read from a deleted map is kept.
   forgetMap(name) {
     this.maps = (this.maps || []).filter((m) => m.name !== name);
     this.madeAt.delete(name);
     if (this.state.map === name) this.selectMap(null);
-    this.forgetReads(name);
+    this.dropMapList();
   }
 
-  forgetReads(name) {
+  // A map list asked before now is of before a deletion: its answer is dropped.
+  dropMapList() {
     this.mapsEpoch += 1;
-    this.loader.forget((key) => String(key).startsWith(`${name}|`));
     this.syncPollers();
   }
 
@@ -626,15 +524,15 @@ export class App {
     return Boolean(at && before && at !== before);
   }
 
-  // Nothing read from the earlier map of the name is kept, its input image included. When it was
-  // the one selected, the new one is shown at its latest version and the operator is told.
+  // Nothing read from the earlier map of the name is kept, its two cameras included. When it was
+  // the one selected, the new one is shown and the operator is told.
   startAgain(name) {
     if (this.state.map === name) {
       this.state.map = null;
       this.selectMap(name);
       this.note = { tone: 'warn', text: say(this.texts, 'made_again', { map: name }) };
     }
-    this.forgetReads(name);
+    this.dropMapList();
     this.changed();
   }
 
@@ -649,11 +547,12 @@ export class App {
     });
   }
 
+  get fragment() {
+    return writeFragment({ ...this.state, lastCamera: this.last.on });
+  }
+
   render() {
-    history.replaceState(null, '', writeFragment({
-      map: this.state.map, version: this.state.follow ? 'latest' : this.state.pinned,
-      view: this.state.view, select: this.state.select, job: this.state.job,
-    }) || location.pathname);
+    history.replaceState(null, '', this.fragment || location.pathname);
     const view = document.getElementById('view');
     const side = document.getElementById('side');
     guard(document.getElementById('top'), () => this.renderPickers());
@@ -681,15 +580,13 @@ export class App {
         if (view.firstChild !== this.emptyPane) fill(view, this.emptyPane);
         guard(this.emptyPane, () => this.renderEmpty(this.emptyPane));
         fill(side, '');
-      } else if (v === 'plan' || v === '3d') {
+      } else if (MAP_VIEWS.includes(v)) {
         const widget = v === 'plan' ? (this.plan ||= new PlanView(this)) : (this.view3d ||= new View3d(this));
         if (view.firstChild !== widget.root) fill(view, widget.root);
         guard(widget.note || view, () => widget.update());
         guard(side, () => renderSide(this, side));
       } else if (v === 'jobs') {
         guard(view, () => renderJobs(this, view, side));
-      } else if (v === 'versions') {
-        guard(view, () => renderVersions(this, view, side));
       } else {
         guard(view, () => renderService(this, view, side));
       }
@@ -708,53 +605,33 @@ export class App {
     const err = document.getElementById('map-error');
     err.hidden = !this.mapsError;
     fill(err, this.mapsError ? `map list: ${this.mapsError.code}: ${this.mapsError.message}${this.maps ? ' (the list shown is the last one read)' : ''}` : '');
-
-    const vp = document.getElementById('version-picker');
-    const versions = this.state.map && this.has('O2') ? this.want('versions', this.versionsVersion()) : { state: 'none' };
-    const vopts = versionOptions(versions.state === 'ok' ? versions.body : null,
-      { latest: this.latestOf(this.state.map), follow: this.state.follow, pinned: this.state.pinned, now });
-    setOptions(vp, vopts, this.state.follow ? 'follow' : String(this.state.pinned));
-    vp.disabled = !this.state.map;
-    vp.title = this.has('O2') ? '' : 'versions (O2) are not served by this service';
-    // its versions read in progress, or failed with its code and message (ui.md §10 "Feedback")
-    const note = versionsNote(versions);
-    const vnote = document.getElementById('version-note');
-    vnote.hidden = !note;
-    vnote.className = note ? note.cls : '';
-    fill(vnote, note ? note.text : '');
   }
 
   renderStatus() {
     const el = document.getElementById('status');
     const now = Date.now();
     const parts = [];
-    const s = this.summary && this.summary.map === this.state.map ? this.summary : null;
+    const summary = this.summaryRead();
+    const s = summary && summary.body;
     if (this.state.map) {
       parts.push(h('span', { class: 'name' }, this.state.map));
       if (s) {
         // each part from the fields the summary holds: a removed field leaves its part out
-        const versions = this.results.get(this.key('versions', this.versionsVersion(), ''));
-        const info = versions && versions.state === 'ok' && Array.isArray(versions.body.versions) ? versions.body.versions.find((v) => v.version === s.map_version) : null;
-        if (has(s, 'map_version')) {
-          const latest = s.map_version === s.latest_version;
-          const stale = s.map_version !== this.state.shown;
-          parts.push(h('span', { class: stale ? 'stale' : '' }, `version ${s.map_version}`,
-            has(s, 'latest_version') ? h('span', { class: 'muted' }, latest ? ' (latest)' : ` (latest is ${s.latest_version})`) : null,
-            info ? h('span', { class: 'muted' }, ` · ${info.kind ?? '—'} · ${fmt.instant(info.created_at, now)}`)
-              : has(s, 'created_at') ? h('span', { class: 'muted' }, ` · ${fmt.instant(s.created_at, now)}`) : null,
-            this.state.follow && this.latestOf(this.state.map) > s.map_version ? h('span', { class: 'stale-mark' }, ' newer version loading') : null));
+        if (has(s, 'updated_at')) {
+          parts.push(h('span', { class: summary.stale ? 'stale' : '' }, `last commit ${fmt.instant(s.updated_at, now)}`,
+            summary.stale ? h('span', { class: 'stale-mark' }, ' newer state loading (stale)') : null));
         }
         if (has(s, 'scale_source') || has(s, 'scale_sigma_rel')) {
           const weak = weakScale(s);
-          parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_source and scale_sigma_rel of this version' },
+          parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_source and scale_sigma_rel of the map' },
             `scale ${s.scale_source ?? '—'} ± ${fmt.percent(s.scale_sigma_rel)}`, weak ? ' — weak' : ''));
         }
         const level = levelWarning(this.texts, s);
         if (level) parts.push(h('span', { class: 'weak', title: level.text }, `poses ${level.angle} off level — map tilted?`));
         if (has(s, 'floor_z_m')) {
           // the summary has no floor sigma: the default grid's header gives it once it is read
-          const grid = this.results.get(this.key('grid', s.map_version, ''));
-          const floorSigma = grid && grid.state === 'ok' && has(grid.body, 'floor_sigma_m') ? ` ± ${fmt.metres(grid.body.floor_sigma_m)}` : '';
+          const grid = this.reads.held('grid');
+          const floorSigma = grid.at === s.updated_at && has(grid.body, 'floor_sigma_m') ? ` ± ${fmt.metres(grid.body.floor_sigma_m)}` : '';
           parts.push(h('span', {}, `floor z ${fmt.metres(s.floor_z_m)}${s.floor_z_m === null ? '' : floorSigma}`));
         }
         const counts = [has(s, 'frames') ? `${s.frames} keyframes${has(s, 'provisional_frames') ? ` (${s.provisional_frames} provisional)` : ''}` : null,
@@ -767,8 +644,8 @@ export class App {
         }
       } else if (this.summaryError) {
         parts.push(h('span', { class: 'error' }, `${this.summaryError.code}: ${this.summaryError.message}`));
-      } else if (this.maps && !this.latestOf(this.state.map)) {
-        parts.push(h('span', { class: 'muted' }, 'no committed version yet: its first job is in the jobs view'));
+      } else if (this.uncommitted) {
+        parts.push(h('span', { class: 'muted' }, 'nothing committed yet: its first job is in the jobs view'));
       } else {
         parts.push(h('span', { class: 'loading' }, 'loading…'));
       }
@@ -786,22 +663,16 @@ export class App {
 
   renderBanner() {
     const el = document.getElementById('banner');
-    const items = [];
     const down = downBanner(this.downSince);
-    if (down) items.push(h('span', {}, down));
-    if (this.gone) {
-      items.push(h('span', {}, ` Version ${this.gone} is no longer kept (version_gone). `),
-        button(`Show the latest version (v${this.latestOf(this.state.map) ?? '?'})`, () => this.follow(), { 'data-key': 'banner-latest' }));
-    }
-    el.hidden = !items.length;
-    fill(el, items);
+    el.hidden = !down;
+    fill(el, down);
   }
 
   // Why each control that opens a dialog is disabled, or null (ui.md §12), by its id.
   whyOff() {
     const off = (write) => { const r = writeOff(write, this); return r && r.key !== 'off_inference' ? say(this.texts, r.key, r.vars) : null; };
     const busy = this.run && this.run.active ? say(this.texts, 'off_run') : null;
-    const none = !this.state.map || this.latestOf(this.state.map) === null ? say(this.texts, 'off_no_map') : null;
+    const none = !this.entry(this.state.map) ? say(this.texts, 'off_no_map') : null;
     return { 'new-map': off('update') || busy, 'add-images': off('update') || busy || none, 'locate-image': off('locate') || busy || none, 'delete-map': off('remove') || none };
   }
 
@@ -835,7 +706,7 @@ export class App {
       run && run.phase === 'sending' ? button(t('stop'), () => run.stop(), { 'data-key': 'notice-stop' }) : null,
       run && run.phase === 'waiting' && more ? button(t('stop_after'), () => run.stop(), { 'data-key': 'notice-stop-after' }) : null,
       run && run.job ? button(t('show_job'), () => this.showJob(run.job.job_id), { 'data-key': 'notice-job' }) : null,
-      run && run.jobs.length ? button(t('show_map'), () => { this.selectMap(run.map); this.follow(); this.setView('plan'); }, { 'data-key': 'notice-map' }) : null,
+      run && run.jobs.length ? button(t('show_map'), () => { this.selectMap(run.map); this.setView('plan'); }, { 'data-key': 'notice-map' }) : null,
       run && ['failed', 'ended', 'stopped'].includes(run.phase) ? button(t('reopen'), () => this.reopenForm(), { 'data-key': 'notice-reopen' }) : null,
       run && run.phase === 'waiting' && !more ? dismiss('unfollow') : null,
       run && run.active ? null : dismiss('dismiss')]));
@@ -845,7 +716,7 @@ export class App {
   // Whether view `v` shows a map and none is chosen: the map list is read, and holds none or
   // several.
   nothingToShow(v) {
-    return ['plan', '3d', 'versions'].includes(v) && !this.state.map && Array.isArray(this.maps);
+    return MAP_VIEWS.includes(v) && !this.state.map && Array.isArray(this.maps);
   }
 
   // In place of an empty view: that there is no map, or none chosen, and the way to make one.
@@ -872,11 +743,7 @@ export class App {
   applyFragment() {
     const f = readFragment(location.hash);
     if (f.map && f.map !== this.state.map) this.selectMap(f.map);
-    if (f.version === 'latest' || f.version === null) {
-      if (!this.state.follow) this.follow();
-    } else if (f.version !== this.state.pinned) {
-      this.pin(f.version);
-    }
+    this.last.on = f.lastCamera;
     if (f.view) {
       this.leaveView(f.view);
       this.state.view = f.view;
@@ -895,10 +762,6 @@ export class App {
     }
     document.getElementById('map-picker').addEventListener('change', (e) => e.target.value && this.selectMap(e.target.value));
     document.getElementById('map-filter').addEventListener('input', () => this.changed());
-    document.getElementById('version-picker').addEventListener('change', (e) => {
-      if (e.target.value === 'follow') this.follow();
-      else this.pin(Number(e.target.value));
-    });
     for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => this.setView(b.dataset.view));
     document.getElementById('new-map').addEventListener('click', () => this.openForm(true));
     document.getElementById('add-images').addEventListener('click', () => this.openForm(false));
@@ -911,8 +774,7 @@ export class App {
       this.polls.wake();
     });
     window.addEventListener('hashchange', () => {
-      const now = writeFragment({ map: this.state.map, version: this.state.follow ? 'latest' : this.state.pinned, view: this.state.view, select: this.state.select, job: this.state.job });
-      if (location.hash !== now) this.applyFragment();
+      if (location.hash !== this.fragment) this.applyFragment();
     });
     this.applyFragment();
   }

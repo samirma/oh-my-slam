@@ -22,7 +22,7 @@ REGISTRATION_MIN = 15
 # The floor band (map.md §5-§6): a surface within max(FLOOR_BAND_MIN_M, FLOOR_BAND_SIGMAS x the
 # floor's height sigma) of the floor estimate is floor: it never makes an occupied cell, a
 # passage or a floor-standing object. FLOOR_SIGMA_DEFAULT_M: the sigma of a floor nothing
-# measured (too few floor points, or a version recorded before oms/2.2).
+# measured (too few floor points, or a map recorded before oms/2.2).
 FLOOR_BAND_MIN_M = 0.06
 FLOOR_BAND_SIGMAS = 3.0
 FLOOR_SIGMA_DEFAULT_M = 0.02

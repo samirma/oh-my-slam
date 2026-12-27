@@ -276,7 +276,7 @@ def test_cold_start_sweep_with_depth(tmp_path: Path) -> None:
     assert src == "depth" and an.DEPTH_SENSOR_SIGMA_REL <= sig < an.DEPTH_SIGMA_REL
     floor, pts = m.floor_and_bounds()
     assert floor is not None and abs(floor) < 0.03 and len(pts) > 1000  # a base: the floor
-    # the version's one floor estimate, with its height sigma (map.md §5): a rendered floor
+    # the state's one floor estimate, with its height sigma (map.md §5): a rendered floor
     z, sigma = m.floor()
     assert z == floor and 0.0 < sigma < 0.02 and len(m.bounds()) == len(pts)
     # a larger plane 1.1 m lower, seen past the edge (a worktop's room floor): priors fixed the
@@ -847,19 +847,6 @@ def test_guided_matching_without_candidates_in_reach() -> None:
     f = an.features(img)
     pred = np.full((len(f.kps), 2), -1000.0)
     assert len(an.guided_match(f, f, pred, np.full(len(pred), 8.0))[0]) == 0
-
-
-def test_a_snapshot_of_a_map_without_mapper_folder(tmp_path: Path) -> None:
-    from oh_my_slam.service.store import Store
-
-    s = Store(tmp_path / "d")
-    s.create()
-    assert s.snapshot("m", tmp_path / "x") is None
-    s.add_cameras("m", {"cam": {"fx": 1.0, "fy": 1.0, "cx": 0.5, "cy": 0.5, "width": 1,
-                                "height": 1}}, {})
-    s.commit("m", {"engine": "anchored", "frames": []}, None)
-    assert s.snapshot("m", tmp_path / "x")["version"] == 1  # type: ignore[index]
-    assert not (tmp_path / "x").exists()
 
 
 def test_keyframes_load_once_across_threads_and_incomplete_ones_are_skipped(

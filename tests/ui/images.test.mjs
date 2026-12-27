@@ -2,7 +2,8 @@
 // headers, the order of the names, and the cameras it proposes and sends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byFileName, cameraGroups, cameraOf, focalFrom35, focalFromFov, fovFromFocal, imageInfo, knownCameras, proposeCamera, sizeSent, typed,
+import { MapReads } from '../../src/oh_my_slam/service/ui/js/reads.mjs';
+import { birdseyeImage, byFileName, cameraGroups, cameraOf, focalFrom35, focalFromFov, fovFromFocal, imageInfo, knownCameras, pngText, proposeCamera, sizeSent, typed,
   typedDistortion } from '../../src/oh_my_slam/service/ui/js/images.mjs';
 
 const u16 = (n, le = false) => (le ? [n & 255, n >> 8] : [n >> 8, n & 255]);
@@ -55,6 +56,39 @@ test('file names sort as a person reads them, always the same way', () => {
 test('an image turned upright swaps its sides at a quarter turn only', () => {
   const size = (orientation, upright) => sizeSent({ width: 4, height: 3, orientation }, upright);
   assert.deepEqual([size(6, true), size(8, true), size(3, true), size(1, true), size(6, false)], [[3, 4], [3, 4], [4, 3], [4, 3], [4, 3]]);
+});
+
+// a PNG of `chunks` [type, text], its checksums left at zero: they are not read
+function pngOf(...chunks) {
+  const bytes = [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10];
+  for (const [type, text] of chunks) {
+    const n = text.length;
+    bytes.push(n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, ...Buffer.from(type + text, 'latin1'), 0, 0, 0, 0);
+  }
+  return new Uint8Array(bytes);
+}
+
+test("the bird's-eye image's place and instant are those of its own text metadata", async () => {
+  const at = '2026-12-27T10:00:02.000Z';
+  const place = [[0.02, 0, -3], [0, -0.02, 4], [0, 0, 1]];
+  const chunks = [['IHDR', 'x'.repeat(13)], ['tEXt', `updated_at\0${at}`], ['tEXt', `pixel_to_map\0${JSON.stringify(place)}`], ['IDAT', 'tEXt'], ['IEND', '']];
+  assert.deepEqual(pngText(pngOf(...chunks)), { updated_at: at, pixel_to_map: JSON.stringify(place) });
+  const png = new Blob([pngOf(...chunks)], { type: 'image/png' });
+  assert.deepEqual(await birdseyeImage(png), { png, updated_at: at, pixel_to_map: place });
+  // a commit between the two reads: the metadata read is of the later state, the image keeps its own
+  const loader = { heavy: async (path, { as }) => (as === 'blob' ? png : { updated_at: '2026-12-27T10:00:03.000Z', pixel_to_map: [[0.02, 0, -9], [0, -0.02, 9], [0, 0, 1]] }), drop() {}, queued: () => false };
+  const reads = new MapReads(loader);
+  reads.reset('m');
+  reads.saw('m', at);
+  reads.want('birdseye', '/meta');
+  reads.want('birdseyePng', '/png', { as: 'blob', decode: birdseyeImage });
+  await new Promise((r) => { setTimeout(r, 20); });
+  const image = reads.held('birdseyePng');
+  assert.deepEqual([image.body.pixel_to_map, image.at, image.stale, reads.held('birdseye').stale], [place, at, true, false]);
+  // cut short, or without the texts: what is there; what is no PNG is an error
+  assert.deepEqual(pngText(pngOf(...chunks).subarray(0, 60)), {});
+  assert.equal((await birdseyeImage(new Blob([pngOf(['IEND', ''])]))).pixel_to_map, null);
+  assert.throws(() => pngText(new Uint8Array(20)), /not a PNG/);
 });
 
 test('one camera per image size and lens', () => {

@@ -1,18 +1,22 @@
-// The side lists and detail panels (ui.md §6), the jobs view (§7), and the versions and
-// service views (§8). Every panel names the map_version of its body, shows its raw body, and
+// The side lists and detail panels (ui.md §6), the jobs view (§7) and the service view (§8).
+// Every panel gives the updated_at of its body, shows its raw body, and
 // shows unknown fields by name with their raw value.
 
 import * as fmt from './format.mjs';
 import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, withoutPoses, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
-import { floorOf, locatedLines, poseRows } from './located.mjs';
+import { locatedLines, poseRows } from './located.mjs';
+import { LAST, lastLines } from './last_camera.mjs';
 import { button, fieldList, fill, h, keptDetails, rawBody, recordTable, table } from './dom.mjs';
 
-function panel(title, version, ...body) {
-  return h('section', { class: 'panel' },
-    h('h2', {}, h('span', {}, title), version !== null && version !== undefined ? h('span', { class: 'version' }, `map_version ${version}`) : null),
-    body);
+// `at`: the updated_at of the body the panel is drawn from (ui.md §3), or null.
+function panel(title, at, ...body) {
+  return h('section', { class: 'panel' }, heading(title, at), body);
+}
+
+function heading(title, at) {
+  return h('h2', {}, h('span', {}, title), at ? h('span', { class: 'at' }, `updated_at ${fmt.instant(at)}`) : null);
 }
 
 function state(r, what) {
@@ -35,8 +39,7 @@ function swatch(rgb) {
 
 // The top-level fields of a body that the console knows (api.schema.json), per body drawn as a
 // list: every other one is shown by name with its raw value (ui.md §3 "Later minors").
-const OBJECTS_KNOWN = ['schema', 'map', 'map_version', 'objects', 'surfaces'];
-const VERSIONS_KNOWN = ['schema', 'map', 'latest_version', 'versions'];
+const OBJECTS_KNOWN = ['schema', 'map', 'updated_at', 'objects', 'surfaces'];
 const JOBS_KNOWN = ['schema', 'jobs', 'truncated'];
 const MAPS_KNOWN = ['schema', 'maps'];
 export { MAP_ENTRY_KNOWN };
@@ -47,49 +50,38 @@ export function unknownFields(body, known) {
   return out.length ? fieldList(out) : null;
 }
 
-function staleNote(app, r) {
-  return r && r.stale ? h('p', { class: 'stale-mark' }, `Showing version ${r.version} while version ${app.state.shown} loads (stale).`) : null;
+function staleNote(r) {
+  return r && r.stale ? h('p', { class: 'stale-mark' }, `Showing the map of ${fmt.instant(r.at)} while its newer state loads (stale).`) : null;
 }
 
-// A panel's title with the map_version of its body, and "(stale)" while a newer one loads.
-function versionTitle(title, r) {
+// A list's title with the updated_at of its body, and "(stale)" while a newer one loads.
+function datedTitle(title, r) {
   const body = r && r.body;
-  return `${title}${has(body, 'map_version') ? ` · map_version ${body.map_version}` : ''}${r && r.stale ? ' (stale)' : ''}`;
-}
-
-// The map summary as a read of the version shown: stale while it is another version's (the
-// views moved to a new version and its summary has not answered yet).
-export function summaryRead(app) {
-  const s = app.summary && app.summary.map === app.state.map ? app.summary : null;
-  if (!s) return null;
-  const stale = has(s, 'map_version') && Boolean(app.state.shown) && s.map_version !== app.state.shown;
-  return { state: 'ok', body: s, version: s.map_version, stale };
+  return `${title}${body && r.at ? ` · updated_at ${fmt.instant(r.at)}` : ''}${r && r.stale ? ' (stale)' : ''}`;
 }
 
 // -- side lists and details for the plan and 3-D views ---------------------------------------
 
 export function renderSide(app, side) {
-  const objects = app.has('O8') ? app.shown('objects') : { state: 'off' };
-  const grid = app.has('O6') ? app.shown('grid', app.planOptions.gridParams) : { state: 'off' };
+  const objects = app.has('O8') ? app.read('objects') : { state: 'off' };
+  const grid = app.has('O6') ? app.read('grid', app.planOptions.gridParams) : { state: 'off' };
   const sel = app.state.select;
   const item = (kind, id, text) => {
     const selected = sel && sel.kind === kind && sel.id === String(id);
     return h('li', {}, h('button', { type: 'button', class: selected ? 'selected' : '', 'aria-pressed': String(Boolean(selected)), 'data-key': `item-${kind}-${id}`, onclick: () => app.select(kind, id) }, text));
   };
-  // a list of the version's items, with the body it was drawn from (ui.md §3); `known` the
+  // a list of the map's items, with the body it was drawn from (ui.md §3); `known` the
   // body's top-level fields the console knows: any other is shown by name with its raw value
   // (one list per body does so; the grid's are in its header's panel)
   const list = (title, r, what, items, known = null) => {
-    const inner = state(r, what) || (items.length ? h('ul', { class: 'list' }, items) : h('p', { class: 'empty' }, `No ${what} in this version.`));
-    const summary = versionTitle(`${title}${r && r.body ? ` (${items.length})` : ''}`, r);
-    return keptDetails(`list-${what}`, true, { class: 'panel' }, summary, staleNote(app, r), inner,
+    const inner = state(r, what) || (items.length ? h('ul', { class: 'list' }, items) : h('p', { class: 'empty' }, `No ${what} in this map.`));
+    const summary = datedTitle(`${title}${r && r.body ? ` (${items.length})` : ''}`, r);
+    return keptDetails(`list-${what}`, true, { class: 'panel' }, summary, staleNote(r), inner,
       r && r.body && known ? unknownFields(r.body, known) : null, r && r.body ? rawBody(r.body, { key: `list-${what}` }) : null);
   };
   const listOf = (r, name) => (r && r.body && Array.isArray(r.body[name]) ? r.body[name] : []);
   const showStruck = app.plan ? app.plan.overlays.struck : false;
-  const behind = app.staleText();
   fill(side,
-    behind ? h('p', { class: 'stale-mark' }, behind) : null,
     app.located ? imagePanel(app, app.located) : null,
     detail(app, objects, grid),
     list('Objects', objects, 'objects', listOf(objects, 'objects').filter((o) => showStruck || o.state !== 'struck')
@@ -103,39 +95,37 @@ export function renderSide(app, side) {
 }
 
 // The other bodies the view is drawn from (ui.md §3 "Raw body", "Later minors"): the map
-// summary, the grid's header, the bird's-eye metadata, the objects of the version compared (its
-// ghosts) and the points reads; each with every field, the unknown
+// summary, the grid's header, the bird's-eye metadata and the points reads; each with every field, the unknown
 // ones by name, and its raw body.
-const SUMMARY_KNOWN = ['map', 'map_version', 'latest_version', 'created_at', 'scale_source', 'scale_sigma_rel', 'frames', 'provisional_frames', 'objects', 'floor_z_m', 'bounds_m', 'running_job', 'labels'];
-const GRID_KNOWN = ['map_version', 'origin_m', 'cell_m', 'shape', 'z_band_m', 'floor_z_m', 'floor_sigma_m', 'height_cap_m', 'blind_disc', 'scale_source', 'scale_sigma_rel'];
+const SUMMARY_KNOWN = ['map', 'updated_at', 'created_at', 'scale_source', 'scale_sigma_rel', 'frames', 'provisional_frames', 'objects', 'floor_z_m', 'bounds_m', 'running_job', 'labels'];
+const GRID_KNOWN = ['updated_at', 'origin_m', 'cell_m', 'shape', 'z_band_m', 'floor_z_m', 'floor_sigma_m', 'height_cap_m', 'blind_disc', 'scale_source', 'scale_sigma_rel'];
 const GRID_LISTS = ['schema', 'map', 'layers', 'regions', 'passages', 'frontiers'];
-const POINTS_KNOWN = ['map_version', 'box_min_m', 'box_max_m', 'voxel_m', 'truncated'];
+const POINTS_KNOWN = ['updated_at', 'box_min_m', 'box_max_m', 'voxel_m', 'truncated'];
 const POINTS_SKIP = ['map', 'xyz', 'rgb', 'object_id'];
 
-// `r` a read {body, stale, version}: a panel drawn from a body of the previous version while
-// the version shown loads is marked stale (ui.md §3 "One version per screen").
-function source(app, title, key, r, known, skip, over = {}) {
+// `r` a read {body, at, stale}: a panel drawn from a body of an earlier state is marked stale
+// (ui.md §3 "Current state").
+function source(title, key, r, known, skip) {
   const body = r && r.body;
-  if (!body || body instanceof Blob) return null;
+  if (!body) return null;
   const when = (v) => fmt.instant(v);
-  return keptDetails(`src-${key}`, false, { class: 'panel' }, versionTitle(title, r), staleNote(app, r),
-    fieldList(rows(body, known, ['schema', ...skip], { created_at: when, updated_at: when, ...over })),
+  return keptDetails(`src-${key}`, false, { class: 'panel' }, datedTitle(title, r), staleNote(r),
+    fieldList(rows(body, known, ['schema', ...skip], { created_at: when, updated_at: when })),
     rawBody(body, { key: `src-${key}` }));
 }
 
 function sources(app) {
-  const sr = summaryRead(app);
+  const sr = app.summaryRead();
   const s = sr && sr.body;
   const widget = app.state.view === '3d' ? app.view3d : app.plan;
   const d = (widget && widget.d) || {};
   return h('div', { class: 'sources' },
-    source(app, 'Map summary', 'summary', sr, SUMMARY_KNOWN, ['cameras']),
+    source('Map summary', 'summary', sr, SUMMARY_KNOWN, ['cameras']),
     s && s.cameras ? h('p', {}, 'Cameras: ', Object.keys(s.cameras).map((c) => [link(c, () => app.select('camera', c), `l-cam-${c}`), ' '])) : null,
-    source(app, 'Grid header', 'grid', d.grid, GRID_KNOWN, GRID_LISTS),
-    source(app, "Bird's-eye metadata", 'birdseye', d.birdseye, ['map_version', 'width', 'height', 'pixel_to_map', 'scale_source', 'scale_sigma_rel'], ['map']),
-    source(app, 'Objects compared (ghosts)', 'cobjects', d.cobjects, ['map_version'], ['map', 'objects', 'surfaces']),
-    source(app, 'Points read', 'points', d.points, POINTS_KNOWN, POINTS_SKIP),
-    source(app, 'Closer look points read', 'closer', d.closer, POINTS_KNOWN, POINTS_SKIP));
+    source('Grid header', 'grid', d.grid, GRID_KNOWN, GRID_LISTS),
+    source("Bird's-eye metadata", 'birdseye', d.birdseye, ['updated_at', 'width', 'height', 'pixel_to_map', 'scale_source', 'scale_sigma_rel'], ['map']),
+    source('Points read', 'points', d.points, POINTS_KNOWN, POINTS_SKIP),
+    source('Closer look points read', 'closer', d.closer, POINTS_KNOWN, POINTS_SKIP));
 }
 
 // The input image's own panel (ui.md §13): what came of it, its pose with sigmas, the locate's
@@ -145,25 +135,45 @@ const RESULT_KNOWN = ['inlier_ratio', 'inlier_floor_share', 'consistent_with_pri
 const RESULT_ABOVE = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
 
 function imagePanel(app, image) {
-  const { pose, job, result, version } = image;
+  const { pose, job, result, body } = image;
   const t = (key, vars) => say(app.texts, key, vars);
-  const floor = pose ? floorOf(app.summary, pose.version) : null;
   const rivals = (v) => (v.length ? v.map((r) => joinPresent(fmt.metres(r.pos_m), fmt.degrees(r.rot_deg), `support ${fmt.percent(r.support)}`, r.outside_prior ? 'outside the prior' : null)).join('; ') : 'none');
-  const tone = { good: '', info: 'muted', warn: 'warn', bad: 'error' };
+  const mark = image.mark(app.reads);
   return h('section', { class: 'panel image-panel', 'aria-label': t('located_title') },
-    h('h2', {}, h('span', {}, `${t('located_title')}: ${image.name}`), h('span', { class: 'version' }, `map_version ${pose ? pose.version : version}`)),
-    locatedLines(app.texts, image, app.state.shown).map((l) => h('p', { class: tone[l.tone] }, l.text)),
-    pose ? [h('h3', {}, t(pose.from === 'job' ? 'located_pose_job' : 'located_pose_locate', { version: pose.version })), fieldList(poseRows(pose, floor)),
-      floor === null ? h('p', { class: 'muted' }, t('located_no_floor', { version: pose.version })) : null] : null,
+    heading(`${t('located_title')}: ${image.name}`, pose ? pose.at : body.updated_at),
+    told(locatedLines(app.texts, image, Boolean(mark && mark.stale))),
+    pose ? [h('h3', {}, t(pose.from === 'job' ? 'located_pose_job' : 'located_pose_locate', { at: fmt.instant(pose.at) })), poseFields(app, pose)] : null,
     job ? h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'image-job')) : null,
-    result ? keptDetails('image-result', false, {}, t('located_answer', { version }), fieldList(rows(result, RESULT_KNOWN, RESULT_ABOVE, { rivals }))) : null,
+    result ? keptDetails('image-result', false, {}, t('located_answer'), fieldList(rows(result, RESULT_KNOWN, RESULT_ABOVE, { rivals }))) : null,
     h('p', {}, button(t('located_clear'), () => { app.clearLocated(); app.syncPollers(); app.changed(); }, { 'data-key': 'image-clear' })),
-    rawBody(image.body, { key: 'image', ...(result ? { record: result } : {}) }),
+    rawBody(body, { key: 'image', ...(result ? { record: result } : {}) }),
     job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, image.name) : null);
+}
+
+// Lines {tone, text} told by a camera's panel, and its pose with the summary's floor (ui.md §6).
+const TONES = { good: '', info: 'muted', warn: 'warn', bad: 'error' };
+const told = (lines) => lines.map((l) => h('p', { class: TONES[l.tone] }, l.text));
+function poseFields(app, pose) {
+  const s = app.summaryRead();
+  return fieldList(poseRows(pose, s ? s.body.floor_z_m : null));
+}
+
+// The last camera's panel (ui.md §14): what became of its image, its update and its pose; its job's
+// raw body with no other image's pose.
+function lastPanel(app) {
+  const title = say(app.texts, 'last_title');
+  const mark = app.lastCamera;
+  if (!mark) return panel(title, null, h('p', { class: 'empty' }, say(app.texts, app.last.none.key, app.last.none.vars)));
+  const { job, input } = app.last.shown;
+  return h('section', { class: 'panel last-panel', 'aria-label': title }, heading(`${title}: ${mark.name}`, job.updated_at),
+    told(lastLines(app.texts, app.last, mark)), poseFields(app, mark.pose),
+    h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'last-job')),
+    jobBody(app, job, { key: 'last-job', record: input }, mark.name));
 }
 
 function detail(app, objects, grid) {
   const sel = app.state.select;
+  if (sel && sel.kind === LAST) return lastPanel(app);
   if (!sel || sel.kind === 'image') return panel('Details', null, h('p', { class: 'empty' }, 'Choose an item in a list or a view.'));
   const id = sel.id;
   const find = (r, name, match) => (r && r.body && Array.isArray(r.body[name]) ? r.body[name].find(match) : undefined);
@@ -172,11 +182,11 @@ function detail(app, objects, grid) {
     return o ? objectDetail(app, o, objects) : missing(sel, objects);
   }
   if (sel.kind === 'camera') {
-    const sr = summaryRead(app);
+    const sr = app.summaryRead();
     const s = sr && sr.body;
     const cam = s && s.cameras && s.cameras[id];
-    return cam ? panel(`Camera ${id}`, s.map_version, staleNote(app, sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'body_mount', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
-      : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this version.'));
+    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'body_mount', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
+      : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this map.'));
   }
   const src = sel.kind === 'surface' ? objects : grid;
   const listName = { surface: 'surfaces', passage: 'passages', region: 'regions', frontier: 'frontiers' }[sel.kind];
@@ -192,12 +202,12 @@ function detail(app, objects, grid) {
   }
   if (sel.kind === 'frontier' && rec.region !== null && rec.region !== undefined) to('region', rec.region);
   if (sel.kind === 'region' && Array.isArray(rec.passages)) for (const x of rec.passages) to('passage', x);
-  return panel(`${sel.kind} ${id}`, src.body.map_version, staleNote(app, src), out, links.length ? h('p', {}, 'Links: ', links) : null, rawBody(src.body, { key: 'detail', record: rec }));
+  return panel(`${sel.kind} ${id}`, src.at, staleNote(src), out, links.length ? h('p', {}, 'Links: ', links) : null, rawBody(src.body, { key: 'detail', record: rec }));
 }
 
 function missing(sel, r) {
-  return panel(`${sel.kind} ${sel.id}`, r && r.body ? r.body.map_version : null,
-    state(r, `${sel.kind}s`) || h('p', { class: 'empty' }, `Version ${r && r.body ? r.body.map_version : ''} holds no ${sel.kind} ${sel.id}.`));
+  return panel(`${sel.kind} ${sel.id}`, r && r.body ? r.at : null,
+    state(r, `${sel.kind}s`) || h('p', { class: 'empty' }, `The map holds no ${sel.kind} ${sel.id}.`));
 }
 
 // An input status's fields (api.schema.json InputStatus) but its name.
@@ -205,13 +215,13 @@ export const INPUT_KNOWN = ['status', 'reason', 'detail', 'inliers', 'sigma_pos_
   'depth_scale', 'stereo_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m', 'prior_residual_m', 'prior_residual_deg',
   'prior_residual_sent_m', 'prior_residual_sent_deg', 'body_link', 'group_seed'];
 // A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
-const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'scale_source', 'scale_sigma_rel'];
-const JOB_PARTS = ['schema', 'job_id', 'base_version', 'provisional_version', 'result_version', 'latest_version', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
+const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'updated_at', 'scale_source', 'scale_sigma_rel'];
+const JOB_PARTS = ['schema', 'job_id', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
 export const JOB_KNOWN = [...JOB_HEAD, ...JOB_PARTS];
 
 function objectDetail(app, o, objects) {
   const known = ['id', 'label', 'label_scores', 'detected_as', 'score', 'detection_votes', 'state', 'centre_m', 'size_m', 'yaw_deg',
-    'sigma_centre_m', 'extent_seen', 'mean_rgb', 'color', 'moved_from_m', 'first_seen_version', 'last_seen_version', 'region', 'supported_by', 'inside_of'];
+    'sigma_centre_m', 'extent_seen', 'mean_rgb', 'color', 'moved_from_m', 'region', 'supported_by', 'inside_of'];
   const out = rows(o, known, [], {
     state: (v) => `${v} — ${words(app.texts, 'object_state', v)}`,
     extent_seen: (v) => (v ? Object.entries(v).map(([k, x]) => `${k} ${x ?? '—'}`).join(', ') : '—'),
@@ -221,7 +231,7 @@ function objectDetail(app, o, objects) {
   if (o.supported_by) links.push(link(`supported by ${o.supported_by.kind} ${o.supported_by.id}`, () => app.select(o.supported_by.kind, o.supported_by.id), `l-sup-${o.supported_by.id}`), ' ');
   if (o.inside_of) links.push(link(`inside object ${o.inside_of.id}`, () => app.select('object', o.inside_of.id), `l-in-${o.inside_of.id}`));
   const swatches = [has(o, 'mean_rgb') ? [swatch(o.mean_rgb), 'mean_rgb (observed) '] : null, has(o, 'color') ? [swatch(o.color), 'color (display)'] : null];
-  return panel(joinPresent(`Object #${o.id}`, o.label), objects.body.map_version, staleNote(app, objects),
+  return panel(joinPresent(`Object #${o.id}`, o.label), objects.at, staleNote(objects),
     swatches.some(Boolean) ? h('p', {}, swatches) : null,
     fieldList(out), links.length ? h('p', {}, 'Links: ', links) : null, rawBody(objects.body, { key: 'detail', record: o }));
 }
@@ -254,23 +264,13 @@ export function renderJobs(app, view, side) {
       { key: 'accepted', head: 'accepted', cell: (j) => (j.accepted === null ? '—' : String(j.accepted)) },
       { key: 'failed_checks', head: 'failed_checks', cell: (j) => (j.failed_checks && j.failed_checks.length ? j.failed_checks.join(', ') : '—') },
       { key: 'error_code', head: 'error_code', cell: (j) => j.error_code ?? '—' },
-      { key: 'base_version', head: 'base', cell: (j) => fmt.count(j.base_version) },
-      { key: 'provisional_version', head: 'provisional', cell: (j) => fmt.count(j.provisional_version) },
-      { key: 'result_version', head: 'result', cell: (j) => fmt.count(j.result_version) },
-      { key: 'latest_version', head: 'latest', cell: (j) => fmt.count(j.latest_version) },
+      { key: 'updated_at', head: 'updated_at', cell: (j) => fmt.instant(j.updated_at, now) },
     ], ['progress', 'eta_s', 'ended_at']);
     body = h('div', { class: 'scroll' }, recordTable(list, cols, { rowProps: (j) => ({ class: j.job_id === app.state.job ? 'flag' : '' }) }),
       jobs.truncated ? h('p', { class: 'muted' }, 'Only the newest 50 jobs are listed.') : null);
   }
   fill(view, panel('Jobs', null, head, jobs ? failed : null, jobs ? unknownFields(jobs, JOBS_KNOWN) : null, body, jobs ? rawBody(jobs, { key: 'jobs' }) : null));
   fill(side, jobDetail(app));
-}
-
-// A job's version: a link that shows that version of the job's map (ui.md §7), whatever map
-// is selected.
-function versionLink(app, map, n) {
-  if (n === null || n === undefined) return '—';
-  return link(`v${n}`, () => app.showVersion(map, n), `v-${n}`);
 }
 
 function jobDetail(app) {
@@ -285,14 +285,12 @@ function jobDetail(app) {
   const now = Date.now();
   const when = (v) => fmt.instant(v, now);
   const head = rows(j, JOB_HEAD, JOB_PARTS, {
-    state: (v) => `${v} — ${words(app.texts, 'job_state', v)}`, progress: (v) => fmt.percent(v), created_at: when, ended_at: when,
+    state: (v) => `${v} — ${words(app.texts, 'job_state', v)}`, progress: (v) => fmt.percent(v), created_at: when, ended_at: when, updated_at: when,
   });
-  const vlinks = [['base', 'base_version'], ['provisional', 'provisional_version'], ['result', 'result_version'], ['latest', 'latest_version']]
-    .filter(([, k]) => has(j, k)).map(([t, k], i) => [i ? ' · ' : '', `${t} `, versionLink(app, j.map, j[k])]);
   const timings = Object.entries(j.timings_s || {});
   const level = levelWarning(app.texts, j.quality);
   const parts = [level ? h('p', { class: level.tone }, level.text) : null, jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
-    fieldList(head), vlinks.length ? h('p', {}, vlinks) : null,
+    fieldList(head),
     timings.length ? table(['stage', 'seconds'], timings.map(([k, v]) => ({ cells: [k, fmt.seconds(v)] }))) : h('p', { class: 'empty' }, 'No timings yet.')];
   if (j.error) {
     parts.push(h('p', { class: 'error' }, `error ${j.error.code} (retryable: ${j.error.retryable}): ${j.error.message}`),
@@ -302,8 +300,8 @@ function jobDetail(app) {
   return panel(`Job ${id}`, null, parts, jobBody(app, j, { key: 'job' }));
 }
 
-// A job's raw body without the camera poses of its inputs, but for the input image's (`keep`, its
-// name), and the line that says so when any is left out (ui.md §7).
+// A job's raw body without the camera poses of its inputs, but for that of the image whose camera
+// the panel shows (`keep`, its name), and the line that says so when any is left out (ui.md §7).
 function jobBody(app, j, opts, keep = null) {
   const shown = withoutPoses(j, keep);
   return [shown === j ? null : h('p', { class: 'muted' }, say(app.texts, keep === null ? 'job_poses_left_out' : 'job_other_poses_left_out')), rawBody(shown, opts)];
@@ -362,36 +360,7 @@ function inputs(app, j) {
       : h('p', { class: 'empty' }, 'No input with this status.'));
 }
 
-// -- versions and service views ----------------------------------------------------------------
-
-// Whether the job that made version `v` may still be kept: 24 hours after its end (api.md §4).
-export function jobKept(v, now) {
-  return !(now - Date.parse(v.created_at) > 24 * 3600 * 1000);
-}
-
-export function renderVersions(app, view, side) {
-  const r = !app.state.map ? { state: 'none' } : app.has('O2') ? app.want('versions', app.versionsVersion()) : { state: 'off' };
-  const now = Date.now();
-  let body = state(r, 'versions');
-  if (!body) {
-    const vs = [...(r.body.versions || [])].reverse();
-    const cols = columns(vs, [
-      { key: 'version', head: 'version', cell: (v) => `v${v.version}${v.version === r.body.latest_version ? ' (latest)' : ''}${v.version === app.state.shown ? ' (shown)' : ''}` },
-      { key: 'kind', head: 'kind', cell: (v) => v.kind },
-      { key: 'created_at', head: 'created_at', cell: (v) => fmt.instant(v.created_at, now) },
-      { key: 'job_id', head: 'job_id', cell: (v) => (!v.job_id ? '—' : !jobKept(v, now) ? v.job_id : link(v.job_id, () => app.showJob(v.job_id), `vj-${v.job_id}`)) },
-      { key: 'reverted_to', head: 'reverted_to', cell: (v) => fmt.count(v.reverted_to) },
-      { key: 'frames', head: 'frames' },
-      { key: 'objects', head: 'objects' },
-      { head: '', cell: (v) => h('span', {}, button('Show', () => app.pin(v.version), { 'data-key': `show-${v.version}` }), ' ',
-        button('Compare', () => { app.compare(v.version); app.setView('plan'); }, { 'data-key': `cmp-${v.version}`, disabled: v.version === app.state.shown })) },
-    ]);
-    body = [unknownFields(r.body, VERSIONS_KNOWN), vs.length ? recordTable(vs, cols) : h('p', { class: 'empty' }, 'No kept version.')];
-  }
-  fill(view, panel(`Versions of ${app.state.map ?? '—'}`, null, body, r.body ? rawBody(r.body, { key: 'versions' }) : null,
-    h('p', { class: 'muted' }, 'There is no revert here: undoing an update is the robot skill\'s own decision (ui.md §8).')));
-  fill(side, panel('Versions', null, h('p', { class: 'muted' }, 'Show a version to pin the console to it; follow latest is in the version picker.')));
-}
+// -- service view ---------------------------------------------------------------------------------
 
 export function renderService(app, view, side) {
   const hb = app.health;

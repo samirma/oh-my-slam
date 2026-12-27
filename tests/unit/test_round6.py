@@ -16,6 +16,7 @@ from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import register_ma
 from oh_my_slam.mapping.anchored import AnchoredMap
 from oh_my_slam.service import prior_first
+from tests.fakes.service import state
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, frame, new_map, prior, shot
 from tests.unit.test_service_api import Client
@@ -516,7 +517,7 @@ def test_mapanything_infers_each_frame_once_per_job(ma: Client) -> None:
     ma.backend.mv_calls.clear()
     job = ma.update("m", nf + bad, {**nfiles, **bfiles})
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 3 + ["rejected"]
-    stored = {p.name for p in (ma.service.store.mapper_dir("m") / an.KF_DIR).glob("*.jpg")}
+    stored = {p.name for p in (state(ma.service.store).mapper / an.KF_DIR).glob("*.jpg")}
     new = [n for call in ma.backend.mv_calls for n in call if n not in stored]
     # the first call infers the four; the one more infers x0 alone (its anchors: the frames
     # registered since), and nothing after it (the pool did not grow again)

@@ -261,7 +261,7 @@ class Seen:
 
 def known_objects(records: list[dict[str, Any]], cloud: dict[str, NDArray[Any]]
                   ) -> list[MapObject]:
-    """A version's objects as the association takes them (``anchored_objects.match``): each
+    """A map's objects as the association takes them (``anchored_objects.match``): each
     record of its objects read that is not struck (map.md §5), with its box, the labels it was
     detected as and its points, the cloud's points that carry its id (``KNOWN_POINTS`` at most,
     evenly)."""
@@ -289,7 +289,7 @@ def objects(view: View, floor_z: float | None, floor_sigma: float, min_score: fl
     the floor in the view's frame (None: unknown, nothing is grounded on it), ``known``: the map
     objects a detection may be (empty: every id is local)."""
     kept = []
-    for ob in observe(view, 0, floor_z, floor_sigma):
+    for ob in observe(view, floor_z, floor_sigma):
         if ob.score < min_score:
             continue
         box = fitted_box(ob.points, ob.label, floor_z)

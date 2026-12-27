@@ -63,26 +63,40 @@ test('a value is formatted by its field name', () => {
 
 test('the fragment is written and read back, whatever the names hold', () => {
   for (const map of ['home', 'a&b', 'x#y', 'dir/name', 'with space', 'Küche-ü', 'é=1']) {
-    const sel = { map, version: 12, view: '3d', select: { kind: 'object', id: 'f&#/ é:1' }, job: 'j&1' };
+    const sel = { map, view: '3d', select: { kind: 'object', id: 'f&#/ é:1' }, job: 'j&1', lastCamera: false };
     const back = readFragment(writeFragment(sel));
     assert.deepEqual(back, sel);
   }
   assert.equal(writeFragment({}), '');
-  assert.equal(writeFragment({ map: 'm', version: 'latest' }), '#map=m&version=latest');
-  assert.deepEqual(readFragment('#map=m&version=latest&view=plan'), { map: 'm', version: 'latest', view: 'plan', select: null, job: null });
+  assert.equal(writeFragment({ map: 'm', view: 'plan' }), '#map=m&view=plan');
+});
+
+test("the last camera's switch goes with the link while it is off; absent or of another value, it is on", () => {
+  assert.equal(writeFragment({ map: 'm', lastCamera: true }), '#map=m');
+  assert.equal(writeFragment({ map: 'm', lastCamera: false }), '#map=m&last_camera=off');
+  for (const [hash, on] of [['#map=m&last_camera=off', false], ['#last_camera=off', false], ['#map=m', true], ['', true], ['#map=m&last_camera=', true], ['#map=m&last_camera=on', true], ['#map=m&last_camera=OFF', true], ['#map=m&last_camera=%E0%A4%A', true]]) {
+    assert.equal(readFragment(hash).lastCamera, on, hash);
+  }
+});
+
+test('a link of before, with a version of the map, still opens the map', () => {
+  for (const v of ['latest', '7']) {
+    assert.deepEqual(readFragment(`#map=m&version=${v}&view=3d&select=object:4`), { map: 'm', view: '3d', select: { kind: 'object', id: '4' }, job: null, lastCamera: true });
+  }
+  // a view the console no longer has: the map all the same, in the view that opens by default
+  assert.deepEqual(readFragment('#map=m&version=2&view=versions'), { map: 'm', view: null, select: null, job: null, lastCamera: true });
 });
 
 test('unknown keys and values a fragment cannot hold are ignored', () => {
-  // a kind the console does not know, or the input image, which is not part of a link (§13)
-  for (const kind of ['keyframe', 'image']) {
+  // a kind the console does not know, or one of the two cameras, which are not part of a link (§13, §14)
+  for (const kind of ['keyframe', 'image', 'last']) {
     assert.equal(readFragment(`#map=m&select=${kind}:f1`).select, null);
     assert.equal(writeFragment({ map: 'm', select: { kind, id: 'f1' } }), '#map=m');
   }
-  const got = readFragment('#foo=1&map=m&version=0&view=nowhere&select=nokind&job=&bad=%E0%A4%A&broken');
-  assert.deepEqual(got, { map: 'm', version: null, view: null, select: null, job: null });
-  assert.deepEqual(readFragment(''), { map: null, version: null, view: null, select: null, job: null });
+  const got = readFragment('#foo=1&map=m&view=nowhere&select=nokind&job=&bad=%E0%A4%A&broken');
+  assert.deepEqual(got, { map: 'm', view: null, select: null, job: null, lastCamera: true });
+  assert.deepEqual(readFragment(''), { map: null, view: null, select: null, job: null, lastCamera: true });
   assert.deepEqual(readFragment(null).map, null);
-  assert.equal(readFragment('#version=7').version, 7);
   assert.equal(readFragment('#map=%E0%A4%A').map, null);
 });
 

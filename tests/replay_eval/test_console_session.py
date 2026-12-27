@@ -26,10 +26,10 @@ class Clock:
 
 
 class FakeApi:
-    """Answers the session's reads; ``latest`` is the map's latest version."""
+    """Answers the session's reads; ``latest`` is the map's ``updated_at``, made by ``newest``."""
 
     def __init__(self) -> None:
-        self.latest = 1
+        self.latest = "t1"
         self.calls: list[tuple[str, str, dict[str, Any] | None]] = []
         self.fail: set[str] = set()
         self.jobs = [("theirs", "other"), ("newest", "house"), ("older", "house")]
@@ -39,12 +39,13 @@ class FakeApi:
         assert not kw  # no body, no parts: a GET
         self.calls.append((method, path, params))
         if route in self.fail:
-            raise ApiError(410, "version_gone", "none", False)
+            raise ApiError(410, "map_unreadable", "none", False)
         if route == "GET map":
-            return {"latest_version": self.latest,
+            return {"updated_at": self.latest,
                     "bounds_m": {"min": [0, 0, 0], "max": [10, 4, 2.5]}}, 0.0
         if route == "GET jobs":
-            return {"jobs": [{"job_id": j, "map": m} for j, m in self.jobs]}, 0.0
+            return {"jobs": [{"job_id": j, "map": m, "updated_at": self.latest if j != "older" else "t0"}
+                             for j, m in self.jobs]}, 0.0
         return {}, 0.0
 
     def routes(self) -> list[str]:
@@ -67,42 +68,38 @@ def test_the_reference_session_at_its_periods() -> None:
     s, api, clock = session()
     wake = s.step()
     # every 2 s: health, the map list, the summary, the job list (limit 50), the watched job;
-    # then the new version's heavy reads one after another, and the points
+    # the job that made the commit, once; then the heavy reads one after another, and the points
     light = ["health", "maps", "house", "jobs", "newest"]
-    assert api.routes() == [*light, "versions", "objects", "grid", "birdseye", "birdseye.png",
+    assert api.routes() == [*light, "newest", "objects", "grid", "birdseye", "birdseye.png",
                             "points"]
     assert all(m == "GET" for m, _, _ in api.calls)
     assert all("wait_s" not in (q or {}) for _, _, q in api.calls)
-    versioned = [q for _, p, q in api.calls if p.rsplit("/", 1)[-1] in (
-        "objects", "grid", "birdseye", "birdseye.png", "points")]
-    assert all(q["version"] == 1 for q in versioned)
     jobs = next(q for _, p, q in api.calls if p == "/api/jobs")
     assert jobs == {"limit": 50}
     points = next(q for _, p, q in api.calls if p.endswith("/points"))
     assert points["max_points"] == 200_000 and points["voxel_m"] == 0.04
     assert points["min"] == "0.0000,0.0000,0.0000" and points["max"].startswith("10.0000")
     assert wake == 102.0
-    # 2 s later: the light reads only, the version is unchanged
+    # 2 s later: the light reads only, there is no new commit
     api.calls.clear()
     clock.t = wake
     assert s.step() == 104.0
     assert api.routes() == light
-    # a new version 1 s after the heavy reads: they wait for their 5 s spacing, points 30 s
+    # a commit 1 s after the heavy reads: they wait for their 5 s spacing, points 30 s
     api.calls.clear()
-    api.latest = 2
+    api.latest = "t2"
     clock.t = 104.0
     assert s.step() == 105.0  # the heavy reads' spacing ends before the next light poll
-    assert api.routes() == light
+    assert api.routes() == [*light, "newest"]
     api.calls.clear()
     clock.t = 105.0
     s.step()
-    assert api.routes() == ["versions", "objects", "grid", "birdseye", "birdseye.png"]
-    assert all(q is None or q.get("version", 2) == 2 for _, _, q in api.calls)
-    # 30 s after the first points read: the points of the new version
+    assert api.routes() == ["objects", "grid", "birdseye", "birdseye.png"]
+    # 30 s after the first points read: the points again
     api.calls.clear()
     clock.t = 130.0
     s.step()
-    assert api.routes() == [*light, "points"] and api.calls[-1][2]["version"] == 2
+    assert api.routes() == [*light, "points"]
 
 
 def test_missing_groups_are_not_read_and_errors_are_counted() -> None:
@@ -110,7 +107,7 @@ def test_missing_groups_are_not_read_and_errors_are_counted() -> None:
     api.fail = {"GET objects", "GET jobs"}
     s.step()  # no job list, so no job to watch
     assert api.routes() == ["health", "maps", "house", "jobs", "objects"]
-    assert s.errors == {"version_gone": 2}
+    assert s.errors == {"map_unreadable": 2}
     api.fail, api.jobs = set(), [("theirs", "other")]
     api.calls.clear()
     s.light()  # no job of this map

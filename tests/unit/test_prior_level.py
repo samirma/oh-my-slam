@@ -122,7 +122,7 @@ def test_the_photos_asked() -> None:
     out = [fake("f1", look[1], reason="unusable_image"), fake("f2", look[2], unconfirmed="blur"),
            fake("f3", look[3], trust="none"), fake("f4", look[4], path=None)]
     assert prior_level.sample(out, None) == []
-    assert prior_level.sample(frames, {"version": 1}) == []  # an existing map: its rules
+    assert prior_level.sample(frames, {"frames": []}) == []  # an existing map: its rules
     assert prior_level.measure([], lambda fr: SimpleNamespace(up_cam=None)) is None  # type: ignore[arg-type, return-value]
 
 
@@ -144,7 +144,7 @@ def test_a_new_map_with_tilted_priors_is_refused_as_its_dry_run_says(client: Cli
     fr, files = tilted_frames(client, 45.0, depth=depth)
     told = dry(client, "m", fr, files, cameras={"cam": CAM})["quality"]
     job = client.update("m", fr, files, cameras={"cam": CAM})
-    assert job["state"] == "rejected" and job["result_version"] is None and job["error"] is None
+    assert job["state"] == "rejected" and job["updated_at"] is None and job["error"] is None
     q = job["quality"]
     assert "priors_not_level" in q["failed_checks"] and not q["accepted"]
     assert q["prior_gravity_deg"] == pytest.approx(45.0, abs=0.1)

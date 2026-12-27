@@ -18,7 +18,7 @@ const cam = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 const box = (id, extra = {}) => ({ id, label: 'cup', centre_m: [1, 1, 0.5], size_m: [0.2, 0.2, 0.2], yaw_deg: 0, state: 'confirmed', color: [10, 20, 30], ...extra });
 
 test('3-D lines: a summary without bounds_m has no floor squares, the axes and records are still drawn', () => {
-  const opts = { image: { camera: cam, pose: { T: I }, staleAt: () => false } };
+  const opts = { cameras: [{ kind: 'image', camera: cam, pose: { T: I }, stale: false, uncertain: false }] };
   const withBounds = lineArrays({ bounds_m: { min: [0, 0, 0], max: [2, 2, 1] }, floor_z_m: 0 }, [box(1)], opts);
   const without = lineArrays({ floor_z_m: 0 }, [box(1)], opts);
   // floor squares: 3 + 3 segments of 6 values
@@ -43,8 +43,8 @@ test('3-D lines: an object without color is drawn in the default colour, one wit
   assert.deepEqual(rgb.slice(boxStart + 12 * 6, boxStart + 12 * 6 + 3), [10 / 255, 20 / 255, 30 / 255]);
   assert.deepEqual(objectRgb({}), white);
   assert.deepEqual(objectRgb({ color: [255, 0, 0] }), [1, 0, 0]);
-  // an input image whose camera is not known has no frustum, the rest is drawn
-  assert.equal(lineArrays({}, [], { image: { pose: { T: I }, staleAt: () => false } })[0].length, 3 * 6);
+  // a camera without its pose is left out, the rest is drawn
+  assert.equal(quiet(() => lineArrays({}, [], { cameras: [{ kind: 'image', camera: cam }] }))[0].length, 3 * 6);
   // a struck object hidden, a moved one with its arrow, the closer look's cube, a selected one
   const [all] = lineArrays({}, [box(4, { state: 'struck' }), box(5, { state: 'moved', moved_from_m: [0, 0, 0.5] })],
     { select: { kind: 'object', id: '5' }, closer: { centre: [0, 0, 0] } });
@@ -53,7 +53,7 @@ test('3-D lines: an object without color is drawn in the default colour, one wit
 
 function planWith(d) {
   const view = { cx: 0, cy: 0, scale: 100, width: 400, height: 400 };
-  return Object.assign(Object.create(PlanView.prototype), { d, view, app: { located: null }, overlays: { image: true, struck: false } });
+  return Object.assign(Object.create(PlanView.prototype), { d, view, app: { cameras: () => [] }, overlays: { image: true, struck: false } });
 }
 
 test('plan pick: a grid without passages, frontiers or regions and objects without surfaces still pick', () => {
@@ -71,9 +71,9 @@ test('plan pick: a grid without passages, frontiers or regions and objects witho
     objects: { body: { objects: [{ id: 9, state: 'confirmed' }], surfaces: [{ id: 's0' }, { id: 's1', polygon_m: region.polygon_m }] } },
     grid: { body: { passages: [{ id: 'p0' }, { id: 'p1', centre_m: [0, 0] }], frontiers: [{ id: 'q0', centre_m: [-1, -1] }] } },
   });
-  partial.app.located = { name: 'f1', pose: { T: I } };
+  partial.app.cameras = () => [{ kind: 'image', id: 'f1', pose: { T: I } }];
   assert.deepEqual(quiet(() => partial.pick(200, 200)), ['image', 'f1']);
-  partial.app.located = { name: 'f1', pose: null }; // rejected: nothing to pick
+  partial.app.cameras = () => []; // rejected: nothing to pick
   assert.deepEqual(quiet(() => partial.pick(200, 200)), ['passage', 'p1']);
   assert.deepEqual(quiet(() => partial.pick(100, 300)), ['frontier', 'q0']);
   assert.deepEqual(quiet(() => partial.pick(250, 250)), ['surface', 's1']);
@@ -82,33 +82,4 @@ test('plan pick: a grid without passages, frontiers or regions and objects witho
   assert.equal(struck.pick(200, 200), null);
   struck.overlays.struck = true;
   assert.deepEqual(struck.pick(200, 200), ['object', 2]);
-});
-
-test('plan update: a versions body without versions leaves the comparison list empty and the view drawn', () => {
-  globalThis.Node = class {};
-  globalThis.document = { createElement: () => ({ append() {}, replaceChildren() {}, setAttribute() {}, addEventListener() {} }),
-    createTextNode: () => ({}) };
-  try {
-    let drawn = 0;
-    const versions = { state: 'ok', body: { schema: 'oms/2.20', map: 'm' } };
-    const app = { has: () => true, state: { shown: 3, compare: null } };
-    const plan = Object.assign(Object.create(PlanView.prototype), {
-      app, base: 'image', baseSelect: { value: '', options: [] }, overlayInputs: {}, overlayReasons: {},
-      compareSelect: { value: '', dataset: {}, replaceChildren() {}, append() {} }, measureButton: { setAttribute() {} },
-      measuring: false, data: () => ({ versions }), draw: () => { drawn += 1; }, renderTexts() {},
-    });
-    for (const k of ['image', 'sigma', 'objects', 'struck', 'surfaces', 'regions', 'passages', 'frontiers']) {
-      plan.overlayInputs[k] = {};
-      plan.overlayReasons[k] = {};
-    }
-    plan.update();
-    assert.equal(drawn, 1);
-    assert.equal(plan.compareSelect.dataset.sig, '[]');
-    versions.body.versions = [{ version: 1 }, { version: 3 }];
-    plan.update();
-    assert.equal(plan.compareSelect.dataset.sig, '[1]');
-  } finally {
-    delete globalThis.document;
-    delete globalThis.Node;
-  }
 });

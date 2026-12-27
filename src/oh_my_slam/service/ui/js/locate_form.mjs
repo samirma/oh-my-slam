@@ -28,11 +28,6 @@ export class LocateForm extends ImageForm {
     this.error = null;
   }
 
-  // The version it is located in: the one shown, or the latest when the image is also added.
-  version() {
-    return this.adding ? this.app.latestOf(this.map) : this.app.state.shown;
-  }
-
   // Why it cannot be sent now, or null.
   reason(g = this.gather()) {
     const { app } = this;
@@ -40,7 +35,7 @@ export class LocateForm extends ImageForm {
     if (off) return this.t(off.key, off.vars);
     if (this.busy) return this.step || this.t('off_busy');
     if (app.run && app.run.active) return this.t('off_run');
-    if (!this.version()) return this.t('off_no_map');
+    if (!app.entry(this.map)) return this.t('off_no_map');
     return this.contentReason(g) ?? (this.adding ? this.jobsReason(this.map) : null);
   }
 
@@ -52,7 +47,7 @@ export class LocateForm extends ImageForm {
     const { app, map, adding, edits } = this;
     const [item] = this.items;
     const [frame] = g.frames;
-    const request = locateRequest(frame, { ...g, update: adding, version: this.version() });
+    const request = locateRequest(frame, { ...g, update: adding });
     this.busy = new AbortController();
     this.error = null;
     let sent = false; // the whole request left the page: it may have been received
@@ -139,9 +134,9 @@ export class LocateForm extends ImageForm {
     // the option needs the update's groups: without them it is disabled, with the reason
     const off = writeOff('update', app);
     const missing = off && off.key === 'off_group' ? this.t(off.key, off.vars) : null;
-    redraw(el.option, [this.adding, missing, busy, this.version()], () => [
+    redraw(el.option, [this.adding, missing, busy], () => [
       this.checkbox('adding', this.t('locate_add'), () => this.changedContent(), { disabled: busy || (missing !== null && !this.adding), 'aria-describedby': 'locate-add-help' }),
-      h('p', { class: 'muted', id: 'locate-add-help' }, missing ?? this.t(this.adding ? 'locate_add_on' : 'locate_add_off', { version: this.version() ?? '—' }))]);
+      h('p', { class: 'muted', id: 'locate-add-help' }, missing ?? this.t(this.adding ? 'locate_add_on' : 'locate_add_off'))]);
     this.refreshJobs(el.jobs, this.map, !this.adding);
     this.refreshCameras(el.cameras, g);
     this.refreshPriors(el.priors, g);

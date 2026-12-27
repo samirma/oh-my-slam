@@ -33,16 +33,15 @@ def refused(doc: dict[str, Any], field: str, code: str = "invalid_request") -> N
 
 def test_a_map_is_only_found_under_its_own_spelling(client: Client) -> None:  # noqa: F811
     frames, files, _ = frames_of(client, 3)
-    assert client.update("home", frames, files, {"cam": CAMERA})["state"] == "committed"
-    for path in ("", "/versions", "/objects"):
+    job = client.update("home", frames, files, {"cam": CAMERA})
+    assert job["state"] == "committed"
+    for path in ("", "/grid", "/objects"):
         assert client.get(f"/api/maps/HOME{path}", status=404)["error"]["code"] == "map_not_found"
     r = client.http.delete("/api/maps/HOME")
     assert r.status_code == 404 and client.check(r, None)["error"]["code"] == "map_not_found"
-    r = client.http.post("/api/maps/HOME/revert", json={"to_version": 1})
-    assert r.status_code == 404
     for query in ("", "?dry_run=1"):
         refused(client.post_update("Home", one(), {"a": textured(1)}, 400, query), "name")
-    assert client.get("/api/maps/home", "MapSummary")["latest_version"] == 1
+    assert client.updated_at("home") == job["updated_at"]
     assert [m["name"] for m in client.get("/api/maps", "Maps")["maps"]] == ["home"]
     assert client.http.delete("/api/maps/home").status_code == 204
 
@@ -100,7 +99,7 @@ def test_json_as_clients_send_it_is_read_unchanged() -> None:
 
 def test_a_camera_or_sigma_that_is_nan_never_reaches_a_map(client: Client) -> None:  # noqa: F811
     frames, files, _ = frames_of(client, 3)
-    client.update("m", frames, files, {"cam": CAMERA})
+    job = client.update("m", frames, files, {"cam": CAMERA})
     spare = {**one(), "cameras": {"spare": {**CAMERA, "cx": float("nan")}}}
     refused(client.post_update("m", spare, {"a": textured(1)}, 400), "cameras.spare.cx")
     prior = {**frames[0]["prior"], "sigma_pos_m": float("nan")}
@@ -108,10 +107,7 @@ def test_a_camera_or_sigma_that_is_nan_never_reaches_a_map(client: Client) -> No
             "frames[0].prior.sigma_pos_m")
     refused(client.post_update("m", {**one(), "labels": ["\ud800"]}, {"a": textured(1)}, 400),
             "labels")
-    r = client.http.post("/api/maps/m/revert", content=b'{"to_version": NaN}',
-                         headers={"content-type": "application/json"})
-    refused(client.check(r, None), "to_version")
-    assert client.get("/api/maps/m", "MapSummary")["latest_version"] == 1
+    assert client.updated_at() == job["updated_at"]
 
 
 def test_a_missing_or_unknown_field_is_named_itself(client: Client) -> None:  # noqa: F811
@@ -133,7 +129,6 @@ def test_numbers_that_are_not_ascii_digits_are_refused(client: Client) -> None: 
     frames, files, _ = frames_of(client, 3)
     client.update("m", frames, files, {"cam": CAMERA})
     for bad in ("%C2%B2", "9" * 5000, "-1", "x"):
-        refused(client.get(f"/api/maps/m?version={bad}", status=400), "version")
         refused(client.get(f"/api/jobs?limit={bad}", status=400), "limit")
     for bad in ("2", "-1", "true", "false", ""):
         refused(client.post_update("m", one(), {"a": textured(1)}, 400, f"?dry_run={bad}"),
@@ -179,7 +174,7 @@ def test_a_footprint_of_any_radius_costs_at_most_the_grid(radius: float) -> None
 # -- locate ----------------------------------------------------------------------------------------
 
 
-def test_locate_reads_a_whole_version_and_a_camera_s_mask_as_its_value(
+def test_locate_reads_a_camera_s_mask_as_its_value(
         nav_client: Nav) -> None:  # noqa: F811
     frames, files = scene_frames(nav_client, rooms.two_rooms(), rooms.tour()[::12])
     mask, other = np.zeros((240, 320), np.uint8), np.zeros((240, 320), np.uint8)
@@ -188,9 +183,8 @@ def test_locate_reads_a_whole_version_and_a_camera_s_mask_as_its_value(
     nav_client.update("m", frames, {**files, "m": _png(mask)}, {"cam": cam})
     q = {"frames": [{"name": "q", "image": "i0", "camera_id": "cam"}]}
     img = {"i0": files["i0"]}
-    assert nav_client.locate("m", {**q, "version": 1.0}, img)["map_version"] == 1
     same = {**q, "cameras": {"cam": cam}}
-    assert nav_client.locate("m", same, {**img, "m": _png(mask)})["map_version"] == 1
+    assert nav_client.locate("m", same, {**img, "m": _png(mask)})["frames"]
     doc = nav_client.locate("m", same, {**img, "m": _png(other)}, 409)
     refused(doc, "cameras.cam", "camera_conflict")
 
@@ -221,7 +215,7 @@ def test_reads_never_wait_for_long_polls(client: Client,  # noqa: F811
                 time.sleep(0.01)
             assert len(client.service.jobs._polls) == 60
             t0 = time.monotonic()
-            client.get("/api/maps/m/versions", "Versions")  # a read that takes a pool thread
+            client.http.get("/api/maps/m")  # a read that takes a pool thread
             took = time.monotonic() - t0
         finally:
             go.set()
@@ -274,16 +268,6 @@ def test_the_document_states_defaults_bounds_and_statuses(client: Client) -> Non
     assert grid["name"]["pattern"] == jobs["map"]["pattern"] == routes.MAP_NAME
     assert params("/api/maps/{name}/updates", "post")["dry_run"]["default"] == 0
     assert params("/api/jobs/{id}")["wait_s"]["default"] == 0
-    assert "413" in paths["/api/maps/{name}/revert"]["post"]["responses"]
-
-
-def test_a_revert_over_the_cap_is_too_large(client: Client) -> None:  # noqa: F811
-    frames, files, _ = frames_of(client, 3)
-    client.update("m", frames, files, {"cam": CAMERA})
-    client.service.upload_cap = 5
-    r = client.http.post("/api/maps/m/revert", json={"to_version": 1})
-    assert r.status_code == 413
-    assert client.check(r, None)["error"]["code"] == "payload_too_large"
 
 
 def test_a_part_whose_name_is_not_ascii_is_refused(client: Client) -> None:  # noqa: F811

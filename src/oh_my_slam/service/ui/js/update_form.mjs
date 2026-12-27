@@ -236,7 +236,7 @@ export class UpdateForm extends ImageForm {
   // there is none, or a job is still making it.
   sameMap() {
     const name = this.text.name;
-    const names = (this.app.maps || []).map((m) => m.name).filter((n) => this.app.latestOf(n));
+    const names = (this.app.maps || []).map((m) => m.name);
     return names.find((n) => n === name) ?? names.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
   }
 

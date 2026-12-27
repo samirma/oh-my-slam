@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import math
+import shutil
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,20 +19,24 @@ import pytest
 from starlette.testclient import TestClient
 
 from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M
+from oh_my_slam.service import objects as objects_read
 from oh_my_slam.service import schema
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.backend import Cloud
-from oh_my_slam.service.derived import Derived
+from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.jobs import Jobs
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
 from tests.fakes.service import (
     FakeBackend,
     FakeInference,
+    commit,
     multipart,
     placed_at_priors,
+    recommit,
     sparse,
+    state,
     textured,
 )
 from tests.synth import rooms
@@ -107,6 +112,17 @@ def nav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Nav]:
     derived.stop()
 
 
+def updated_at(nav: Nav, name: str = "room") -> str:
+    return str(nav.service.store.require(name)["updated_at"])
+
+
+def derived(nav: Nav, name: str = "room") -> DerivedState:
+    """The map's state as derived."""
+    assert nav.service.derived is not None
+    with nav.service.store.reading(name) as now:
+        return nav.service.derived.get(now)
+
+
 def decode(b: dict[str, Any]) -> np.ndarray:
     return np.frombuffer(base64.b64decode(b["data"]), np.dtype(b["dtype"]).newbyteorder("<")
                          ).reshape(b["shape"])
@@ -141,7 +157,7 @@ def rooms_map(nav: Nav) -> Nav:
 
 def test_grid_finds_the_door_between_two_rooms_exactly(rooms_map: Nav) -> None:
     g = rooms_map.get("/api/maps/house/grid", "Grid")
-    assert g["map_version"] == 1 and g["cell_m"] == 0.05 and g["z_band_m"] == [0.05, 1.8]
+    assert g["updated_at"] == updated_at(rooms_map, "house") and g["cell_m"] == 0.05 and g["z_band_m"] == [0.05, 1.8]
     assert g["floor_z_m"] == pytest.approx(0.0, abs=0.005) and g["scale_source"] == "priors"
     assert g["floor_sigma_m"] >= 0 and g["height_cap_m"] == 2.0  # no z_max asked: the default
     rows, cols = g["shape"]
@@ -235,7 +251,7 @@ def test_an_open_leaf_is_reported_and_narrows_the_gap(nav: Nav) -> None:
 
 def test_grid_and_points_parameters_are_checked(rooms_map: Nav) -> None:
     for q in ("cell_m=0", "cell_m=x", "z_min=1&z_max=0.5", "footprint_radius_m=-1",
-              "cell_m=nan", "version=0"):
+              "cell_m=nan", "z_max=x"):
         doc = rooms_map.get(f"/api/maps/house/grid?{q}", status=400)
         assert doc["error"]["code"] == "invalid_request"
     for q in ("", "min=0,0,0", "min=0,0&max=1,1,1", "min=0,0,0&max=a,1,1",
@@ -270,10 +286,7 @@ def test_points_inside_a_box_are_thinned_and_capped(nav: Nav) -> None:
 def test_object_regions_hook(rooms_map: Nav) -> None:
     from oh_my_slam.service import nav as navmod
 
-    s = rooms_map.service
-    assert s.derived is not None
-    dv = s.derived.get("house", 1)
-    ans = navmod.grid(dv, navmod.Ids(s.store), 0.05, 0.05, 1.8, None)
+    ans = navmod.grid(derived(rooms_map, "house"), navmod.Ids(rooms_map.service.store), 0.05, 0.05, 1.8, None)
     objs = [{"id": 1, "centre_m": [2.0, 2.0, 0.4], "size_m": [0.5, 0.5, 0.8], "yaw_deg": 10.0},
             {"id": 2, "centre_m": [6.0, 2.0, 0.4], "size_m": [0.5, 0.5, 0.8]},
             {"id": 3, "centre_m": [20.0, 20.0, 0.4], "size_m": [0.5, 0.5, 0.8]},
@@ -340,8 +353,10 @@ def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> Non
         frames.append({"name": f"q{i}", "image": f"q{i}", "camera_id": "cam"})
     frames[1]["prior"] = metric(truth[1])
     frames[1]["height_above_floor_m"] = 1.3
+    before = nav.get("/api/maps/room", "MapSummary")
     doc = nav.locate("room", {"frames": frames}, files)
-    assert "job" not in doc and doc["map_version"] == 1 and doc["scale_source"] == "priors"
+    assert "job" not in doc and doc["updated_at"] == before["updated_at"]
+    assert doc["scale_source"] == "priors"
     for res, T in zip(doc["frames"], truth, strict=True):
         assert res["status"] == "located" and res["reason"] is None
         err = np.linalg.norm(np.asarray(res["T_map_cam"])[:3, 3] - T[:3, 3])
@@ -450,21 +465,21 @@ def test_locate_with_update_map_also_queues_an_ordinary_update(
                       {"name": "k0", "image": "q", "camera_id": "cam"}]}
     files = {"q": img, "w": plain(320, 240)}
     bare = nav.locate("room", {**req, "update_map": False}, files)
-    assert "job" not in bare and nav.service.store.latest("room") == 1
+    assert "job" not in bare and updated_at(nav) == bare["updated_at"]
     seen: list[Any] = []
     submit = nav.service.jobs.submit
     nav.monkeypatch.setattr(nav.service.jobs, "submit",
                             lambda *a, **k: seen.append(a[1]) or submit(*a, **k))
     doc = nav.locate("room", {**req, "update_map": True}, files)
     job = doc.pop("job")
-    assert doc == bare and doc["map_version"] == 1
+    assert doc == bare
     assert [f["status"] for f in doc["frames"]] == ["located", "rejected", "located"]
     assert job["state"] == "queued" and job["map"] == "room" and job["inputs"] is None
     (work,) = seen
     assert [f.prior for f in work.frames] == [metric(off), None, None]  # as sent
     assert list(work.cameras) == ["cam2"] and work.accept_if is None and work.labels == []
     done = _ended(nav, job["job_id"])
-    assert done["state"] == "committed" and done["result_version"] == 2, done
+    assert done["state"] == "committed" and done["updated_at"] > bare["updated_at"], done
     q, wall, k0 = done["inputs"]
     assert q["status"] == "registered" and q["T_map_cam"] is not None
     assert (wall["status"], wall["reason"]) == ("rejected", "plain")
@@ -483,6 +498,7 @@ def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
     nav, room, K = room_map
     img, _ = _q(nav, room, K)
     ran: list[int] = []
+    before = updated_at(nav)
     real = nav_mod.locate
     monkeypatch.setattr(nav_mod, "locate", lambda *a: ran.append(1) or real(*a))
     f = {"name": "q", "image": "q", "camera_id": "cam"}
@@ -494,7 +510,7 @@ def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
         e = nav.locate(name, {**req, **more}, files, status)["error"]
         assert e["code"] == code and e["details"].get("field") == field, e
 
-    refused(400, "invalid_request", "update_map", version=1)
+    refused(400, "invalid_request", "version", version=1)  # no request asks for a past state
     refused(404, "map_not_found", name="nomap")  # only the updates endpoint makes a map
     refused(400, "invalid_request", "labels", labels=["mug"])
     refused(400, "invalid_request", "accept_if", accept_if={})
@@ -517,13 +533,17 @@ def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
         m.setattr(app_mod, "update_work", bad)
         refused(409, "camera_conflict", "cameras.cam")
     assert ran == [] and nav.service.jobs.active_jobs("room") == []
-    assert nav.service.store.latest("room") == 1 and nav.service.store.names() == {"room"}
+    assert updated_at(nav) == before and nav.service.store.names() == {"room"}
 
 
 def _made_again(nav: Nav, name: str) -> None:
     """The map as if it was deleted and another one made under its name."""
     store = nav.service.store
-    store._write_meta(name, {**store.require(name), "created_at": "2020-01-01T00:00:00.000Z"})
+    with store.reading(name) as now:
+        shutil.copytree(now.mapper, store.work / "again")
+        rec, objects, cameras = dict(now.record), now.objects(), now.cameras
+    assert store.delete(name)
+    store.commit(name, rec, store.work / "again", objects, cameras)
 
 
 @pytest.mark.parametrize("again", [False, True])
@@ -535,17 +555,19 @@ def test_the_job_of_update_map_starts_on_the_located_map_only(
     store = nav.service.store
     img, _ = _q(nav, room, K)
     req = {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}], "update_map": True}
-    with nav.service.jobs.holding("room"):  # the job waits while the map goes
-        job = nav.locate("room", req, {"q": img})["job"]
-        if again:
-            _made_again(nav, "room")
-        else:
-            assert store.delete("room")
+    nav.service.jobs.stop()  # the job waits while the map goes
+    job = nav.locate("room", req, {"q": img})["job"]
+    if again:
+        _made_again(nav, "room")
+    else:
+        assert store.delete("room")
+    before = store.map_list()
+    nav.service.jobs.start()
     done = _ended(nav, job["job_id"])
-    assert done["state"] == "failed" and done["result_version"] is None, done
+    assert done["state"] == "failed" and done["updated_at"] is None, done
     assert done["error"]["code"] == "map_not_found" and not done["error"]["retryable"]
     assert store.names() == ({"room"} if again else set())
-    assert store.latest("room") == (1 if again else None)
+    assert store.map_list() == before
 
 
 def test_no_job_is_queued_when_locate_answers_an_error(
@@ -593,8 +615,8 @@ def test_a_map_that_holds_a_recorded_pose_file_loads_as_any_other(
     nav, room, K = room_map
     img, T = _q(nav, room, K)
     path = nav.service.store.dir("room") / "pose.json"
-    path.write_text(json.dumps({"map_version": 1, "name": "q", "T_map_cam": T.tolist()}))
-    assert nav.get("/api/maps/room", "MapSummary")["map_version"] == 1
+    path.write_text(json.dumps({"name": "q", "T_map_cam": T.tolist()}))
+    assert nav.get("/api/maps/room", "MapSummary")["frames"] > 0
     for gone in ("pose", "frames", "frames/image?frame=k0"):
         e = nav.get(f"/api/maps/room/{gone}", status=404)["error"]
         assert e["code"] == "invalid_request" and e["details"]["field"] == "path"
@@ -635,8 +657,6 @@ def test_locate_requests_are_validated(room_map: tuple[Nav, Any, Any]) -> None:
 
 
 def test_locate_with_a_new_camera_and_masks(room_map: tuple[Nav, Any, Any]) -> None:
-    from tests.fakes.service import png16  # noqa: F401  (16-bit helper unused: masks are 8-bit)
-
     nav, room, K = room_map
     from tests.synth.scene import look_at, render
 
@@ -657,16 +677,15 @@ def test_locate_with_a_new_camera_and_masks(room_map: tuple[Nav, Any, Any]) -> N
     assert nav.locate("room", bad_cam, {"q": _png(rgb), "small": _png(mask[:10, :10])}, 400)
 
 
-# -- derived versions ------------------------------------------------------------------------------
+# -- derived states ------------------------------------------------------------------------------
 
 
-def test_versions_derive_incrementally_and_rebuild_when_a_pose_moves(
+def test_a_state_extends_the_one_before_and_rebuilds_when_a_pose_moves(
         rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.mapping import navgrid
 
     s = rooms_map.service
-    assert s.derived is not None
-    s.derived.get("house", 1)  # derived (the worker may still be at it)
+    first = derived(rooms_map, "house")
     calls: list[str] = []
     real = navgrid.Volume.integrate
 
@@ -675,23 +694,19 @@ def test_versions_derive_incrementally_and_rebuild_when_a_pose_moves(
         return real(self, key, *a, **k)
 
     monkeypatch.setattr(navgrid.Volume, "integrate", spy)
-    v1 = s.store.version("house", 1)
-    rec = {k: v for k, v in v1.items() if k not in ("version", "created_at")}
-    s.store.commit("house", rec, None)  # the same frames: nothing to integrate
-    assert s.derived.get("house", 2).volume().frames.keys() == s.derived.get("house", 1
-                                                                              ).volume().frames.keys()
+    recommit(s.store, "house", lambda rec: None)  # the same frames: nothing to integrate
+    same = derived(rooms_map, "house")
+    assert same is not first
+    assert same.volume().frames.keys() == first.volume().frames.keys()
     assert calls == []
-    moved = [dict(f) for f in rec["frames"]]
-    T = np.asarray(moved[0]["T_map_cam"])
-    T[0, 3] += 0.05
-    moved[0]["T_map_cam"] = T.tolist()
-    s.store.commit("house", {**rec, "frames": moved}, None)
-    s.derived.get("house", 3)
-    assert len(calls) == len(moved)  # all of them again
-    for n in (1, 2, 3):  # the cache keeps CACHE_VERSIONS versions; older ones load again
-        assert s.derived.get("house", n).version == n
-    g = rooms_map.get("/api/maps/house/grid?version=1", "Grid")
-    assert g["map_version"] == 1
+
+    def move(rec: dict[str, Any]) -> None:
+        rec["frames"][0]["T_map_cam"][0][3] += 0.05
+
+    recommit(s.store, "house", move)
+    assert len(calls) == len(derived(rooms_map, "house").record["frames"])  # all of them again
+    # in memory: the current state only
+    assert list(s.derived._states) == [derived(rooms_map, "house").state.id]  # type: ignore[union-attr]
 
 
 def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
@@ -700,45 +715,39 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
     s = nav.service
     assert s.derived is not None
     cams = {"cam": CAM320, "high": {**CAM320, "height_above_floor_m": 1.0}}
-    s.store.add_cameras("bare", cams, {})
     T = rooms.camera(1.0, 1.0, 1.2, 0.0)
 
-    def rec(frames: list[dict[str, Any]], floor: float | None = None) -> dict[str, Any]:
-        return {"kind": "update", "engine": "anchored", "sim3": Sim3().to_dict(), "scale_source": "priors",
-                "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "floor_z_m": floor,
-                "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}}
+    def put(frames: list[dict[str, Any]], floor: float | None = None, **more: Any
+            ) -> DerivedState:
+        commit(s.store, "bare", {
+            "engine": "anchored", "sim3": Sim3().to_dict(), "scale_source": "priors",
+            "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "floor_z_m": floor,
+            "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}, **more}, cams)
+        return derived(nav, "bare")
 
     f = {"name": "a", "camera_id": "cam", "T_map_cam": T.tolist(), "sigma_pos_m": 0.01,
-         "sigma_rot_deg": 0.1, "pose_state": "provisional", "added_version": 1}
-    n = s.store.commit("bare", rec([f]), None)
-    dv = s.derived.get("bare", n)
+         "sigma_rot_deg": 0.1, "pose_state": "provisional"}
+    dv = put([f])
     assert dv.floor_z == pytest.approx(0.2)  # 1 m below the lowest camera
     assert dv.meta["keyframes"] == [] and dv.cloud()["xyz"].shape == (0, 3)
     g = nav.get("/api/maps/bare/grid", "Grid")
     state = decode(g["layers"]["state"])
     assert (state == 1).sum() >= 1 and g["regions"] == [] or True
-    n = s.store.commit("bare", rec([{**f, "camera_id": "high"},
-                                    {**f, "name": "ghost", "camera_id": "gone"}]), None)
-    assert s.derived.get("bare", n).floor_z == pytest.approx(0.2)
-    assert len(s.derived.get("bare", n).stands) == 1
-    n = s.store.commit("bare", rec([]), None)
-    assert s.derived.get("bare", n).floor_z == 0.0
-    n = s.store.commit("bare", rec([f], floor=-0.5), None)
-    assert s.derived.get("bare", n).floor_z == -0.5
-    assert s.derived.get("bare", n).floor_sigma == FLOOR_SIGMA_DEFAULT_M  # an older record
-    # an oms/2.2 record holds the version's one floor estimate: the grid uses it as is
-    n = s.store.commit("bare", {**rec([f], floor=-0.3), "floor_sigma_m": 0.025}, None)
-    dv = s.derived.get("bare", n)
+    dv = put([{**f, "camera_id": "high"}, {**f, "name": "ghost", "camera_id": "gone"}])
+    assert dv.floor_z == pytest.approx(0.2) and len(dv.stands) == 1
+    assert put([]).floor_z == 0.0
+    dv = put([f], floor=-0.5)
+    assert dv.floor_z == -0.5 and dv.floor_sigma == FLOOR_SIGMA_DEFAULT_M  # an older record
+    # an oms/2.2 record holds the map's one floor estimate: the grid uses it as is
+    dv = put([f], floor=-0.3, floor_sigma_m=0.025)
     assert (dv.floor_z, dv.floor_sigma) == (-0.3, 0.025)
-    g = nav.get(f"/api/maps/bare/grid?version={n}", "Grid")
+    g = nav.get("/api/maps/bare/grid", "Grid")
     assert (g["floor_z_m"], g["floor_sigma_m"]) == (-0.3, 0.025)
     # a perfectly flat floor's spread is 0: reported as it is, not as the default (map.md §6)
-    n = s.store.commit("bare", {**rec([f], floor=-0.3), "floor_sigma_m": 0.0}, None)
-    assert s.derived.get("bare", n).floor_sigma == 0.0
-    assert nav.get(f"/api/maps/bare/grid?version={n}", "Grid")["floor_sigma_m"] == 0.0
-    n = s.store.commit("bare", {**rec([f]), "floor_sigma_m": 0.025}, None)  # no floor found
-    assert s.derived.get("bare", n).floor_z == pytest.approx(0.2)
-    s.derived.committed("nomap", 1)  # a failed derivation is logged, the worker goes on
+    assert put([f], floor=-0.3, floor_sigma_m=0.0).floor_sigma == 0.0
+    assert nav.get("/api/maps/bare/grid", "Grid")["floor_sigma_m"] == 0.0
+    assert put([f], floor_sigma_m=0.025).floor_z == pytest.approx(0.2)  # no floor found
+    s.derived._queue.put("nomap")  # a map deleted meanwhile is passed over
     s.derived.stop()
     s.derived.stop()
 
@@ -755,20 +764,22 @@ def test_derived_floor_from_the_volume_doors_and_unhashed_images(nav: Nav) -> No
     assert job["state"] == "committed"
     s = nav.service
     assert s.derived is not None
-    v = s.store.version("f", 1)
-    rec = {k: val for k, val in v.items() if k not in ("version", "created_at", "floor_sigma_m")}
-    rec["floor_z_m"] = None  # a record without a floor: the volume's
-    dv = s.derived.get("f", s.store.commit("f", rec, None))
+
+    def without_floor(rec: dict[str, Any]) -> None:
+        rec["floor_z_m"] = None  # a record without a floor: the volume's
+        del rec["floor_sigma_m"]
+
+    recommit(s.store, "f", without_floor)
+    dv = derived(nav, "f")
     assert dv.floor_z == pytest.approx(-0.025, abs=0.03)
     assert dv.meta["doors"] == [pytest.approx([4.05, 1.95]), pytest.approx([6.0, 3.0])]
     assert [d["id"] for d in dv.meta["door_leaves"]] == [5]
     assert dv.meta["objects"][1]["yaw_deg"] == 0.0
     (p,) = nav.get("/api/maps/f/grid", "Grid")["passages"]
     assert p["kind"] == "door" and [lf["object_id"] for lf in p["leaves"]] == [5]
-    rec["frames"] = [{k: val for k, val in fr.items() if k != "sha256"} for fr in rec["frames"]]
-    n = s.store.commit("f", rec, None)
+    recommit(s.store, "f", lambda rec: [fr.pop("sha256") for fr in rec["frames"]])
     # keyed by the stored keyframes' own bytes
-    assert s.derived.get("f", n).meta["keys"].keys() == dv.meta["keys"].keys()
+    assert derived(nav, "f").meta["keys"].keys() == dv.meta["keys"].keys()
 
 
 def test_yaw_of_boxes() -> None:
@@ -781,40 +792,40 @@ def test_yaw_of_boxes() -> None:
 
 
 def test_derived_edges(rooms_map: Nav, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import shutil
-
     from oh_my_slam.mapping.anchored import KF_DIR
 
     s = rooms_map.service
     d = s.derived
     assert d is not None
-    d.get("house", 1)
-    v1 = s.store.version("house", 1)
-    rec = {k: v for k, v in v1.items() if k not in ("version", "created_at")}
     # a frame whose depth the mapper no longer has, and one whose image is unreadable
-    mapper = s.store.mapper_dir("house")
-    (mapper / KF_DIR / f"{rec['frames'][0]['internal']}.depth.npy").unlink()
-    bad = mapper / KF_DIR / f"{rec['frames'][1]['internal']}.jpg"
-    bad.write_bytes(b"not an image")
-    frames = [dict(f) for f in rec["frames"]]
-    frames[1].pop("sha256")
-    moved = np.asarray(frames[0]["T_map_cam"])
-    moved[1, 3] += 0.1
-    frames[0]["T_map_cam"] = moved.tolist()
-    n2 = s.store.commit("house", {**rec, "frames": frames}, None)
-    dv2 = d.get("house", n2)
-    assert frames[0]["name"] not in dv2.volume().frames
-    assert frames[1]["name"] not in dv2.meta["keyframes"]
-    n3 = s.store.commit("house", rec, None)
-    d.get("house", n2)
-    shutil.rmtree(d.dir("house") / str(n2))  # version 3 grows from version 1
-    with d._lock:
-        d._cache.clear()
-    assert d.get("house", n3).meta["version"] == n3
-    assert d._features("house", "nokey", tmp_path / "missing.jpg") is None
+    now = state(s.store, "house")
+    names = [now.record["frames"][i]["name"] for i in (0, 1)]
+    files = [now.record["frames"][i]["internal"] for i in (0, 1)]
+    (now.mapper / KF_DIR / f"{files[0]}.depth.npy").unlink()
+    (now.mapper / KF_DIR / f"{files[1]}.jpg").write_bytes(b"not an image")
+
+    def change(rec: dict[str, Any]) -> None:
+        rec["frames"][1].pop("sha256")
+        rec["frames"][0]["T_map_cam"][1][3] += 0.1
+
+    recommit(s.store, "house", change)
+    dv = derived(rooms_map, "house")
+    assert names[0] not in dv.volume().frames and names[1] not in dv.meta["keyframes"]
+    assert d._features(tmp_path, "nokey", tmp_path / "missing.jpg") is None
+    # a state its commit could not derive: the first read does
+    monkeypatch.setattr(s.store, "preparing", [])
+    recommit(s.store, "house", lambda rec: None)
+    now = state(s.store, "house")
+    assert rooms_map.get("/api/maps/house/grid", "Grid")["updated_at"] == now.updated_at
+    assert (now.derived / "meta.json").exists()
     # a commit listener's failure never fails the commit
-    s.store.listeners.append(lambda name, n: 1 / 0)
-    assert s.store.commit("house", rec, None) == n3 + 1
+    s.store.listeners.append(lambda name: 1 / 0)
+    last = recommit(s.store, "house", lambda rec: None)
+    assert last == updated_at(rooms_map, "house") > now.updated_at
+    # nor does a failed derivation stop the worker
+    monkeypatch.setattr(d, "index", lambda dv: 1 / 0)
+    d._queue.put("house")
+    d.stop()
 
 
 def test_ids_match_by_centre_and_area(tmp_path: Path) -> None:
@@ -850,8 +861,12 @@ def test_locate_uses_the_map_s_camera_mask_and_a_repeated_camera(
     cam = {"fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240}
     P = look_at(np.array([1.4, 0.4, 1.3]), np.array([0.0, 0.0, 0.5]))
     img = _png(render(room, P, K).rgb)
-    nav.service.store.add_cameras("room", {"masked": {**cam, "ignore_mask": "m"}},
-                                  {"masked": ("digest", _png(mask))})
+    recommit(nav.service.store, "room", lambda rec: rec["cameras"].update(
+        masked={**cam, "ignore_mask": "m"}))
+    with nav.service.store.reading("room") as now:
+        shutil.copytree(now.mapper, nav.service.store.work / "masked")
+        nav.service.store.commit("room", dict(now.record), nav.service.store.work / "masked",
+                                 now.objects(), masks={"masked": ("digest", _png(mask))})
     f = {"name": "q", "image": "q", "camera_id": "masked"}
     doc = nav.locate("room", {"frames": [f], "cameras": {"cam": cam}}, {"q": img})
     assert doc["frames"][0]["status"] == "located"
@@ -875,10 +890,9 @@ def test_passages_do_not_depend_on_the_cell_size(rooms_map: Nav) -> None:
 
 def test_a_commit_prepares_the_locate_index_and_the_read_answers(
         rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R23/R24: the version a commit publishes already holds its locate index and its objects
-    answer (prepared before publication, once); grid answers are kept per version and
-    parameters; the map's latest version is never evicted by reads of others; and a read never
-    waits for the lock a derivation of another version holds."""
+    """R23/R24: a committed state already holds its locate index and its objects answer (prepared
+    before the commit, once); grid answers are kept per state and parameters; and a read never
+    waits for the lock a derivation of another state holds."""
     import threading
 
     from oh_my_slam.service import derived as derived_mod
@@ -886,7 +900,7 @@ def test_a_commit_prepares_the_locate_index_and_the_read_answers(
 
     s = rooms_map.service
     assert s.derived is not None
-    dv = s.derived.get("house", 1)
+    dv = derived(rooms_map, "house")
     assert dv._index is not None and ("objects",) in dv._answers  # before any read
     assert ("grid", 0.05, 0.05, 1.8, None, 2.0) in dv._answers
     built: list[int] = []
@@ -899,29 +913,33 @@ def test_a_commit_prepares_the_locate_index_and_the_read_answers(
     T = rooms.tour()[0]
     img = rooms_map.backend.add(textured(1000), T)
     rooms_map.locate("house", {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]}, {"q": img})
-    assert built == []  # the committed version's index: no locate builds it
+    assert built == []  # the committed state's index: no locate builds it
     rooms_map.get("/api/maps/house/objects", "Objects")
     for _ in range(2):
         rooms_map.get("/api/maps/house/grid", "Grid")  # the default grid: the objects' own
         rooms_map.get("/api/maps/house/grid?cell_m=0.1", "Grid")
     assert grids == [0.1]  # one computation per parameters
-    # many versions read: the latest stays in memory
-    rec = {k: v for k, v in s.store.version("house").items() if k not in ("version", "created_at")}
-    for _ in range(derived_mod.CACHE_VERSIONS + 2):
-        s.store.commit("house", {**rec, "job_id": None}, None)
-    latest = s.store.latest("house")
-    assert latest is not None
-    top = s.derived.get("house", latest)
-    for n in range(1, latest):
-        s.derived.get("house", n)
-    assert s.derived.get("house", latest) is top
-    # a derivation of the next version holds only its own lock
-    with s.derived._version_lock("house", latest + 1):
-        got: list[Any] = []
-        t = threading.Thread(target=lambda: got.append(s.derived.get("house", 1)))  # type: ignore[union-attr]
-        t.start()
-        t.join(10)
-        assert got and got[0].version == 1
+    # a derivation of another state holds only its own lock
+    top = derived(rooms_map, "house")
+    other = State("house", s.store.states / "other", dict(top.record))
+    held, go = threading.Event(), threading.Event()
+
+    def deriving(*_: Any) -> None:
+        held.set()
+        go.wait(10)
+        raise RuntimeError("stopped")
+
+    def read_other() -> None:
+        with pytest.raises(RuntimeError):
+            s.derived.get(other)  # type: ignore[union-attr]
+
+    monkeypatch.setattr(s.derived, "_derive", deriving)
+    t = threading.Thread(target=read_other)
+    t.start()
+    assert held.wait(10)
+    assert derived(rooms_map, "house") is top
+    go.set()
+    t.join(10)
     # an answer computed once even when two reads ask at once
     calls: list[int] = []
     gate = threading.Event()
@@ -940,7 +958,7 @@ def test_a_commit_prepares_the_locate_index_and_the_read_answers(
     for x in ts:
         x.join(10)
     assert out == [7, 7] and calls == [1]
-    for k in range(derived_mod.ANSWERS + 1):  # bounded per version
+    for k in range(derived_mod.ANSWERS + 1):  # bounded per state
         top.answer(("n", k), lambda: 0)
     assert len(top._answers) == derived_mod.ANSWERS
 
@@ -949,36 +967,29 @@ def test_a_failed_read_answer_never_fails_the_commit(nav: Nav) -> None:
     s = nav.service
     assert s.derived is not None
 
-    def boom(dv: Any, files: Any) -> None:
+    def boom(dv: Any) -> None:
         raise RuntimeError("test")
 
     s.derived.prepared.append(boom)
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour()[:3])
     assert nav.update("house", frames, files, {"cam": CAM320})["state"] == "committed"
-    assert nav.get("/api/maps/house/objects", "Objects")["map_version"] == 1
+    assert nav.get("/api/maps/house/objects", "Objects")["updated_at"] == updated_at(nav, "house")
 
 
-def test_derived_versions_kept_prepared_and_reloaded(rooms_map: Nav) -> None:
-    """A version published while its commit finishes is the one preparation derived; an entry
-    that is already the pinned latest stays pinned; a version dropped from memory loads again,
-    its objects answer from disk."""
+def test_a_state_read_after_a_restart_loads_what_its_commit_derived(
+        rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
     s = rooms_map.service
-    d = s.derived
+    d, dv = s.derived, derived(rooms_map, "house")
     assert d is not None
-    dv = d.get("house", 1)
-    key = next(iter(d._latest.values()))[0]
-    d._keep(key, dv, latest=False)  # already the latest: stays pinned, not cached twice
-    assert key not in d._cache and d.get("house", 1) is dv
-    d._latest.clear()
-    d._cache.clear()
-    d._prepared[("house", 1)] = dv  # as between preparation and the commit listener
-    assert d.get("house", 1) is dv
-    d._prepared.clear()
-    d._latest.clear()
-    d._cache.clear()
-    again = d.get("house", 1)
+    before = rooms_map.get("/api/maps/house/objects", "Objects")
+    with d._lock:
+        d._states.clear()
+    monkeypatch.setattr(d, "_derive", lambda *a: 1 / 0)
+    again = derived(rooms_map, "house")
     assert again is not dv and ("objects",) not in again._answers
-    assert rooms_map.get("/api/maps/house/objects", "Objects")["map_version"] == 1  # from disk
+    monkeypatch.setattr(objects_read, "compute", lambda *a: 1 / 0)
+    assert rooms_map.get("/api/maps/house/objects", "Objects") == before  # from disk
+    assert again.volume().frames.keys() == dv.volume().frames.keys()
 
 
 def test_passage_observers_are_the_frames_with_depth() -> None:
@@ -1000,7 +1011,7 @@ def test_passage_observers_are_the_frames_with_depth() -> None:
 
 
 def test_a_prior_without_a_placer_is_used_as_sent() -> None:
-    """A version without a stored mapper map places no prior (``nav.placer`` None)."""
+    """A state whose mapper map says nothing of the priors places none (``DerivedState.placer``)."""
     from oh_my_slam.service import nav as service_nav
     from oh_my_slam.service.cameras import Camera
 
@@ -1012,9 +1023,9 @@ def test_a_prior_without_a_placer_is_used_as_sent() -> None:
     assert q.prior is not None and np.allclose(q.prior, T)
 
 
-def test_the_last_asked_grids_are_ready_after_each_new_version(rooms_map: Nav) -> None:
+def test_the_last_asked_grids_are_ready_after_each_commit(rooms_map: Nav) -> None:
     """map.md §6 "Prepared answers": the last two grids asked for with parameters of their own
-    are computed for the next version without a request; the default one replaces neither."""
+    are computed for the next state without a request; the default one replaces neither."""
     from oh_my_slam.service import nav as service_nav
 
     url = "/api/maps/house/grid?z_max=1.2&footprint_radius_m=0.15825"
@@ -1028,7 +1039,7 @@ def test_the_last_asked_grids_are_ready_after_each_new_version(rooms_map: Nav) -
     frames[0]["prior"]["T_map_cam"][0][3] += 0.4  # a stand of its own, no pose duplicate
     job = rooms_map.update("house", frames, files, {})
     assert job["state"] == "committed", str(job["quality"])
-    dv = rooms_map.service.derived.get("house", job["result_version"])
+    dv = derived(rooms_map, "house")
     deadline = time.monotonic() + 30
     while key not in dv._answers and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -1039,50 +1050,32 @@ def test_the_last_asked_grids_are_ready_after_each_new_version(rooms_map: Nav) -
 
     rooms_map.monkeypatch.setattr(service_nav, "grid", computed)
     new = rooms_map.get(url, "Grid")
-    assert new["map_version"] == job["result_version"] > old["map_version"]
-    assert rooms_map.get(console, "Grid")["map_version"] == job["result_version"]
+    assert new["updated_at"] == job["updated_at"] > old["updated_at"]
+    assert rooms_map.get(console, "Grid")["updated_at"] == job["updated_at"]
     rooms_map.monkeypatch.undo()
-    # a look at an earlier version is not prepared for the later ones
     (prepare,), seen = rooms_map.service.derived.published, []
-    rooms_map.get("/api/maps/house/grid?version=1&z_max=0.9", "Grid")
     rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
                                   lambda dv, ids, *asked: seen.append(asked[:3]))
-    prepare(rooms_map.service.derived.get("house", 1))
-    assert seen == []  # nor is an earlier version itself
     prepare(dv)
     assert seen == [(0.1, 0.05, 1.8), (0.05, 0.05, 1.2)]
-
-
-def test_an_older_version_is_not_prepared(rooms_map: Nav) -> None:
-    """Only the latest version's grid is computed ahead (the real supersession)."""
-    derived = rooms_map.service.derived
-    old = derived.get("house", 1)
-    assert derived._is_latest(old)
-    frames, files = scene_frames(rooms_map, rooms.two_rooms(), rooms.tour()[:1], start=600)
-    frames[0]["prior"]["T_map_cam"][0][3] += 0.4
-    job = rooms_map.update("house", frames, files, {})
-    assert job["state"] == "committed", str(job["quality"])
-    derived.get("house", job["result_version"])
-    seen: list[int] = []
-    derived.published.append(lambda dv: seen.append(dv.version))
-    derived._queue.put(("house", 1))
-    derived._queue.put(("house", job["result_version"]))
-    derived.stop()
-    assert 1 not in seen and job["result_version"] in seen
+    # a state that another commit replaced meanwhile: the newer one's own turn comes
+    recommit(rooms_map.service.store, "house", lambda rec: None)
+    seen.clear()
+    prepare(dv)
+    assert seen == []
 
 
 def test_a_refused_grid_is_not_remembered_and_a_deleted_map_is_forgotten(rooms_map: Nav) -> None:
     from oh_my_slam.service import nav as service_nav
 
-    derived = rooms_map.service.derived
-    dv, (prepare,) = derived.get("house", 1), derived.published
+    dv, (prepare,) = derived(rooms_map, "house"), rooms_map.service.derived.published
     real, seen = service_nav.grid_answer, []
 
     def refuse(*_: Any) -> Any:
         raise service_nav.invalid("cell_m", "too many cells")
 
     def prepared() -> list[Any]:
-        """The parameters the next version's grid would be computed with."""
+        """The parameters the next state's grid would be computed with."""
         seen.clear()
         rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
                                       lambda dv, ids, *asked: seen.append(asked))
@@ -1099,7 +1092,7 @@ def test_a_refused_grid_is_not_remembered_and_a_deleted_map_is_forgotten(rooms_m
     for z in (1.2, 1.3, 1.2):
         rooms_map.get(f"/api/maps/house/grid?z_max={z}", "Grid")
     assert [a[2] for a in prepared()] == [1.2, 1.3]
-    # one that this version refuses does not take the other's turn
+    # one that this state refuses does not take the other's turn
     rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
                                   lambda dv, ids, *a: seen.append(a[2]) or refuse())
     seen.clear()

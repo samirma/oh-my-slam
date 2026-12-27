@@ -2,12 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.27. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/3.0. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
-      "pattern": "^oms/2\\.[0-9]+$",
-      "description": "Schema version of the body, oms/2.<minor>; minors are additive except the single-client in-step removals, narrowings and meaning changes recorded in high_level_spec.md section 7."
+      "pattern": "^oms/3\\.[0-9]+$",
+      "description": "Schema version of the body, oms/3.<minor>; what a minor may change is in high_level_spec.md section 7."
+    },
+    "UpdatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "description": "The instant of the map's last commit, UTC to the millisecond: it names the state of the map the answer comes from. Strictly increasing from commit to commit of a map (map.md section 2)."
     },
     "Mat4": {
       "type": "array",
@@ -899,7 +905,7 @@
             "number",
             "null"
           ],
-          "description": "New scale over the previous version's; null on a map's first update."
+          "description": "New scale over the base state's; null on a map's first update."
         },
         "gauge_shift": {
           "oneOf": [
@@ -910,7 +916,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the map moved: the median translation and rotation of the previous version's keyframes in the version that would be committed (scale_ratio 1), those of reregistered and replaced left out; about 0 when none moved."
+          "description": "How far the map moved: the median translation and rotation of the base state's keyframes in the state that would be committed (scale_ratio 1), those of reregistered and replaced left out; about 0 when none moved."
         },
         "max_displacement_m": {
           "type": [
@@ -948,7 +954,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the previous version's keyframes moved (count <= that version's keyframes), those of reregistered and replaced left out; a stored keyframe moving beyond tolerance shows in max_m / max_deg and is gated by max_residual_m."
+          "description": "How far the base state's keyframes moved (count <= their number), those of reregistered and replaced left out; a stored keyframe moving beyond tolerance shows in max_m / max_deg and is gated by max_residual_m."
         },
         "rejected_share": {
           "type": "number",
@@ -1224,7 +1230,7 @@
               }
             }
           },
-          "description": "oms/2.16. The stored keyframes this job marked suspect (map.md section 4, Depth consistency, Suspect stored keyframes). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the committed version. Empty when none; dry runs predict it."
+          "description": "oms/2.16. The stored keyframes this job marked suspect (map.md section 4, Depth consistency, Suspect stored keyframes). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the job's commit. Empty when none; dry runs predict it."
         },
         "scale_check": {
           "type": [
@@ -1322,12 +1328,10 @@
         "progress",
         "eta_s",
         "created_at",
-        "provisional_version",
-        "result_version",
+        "updated_at",
         "inputs",
         "quality",
         "error",
-        "latest_version",
         "ended_at"
       ],
       "properties": {
@@ -1368,24 +1372,16 @@
           "type": "string",
           "format": "date-time"
         },
-        "base_version": {
-          "type": [
-            "integer",
-            "null"
+        "updated_at": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UpdatedAt"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "Version registration ran against; null for a new map and while the job is queued. A queued job starts from the latest version at that moment, a reverted one included, and reports the version it actually ran on."
-        },
-        "provisional_version": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "result_version": {
-          "type": [
-            "integer",
-            "null"
-          ]
+          "description": "The map's updated_at that the job's last commit made; null while it has committed nothing, so also when it ended without a commit."
         },
         "inputs": {
           "type": [
@@ -1460,13 +1456,6 @@
               "type": "null"
             }
           ]
-        },
-        "latest_version": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "Newest version this job has committed so far (provisional, fusing or final); null before any."
         },
         "ended_at": {
           "type": [
@@ -1645,7 +1634,7 @@
       "required": [
         "schema",
         "map",
-        "base_version",
+        "updated_at",
         "frames",
         "quality",
         "predicted_s",
@@ -1663,11 +1652,16 @@
         "map": {
           "type": "string"
         },
-        "base_version": {
-          "type": [
-            "integer",
-            "null"
-          ]
+        "updated_at": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UpdatedAt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The state of the map the frames were checked against; null for a new map."
         },
         "frames": {
           "type": "array",
@@ -1759,8 +1753,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
-        "latest_version",
+        "updated_at",
         "created_at",
         "frames",
         "provisional_frames",
@@ -1783,17 +1776,13 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "latest_version": {
-          "type": "integer",
-          "minimum": 1
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "created_at": {
           "type": "string",
-          "format": "date-time"
+          "format": "date-time",
+          "description": "The instant of the map's first commit: another value means that the map was deleted and made again."
         },
         "frames": {
           "type": "integer"
@@ -1846,92 +1835,7 @@
           "items": {
             "type": "string"
           },
-          "description": "oms/2.3: the version's label vocabulary (read-only): the union of its updates' labels, without the defaults. A label equal to a default stays here."
-        }
-      }
-    },
-    "VersionInfo": {
-      "type": "object",
-      "required": [
-        "version",
-        "created_at",
-        "kind",
-        "job_id",
-        "frames",
-        "objects"
-      ],
-      "properties": {
-        "version": {
-          "type": "integer"
-        },
-        "created_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "kind": {
-          "enum": [
-            "update",
-            "provisional",
-            "fusing",
-            "revert"
-          ]
-        },
-        "job_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "reverted_to": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "frames": {
-          "type": "integer"
-        },
-        "objects": {
-          "type": "integer"
-        }
-      }
-    },
-    "Versions": {
-      "type": "object",
-      "required": [
-        "schema",
-        "map",
-        "latest_version",
-        "versions"
-      ],
-      "properties": {
-        "schema": {
-          "$ref": "#/$defs/SchemaVersion"
-        },
-        "map": {
-          "type": "string"
-        },
-        "latest_version": {
-          "type": "integer"
-        },
-        "versions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/VersionInfo"
-          }
-        }
-      }
-    },
-    "RevertRequest": {
-      "type": "object",
-      "required": [
-        "to_version"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "to_version": {
-          "type": "integer",
-          "minimum": 1
+          "description": "oms/2.3: the map's label vocabulary (read-only): the union of its updates' labels, without the defaults. A label equal to a default stays here."
         }
       }
     },
@@ -1960,7 +1864,7 @@
         "id": {
           "type": "integer",
           "minimum": 1,
-          "description": "Map object id. In an AnalysisObject: the map's persistent id (unique across the map's whole version history, never reused) when the detection matched a map object (map and T_map_cam given), else a local id >= 1000000."
+          "description": "Map object id. In an AnalysisObject: the map's persistent id (unique over the map's life, never reused) when the detection matched a map object (map and T_map_cam given), else a local id >= 1000000."
         },
         "label": {
           "type": "string"
@@ -2048,8 +1952,6 @@
       "required": [
         "state",
         "moved_from_m",
-        "first_seen_version",
-        "last_seen_version",
         "region",
         "supported_by",
         "inside_of",
@@ -2073,12 +1975,6 @@
             }
           ]
         },
-        "first_seen_version": {
-          "type": "integer"
-        },
-        "last_seen_version": {
-          "type": "integer"
-        },
         "region": {
           "type": [
             "integer",
@@ -2094,8 +1990,7 @@
               "type": "object",
               "required": [
                 "kind",
-                "id",
-                "verified_version"
+                "id"
               ],
               "properties": {
                 "kind": {
@@ -2105,9 +2000,6 @@
                   ]
                 },
                 "id": {
-                  "type": "integer"
-                },
-                "verified_version": {
                   "type": "integer"
                 }
               }
@@ -2122,14 +2014,10 @@
             {
               "type": "object",
               "required": [
-                "id",
-                "verified_version"
+                "id"
               ],
               "properties": {
                 "id": {
-                  "type": "integer"
-                },
-                "verified_version": {
                   "type": "integer"
                 }
               }
@@ -2179,7 +2067,7 @@
               }
             }
           },
-          "description": "oms/2.4: up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A client label beats a default label whose score exceeds its own by no more than CLIENT_LABEL_MARGIN (README.md). Present whenever the version's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
+          "description": "oms/2.4: up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A client label beats a default label whose score exceeds its own by no more than CLIENT_LABEL_MARGIN (README.md). Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
         }
       },
       "description": "An object record of an objects read (map.md §5)."
@@ -2241,7 +2129,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
+        "updated_at",
         "objects"
       ],
       "allOf": [
@@ -2256,8 +2144,8 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer"
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "objects": {
           "type": "array",
@@ -2366,17 +2254,17 @@
         "sigma_centre_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. One-sigma uncertainty of centre_m as a horizontal 2-D RMS (sqrt of trace of xy covariance), metres. Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
+          "description": "oms/2.20. One-sigma uncertainty of centre_m as a horizontal 2-D RMS (sqrt of trace of xy covariance), metres. Present on every passage."
         },
         "sigma_width_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. One-sigma standard deviation of width_m in metres (along-gap jamb position uncertainty, with common-mode terms and map scale uncertainty). Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
+          "description": "oms/2.20. One-sigma standard deviation of width_m in metres (along-gap jamb position uncertainty, with common-mode terms and map scale uncertainty). Present on every passage."
         },
         "sigma_jambs_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. The larger of the two jamb points' horizontal 2-D RMS position sigmas, metres, so it bounds either jamb point. Optional in the schema so earlier minors' bodies validate; present on every passage from oms/2.20."
+          "description": "oms/2.20. The larger of the two jamb points' horizontal 2-D RMS position sigmas, metres, so it bounds either jamb point. Present on every passage."
         },
         "leaf": {
           "oneOf": [
@@ -2477,7 +2365,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
+        "updated_at",
         "origin_m",
         "cell_m",
         "shape",
@@ -2502,8 +2390,8 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer"
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "origin_m": {
           "$ref": "#/$defs/Vec2",
@@ -2600,7 +2488,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
+        "updated_at",
         "width",
         "height",
         "pixel_to_map"
@@ -2617,8 +2505,8 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer"
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "width": {
           "type": "integer"
@@ -2701,14 +2589,10 @@
             "$ref": "#/$defs/LocateFrame"
           }
         },
-        "version": {
-          "type": "integer",
-          "minimum": 1
-        },
         "update_map": {
           "type": "boolean",
           "default": false,
-          "description": "oms/2.25. Also start an ordinary update of the map with the same frames and cameras; the answer then carries job (api.md section 6, Adding the frames to the map). True with version is invalid_request (details.field update_map)."
+          "description": "oms/2.25. Also start an ordinary update of the map with the same frames and cameras; the answer then carries job (api.md section 6, Adding the frames to the map)."
         }
       }
     },
@@ -2931,7 +2815,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
+        "updated_at",
         "frames"
       ],
       "allOf": [
@@ -2946,8 +2830,8 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer"
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "frames": {
           "type": "array",
@@ -3541,7 +3425,7 @@
               "O3-jobs"
             ]
           },
-          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional and intermediate fusing versions, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list)."
+          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional frames and commits during fusion, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list)."
         },
         "timings": {
           "type": "object",
@@ -3593,14 +3477,14 @@
             "camera_conflict",
             "map_not_found",
             "job_not_found",
-            "version_gone",
+            "map_unreadable",
             "map_busy",
             "inference_unavailable",
             "out_of_memory",
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405)."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads."
         },
         "message": {
           "type": "string"
@@ -3613,7 +3497,7 @@
           "properties": {
             "field": {
               "type": "string",
-              "description": "For invalid_request: the body field or query parameter at fault, e.g. \"version\" on GET versions."
+              "description": "For invalid_request: the body field or query parameter at fault, e.g. \"frames[0].image\"."
             }
           },
           "description": "Machine-readable context; internal names the failing stage."
@@ -3640,7 +3524,7 @@
       "required": [
         "schema",
         "map",
-        "map_version",
+        "updated_at",
         "box_min_m",
         "box_max_m",
         "voxel_m",
@@ -3661,8 +3545,8 @@
         "map": {
           "type": "string"
         },
-        "map_version": {
-          "type": "integer"
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt"
         },
         "box_min_m": {
           "$ref": "#/$defs/Vec3"
@@ -3699,7 +3583,7 @@
       "properties": {
         "id": {
           "type": "integer",
-          "description": "Surface id: unique across the map's whole version history and never reused, even after a revert."
+          "description": "Surface id: unique over the map's life, never reused."
         },
         "height_m": {
           "type": "number"
@@ -3963,7 +3847,7 @@
               "type": "null"
             }
           ],
-          "description": "Null when used. from_unknown: the from frame is neither in the request nor stored in the base version (rejected, reverted, or its job did not commit). from_unconfirmed: the from frame is not image-confirmed (a stored kept_at_prior frame, or a job frame that ends unregistered; since oms/2.16 also a keyframe marked suspect). from_no_mount: the stored from frame has no mount. stale_mount / from_stale_mount: this frame's / the from frame's mount stamp lies beyond the tolerance. from_moving: a none motion from a stored frame that was not standing. no_match: fewer epipolar inliers between the two than the registration minimum. inconsistent: the images' relative rotation disagrees with the link's beyond its bound (rotation_residual_deg). engine: reserved (every engine now uses links)."
+          "description": "Null when used. from_unknown: the from frame is neither in the request nor stored in the map (rejected, or its job did not commit). from_unconfirmed: the from frame is not image-confirmed (a stored kept_at_prior frame, or a job frame that ends unregistered; since oms/2.16 also a keyframe marked suspect). from_no_mount: the stored from frame has no mount. stale_mount / from_stale_mount: this frame's / the from frame's mount stamp lies beyond the tolerance. from_moving: a none motion from a stored frame that was not standing. no_match: fewer epipolar inliers between the two than the registration minimum. inconsistent: the images' relative rotation disagrees with the link's beyond its bound (rotation_residual_deg). engine: reserved (every engine now uses links)."
         },
         "baseline_m": {
           "type": [
@@ -4004,12 +3888,10 @@
       "type": "object",
       "required": [
         "name",
-        "latest_version",
         "created_at",
         "updated_at",
         "frames",
         "objects",
-        "kept_versions",
         "running_job",
         "active_jobs"
       ],
@@ -4017,34 +3899,23 @@
         "name": {
           "type": "string"
         },
-        "latest_version": {
-          "type": "integer",
-          "minimum": 1
-        },
         "created_at": {
           "type": "string",
           "format": "date-time",
-          "description": "When the map was created, as its summary's created_at."
+          "description": "As the map summary's created_at."
         },
         "updated_at": {
-          "type": "string",
-          "format": "date-time",
-          "description": "When latest_version was committed."
+          "$ref": "#/$defs/UpdatedAt"
         },
         "frames": {
           "type": "integer",
           "minimum": 0,
-          "description": "Keyframes of latest_version, as its VersionInfo's frames."
+          "description": "The map's keyframes, as the map summary's frames."
         },
         "objects": {
           "type": "integer",
           "minimum": 0,
-          "description": "Object records of latest_version, as its VersionInfo's objects."
-        },
-        "kept_versions": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "How many versions the versions read lists."
+          "description": "The map's object records, as the map summary's objects."
         },
         "running_job": {
           "type": [
@@ -4076,10 +3947,10 @@
           "items": {
             "$ref": "#/$defs/MapEntry"
           },
-          "description": "Every map with a committed version, ascending by name; empty when there is none."
+          "description": "Every map that has a commit, ascending by name; empty when there is none."
         }
       },
-      "description": "oms/2.20 (O11). GET /api/maps: the maps of the service's data folder, for the operator console; answered from the store's index, no version read."
+      "description": "oms/2.20 (O11). GET /api/maps: the maps of the service's data folder, for the operator console; answered from the store's index, no map content read."
     },
     "JobEntry": {
       "type": "object",
@@ -4091,10 +3962,7 @@
         "eta_s",
         "created_at",
         "ended_at",
-        "base_version",
-        "provisional_version",
-        "result_version",
-        "latest_version",
+        "updated_at",
         "frames",
         "statuses",
         "accepted",
@@ -4141,31 +4009,14 @@
           ],
           "format": "date-time"
         },
-        "base_version": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "As the Job's."
-        },
-        "provisional_version": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "As the Job's."
-        },
-        "result_version": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "As the Job's."
-        },
-        "latest_version": {
-          "type": [
-            "integer",
-            "null"
+        "updated_at": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/UpdatedAt"
+            },
+            {
+              "type": "null"
+            }
           ],
           "description": "As the Job's."
         },

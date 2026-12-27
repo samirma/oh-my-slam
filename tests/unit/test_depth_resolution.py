@@ -20,6 +20,7 @@ import pytest
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import standpoint as sp
 from oh_my_slam.mapping.anchored import AnchoredMap, DepthCounts, Keyframe, Placement
+from tests.fakes.service import state
 from tests.synth.room import base_pose
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, client, dry, frames_for  # noqa: F401
@@ -281,7 +282,7 @@ def test_one_bad_frame_is_rejected_alone_and_the_rest_commits(
     assert p["t1"]["predicted_reason"] == "depth_inconsistent"
     assert p["t1"]["depth_inconsistent_with"] == st["t1"]["depth_inconsistent_with"]
     assert pred["quality"]["depth_pairs"] == q["depth_pairs"]
-    names = [f["name"] for f in client.version("m")["frames"]]
+    names = [f["name"] for f in client.record("m")["frames"]]
     assert "t1" not in names and {"t0", "t2", "t3"} <= set(names)
 
 
@@ -290,7 +291,7 @@ def test_most_of_the_update_contradicting_rejects_it_whole(
     """Two of three frames contradict: no consistent part remains (more than half), the update
     is rejected ``depth_inconsistent`` as before oms/2.16, nothing commits."""
     fr, files = frames_for(client, [base_pose(30.0 * k) for k in range(6)], tag="s")
-    assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
+    before = client.update("m", fr, files, cameras={"cam": CAM})["updated_at"]
     _corrupt(monkeypatch, {"t0", "t1"})
     fr, files = frames_for(client, [base_pose(15.0 + 30.0 * k) for k in range(3)], tag="t")
     job = client.update("m", fr, files)
@@ -301,15 +302,15 @@ def test_most_of_the_update_contradicting_rejects_it_whole(
     assert bad and all(r["outcome"] == "frame_rejected" and r["applied"] is False
                        for r in bad if {"t0", "t1"} & {r["a"], r["b"]})
     assert all(i["status"] == "registered" for i in job["inputs"])
-    assert client.service.store.latest("m") == 1
+    assert before is not None and client.updated_at() == before
 
 
 def test_a_stored_keyframe_contradicted_by_a_look_is_marked_suspect(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """A stored view whose depth the later look contradicts from several anchored standpoints
     is marked suspect: the look commits whole, ``quality.suspect_keyframes`` lists it with its
-    contradicting frames, the version records the mark (its record, the mapper's store), and from then on it is no reference, no
-    locate reference and never paired."""
+    contradicting frames, the map records the mark (its record, the mapper's store), and from then
+    on it is no reference, no locate reference and never paired."""
     fr, files = frames_for(client, [base_pose(20.0 * k) for k in range(9)], tag="b")
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
     real = AnchoredMap.sensor_depth
@@ -328,27 +329,27 @@ def test_a_stored_keyframe_contradicted_by_a_look_is_marked_suspect(
     sus = [r for r in q["depth_pairs"] if "b4" in (r["a"], r["b"]) and r["fails"]]
     assert sus and {r["outcome"] for r in sus} == {"keyframe_suspect"}
     assert pred["quality"]["suspect_keyframes"] == q["suspect_keyframes"]
-    store = client.service.store
-    rec = store.version("m", 2)
+    rec = client.record("m")
     assert all(not f.get("depth_suspect") for f in rec["frames"] if f["name"] != "b4")
     row = next(f for f in rec["frames"] if f["name"] == "b4")
-    assert row["depth_suspect"]["version"] == 2 and row["depth_suspect"]["contradicted_by"] == by
-    am = AnchoredMap.load(store.mapper_dir("m"))
+    assert row["depth_suspect"] == {"contradicted_by": by}
+    now = state(client.service.store)
+    am = AnchoredMap.load(now.mapper)
     kf = next(k for k in am.keyframes if k.name == "b4")
     assert kf.suspect == {"contradicted_by": by} and not kf.reference() and kf.usable()
     client.get("/api/maps/m/grid?cell_m=0.1", "Grid")
     assert client.service.derived is not None
-    meta = client.service.derived.get("m", 2).meta
+    meta = client.service.derived.get(now).meta
     assert "b4" not in meta["keyframes"] and "b3" in meta["keyframes"]
-    # a later job: the mark stays (version 3 copies it), b4 is never paired again
+    # a later job: the mark stays, b4 is never paired again
     monkeypatch.setattr(AnchoredMap, "sensor_depth", real)
     fr, files = frames_for(client, [base_pose(80.0)], tag="u")
     job = client.update("m", fr, files)
     assert job["state"] == "committed" and job["quality"]["suspect_keyframes"] == []
     assert all("b4" not in (r["a"], r["b"]) for r in job["quality"]["depth_pairs"])
     assert job["quality"]["depth_pairs"]
-    row = next(f for f in store.version("m", 3)["frames"] if f["name"] == "b4")
-    assert row["depth_suspect"]["version"] == 2
+    row = next(f for f in client.record("m")["frames"] if f["name"] == "b4")
+    assert row["depth_suspect"] == {"contradicted_by": by}
 
 
 def test_a_monocular_frame_registered_through_the_rejected_frame_goes_with_it(
@@ -410,5 +411,5 @@ def test_a_pending_mark_is_reported_when_not_applied(
     sus = [r for r in q["depth_pairs"] if "b4" in (r["a"], r["b"]) and r["fails"]]
     assert sus and all(r["outcome"] == "keyframe_suspect" and r["applied"] is False
                        for r in sus)
-    am = AnchoredMap.load(client.service.store.mapper_dir("m"))
+    am = AnchoredMap.load(state(client.service.store).mapper)
     assert all(k.suspect is None for k in am.keyframes)

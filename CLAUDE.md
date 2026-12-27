@@ -35,12 +35,12 @@ torch lives only in the inference server process: never import it in the service
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
   camera pose priors and camera parameters. A second, human audience — the operator — gets a
-  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U9); it creates, updates and deletes
+  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U10); it creates, updates and deletes
   maps and cancels jobs only on an explicit operator action, through the public API. It is no
   reason to keep a response field (exceptions: high_level_spec.md §1, Pruning).
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
-- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/2.x; minors are
+- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/3.x; minors are
   additive but for the recorded exceptions of high_level_spec.md §7; a package copy at
   `src/oh_my_slam/service/api.schema.json` must equal it). Requests are validated against it;
   tests check every response against it. `/api/openapi.json` and `SKILL.md` are generated from the
@@ -49,19 +49,21 @@ torch lives only in the inference server process: never import it in the service
 - **Capabilities.** `GET /api/health → capabilities` lists the groups really implemented (read it
   there, or `service/app.py` `CAPABILITIES`, rather than a list kept here); the order of work is
   high_level_spec.md §12.
-- **Map frame and versions.** The map frame is fixed by a map's first update (the metric priors'
+- **Map frame and state.** The map frame is fixed by a map's first update (the metric priors'
   frame when given — the main path: every robot starts with metric priors — else the drifting
   priors', else the first-camera rule) and never re-gauged: the mapper's frame is the map frame,
   each update places its frames in it, and what is placed moves only when a job re-registers a
-  frame kept at its prior or re-places frames under a changed prior scale (map.md §1, §2). Every
-  commit is an immutable integer version; reads name the version they answer from. Every metric
+  frame kept at its prior or re-places frames under a changed prior scale (map.md §1, §2). A map
+  has one current state: a commit replaces it whole, and answers name it by `updated_at`; there are
+  no map versions, no revert and no read of a past state (map.md §2). Every metric
   output carries `scale_source` and `scale_sigma_rel`.
 - **Camera poses.** A request carries and an answer gives a camera pose only for an image of the
-  request itself (high_level_spec.md §5).
-- **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O2 + O3
-  a job commits one version and fusion blocks it.
+  request itself (high_level_spec.md §5). The console reads the last update's camera from that
+  update's own job (`specs/ui.md` §14).
+- **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O3
+  a job commits once, after fusion, and fusion blocks it.
 - **Ownership** (import-linter in `pyproject.toml`, `tests/unit/test_ownership.py`): `service`
-  (HTTP, jobs, version store) > `mapping` (registration and anchoring, frame checks, fusion,
+  (HTTP, jobs, map store) > `mapping` (registration and anchoring, frame checks, fusion,
   objects, grid, the mapper's store, bird's-eye) > `segmentation`
   (detection, boxes, colours) > `reconstruction` (depth, point generation, cloud derivation) >
   `client` > `core`; `server` owns the models only. Nothing imports `service`; reconstruction never

@@ -1,13 +1,13 @@
 """The objects read (O8): ``GET /api/maps/{name}/objects`` (map.md §5) [``Objects``].
 
-An anchored map commits each version's object records and surfaces with it
-(``versions/<n>.objects.json``, written by ``prior_first`` from ``mapping.anchored_objects``);
-this module adds each object's ``region`` from the version's default grid (``nav.object_regions``,
-5 cm cells, the default band, the answer a default ``GET grid`` shares) and keeps the answer per
-version (``derived/<n>/objects.json``, and in memory: ``DerivedVersion.answer``), computed when
-the version is prepared, before it is published, so a read only returns it.
+A commit stores the state's object records and surfaces (``State.objects``, made by
+``mapping.anchored_objects``); this module adds each object's ``region`` from the state's default
+grid (``nav.object_regions``, 5 cm cells, the default band, the answer a default ``GET grid``
+shares) and keeps the answer (``CACHE`` among the state's derived files, and in memory:
+``DerivedState.answer``), computed when the state is prepared, before its commit takes effect, so
+a read only returns it.
 
-Each record of a version whose label vocabulary holds client labels (map.md §5, oms/2.4) carries
+Each record of a state whose label vocabulary holds client labels (map.md §5, oms/2.4) carries
 ``label_scores`` (``label_scores``): its label first, then the other labels of its
 ``detection_votes`` by share, at most three, each scored by its share."""
 
@@ -20,8 +20,7 @@ from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.segmentation.api import color_for_id
 from oh_my_slam.segmentation.detect import PASSAGE_LABELS, door_leaf, normalize_label
 from oh_my_slam.service import nav
-from oh_my_slam.service.derived import Derived, DerivedVersion
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.derived import DerivedState
 
 CACHE = "objects.json"
 LABEL_SCORES = 3  # map.md §5 ``label_scores``: at most this many candidates
@@ -69,7 +68,7 @@ def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
 
     1. A label with no share is never chosen: when ``E`` has none (share 0 or no entry), ``E``
        becomes ``L``.
-    2. A client label (``is_client``: equal, by ``normalize_label``, to a label of the version's
+    2. A client label (``is_client``: equal, by ``normalize_label``, to a label of the map's
        stored vocabulary, whether or not it also equals a default) chosen as ``E`` stays.
     3. Else the client label of the highest share within ``CLIENT_LABEL_MARGIN`` of ``L``'s
        share (``L`` itself when it is one), applied once against ``L``.
@@ -100,60 +99,42 @@ def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
     return str(max(near, key=lambda e: float(e["share"]))["label"]) if near else str(engine)
 
 
-def with_label_scores(answer: dict[str, Any], vocabulary: list[str]) -> dict[str, Any]:
-    """An ``Objects`` answer whose records take their label by the label choice
-    (``chosen_label``, map.md §5: a label with no share is never chosen, on every version) and
-    carry ``label_scores`` when the version's label vocabulary (``vocabulary``: the client's
-    labels as stored, never the defaults) holds any (map.md §5: present whenever it does).
-    Idempotent (an answer kept on disk before oms/2.4 gets them on its read); the answer itself
-    when it changes nothing."""
-    out = []
-    for o in answer["objects"]:
-        o = {**o, "label": chosen_label(o, vocabulary)}
-        out.append({**o, "label_scores": label_scores(o)} if vocabulary else o)
-    if out == answer["objects"]:
-        return answer
-    return {**answer, "objects": out}
+def with_label_scores(o: dict[str, Any], vocabulary: list[str]) -> dict[str, Any]:
+    """A record with its label by the label choice (``chosen_label``) and, when the map's label
+    vocabulary (``vocabulary``: the client's labels as stored, never the defaults) holds any, its
+    ``label_scores`` (map.md §5)."""
+    o = {**o, "label": chosen_label(o, vocabulary)}
+    return {**o, "label_scores": label_scores(o)} if vocabulary else o
 
 
-def compute(store: Store, ids: nav.Ids, dv: DerivedVersion,
-            files: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The ``Objects`` body of a derived version (without ``schema``), from its committed
-    records (``files``, before it is published; else the store's)."""
-    data = (files or {}).get(CACHE)
-    if data is None:
-        data = json.loads(store.version_file(dv.name, dv.version, CACHE).read_text())
+def compute(ids: nav.Ids, ds: DerivedState) -> dict[str, Any]:
+    """The ``Objects`` content of a state (without its ``State.header``)."""
+    data = ds.state.objects()
     objects = data["objects"]
     regions: dict[int, int | None] = {}
     if objects:
-        answer = nav.grid_answer(dv, ids, nav.DEFAULT_CELL_M, *nav.DEFAULT_Z_BAND, None,
+        answer = nav.grid_answer(ds, ids, nav.DEFAULT_CELL_M, *nav.DEFAULT_Z_BAND, None,
                                  nav.HEIGHT_CAP_M)
         regions = nav.object_regions(answer, objects,
                                      {o["id"]: o.get("seen_from", []) for o in objects})
-    return with_label_scores({
-        "map": dv.name, "map_version": dv.version, "scale_source": dv.record["scale_source"],
-        "scale_sigma_rel": dv.record["scale_sigma_rel"],
-        "objects": [{**{k: v for k, v in o.items() if k != "seen_from"},
-                     "color": list(color_for_id(o["id"])), "region": regions.get(o["id"])}
-                    for o in objects],
-        "surfaces": data["surfaces"]}, dv.record.get("labels") or [])
+    vocabulary = ds.record.get("labels") or []
+    return {"objects": [with_label_scores({
+                **{k: v for k, v in o.items() if k != "seen_from"},
+                "color": list(color_for_id(o["id"])), "region": regions.get(o["id"])}, vocabulary)
+                for o in objects],
+            "surfaces": data["surfaces"]}
 
 
-def body(store: Store, derived: Derived, ids: nav.Ids, dv: DerivedVersion,
-         files: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The answer of a version: computed once (``prepare``'s hook, with its ``files``), kept
-    on disk and in memory."""
+def content(ids: nav.Ids, ds: DerivedState) -> dict[str, Any]:
+    """``compute``, once per state, kept on disk and in memory."""
     def load() -> dict[str, Any]:
-        path = derived.dir(dv.name) / str(dv.version) / CACHE
+        path = ds.dir / CACHE
         if path.exists():
-            # the answer's scale is the version's as it reads now (a cache kept before oms/2.12
-            # may hold the nominal monocular one)
-            cached = {**json.loads(path.read_text()), "scale_source": dv.record["scale_source"],
-                      "scale_sigma_rel": dv.record["scale_sigma_rel"]}
-            return with_label_scores(cached, dv.record.get("labels") or [])
-        out = compute(store, ids, dv, files)
+            cached: dict[str, Any] = json.loads(path.read_text())
+            return cached
+        out = compute(ids, ds)
         atomic_write_json(path, out)
         return out
 
-    got: dict[str, Any] = dv.answer(("objects",), load)
+    got: dict[str, Any] = ds.answer(("objects",), load)
     return got

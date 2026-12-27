@@ -31,7 +31,7 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, multipart
+from tests.fakes.service import FakeBackend, FakeInference, multipart, record, rewrite
 from tests.synth.table import K_TABLE, TOP
 from tests.unit.test_anchored_objects import EYES
 from tests.unit.test_service_api import Client
@@ -136,8 +136,8 @@ def beam_points(doc: dict[str, Any], origin: np.ndarray, kind: str, yaw_deg: flo
 def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
         an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
     img, dep, T, dets = shot
-    before = (an.get("/api/maps/t", "MapSummary"), an.get("/api/maps/t/versions", "Versions"),
-              len(an.service.jobs.queued()), sorted(p.name for p in an.service.store.work.iterdir()))
+    before = (an.get("/api/maps/t", "MapSummary"), len(an.service.jobs.queued()),
+              sorted(p.name for p in an.service.store.work.iterdir()))
     known = {o["label"]: o for o in an.get("/api/maps/t/objects", "Objects")["objects"]}
     calls, infers = getattr(an.backend, "interactive_calls", 0), len(an.backend.infers)
     count = an.get("/api/health", "Health")["timings"]["analyse_per_frame"]["count"]
@@ -145,7 +145,7 @@ def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
                       "T_map_cam": T.tolist(), "outputs": ALL,
                       "labels": [" Apple ", "cup", "apple"]}, {"i": img, "d": dep})
     summary = before[0]
-    assert doc["frame"] == "map" and doc["schema"] == "oms/2.27"
+    assert doc["frame"] == "map" and doc["schema"] == "oms/3.0"
     assert (doc["scale_source"], doc["scale_sigma_rel"]) == (summary["scale_source"],
                                                              summary["scale_sigma_rel"])
     # a depth image with a pose asks the detector alone, as an interactive request, with the
@@ -212,8 +212,7 @@ def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
     assert out.dtype == np.uint16 and out.shape == (480, 640)
     assert np.array_equal(out, np.asarray(Image.open(io.BytesIO(dep))))
     # nothing changed, nothing is left behind
-    assert before == (an.get("/api/maps/t", "MapSummary"),
-                      an.get("/api/maps/t/versions", "Versions"), len(an.service.jobs.queued()),
+    assert before == (an.get("/api/maps/t", "MapSummary"), len(an.service.jobs.queued()),
                       sorted(p.name for p in an.service.store.work.iterdir()))
     t = an.get("/api/health", "Health")["timings"]["analyse_per_frame"]
     assert t["count"] == count + 1 and t["source"] == "measured"
@@ -221,35 +220,22 @@ def test_a_frame_in_the_map_frame_gets_the_map_s_ids_and_changes_nothing(
 
 def test_an_analysis_on_a_stored_monocular_map_reports_the_constant(
         an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
-    """map.md §1, oms/2.12: a version stored with the nominal 0.10 reads 0.65 (oms/2.12)."""
-    import json
-
+    """map.md §1, oms/2.12: a map stored with the nominal 0.10 reads 0.65."""
     img, dep, T, _ = shot
-    files = [p for p in (an.service.store.dir("t") / "versions").glob("*.json")
-             if p.stem.isdigit()]
-    kept = {p: p.read_text() for p in files}  # the fixture is shared: put the records back
+    kept = record(an.service.store, "t")["scale_source"], record(an.service.store, "t")["scale_sigma_rel"]
 
-    def reread() -> None:  # as after a restart
-        derived = an.service.derived
-        assert derived is not None
-        with derived._lock:
-            derived._cache.clear()
-            derived._latest.clear()
+    def store_scale(source: str, sigma: float) -> None:
+        rewrite(an.service, "t", lambda rec: rec.update(scale_source=source, scale_sigma_rel=sigma))
+
+    store_scale("monocular", 0.10)
     try:
-        for p in files:
-            d = json.loads(kept[p])
-            d["scale_source"], d["scale_sigma_rel"] = "monocular", 0.10
-            p.write_text(json.dumps(d))
-        reread()
         req = {"image": "i", "depth": "d", "camera_id": "cam", "map": "t",
                "T_map_cam": T.tolist(), "outputs": ["points"]}
         doc = an.analyse(req, {"i": img, "d": dep})
         assert (doc["scale_source"], doc["scale_sigma_rel"]) == ("monocular", 0.65)
         assert an.get("/api/maps/t", "MapSummary")["scale_sigma_rel"] == 0.65
     finally:
-        for p, text in kept.items():
-            p.write_text(text)
-        reread()
+        store_scale(*kept)  # the fixture is shared
 
 
 def test_monocular_depth_is_brought_onto_the_map(
@@ -759,7 +745,8 @@ def test_an_analysis_answers_while_an_update_of_the_map_runs(
         monkeypatch: pytest.MonkeyPatch) -> None:
     img, dep, T, _ = shot
     fr, files = frames(an, "full", [(1.0, -0.9, 1.5), (0.2, -0.9, 1.5)], "b")
-    assert an.update("busy", fr, files, cameras={"cam": CAM})["state"] == "committed"
+    first = an.update("busy", fr, files, cameras={"cam": CAM})
+    assert first["state"] == "committed"
     entered, release = threading.Event(), threading.Event()
     real = an.backend.detect
 
@@ -779,11 +766,12 @@ def test_an_analysis_answers_while_an_update_of_the_map_runs(
                          {"i": img, "d": dep})
         assert an.get(f"/api/jobs/{job['job_id']}", "Job")["state"] in ("registering", "fusing")
         assert doc["frame"] == "map" and len(doc["objects"]) == 4
-        assert an.get("/api/maps/busy", "MapSummary")["latest_version"] == 1  # as it stood
+        assert an.get("/api/maps/busy", "MapSummary")["updated_at"] == first["updated_at"]
     finally:
         release.set()
-    assert an.wait(job["job_id"])["state"] == "committed"
-    assert an.get("/api/maps/busy", "MapSummary")["latest_version"] == 2
+    done = an.wait(job["job_id"])
+    assert done["state"] == "committed" and done["updated_at"] > first["updated_at"]
+    assert an.get("/api/maps/busy", "MapSummary")["updated_at"] == done["updated_at"]
 
 
 # -- mapping.analysis ----------------------------------------------------------------------------
