@@ -352,7 +352,7 @@ MAP_FLOOR_SHARE = 0.5  # a camera-only map's planes hold this share of the best 
 # plane (``standing_floor``): between furniture, at most about 0.95 m above its floor, and a
 # storey, at least about 2.7 m, for the monocular scale's error either way (README "The floor")
 FURNITURE_STEP_M = 1.6
-FLOOR_STAND_OUT = 1.5  # a plane above a found one is this many times denser than its neighbours
+FLOOR_STAND_OUT = 1.5  # a plane of a later pass is this many times denser than its neighbours
 # the up direction the gravity model gives of one image (deg, 1 sigma): medians of 0.9-2.1 deg
 # around the walls' vertical over 200 images of a street and two rooms
 GRAVITY_SIGMA_DEG = 2.0
@@ -643,27 +643,29 @@ def standing_floor(q: Array) -> float | None:
     cameras' carrier stands on lies, on a map with neither priors nor a camera height (map.md
     §6): the lowest large horizontal plane at most ``FURNITURE_STEP_M`` below the nearest one (the
     room floor under a table, never a river below a square). The planes are looked for again
-    among the points above the nearest one found, so that a far surface never hides a nearer one
-    by its number of points; what is left there is mostly walls, so such a plane counts only when
-    it stands out (``_stands_out``). A plane's level says how it lies to the others and its points
-    are at it, so each pass takes points away; its distance is the answer, as before. None
-    without a plane."""
+    among the points more than that step above the nearest one found, so that a far surface does
+    not hide a nearer one by its number of points; what is left there is mostly walls, so such a
+    plane counts only when it stands out (``_stands_out``). A plane's level says how it lies to
+    the others and its points are at it, so each pass takes points away; its distance is the
+    answer, as before. None without a plane."""
     found: list[tuple[float, float]] = []  # level, distance
     rest = q
     while planes := _large_planes(rest, MAP_FLOOR_SHARE, FLOOR_MIN_SHARE, sampled=True):
         found += [(lv, d) for nrm, d, _, lv, _ in planes
                   if rest is q or _stands_out(q, nrm, d, lv)]
-        rest = rest[rest[:, 2] > -(1.0 - FLOOR_BAND_REL) * min(g[3] for g in planes)]
+        rest = rest[rest[:, 2] > FURNITURE_STEP_M - min(g[3] for g in planes)]
     nearest = min((lv for lv, _ in found), default=0.0)
     return max((d for lv, d in found if lv <= nearest + FURNITURE_STEP_M), default=None)
 
 
 def _stands_out(q: Array, normal: Array, distance: float, level: float) -> bool:
     """Whether a plane is a surface and not a slice of walls: the layer of the points ``q`` about
-    it, twice as thick as its fit's tolerance (an uneven ground's), holds at least
+    it, twice as thick as its fit's tolerance (an uneven ground's) and at least four voxels of
+    the cloud (one voxel layer of a wall is denser than a gap between two), holds at least
     ``FLOOR_STAND_OUT`` times the points of the layer as thick just above it, and of the one just
     below. A wall goes on above or below any slice of it."""
-    r = (q @ normal + distance) / (2.0 * FLOOR_PLANE_TOL_REL * level)
+    half = max(2.0 * FLOOR_PLANE_TOL_REL * level, 2.0 * VOXEL_M)
+    r = (q @ normal + distance) / half
     on, above, below = (int(((r >= lo) & (r < lo + 2.0)).sum()) for lo in (-1.0, 1.0, -3.0))
     return on >= FLOOR_STAND_OUT * max(above, below)
 

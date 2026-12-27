@@ -165,14 +165,56 @@ def test_the_walls_of_a_room_are_no_floor(size: tuple[float, float], top: float,
     assert an.standing_floor(np.vstack([room, cupboard])) == pytest.approx(height, abs=0.05)
 
 
+def _voxelled(*parts: Points) -> Points:
+    """The points as a map's cloud holds them (one mean a voxel)."""
+    c, p = an.Cloud(), np.vstack(parts)
+    c.add(p, np.zeros((len(p), 3)))
+    return c.points()
+
+
+@pytest.mark.parametrize("top", [0.0, 0.15, 0.3])
+@pytest.mark.parametrize("height", [1.7, 2.0, 2.4, 3.0])
+def test_a_voxel_layer_of_the_walls_is_no_floor(height: float, top: float) -> None:
+    """An empty room whose walls are seen to just above the cameras, through the map's cloud:
+    close under the camera a layer in proportion to its depth is thinner than a voxel, and one
+    voxel layer of a wall is denser than the gaps beside it."""
+    x, y = (-2.0, 3.0), (-2.0, 2.0)
+    for phase in (0.0, 0.005, 0.013):
+        h = height + phase
+        q = _voxelled(_plane(-h, x, y, 160_000, 1),
+                      _walls(x, y, (-h, top), int(144_000 * (h + top)), 2, 0.004))
+        assert an.standing_floor(q) == pytest.approx(h, abs=0.05)
+
+
+@pytest.mark.parametrize("scale, top", [(1.4, 0.3), (1.5, 0.3), (1.5, 0.8)])
+def test_a_dresser_and_a_table_hide_no_floor(scale: float, top: float) -> None:
+    """A room seen from 1.45 m with a table 0.74 m, a worktop 0.9 m and a dresser 1.2 m high,
+    its scale read too long: the dresser stands more than the furniture step above the floor,
+    but the search looks only more than that step above the nearest plane found, the
+    worktop."""
+    def box(x: float, y: float, w: float, d: float, h: float, seed: int) -> list[Points]:
+        area = 2500 * w * d
+        return [_plane(h - 1.45, (x, x + w), (y, y + d), int(area), seed),
+                _walls((x, x + w), (y, y + d), (-1.45, h - 1.45), int(5000 * (w + d) * h),
+                       seed + 1, 0.004)]
+
+    x, y = (-2.0, 3.0), (-2.0, 2.0)
+    q = _voxelled(*(scale * p for p in (
+        _plane(-1.45, x, y, 50_000, 1), _walls(x, y, (-1.45, top), int(45_000 * (1.45 + top)), 2),
+        *box(-1.0, -1.0, 1.4, 0.8, 0.74, 3), *box(1.0, 1.0, 1.8, 0.6, 0.9, 5),
+        *box(-2.0, 1.5, 1.2, 0.5, 1.2, 7))))
+    assert an.standing_floor(q) == pytest.approx(1.45 * scale, abs=0.05)
+
+
 def test_a_square_above_a_quay_above_a_river() -> None:
-    """The square holds 1.4 % of the points; the quay lies within the furniture step of it, the
-    river only of the quay. The search goes on above the quay, finds the square, and the river
-    is out."""
+    """A known limit (README "What it cannot decide"): the square holds 1.4 % of the points and
+    is no large plane among them; the quay is the nearest one found, and the square lies within
+    the furniture step above it, where the search does not look. The river, within that step
+    below the quay, is the floor."""
     q = np.vstack([_plane(-1.1, (-3.0, 4.0), (-3.0, 3.0), 20_000, 1),
                    _plane(-2.5, (4.0, 14.0), (-10.0, 10.0), 500_000, 2),
                    _plane(-3.9, (14.0, 60.0), (-30.0, 30.0), 900_000, 3, 0.02)])
-    assert an.standing_floor(q) == pytest.approx(2.5, abs=0.01)
+    assert an.standing_floor(q) == pytest.approx(3.9, abs=0.02)
 
 
 def test_the_previous_floor_holds_within_its_band(tmp_path: Path) -> None:

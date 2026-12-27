@@ -2954,12 +2954,13 @@ update before locate runs and queued as an ordinary update once it has answered 
   * **Otherwise** (neither priors nor a camera height; `anchored.standing_floor`, oms/2.27) the
     lowest plane at most the furniture step, `FURNITURE_STEP_M` = 1.6 m, below the nearest one;
     without a plane, the lowest dense layer. The planes are looked for again among the points
-    above the nearest one found, until there is none, each time with the shares below taken of
-    those points. Such a later plane counts only when it stands out (`_stands_out`): the layer
-    about it, ±4 % of its depth, holds at least `FLOOR_STAND_OUT` = 1.5 times the points of the
-    layer as thick just above it, and of the one just below. How planes lie to each other is
-    read from their levels (the depth of their points), so each pass takes points away and the
-    search ends; the floor's height stays the plane's distance below the lowest camera.
+    more than that step above the nearest one found, until there is none, each time with the
+    shares below taken of those points. Such a later plane counts only when it stands out
+    (`_stands_out`): the layer about it, ±4 % of its depth and at least ±2 voxels (4 cm), holds
+    at least `FLOOR_STAND_OUT` = 1.5 times the points of the layer as thick just above it, and of
+    the one just below. How planes lie to each other is read from their levels (the depth of
+    their points), so each pass takes points away and the search ends; the floor's height stays
+    the plane's distance below the lowest camera.
     * *Why.* Before, it was the lowest plane. A square mapped from phone videos had its floor at
       −1.10 m until a second update looked down at the river beside it: the floor became
       −10.90 m, and the plan view, the grid band and the object boxes with it. The nearest plane
@@ -2968,36 +2969,58 @@ update before locate runs and queued as an ordinary update once it has answered 
     * *The constant.* What a camera looks down on and does not stand on is furniture, at most
       about 0.95 m above its floor (a worktop); the next level down past a balcony or a landing
       is a storey, at least about 2.7 m. 1.6 m is their geometric mean, 1.7 × from each. The
-      monocular scale's sigma is larger (0.65 in ln, a factor of 1.9), so a map scaled wrong by
-      more than 1.7 × can still take a worktop for the floor (depth read too long) or the lower
-      storey (too short). The two heights are assumptions, not measurements.
+      monocular scale's sigma is larger (0.65 in ln, a factor of 1.9), so a map scaled wrong can
+      still take furniture for the floor (depth read too long) or the lower storey (too short,
+      from 1.7 ×); the limits below say from which error. The two heights are assumptions, not
+      measurements.
     * *Measured* (2026-12-27, the floor estimated again on stored maps, version by version): the
       square's four versions −1.10 m (−1.10, −10.90, −10.90, −11.07 before). The estimate of the
       last three is −1.21 m, a part of the ground elsewhere on the square, 0.11 m lower: the band
       across versions keeps −1.10 m after a first version of −1.10 m, and a wrong −10.90 m gives
       way to −1.21 m. The same place without the river images, `ainex-captures`, `camera`,
       `office_sequence` and `street2` keep every version's floor, to the 0.1 mm. The search takes
-      0.04–0.3 s a version (0.29 s for 4.2 million points, 0.15 s before).
-    * *Standing out.* Without that test a slice of the walls became the nearest plane, and a room
-      floor 2.3–3.0 m below the cameras was lost: on 370 random rooms of points (2.5–9 m wide,
-      floor 0.8–3.0 m below the cameras, walls seen from below them to 2.5 m above, point noise
-      3–50 mm, up to three boxes) the floor was wrong (by over 0.1 m and 7 %) in 92 without the
-      test, in none with it. With the test on the first pass too it was wrong in 19: a noisy
-      floor does not always stand out itself. On 110 squares over a river that holds up to 40
-      times their points the floor was right, to about 0.3 m, in 107 (in 1 before). On the stored
-      maps the square reaches 2.1–2.7 and the later planes at most 1.4, but for some of
-      `office_sequence` 0.05–0.15 m below the camera (up to 6, not identified; its floor is not
-      affected).
-    * *What it cannot decide.* A nearer ground hidden by a lower surface's points, when it is so
-      uneven or sloping that no layer of it stands out: the three squares above. A lower surface
-      within 1.6 m of the ground the cameras stand on (a quay, a terrace, a stair's half landing)
-      is taken as the floor, as before, whatever its place. A ground that holds no large plane (a
-      climbing street, stairs) is no candidate, so a level surface far below it is the floor.
-      While the images show only the far surface, it is the floor, until an update shows a nearer
-      one. Among cameras on several levels only planes below the lowest camera count. A robot on
-      a worktop that sees the room floor gets the room floor. A camera height settles all of
-      these. Priors settle them where the surface the cameras stand on, or none, is seen within
-      `FLOOR_NEAR_M` of them: with only the river seen there, the river is the floor.
+      0.02–0.19 s a version (0.19 s for 4.2 million points, 0.15 s before).
+    * *The later passes.* They are for a far surface that holds so many points that the ground is
+      no large plane beside it; on the stored maps they find nothing, the ground being found in
+      the first. Looking right above the nearest plane, not only from the step above it, would
+      find more grounds (the quay below) but takes furniture about 1.2 m high for the floor:
+      `ainex-captures` scaled by 1.4 had its floor 0.55 m below the camera instead of 1.49 m.
+    * *Standing out.* What a later pass sees is mostly walls. On 370 random rooms of points
+      (2.5–9 m wide, floor 0.8–3.0 m below the cameras, walls seen from below them to 2.5 m
+      above, point noise 3–50 mm, up to three boxes), put through the map's voxel cloud, the
+      floor was wrong (by over 0.1 m and 7 %) in 32 without the test, a slice of the walls being
+      the nearest plane, and in none with it. With the test on the first pass too it was wrong in
+      24: a noisy floor does not always stand out itself. A layer thinner than ±2 voxels can hold
+      one voxel layer of a wall between two gaps and stand out by that alone. On 110 squares over
+      a river that holds up to 40 times their points the floor was right, to about 0.3 m, in 107
+      (in 1 before).
+    * *What it cannot decide.* The first two were right before this rule, which took the lowest
+      plane. A camera height settles all of these. Priors settle them where the surface the
+      cameras stand on, or none, is seen within `FLOOR_NEAR_M` of them: with only the river seen
+      there, the river is the floor.
+      * Furniture, when its top is a large plane more than 1.6 m above the floor in the map's
+        metres: it is then the nearest plane and the floor is out. That can happen from a scale
+        error of 1.6 m over its height: 1.7 × for a worktop of 0.95 m, 1.33 × for a dresser of
+        1.2 m, none for a wardrobe over 1.6 m seen from a raised camera (one of eight synthetic
+        rooms with the camera at 2.15–2.4 m). Lower tops beside it, found first, put it off: in a
+        synthetic room with a table and a worktop the dresser hid the floor from 1.8 ×.
+        `ainex-captures`, with a plane 0.96 m above its floor and smaller ones at 1.16 m, loses
+        it from 1.7 ×, or from 1.4 × with its walls cut 0.6 m above the camera.
+      * Stairs seen from their foot: the treads below the camera are such planes too. On
+        synthetic flights the floor was lost from 1.6 ×, with wide treads and 1 m of floor in
+        front.
+      * A surface within 1.6 m below the ground the cameras stand on (a quay, a terrace, a
+        stair's half landing) is taken as the floor, as before, at any scale. When it also hides
+        that ground by its points, the ground is not looked for there, and a third surface within
+        1.6 m below it is the floor: a square 1.1 m below the camera with 1.4 % of the points, a
+        quay at 2.5 m and a river at 3.9 m give the river.
+      * A nearer ground hidden by a lower surface's points, when it is so uneven or sloping that
+        no layer of it stands out: the three squares above.
+      * A ground that holds no large plane (a climbing street) is no candidate, so a level
+        surface far below it is the floor. While the images show only the far surface, it is the
+        floor, until an update shows a nearer one.
+      * Among cameras on several levels only planes below the lowest camera count. A robot on a
+        worktop that sees the room floor gets the room floor.
     * *Not used:* the camera's height above a plane, whose limit would have to hold a person's
       1.7 m apart from a low camera on a balcony; the planes' extent, a long worktop's being a
       balcony's; the cameras standing over the plane, true of a phone held over a table; the
@@ -3005,34 +3028,33 @@ update before locate runs and queued as an ordinary update once it has answered 
       on the order of the updates.
 
   On a camera-only map the planes are those of the whole cloud (without a camera height, also of
-  its part above a plane found, above) holding ≥ 50 % of the best one's points counted on the
-  5000-point sample they are fitted on (`MAP_FLOOR_SHARE`, `floor_candidates(sampled=True)`), at
-  their distance below the lowest camera, as before: its cameras start above its origin and its
-  frame is levelled by that plane (map.md §1). Each must also hold `FLOOR_MIN_SHARE` (2 %) of all
-  the cloud's points, counted on all the points on it (map.md §2: one minimum share defines a
-  large plane everywhere, the map level too), for the floor estimate and the levelling
-  (`_floor_estimate`, `_level`). Before, a sliver far below the floor whose sample inliers
-  reached half the floor's (both capped near the 5000-point sample) was the lowest candidate and
-  became `floor_z_m`.
-  **Across versions** (oms/2.5, map.md §6, on every map): a version keeps
-  the previous version's `floor_z_m` while the new estimate lies within max(0.06 m, 3 × the new
-  `floor_sigma_m`) of it (`AnchoredMap.floor`, the previous one in `state.json` `floor_z_m`;
-  `anchored.version_floor`), so frames on a
-  monocular map no longer flip the floor from version to version.
-  `floor_sigma_m` is a robust standard deviation of the floor's own points' heights
-  (`anchored.floor_spread`, oms/2.4 P26: 1.4826 × their median absolute deviation, over the
-  points within `FLOOR_SPREAD_M` = 0.12 m of the floor's level, the tolerance map.md §6 "Floor
-  sigma" leaves to this README, under the robot on every map (within `FLOOR_NEAR_M` of a
-  confirmed camera: walls and counters away from it at the floor's level do not count, on a
-  camera-only map too, whose floor level is still chosen on the whole cloud), above; before, the half width at half maximum of
-  their peak as a normal sigma, which a floor made of a few bad frames' sheets underestimated),
-  over the kept frames' points after the floor check (above), so the floor band holds the floor's
-  noise and drift; 0.02 m
-  (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. A version recorded before oms/2.2 (no `floor_sigma_m`) keeps the
-  earlier rule: of the peaks of the volume's flat points (1 cm bins, smoothed over 3) below the
-  lowest camera (by 5 cm) holding ≥ 50 % of the highest, the one within 0.10 m of the version's
-  floor, else the lowest, its height the mean of the points within 3 cm; else the version's
-  floor, else the cameras' heights, else 1 m below the lowest camera; and `floor_sigma_m` 0.02 m.
+  its part more than the step above a plane found, above) holding ≥ 50 % of the best one's points
+  counted on the 5000-point sample they are fitted on (`MAP_FLOOR_SHARE`,
+  `floor_candidates(sampled=True)`), at their distance below the lowest camera, as before: its
+  cameras start above its origin and its frame is levelled by that plane (map.md §1). Each must
+  also hold `FLOOR_MIN_SHARE` (2 %) of all the cloud's points, counted on all the points on it
+  (map.md §2: one minimum share defines a large plane everywhere, the map level too), for the
+  floor estimate and the levelling (`_floor_estimate`, `_level`). Before, a sliver far below the
+  floor whose sample inliers reached half the floor's (both capped near the 5000-point sample)
+  was the lowest candidate and became `floor_z_m`. **Across versions** (oms/2.5, map.md §6, on
+  every map): a version keeps the previous version's `floor_z_m` while the new estimate lies
+  within max(0.06 m, 3 × the new `floor_sigma_m`) of it (`AnchoredMap.floor`, the previous one in
+  `state.json` `floor_z_m`; `anchored.version_floor`), so frames on a monocular map no longer
+  flip the floor from version to version. `floor_sigma_m` is a robust standard deviation of the
+  floor's own points' heights (`anchored.floor_spread`, oms/2.4 P26: 1.4826 × their median
+  absolute deviation, over the points within `FLOOR_SPREAD_M` = 0.12 m of the floor's level, the
+  tolerance map.md §6 "Floor sigma" leaves to this README, under the robot on every map (within
+  `FLOOR_NEAR_M` of a confirmed camera: walls and counters away from it at the floor's level do
+  not count, on a camera-only map too, whose floor level is still chosen on the whole cloud),
+  above; before, the half width at half maximum of their peak as a normal sigma, which a floor
+  made of a few bad frames' sheets underestimated), over the kept frames' points after the floor
+  check (above), so the floor band holds the floor's noise and drift; 0.02 m
+  (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. A version recorded before oms/2.2
+  (no `floor_sigma_m`) keeps the earlier rule: of the peaks of the volume's flat points (1 cm
+  bins, smoothed over 3) below the lowest camera (by 5 cm) holding ≥ 50 % of the highest, the one
+  within 0.10 m of the version's floor, else the lowest, its height the mean of the points within
+  3 cm; else the version's floor, else the cameras' heights, else 1 m below the lowest camera;
+  and `floor_sigma_m` 0.02 m.
 * **Stands** (map.md §6, Where the robot stood is free). The cell under every keyframe camera
   (and the disc of `footprint_radius_m`) is free whatever was seen; so is its blind disc: radius `h / tan(depression)` of the bottom
   row's centre ray at camera height `h` — its pose above the floor, or the frame's (camera's)
