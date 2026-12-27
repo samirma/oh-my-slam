@@ -171,8 +171,8 @@ The map in three dimensions, z up.
   the `fx`, `fy`, `cx`, `cy`, `width` and `height` it was sent with (distortion is not drawn), in
   the colour of the plan view.
 * **Last camera.** The camera of the map's last update (§14) from its `T_map_cam`, in the colour
-  of the plan view: a frustum like the input image's when its intrinsics are known (§14), else its
-  centre with a line along its optical axis and a shorter one along its up (−y) axis.
+  of the plan view: its position and direction only, as a line from its centre along its optical
+  axis and a shorter one along its up (−y) axis. It has no frustum.
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
 * **Layers.** The input image's camera, the object boxes and the object labels are each switched
@@ -360,7 +360,7 @@ They are tested in three ways.
   * the bird's-eye image's place and `updated_at` read from the PNG's own text metadata, also when
     a commit between the two reads gave the metadata read another `pixel_to_map` and `updated_at`;
   * heading, pitch, roll and height of §6, the near-vertical case included;
-  * an object's footprint and box corners, and the frustum corners of a camera with known intrinsics;
+  * an object's footprint and box corners, and the input image's frustum corners;
   * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
     stays when another is selected, their `updated_at` and object counts equal, or when it is made
     again under its name (§9);
@@ -389,8 +389,8 @@ They are tested in three ways.
     and a job of a deleted map of the same name; each reason there is none, with the list or the
     chosen job's read pending and failed, an empty list, and only jobs that did not commit; what a
     click selects where both cameras are at one place; when it is stale and when `kept_at_prior`;
-    when its intrinsics are known; the raw body without the other images' poses; with the switch
-    off no request for it, with it on one read of each job and one job list polled at a time.
+    the raw body without the other images' poses; with the switch off no request for it, with it
+    on one read of each job and one job list polled at a time.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
@@ -542,9 +542,6 @@ update; normally it is the robot's.
   last camera's mark is the larger, in 3-D too, and lies under the input image's, so both are
   seen. If their labels overlap, the input image's is kept (§4, Labels). A click where both lie
   selects the input image's camera; the line beside the switch opens the last camera's panel.
-* **Intrinsics.** A job does not name an image's camera. It is known only when the map summary
-  lists exactly one camera and its `updated_at` is not before the job's; otherwise the panel says
-  that it is not known, and 3-D draws the camera without its frustum (§5).
 * **Panel.** Opened by selecting the camera in either view, or by the line beside the switch; the
   selection is not part of the URL's fragment. It gives the image's name; its `status`, `reason`
   and `detail` in plain words, and for `kept_at_prior` that the images did not confirm the pose;

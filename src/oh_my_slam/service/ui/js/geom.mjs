@@ -302,8 +302,8 @@ export function triangle(headingDeg, r) {
   });
 }
 
-// A camera whose intrinsics are not known, in the 3-D view (ui.md §5), as [start, end] pairs: a line
-// of `depth` metres along its optical axis and one half as long along its up (-y) axis.
+// A camera's position and direction in the 3-D view (ui.md §5), as [start, end] pairs: a line of
+// `depth` metres along its optical axis and one half as long along its up (-y) axis.
 export function cameraAxes(T, depth) {
   const c = position(T);
   const { d, f } = axes(T);

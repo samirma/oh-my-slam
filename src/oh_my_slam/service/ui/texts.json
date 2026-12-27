@@ -286,7 +286,6 @@
     "last_none_recent": "No update was committed in the last 24 hours, the time a job is kept.",
     "last_updated": "The last image of the map's last update, of {at}.",
     "last_stale": "Stale: the map has changed since, and what changed it is being read.",
-    "last_no_intrinsics": "The camera's focal length and image size are not known: a job does not name the camera of an image, and the map does not have exactly one. The 3-D view draws no frustum.",
     "focal_warnings": "The images suggest another focal length than the one sent for these cameras: check their calibration. Nothing was changed.",
     "job_not_kept": "This job is no longer kept: the service keeps a job for 24 hours after its end.",
     "job_poses_left_out": "The raw body leaves out T_map_cam, the camera pose of each image: the console shows a camera pose only for the input image and the last camera, each in its own panel.",

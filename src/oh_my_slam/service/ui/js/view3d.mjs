@@ -1,6 +1,6 @@
 // The 3-D view (ui.md §5): the fused points of one points read over the summary's bounds, the
-// input image's and the last camera as frustums, the objects as boxes, the floor and the map axes, in hand-written
-// WebGL 2 (README "Operator console"). z is kept up.
+// input image's camera as a frustum, the last camera as its position and direction, the objects as
+// boxes, the floor and the map axes, in hand-written WebGL 2 (README "Operator console"). z is kept up.
 
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
@@ -35,7 +35,7 @@ void main() {
   colour = vec4(vColour, 1.0);
 }`;
 const GREY = [0.55, 0.55, 0.55];
-const CAMERAS = { // each camera's colour and its frustum's depth: the last one's is the larger (ui.md §14)
+const CAMERAS = { // each camera's colour and how far its mark reaches: the last one's is the larger (ui.md §14)
   image: { colour: PALETTE.image, depth: 0.25 },
   [LAST]: { colour: PALETTE.last, depth: 0.35 },
 };
@@ -502,9 +502,9 @@ function lineList() {
   return { lines: [xyz, rgb], record };
 }
 
-// Each camera of `cameras` (LocatedImage.mark, LastCamera.mark): a frustum from its intrinsics, or
-// its axes when they are not known; dashed when stale, dotted when `kept_at_prior`. A selected one
-// has a second rectangle beyond.
+// Each camera of `cameras` (LocatedImage.mark, LastCamera.mark): the input image's as a frustum, the
+// last one as its axes; dashed when stale, dotted when `kept_at_prior`. A selected one has a
+// rectangle beyond.
 function drawCameras(record, cameras, select) {
   for (const camera of cameras) record((seg) => {
     const { colour, depth } = CAMERAS[camera.kind];
@@ -513,7 +513,7 @@ function drawCameras(record, cameras, select) {
     const dash = g.cameraDash(camera, g.CAMERA_DASH_3D);
     const line = (a, b) => (dash ? g.dashes3d(a, b, ...dash) : [[a, b]]).forEach(([p, q]) => seg(p, q, c));
     const rectangle = (corners) => corners.forEach((k, i) => line(k, corners[(i + 1) % 4]));
-    // the square of unknown intrinsics stands in for the image only where the camera is selected
+    // a square stands in for the last camera's image, only where the camera is selected
     const at = (d) => g.frustum(camera.camera || { width: 1, height: 1, cx: 0.5, cy: 0.5, fx: 2, fy: 2 }, T, d);
     if (camera.camera) {
       const { centre, corners } = at(depth);
@@ -598,10 +598,10 @@ export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck
   for (const c of cameras) {
     const { colour, depth } = CAMERAS[c.kind];
     const { what, dash, why } = cameraWords(c);
-    const drawn = c.camera ? `a frustum ${fmt.metres(depth)} deep` : `its viewing direction, ${fmt.metres(depth)} long, and its up axis (its intrinsics are not known)`;
+    const drawn = c.camera ? `a frustum ${fmt.metres(depth)} deep` : `its viewing direction, ${fmt.metres(depth)} long, and its up axis`;
     out.push([colour, `${what}, ${drawn}${dash ? `, ${dash}: ${why}` : ''}`]);
   }
-  if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's second rectangle beyond)`]);
+  if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's rectangle beyond)`]);
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],
     [null, 'moved object: dashed arrow from moved_from_m to centre_m, label "(moved)"']);

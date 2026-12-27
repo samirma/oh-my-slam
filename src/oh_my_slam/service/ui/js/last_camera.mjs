@@ -1,5 +1,5 @@
 // The last camera (ui.md §14), with no page element: which image of which job of the selected map
-// it is, from the map's job list and that one job; whether it is stale; its intrinsics; the plain
+// it is, from the map's job list and that one job; whether it is stale; the plain
 // words of the line beside its switch and of its panel.
 
 import { age, instant } from './format.mjs';
@@ -25,13 +25,6 @@ export function lastUpdate(jobs, created = null) {
 // The image of a job whose camera is shown: the last one it placed, in request order; or null.
 export function lastInput(job) {
   return listOf(job, 'inputs').filter(placed).at(-1) ?? null;
-}
-
-// The intrinsics of a job's images, whose cameras it does not name: those of the map's only camera,
-// when the summary is not of before the job; else null.
-export function onlyCamera(summary, at) {
-  const cameras = Object.values((summary && summary.cameras) || {});
-  return cameras.length === 1 && summary.updated_at && !later(at, summary.updated_at) ? cameras[0] : null;
 }
 
 export class LastCamera {
@@ -73,10 +66,10 @@ export class LastCamera {
 
   // The camera as the views draw it (as LocatedImage.mark), or null. It is stale while the map is
   // newer than every job of the list it was chosen from, or its newer update is still being read.
-  mark(reads, summary) {
+  mark(reads) {
     if (!this.on || !this.shown || !this.shown.input) return null;
     const { job, input } = this.shown;
-    return { kind: LAST, id: LAST, name: input.name, pose: poseOf(input, job.updated_at), camera: onlyCamera(summary, job.updated_at),
+    return { kind: LAST, id: LAST, name: input.name, pose: poseOf(input, job.updated_at),
       stale: this.wanted !== null || listOf(this.list, 'jobs').every((j) => reads.stale(j.updated_at)), uncertain: input.status === 'kept_at_prior' };
   }
 
@@ -102,8 +95,7 @@ export function lastLines(texts, last, mark, now = Date.now()) {
   const line = (tone, key, vars) => ({ tone, text: say(texts, key, vars) });
   return [{ tone: input.status === 'registered' ? 'info' : 'warn', text: statusWords(texts, input) },
     line('info', 'last_updated', { at: instant(job.updated_at, now) }),
-    mark.stale ? line('warn', 'last_stale') : null,
-    mark.camera ? null : line('info', 'last_no_intrinsics')].filter(Boolean);
+    mark.stale ? line('warn', 'last_stale') : null].filter(Boolean);
 }
 
 // A camera on a view, either one: its name there, its state in words beside the dash of its mark.

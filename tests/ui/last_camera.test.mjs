@@ -1,11 +1,11 @@
 // ui.md §14, the last camera: the job and the image chosen, each reason there is none, when it is
-// stale and when it is uncertain, when its intrinsics are known, its panel, its marks beside the
+// stale and when it is uncertain, its panel, its marks beside the
 // input image's in both views, its switch, and the requests it takes (§9).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
-import { LAST, LastCamera, cameraLabel, cameraWords, lastInput, lastLine, lastLines, lastUpdate, onlyCamera } from '../../src/oh_my_slam/service/ui/js/last_camera.mjs';
+import { LAST, LastCamera, cameraLabel, cameraWords, lastInput, lastLine, lastLines, lastUpdate } from '../../src/oh_my_slam/service/ui/js/last_camera.mjs';
 import { LastSwitch } from '../../src/oh_my_slam/service/ui/js/last_switch.mjs';
 import { PollSet } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
@@ -71,18 +71,18 @@ test('the image: the last input in request order that is not rejected and has a 
 });
 
 test('the pose drawn is that of the job, as of its updated_at, with its sigmas', () => {
-  const mark = chosen([input('a.jpg', 'registered', 3), input('b.jpg', 'rejected')]).mark(reads(2), null);
+  const mark = chosen([input('a.jpg', 'registered', 3), input('b.jpg', 'rejected')]).mark(reads(2));
   assert.deepEqual([mark.kind, mark.id, mark.name], [LAST, LAST, 'a.jpg']);
   assert.deepEqual(mark.pose, { T: pose(3), sigmaPos: 0.02, sigmaRot: 0.5, at: AT(2) });
-  assert.deepEqual([mark.stale, mark.uncertain, mark.camera], [false, false, null]);
-  assert.equal(chosen([input('a', 'provisional')]).mark(reads(2), null).uncertain, false);
-  assert.equal(chosen([input('a', 'kept_at_prior')]).mark(reads(2), null).uncertain, true);
+  assert.deepEqual([mark.stale, mark.uncertain], [false, false]);
+  assert.equal(chosen([input('a', 'provisional')]).mark(reads(2)).uncertain, false);
+  assert.equal(chosen([input('a', 'kept_at_prior')]).mark(reads(2)).uncertain, true);
 });
 
 test('each reason there is none, the first that holds, and the line beside the switch', () => {
   const last = new LastCamera();
-  const why = () => { assert.equal(last.mark(reads(9), null), null); return last.none.key; }; // no camera, and why
-  const line = () => lastLine(texts, last, last.mark(reads(9), null));
+  const why = () => { assert.equal(last.mark(reads(9)), null); return last.none.key; }; // no camera, and why
+  const line = () => lastLine(texts, last, last.mark(reads(9)));
   const down = Object.assign(new Error('no answer'), { code: 'unreachable' });
   assert.equal(why(), 'last_reading');
   last.listError = down;
@@ -110,50 +110,38 @@ test('each reason there is none, the first that holds, and the line beside the s
   assert.equal(why(), 'last_unread');
   last.onJob(jobOf('a', 1, [input('a.jpg', 'registered')]));
   assert.deepEqual([last.wanted, last.jobError], [null, null]);
-  assert.equal(lastLine(texts, last, last.mark(reads(1), null), Date.parse(AT(1)) + 180000), 'a.jpg, 3 min ago');
-  assert.match(lastLine(texts, last, last.mark(reads(2), null)), /^a\.jpg, .* ago \(stale\)$/);
+  assert.equal(lastLine(texts, last, last.mark(reads(1)), Date.parse(AT(1)) + 180000), 'a.jpg, 3 min ago');
+  assert.match(lastLine(texts, last, last.mark(reads(2))), /^a\.jpg, .* ago \(stale\)$/);
 });
 
 test('a newer update replaces the camera: the earlier one stays, stale, until the new job is read; one whose job left the list goes', () => {
   const last = chosen();
-  assert.equal(last.mark(reads(3), null).stale, true); // the map is newer than every job listed
+  assert.equal(last.mark(reads(3)).stale, true); // the map is newer than every job listed
   last.onList(list([entry('k', 3), entry('j', 2)]), MADE);
-  const between = last.mark(reads(3), null);
+  const between = last.mark(reads(3));
   assert.deepEqual([last.wanted, between.name, between.stale], ['k', 'a.jpg', true]);
   last.onJob(jobOf('k', 3, [input('b.jpg', 'registered')]));
-  assert.deepEqual([last.wanted, last.mark(reads(3), null).name, last.mark(reads(3), null).stale], [null, 'b.jpg', false]);
+  assert.deepEqual([last.wanted, last.mark(reads(3)).name, last.mark(reads(3)).stale], [null, 'b.jpg', false]);
   // a later update that placed no image: the camera is still the last one, and current
   last.onList(list([entry('l', 4, { statuses: { rejected: 1 } }), entry('k', 3)]), MADE);
-  assert.deepEqual([last.wanted, last.mark(reads(4), null).stale], [null, false]);
-  assert.equal(last.mark(reads(5), null).stale, true);
+  assert.deepEqual([last.wanted, last.mark(reads(4)).stale], [null, false]);
+  assert.equal(last.mark(reads(5)).stale, true);
   // a failed read of the list or the newer job keeps the one drawn
   last.listError = new Error('x');
-  assert.equal(last.mark(reads(4), null).name, 'b.jpg');
+  assert.equal(last.mark(reads(4)).name, 'b.jpg');
   // its job is no longer kept
   last.onList(list([entry('l', 4, { statuses: { rejected: 1 } })]), MADE);
-  assert.deepEqual([last.mark(reads(4), null), last.none.key], [null, 'last_none_placed']);
+  assert.deepEqual([last.mark(reads(4)), last.none.key], [null, 'last_none_placed']);
   // the same while an older job is chosen instead: that one is not drawn before it is read
   const other = chosen();
   other.onList(list([entry('i', 1)]), MADE);
-  assert.deepEqual([other.mark(reads(2), null), other.wanted, other.none.key], [null, 'i', 'last_reading']);
+  assert.deepEqual([other.mark(reads(2)), other.wanted, other.none.key], [null, 'i', 'last_reading']);
 });
 
-test('its intrinsics are those of the only camera of a summary not of before the job', () => {
-  const s = (n, cameras) => ({ updated_at: AT(n), cameras });
-  assert.equal(onlyCamera(s(2, { c: lens }), AT(2)), lens);
-  assert.equal(onlyCamera(s(3, { c: lens }), AT(2)), lens);
-  assert.equal(onlyCamera(s(1, { c: lens }), AT(2)), null); // the job may have brought another
-  for (const cameras of [{}, { c: lens, d: lens }, null, undefined]) assert.equal(onlyCamera(s(2, cameras), AT(2)), null);
-  assert.equal(onlyCamera(null, AT(2)), null);
-  assert.equal(onlyCamera({ cameras: { c: lens } }, AT(2)), null);
-  assert.equal(chosen().mark(reads(2), s(2, { c: lens })).camera, lens);
-});
-
-test('its panel tells what became of the image, the age, what is stale and what is not known', () => {
-  const told = (last, n = 2, summary = null) => lastLines(texts, last, last.mark(reads(n), summary)).map((l) => l.text).join(' | ');
-  assert.match(told(chosen()), /^Registered: .*The last image of the map's last update, of .* \| .*focal length and image size are not known/);
+test('its panel tells what became of the image, the age, and what is stale', () => {
+  const told = (last, n = 2) => lastLines(texts, last, last.mark(reads(n))).map((l) => l.text).join(' | ');
+  assert.match(told(chosen()), /^Registered: .*The last image of the map's last update, of /);
   assert.doesNotMatch(told(chosen()), /Stale/);
-  assert.doesNotMatch(told(chosen(), 2, { updated_at: AT(2), cameras: { c: lens } }), /not known/);
   assert.match(told(chosen(), 3), /Stale: the map has changed since/);
   const kept = told(chosen([input('a', 'kept_at_prior', 1, { reason: 'no_overlap' })]));
   assert.ok(kept.startsWith("Kept at its prior: the images did not confirm the pose sent, because it shares too little with the map's images."), kept);
@@ -270,7 +258,7 @@ test('both cameras at one place in the plan: each with its mark and legend entry
 
 test('stale, kept at its prior and both are three dashes, in the plan, in 3-D and in words', () => withDom(() => {
   const marks = [{ stale: false, uncertain: false }, { stale: true, uncertain: false }, { stale: false, uncertain: true }, { stale: true, uncertain: true }]
-    .map((m) => ({ kind: LAST, id: LAST, name: 'a', pose: { T: pose(0) }, camera: lens, ...m }));
+    .map((m) => ({ kind: LAST, id: LAST, name: 'a', pose: { T: pose(0) }, ...m }));
   for (const table of [g.CAMERA_DASH, g.CAMERA_DASH_3D]) assert.equal(new Set(marks.map((m) => JSON.stringify(g.cameraDash(m, table)))).size, 4);
   assert.equal(new Set(marks.map((m) => cameraLines([m])[0].length)).size, 4);
   assert.deepEqual(marks.map(cameraLabel), ['a', 'a (stale)', 'a (not confirmed)', 'a (not confirmed, stale)']);
@@ -287,22 +275,21 @@ test('stale, kept at its prior and both are three dashes, in the plan, in 3-D an
   assert.equal(strokes()[1][1], '6 2 1 2');
 }));
 
-test('in 3-D: a frustum larger than the input image\'s when its intrinsics are known, else its axes; each in the legend', () => {
-  const mark = (kind, camera) => ({ kind, id: kind, name: 'a', pose: { T: pose(0) }, camera, stale: false, uncertain: false });
+test('in 3-D: its position and direction only, reaching further than the input image\'s frustum; each in the legend', () => {
+  const mark = (kind, more = {}) => ({ kind, id: kind, name: 'a', pose: { T: pose(0) }, stale: false, uncertain: false, ...more });
   const reach = ([xyz]) => Math.max(...Array.from({ length: xyz.length / 3 }, (_, i) => Math.hypot(xyz[3 * i], xyz[3 * i + 1] - 2, xyz[3 * i + 2] - 1.5)));
-  const segs = (camera) => cameraLines([mark(LAST, camera)])[0].length / 6;
-  assert.equal(segs(lens), 8);
-  assert.ok(reach(cameraLines([mark(LAST, lens)])) > 1.3 * reach(cameraLines([mark('image', lens)])));
-  assert.equal(segs(null), 2);
+  const image = mark('image', { camera: lens });
+  assert.equal(cameraLines([image])[0].length / 6, 8);
   // along the optical axis (+y here), and half as far up (-y of the camera: +z here)
-  const [xyz, rgb] = cameraLines([mark(LAST, null)]);
+  const [xyz, rgb] = cameraLines([mark(LAST)]);
   assert.deepEqual(xyz.map((v) => +v.toFixed(3)), [0, 2, 1.5, 0, 2.35, 1.5, 0, 2, 1.5, 0, 2, 1.675]);
   assert.deepEqual(rgb.slice(0, 3), g.rgbOf(PALETTE.last).map((v) => v / 255));
-  assert.equal(lineArrays({}, [], { cameras: [mark(LAST, null)] })[0].length / 6 - 3, 2);
-  assert.ok(cameraLines([mark(LAST, null)], { kind: LAST, id: LAST })[0].length / 6 > 2); // selected
-  const legend = (...cameras) => legend3d({ cameras }).map(([, t]) => t).join(' | ');
-  assert.match(legend(mark(LAST, lens), mark('image', lens)), /last camera: .*frustum 0\.35 m deep \| input image: .*frustum 0\.25 m deep/);
-  assert.match(legend(mark(LAST, null)), /viewing direction.*up axis \(its intrinsics are not known\)/);
+  assert.ok(reach([xyz]) > reach(cameraLines([image])));
+  assert.equal(chosen().mark(reads(2)).camera, undefined); // whatever cameras the map has
+  assert.equal(lineArrays({}, [], { cameras: [mark(LAST)] })[0].length / 6 - 3, 2);
+  assert.ok(cameraLines([mark(LAST)], { kind: LAST, id: LAST })[0].length / 6 > 2); // selected
+  const legend = legend3d({ cameras: [mark(LAST), image] }).map(([, t]) => t).join(' | ');
+  assert.match(legend, /last camera: .*viewing direction, 0\.35 m long, and its up axis.* \| input image: .*frustum 0\.25 m deep/);
 });
 
 test('the switch is one for both views: off, no mark, legend entry, panel or selection; the line beside it says why there is none', () => withDom(() => {

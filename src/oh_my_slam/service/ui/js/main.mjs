@@ -126,8 +126,7 @@ export class App {
 
   // The camera to draw, or null.
   get lastCamera() {
-    const s = this.summaryRead();
-    return this.lastServed ? this.last.mark(this.reads, s && s.body) : null;
+    return this.lastServed ? this.last.mark(this.reads) : null;
   }
 
   switchLast(on) {

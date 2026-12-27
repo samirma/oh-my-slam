@@ -3728,10 +3728,9 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
   for the console. Points are drawn 3 px wide (1-8 px, a control of the view). The input image's
-  camera is a frustum 0.25 m deep, the last camera one 0.35 m deep, drawn under it. When its
-  intrinsics are not known, the last camera is drawn without a frustum: from its centre, a line of
-  0.35 m along its optical axis and one of 0.175 m along its up (−y) axis (`geom.mjs`
-  `cameraAxes`). The lines of both are solid, dashed when stale (0.03 m, gap 0.02 m), dotted when
+  camera is a frustum 0.25 m deep, the last camera, drawn under it, only its position and
+  direction: from its centre, a line of 0.35 m along its optical axis and one of 0.175 m along its
+  up (−y) axis (`geom.mjs` `cameraAxes`). The lines of both are solid, dashed when stale (0.03 m, gap 0.02 m), dotted when
   `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps 0.012 m;
   `CAMERA_DASH_3D`). Objects are boxes in their display colour: a
   struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
