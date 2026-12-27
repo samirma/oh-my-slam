@@ -319,7 +319,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     sigma and r its references', r² the inlier-weighted mean of their committed variances (§2,
     Reference sigma). In rotation r is a yaw sigma: a committed one is the RMS over the axes, so
     in a component whose seed's prior had a tilt sigma, the seed's part σ² of the variance
-    becomes its yaw's, 3 σ² − 2 σ_tilt².
+    becomes its yaw's, 3 σ² − 2 σ_tilt². No variance below is taken smaller than the square of
+    the smallest sigma reported (`MIN_SIGMA_POS_M`, `MIN_SIGMA_ROT_DEG`, `README.md`).
     - The **shared error** s² is the smallest of h² and the r² of the views that count (in
       position, not the rotation-only ones). The map placed those references through this
       estimate or an earlier state of it: that much is common to all and weighs against none.

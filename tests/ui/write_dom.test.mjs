@@ -234,6 +234,15 @@ test('a name that differs only by case offers the map by its own name, whose cam
   // a camera chosen from one map is not another's: only that choice goes
   await key(`form-cam-${large}`).fire('change', { target: { value: 'known:room-cam' } });
   assert.equal(app.form.choices.get(large).known, 'room-cam');
+  app.form.gather();
+  assert.equal(app.form.choices.get(large).known, 'room-cam');
+  // nor is one the map no longer holds: it was made again under its name
+  const { summary } = app;
+  app.summary = { ...summary, cameras: { other: Object.values(summary.cameras)[0] } };
+  app.form.gather();
+  assert.notEqual(app.form.choices.get(large).known, 'room-cam');
+  app.summary = summary;
+  await key(`form-cam-${large}`).fire('change', { target: { value: 'known:room-cam' } });
   click('form-close');
   app.selectMap('hall');
   app.openForm(false);

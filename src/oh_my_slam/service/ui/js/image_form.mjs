@@ -90,8 +90,13 @@ export class ImageForm {
     const sizes = this.items.map((i, k) => sizeSent(i.info, turned[k]));
     const groups = cameraGroups(this.items.map((i, k) => ({ width: sizes[k][0], height: sizes[k][1], focal35: i.info.focal35 })));
     const known = this.knownCameras();
-    // a choice the operator did not make follows what is known (the map's cameras may load later)
-    for (const g of groups) if (!(this.choices.get(g.key) || {}).chosen) this.choices.set(g.key, proposeCamera(g, known));
+    // a choice the operator did not make follows what is known (the map's cameras may load later),
+    // and so does one of a camera the map no longer holds (a map made again under the same name)
+    const gone = (c) => c.mode === 'known' && Object.keys(known).length > 0 && !(c.known in known);
+    for (const g of groups) {
+      const c = this.choices.get(g.key);
+      if (!c || !c.chosen || gone(c)) this.choices.set(g.key, proposeCamera(g, known));
+    }
     const chosen = chooseCameras(groups, this.choices);
     const height = parseHeight(this.text.height, this.text.sigma);
     if (!this.items.length) problems.push(this.t('images_missing'));

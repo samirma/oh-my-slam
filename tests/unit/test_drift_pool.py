@@ -408,17 +408,15 @@ def test_a_group_names_its_seed_and_its_yaw_sigma(tmp_path: Path) -> None:
     assert m._yaw_sigma(b) == pytest.approx(np.hypot(19.0, 2.0))
 
 
-def test_a_confirmed_frame_without_an_image_only_pose_closes_a_job(tmp_path: Path) -> None:
-    """The last confirmed frame may be no observation: the reference is at its prior all the
-    same; a job with no observation at all leaves the estimate's sigma unknown."""
+def test_a_job_without_views_leaves_the_estimate(tmp_path: Path) -> None:
     m = _map(tmp_path)
-    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(3)]
-    bare = _seen("z", P[1], 5.0, (0.1, 1.0), sent=(0.4, 6.0))
-    bare[1].align_T = bare[1].image_sigmas = None
-    assert _closed(m, _seen("a", P[0], 5.0, (0.1, 1.0)), bare) == pytest.approx(5.0, abs=0.5)
-    assert m.drift.sent == (0.4, 6.0) and m.drift.sigma is not None
-    m._close_drift([bare[0]], {0: bare[1]}, m.drift)
-    assert m.drift.ref_T is not None and m.drift.sigma is None
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(2)]
+    _closed(m, _seen("a", P[0], 5.0, (0.1, 1.0)))
+    before = m.drift.to_json()
+    f, pl = _seen("z", P[1], 9.0, (0.1, 1.0))
+    pl.status, pl.reason = "rejected", "prior_conflict"
+    m._close_drift([f], {0: pl}, m.drift)
+    assert m.drift.to_json() == before
 
 
 @pytest.mark.parametrize("measurable", [True, False])

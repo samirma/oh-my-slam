@@ -6847,27 +6847,18 @@ class AnchoredMap:
     def _close_drift(self, frames: list[FrameIn], out: dict[int, Placement], used: Drift
                      ) -> None:
         """The drift estimate after the job: the one the job was registered under, then each
-        registered drifting frame in canonical order (map.md §2: the request order never
-        matters) as the new reference and a supporting frame (``Drift.confirm``: its
-        odometry-scale evidence); the reference pose at the last one's prior is then the weighted
-        fit over the job's registered drifting frames and the estimate in force
-        (``_closed_drift``, map.md §1 "Closing a job"), not its committed pose."""
+        registered view (``_drift_evidence``: a drifting frame with an independent image-only
+        pose) in canonical order (map.md §2: the request order never matters) as the new
+        reference and a supporting frame (``Drift.confirm``: its odometry-scale evidence); the
+        reference pose at the last one's prior is then the weighted fit over the views and the
+        estimate in force (``_closed_drift``, map.md §1 "Closing a job"), not its committed
+        pose. A job without views leaves the estimate as it is."""
         self.drift = copy.deepcopy(used)
-        for i in sorted(range(len(frames)), key=lambda j: _order(frames, j)):
-            f = frames[i]
-            if f.prior is None or f.prior["trust"] != "drifting" \
-                    or prior_epoch(f.prior) != self.drift.epoch:
-                continue  # (oms/2.18: a stale epoch's frame is no reference nor supporter)
-            P = np.asarray(f.prior["T_map_cam"], np.float64)
-            pl = out[i]
-            # a linked-only pose, and the origin or a seed placed at its prior, has no
-            # independent image-only pose: no confirmation, no reference (map.md §1)
-            if pl.status == "registered" and pl.T is not None and pl.method != "linked" \
-                    and pl.method not in PRIOR_PLACED:
-                self.drift.confirm(pl.T, P, self.fixed_odo())
-                # its own sigma is unknown until the job's views give it (``_closed_drift``)
-                self.drift.sigma, self.drift.sent = None, _prior_sigmas(f.prior)
         obs = [o for o in self._drift_evidence(frames, out) if o.pl.status == "registered"]
+        for o in sorted(obs, key=lambda o: _order(frames, o.index)):
+            assert o.pl.T is not None
+            self.drift.confirm(o.pl.T, o.P, self.fixed_odo())
+            self.drift.sent = o.sigma_prior
         if obs:
             _closed_drift(self.drift, used, [o for o in obs if o.name not in used.made])
         self.drift.made = set()
