@@ -200,6 +200,7 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.22 | Reject the union of tied minimum depth covers. Add `rotation_inconsistent` as a frame rejection reason for rotation repair without priors, and `prediction_uncertain` on dry-run frames | map.md §2, §4; api.md §4; ui.md §12 |
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
+| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on | api.md §4 |
 
 ## 8. Concurrency and latency
 

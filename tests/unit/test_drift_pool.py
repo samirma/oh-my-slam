@@ -198,3 +198,218 @@ def test_the_service_gives_the_engines_the_request_order(tmp_path: Path) -> None
         Updater(store, backend)(job, lambda: None)
     assert job.state == "committed", (job.error, job.quality)
     assert seen == ["c", "a", "b"]
+
+
+# -- closing a job (map.md §1 "Closing a job") -----------------------------------------------------
+
+
+def _yawed(P: np.ndarray, deg: float) -> np.ndarray:
+    """``P`` turned about the map's z axis through the origin."""
+    a = np.radians(deg)
+    Z = np.eye(4)
+    Z[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    return Z @ P
+
+
+def _seen(name: str, P: np.ndarray, yaw: float, refs: tuple[float, float] | None,
+          sent: tuple[float, float] = (0.3, 5.0), method: str = "pnp", tilt: float | None = None
+          ) -> tuple[FrameIn, Placement]:
+    """A frame sent at ``P`` that the images place with the correction ``yaw`` (deg), measured
+    against references of the sigmas ``refs``."""
+    f = _prior_frame(name, P)
+    assert f.prior is not None
+    f.prior.update(sigma_pos_m=sent[0], sigma_rot_deg=sent[1])
+    if tilt is not None:
+        f.prior["sigma_tilt_deg"] = tilt
+    T = _yawed(P, yaw)
+    return f, Placement(name, "registered", None, T, 0.05, 1.0, 200, method, (0.0, 0.0),
+                        align_T=T, image_sigmas=(0.03, 1.0), inlier_share=0.5, measurable=True,
+                        ref_sigmas=refs)
+
+
+def _closed(m: AnchoredMap, *seen: tuple[FrameIn, Placement]) -> float:
+    """The correction (yaw, deg) after a job of the frames ``seen``."""
+    m._close_drift([f for f, _ in seen], dict(enumerate(pl for _, pl in seen)), m.drift)
+    d = m.drift
+    assert d.ref_T is not None and d.ref_prior is not None
+    R = d.ref_T[:3, :3] @ d.ref_prior[:3, :3].T
+    return float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+
+
+def _map(tmp_path: Path) -> AnchoredMap:
+    m = AnchoredMap(tmp_path / "m")
+    m.created_with = "drifting"
+    return m
+
+
+def test_a_loosely_held_view_does_not_undo_a_correction(tmp_path: Path) -> None:
+    """The recorded fault: a correction seen against well-held references was replaced by one view
+    of a group the map holds only at its seed's prior, however well the view matches it."""
+    m = _map(tmp_path)
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(4)]
+    first = _closed(m, _seen("a", P[0], 15.0, (0.1, 1.0)), _seen("b", P[1], 15.0, (0.1, 1.0)))
+    assert first == pytest.approx(15.0, abs=1.5)
+    held = _closed(m, _seen("c", P[2], 0.0, (3.0, 20.0)))
+    assert held == pytest.approx(first, abs=0.5)
+    # however many of them: they share their seed's error, so together they count as one
+    m2 = _map(tmp_path)
+    _closed(m2, _seen("a", P[0], 15.0, (0.1, 1.0)), _seen("b", P[1], 15.0, (0.1, 1.0)))
+    crowd = [_seen(f"c{i:02}", cam((2.2 + 0.001 * i, 0.0, 0.5)), 0.0, (0.6, 4.0))
+             for i in range(20)]
+    for _, pl in crowd:
+        pl.ref_group = "k9"
+    assert _closed(m2, *crowd) > 13.0
+    assert _closed(m, _seen("d", P[3], 0.0, (3.0, 20.0))) == pytest.approx(first, abs=1.0)
+
+
+def test_a_well_held_view_still_corrects_a_loose_estimate(tmp_path: Path) -> None:
+    m = _map(tmp_path)
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(2)]
+    _closed(m, _seen("a", P[0], 10.0, (3.0, 20.0), sent=(3.0, 20.0)))
+    assert _closed(m, _seen("b", P[1], 2.0, (0.02, 0.5), sent=(3.0, 20.0))) == pytest.approx(
+        2.0, abs=0.3)
+
+
+def test_travel_since_the_reference_loosens_the_estimate(tmp_path: Path) -> None:
+    """The estimate's sigma grows with the client's own and with the distance."""
+    m = _map(tmp_path)
+    P = cam((2.0, 0.0, 0.5))
+    _closed(m, _seen("a", P, 5.0, (0.1, 1.0)))
+    d = m.drift
+    assert d.sigma is not None and d.sent == (0.3, 5.0)
+    assert d.sigma_since(P, (0.3, 5.0)) == (0.0, 0.0)
+    assert d.sigma_since(P, (0.1, 1.0)) == (0.0, 0.0)  # a client's fix: never negative
+    far = P.copy()
+    far[0, 3] += 2.0
+    sp, sr = d.sigma_since(far, (0.5, 13.0))  # type: ignore[misc]
+    assert sp == pytest.approx(np.hypot(0.4, 0.2)) and sr == pytest.approx(np.hypot(12.0, 4.0))
+
+
+def test_a_group_the_estimate_placed_follows_its_images(tmp_path: Path) -> None:
+    """References as loose as the estimate that placed them share its error: a view of them
+    measures the odometry's drift since, and the estimate follows it."""
+    m = _map(tmp_path)
+    P = [cam((2.0 + 0.3 * i, 0.0, 0.5)) for i in range(2)]
+    _closed(m, _seen("a", P[0], 0.0, (3.0, 20.0), sent=(3.0, 20.0)))
+    assert m.drift.sigma == pytest.approx((3.0, 20.0), rel=0.01)
+    assert _closed(m, _seen("b", P[1], 8.0, (3.0, 20.0), sent=(3.1, 21.0))) > 7.0
+
+
+def test_rotation_only_views_and_tilt_sigmas_close_a_job(tmp_path: Path) -> None:
+    """A rotation-only view says nothing of the position, and a prior's tilt sigma holds the
+    correction level."""
+    m = _map(tmp_path)
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(3)]
+    _closed(m, _seen("a", P[0], 4.0, None, method="rotation"))
+    assert m.drift.sigma is not None and m.drift.sigma[0] == 0.3  # its prior's alone
+    f, pl = _seen("b", P[1], 4.0, (0.1, 1.0), tilt=0.1)
+    lean = np.eye(4)
+    c, s = np.cos(np.radians(5.0)), np.sin(np.radians(5.0))
+    lean[:3, :3] = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+    assert pl.align_T is not None
+    pl.align_T = pl.align_T @ np.linalg.inv(P[1]) @ lean @ P[1]
+    before = m.drift.sigma[0]
+    _closed(m, (f, pl), _seen("c", P[2], 4.0, None, method="rotation"))
+    assert m.drift.ref_T is not None and m.drift.ref_prior is not None
+    R = m.drift.ref_T[:3, :3] @ m.drift.ref_prior[:3, :3].T
+    assert np.degrees(np.arccos(min(1.0, R[2, 2]))) < 0.5
+    assert m.drift.sigma[0] <= before
+
+
+def test_the_estimate_keeps_its_sigma_when_stored(tmp_path: Path) -> None:
+    """... and one stored before it had any keeps its correction (map.md §1): its fit's sigma,
+    or the prior's as sent when no fit made it."""
+    from oh_my_slam.mapping.anchored import Drift
+
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(2)]
+    m = _map(tmp_path)
+    _closed(m, _seen("a", P[0], 16.0, (0.1, 1.0), sent=(3.0, 20.0)))
+    d = Drift.from_json(m.drift.to_json())
+    assert d.sigma == m.drift.sigma and d.sent == m.drift.sent == (3.0, 20.0)
+    old = m.drift.to_json()
+    del old["sigma"], old["sent"]
+    for fit, least, most in (((0.3, 1.5), 14.0, 16.5), ((0.0, 0.0), 0.0, 1.0)):
+        old["fit_sigma"] = list(fit)
+        m.drift = Drift.from_json(old)
+        assert m.drift.sigma is None
+        got = _closed(m, _seen("b", P[1], 0.0, (3.0, 19.0), sent=(3.0, 20.0)))
+        assert least <= got <= most and m.drift.sigma is not None
+
+
+def test_a_fit_of_the_job_is_not_counted_again(tmp_path: Path) -> None:
+    """Closing the job the estimate was fitted in leaves the frames it was made from out: the
+    priors as sent keep their say (map.md §1)."""
+    m = _map(tmp_path)
+    seen = [_seen(n, cam((2.0 + 0.4 * i, 0.0, 0.5)), 12.0, (0.1, 1.0), sent=(0.5, 3.0))
+            for i, n in enumerate("abc")]
+    frames, out = [f for f, _ in seen], dict(enumerate(pl for _, pl in seen))
+    obs = m._drift_evidence(frames, out)
+    fitted, _ = m._fit_obs(obs, {0, 1, 2}, m.drift)
+    assert fitted is not None and fitted.made == {"a", "b", "c"} and fitted.sigma is not None
+
+    def yaw(d: Any) -> float:
+        R = d.ref_T[:3, :3] @ d.ref_prior[:3, :3].T
+        return float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+
+    before = yaw(fitted)
+    assert before < 11.9
+    m._close_drift(frames, out, fitted)
+    assert yaw(m.drift) == pytest.approx(before, abs=1e-6) and m.drift.made == set()
+    assert m.drift.sigma is not None and m.drift.sigma[1] >= fitted.sigma[1]
+
+
+def test_a_trial_its_own_frame_disagrees_with_still_fits(tmp_path: Path) -> None:
+    """With a tilt sigma the winning trial's frame can conflict with its own prediction, which
+    is levelled toward its prior's gravity."""
+    m = _map(tmp_path)
+    seen = [_seen(n, cam((2.0 + 0.4 * i, 0.0, 0.5)), 30.0, (0.1, 1.0), sent=(3.0, 3.0), tilt=0.5)
+            for i, n in enumerate("abcd")]
+    pl = seen[0][1]
+    c, s = np.cos(np.radians(8.0)), np.sin(np.radians(8.0))
+    assert pl.align_T is not None
+    pl.align_T = pl.align_T.copy()
+    pl.align_T[:3, :3] = np.array([[1.0, 0, 0], [0, c, -s], [0, s, c]]) @ pl.align_T[:3, :3]
+    frames, out = [f for f, _ in seen], dict(enumerate(pl for _, pl in seen))
+    fitted, _ = m._fit_obs(m._drift_evidence(frames, out), {0, 1, 2, 3}, m.drift)
+    assert fitted is not None and fitted.made == {"b", "c", "d"}
+    assert fitted.sent == (3.0, 3.0)
+
+
+def test_a_group_names_its_seed_and_its_yaw_sigma(tmp_path: Path) -> None:
+    """api.md §4 ``group_seed`` (oms/2.26), and a seed's yaw sigma out of its RMS."""
+    from oh_my_slam.mapping import sigmas
+    from oh_my_slam.mapping.anchored import Keyframe
+    from oh_my_slam.service.prior_first import group_seed
+
+    m = _map(tmp_path)
+    P = cam((2.0, 0.0, 0.5))
+    pl = Placement("b", "registered", None, P, keyframe="k2")
+    assert group_seed(None, pl) is None and group_seed(m, pl) is None
+    m.keyframes = [Keyframe(k, n, "cam", K, P, 0.1, 1.0, "fused", None, "none")
+                   for k, n in (("k1", "a"), ("k2", "b"))]
+    a, b = m.keyframes
+    assert group_seed(m, pl) is None and m._yaw_sigma(b) == 1.0  # tied to the origin
+    rms = sigmas.axes_rms(19.0, 0.5)
+    a.seed = b.seed = "k1"
+    a.seed_sigma = b.seed_sigma = (0.1, rms)
+    a.sigma_rot_deg, b.sigma_rot_deg = rms, float(np.hypot(rms, 2.0))
+    assert group_seed(m, pl) == "a"
+    assert m._yaw_sigma(b) == b.sigma_rot_deg  # a seed without a tilt sigma
+    a.prior = {"trust": "drifting", "sigma_tilt_deg": 0.5}
+    assert m._yaw_sigma(a) == pytest.approx(19.0)
+    assert m._yaw_sigma(b) == pytest.approx(np.hypot(19.0, 2.0))
+    m.keyframes = [b]  # the seed dropped as a duplicate
+    assert group_seed(m, pl) == "b"
+
+
+def test_a_confirmed_frame_without_an_image_only_pose_closes_a_job(tmp_path: Path) -> None:
+    """The last confirmed frame may be no observation: the reference is at its prior all the
+    same; a job with no observation at all leaves the estimate's sigma unknown."""
+    m = _map(tmp_path)
+    P = [cam((2.0 + 0.1 * i, 0.0, 0.5)) for i in range(3)]
+    bare = _seen("z", P[1], 5.0, (0.1, 1.0), sent=(0.4, 6.0))
+    bare[1].align_T = bare[1].image_sigmas = None
+    assert _closed(m, _seen("a", P[0], 5.0, (0.1, 1.0)), bare) == pytest.approx(5.0, abs=0.5)
+    assert m.drift.sent == (0.4, 6.0) and m.drift.sigma is not None
+    m._close_drift([bare[0]], {0: bare[1]}, m.drift)
+    assert m.drift.ref_T is not None and m.drift.sigma is None

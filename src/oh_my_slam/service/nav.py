@@ -45,6 +45,9 @@ MAX_GRID_CELLS = 16_000_000
 DEFAULT_Z_BAND = (0.05, 1.8)
 HEIGHT_CAP_M = navgrid.HEIGHT_CAP_M  # the height_m layer's default ceiling
 DEFAULT_BLIND_DISC = navgrid.BLIND_DISCS[0]  # full: the whole near blind disc
+# a grid request's parameters: cell, band, footprint, height cap, blind disc (``grid_answer``)
+GridParams = tuple[float, float, float, float | None, float, str]
+DEFAULT_GRID: GridParams = (DEFAULT_CELL_M, *DEFAULT_Z_BAND, None, HEIGHT_CAP_M, DEFAULT_BLIND_DISC)
 DEFAULT_VOXEL_M = 0.01
 DEFAULT_MAX_POINTS = 200_000
 MAX_POINTS = 2_000_000
@@ -140,7 +143,8 @@ class Ids:
                     if e["id"] == out[i]:
                         e["c"], e["a"] = [_r(c[0]), _r(c[1])], _r(area)
             reg[f"next_{kind}"] = nxt
-            atomic_write_json(path, reg)
+            if path.parent.parent.is_dir():  # not a map deleted meanwhile, which it would recreate
+                atomic_write_json(path, reg)
         return out
 
 
