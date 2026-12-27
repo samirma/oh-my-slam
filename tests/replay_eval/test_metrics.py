@@ -242,12 +242,38 @@ def test_locate_without_frames_of_its_version(world: Any) -> None:
     ep, syn, _, _ = world
     n = syn.names["r1/loc"][0]
     lo = LocateObs([n], {"map_version": 9, "frames": [
-        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None,
-         "nearest_view": {"name": "elsewhere", "T_map_cam": [], "turn_deg": 0}}]}, 0.1, "plan")
+        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
+        0.1, "plan")
     rec = record(["O5"], locates=[lo])
     s = measure(rec, ep)
-    assert "locate.recall" not in s.values and "locate.nearest_view" not in s.values
+    assert "locate.recall" not in s.values
     assert s.info["locate_tolerance_m"] == 0.02
+
+
+def test_a_keyframe_without_a_known_pose_still_counts(world: Any) -> None:
+    """evaluation.md "Keyframe poses": a keyframe that may have moved and was not located has no
+    pose, but the map holds it: locate.recall and the map's size count it."""
+    ep, syn, _, _ = world
+    n, kf = syn.names["r1/start"][1], syn.names["r1/start"][0]
+    by = {f.name: f for f in ep.all_frames()}
+    by[n].truth[:3, 3] = by[kf].truth[:3, 3]  # type: ignore[index]
+    lo = LocateObs([n], {"map_version": 1, "frames": [
+        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
+        0.1, "plan")
+    rec = record(["O5"], locates=[lo], frames={1: {"frames": [], "unplaced": [kf]}})
+    assert measure(rec, ep).values["locate.recall"] == [0.0]
+
+
+def test_frame_shift_from_the_located_images(world: Any) -> None:
+    ep, syn, _, _ = world
+    names = syn.names["r1/start"]
+    pair = {"from": 1, "to": 2, "images": 3, "left_out": 1, "samples": [(0.01, 0.2), (0.0, 0.0)]}
+    rec = record(["O5"], frames={1: {"frames": rows(ep, names, Sim(2.0))}}, shifts=[pair])
+    rec.jobs = [job(names)]
+    s = measure(rec, ep)
+    assert s.values["frame.shift#pos_m"] == [pytest.approx(0.02), 0.0]  # world metres
+    assert s.values["frame.shift#rot_deg"] == [0.2, 0.0]
+    assert s.info["frame_shift"] == [{"from": 1, "to": 2, "images": 3, "left_out": 1}]
 
 
 def test_verdicts_and_overall() -> None:
@@ -585,22 +611,15 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     assert len(by_rule) == len(seen) and all(seen) and 0.0 in by_rule
 
 
-def test_nearest_view_needs_a_prior_and_o3_jobs(world: Any) -> None:
+def test_first_locate_and_o3_jobs(world: Any) -> None:
     ep, syn, _, _ = world
-    n = syn.names["r1/loc"][3]
     kf = syn.names["r1/start"][0]
-    body = {"map_version": 1, "frames": [
-        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None,
-         "nearest_view": {"name": kf, "T_map_cam": [], "turn_deg": None}}]}
     rec = record(["O5", "O3-jobs"], frames={1: {"frames": rows(ep, [kf])}},
-                 locates=[LocateObs([n], body, 0.1, "plan", with_prior=True),
-                          LocateObs([n], body, 0.1, "plan", with_prior=False)],
                  idle_locate_s=[0.5, 0.1], first_locate_s=0.5)
     j = job([kf])
     j.eta_queued = 1.9
     rec.jobs = [j]
     s = measure(rec, ep)
-    assert s.values["locate.nearest_view"] == [0.0]  # with a prior but no turn: a miss
     assert s.values["diag.locate_first_s"] == [0.5]
     assert s.values["jobs.eta_accuracy"] == [1.0]  # O3-jobs serves eta_s
     assert rm.missing_for(rm.BY_ID["fusion.intermediate_interval"], {"O3-jobs"}, None) == \
@@ -840,21 +859,6 @@ def test_unconfirmed_occupancy(world: Any) -> None:
     assert measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0] == kept
     rec.mode = "none"
     assert measure(rec, ep, plan, raster).values["grid.unconfirmed_occupancy"][0] == kept
-
-
-def test_nearest_view_missing_is_a_miss(world: Any) -> None:
-    """A rejected no_overlap frame sent with a prior and carrying no nearest_view counts in the
-    denominator as a miss; sent without a prior, it is not judged."""
-    ep, syn, _, _ = world
-    n = syn.names["r1/loc"][3]
-    kf = syn.names["r1/start"][0]
-    body = {"map_version": 1, "frames": [
-        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None,
-         "nearest_view": None}]}
-    rec = record(["O5"], frames={1: {"frames": rows(ep, [kf])}},
-                 locates=[LocateObs([n], body, 0.1, "plan", with_prior=True),
-                          LocateObs([n], body, 0.1, "plan", with_prior=False)])
-    assert measure(rec, ep).values["locate.nearest_view"] == [0.0]
 
 
 # A robot on a worktop 0.3 m above the room floor; the top spans world x 0.3..2.3, y 0.95..1.95

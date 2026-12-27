@@ -1,8 +1,7 @@
 // ui.md §7 and §9 in the page's state (main.mjs App), against a fake fetch: a job's version
-// link selects the job's map before showing the version; a link to a keyframe opens it, never
-// closes it; moving to another view drops the reads the closed one queued; a followed version's
-// heavy reads carry their spacing; every polled read waits while the page is hidden; the last
-// pose read in progress is told; the map picker writes the last commit as an instant.
+// link selects the job's map before showing the version; an item chosen again is closed; moving
+// to another view drops the reads the closed one queued; a followed version's heavy reads carry
+// their spacing; every polled read waits while the page is hidden.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
@@ -49,17 +48,13 @@ test("a job's version link selects the job's map, then shows that version in the
   }
 });
 
-test('a link to a keyframe opens its panel, chosen before or not; a list item chosen again closes it', () => {
+test('an item chosen again is closed', () => {
   const { app } = setup();
   try {
-    app.select('keyframe', 'f1');
-    assert.deepEqual(app.state.select, { kind: 'keyframe', id: 'f1' });
-    app.select('keyframe', 'f1', { toggle: false });
-    assert.deepEqual(app.state.select, { kind: 'keyframe', id: 'f1' });
-    app.select('keyframe', 'f1');
+    app.select('object', 1);
+    assert.deepEqual(app.state.select, { kind: 'object', id: '1' });
+    app.select('object', 1);
     assert.equal(app.state.select, null);
-    app.select('keyframe', 'f1', { toggle: false });
-    assert.deepEqual(app.state.select, { kind: 'keyframe', id: 'f1' });
   } finally {
     teardown();
   }
@@ -68,12 +63,12 @@ test('a link to a keyframe opens its panel, chosen before or not; a list item ch
 test('moving to another view drops the heavy reads the closed one queued; the versions read stays', async () => {
   const { app, send } = setup();
   try {
-    app.want('frames'); // in flight
+    app.want('birdseye'); // in flight
     app.want('objects'); // queued
     app.want('grid'); // queued
     app.want('versions', 3); // queued: the version picker's, always open
     await flush();
-    assert.deepEqual(send.paths(), ['/api/maps/m/frames?version=3']);
+    assert.deepEqual(send.paths(), ['/api/maps/m/birdseye?version=3']);
     app.setView('plan'); // the same view: nothing dropped
     await flush();
     assert.equal(app.results.get(app.key('objects', 3, '')).state, 'loading');
@@ -82,9 +77,9 @@ test('moving to another view drops the heavy reads the closed one queued; the ve
     assert.equal(app.results.has(app.key('objects', 3, '')), false);
     assert.equal(app.results.has(app.key('grid', 3, '')), false);
     assert.equal(app.results.get(app.key('versions', 3, '')).state, 'loading');
-    send.calls[0].resolve({ frames: [] });
+    send.calls[0].resolve({});
     await flush();
-    assert.deepEqual(send.paths(), ['/api/maps/m/frames?version=3', '/api/maps/m/versions']);
+    assert.deepEqual(send.paths(), ['/api/maps/m/birdseye?version=3', '/api/maps/m/versions']);
     // a job opened from another view drops them too
     app.setView('plan');
     app.want('objects');
@@ -100,14 +95,14 @@ test('moving to another view drops the heavy reads the closed one queued; the ve
 test("a followed version's heavy reads carry their spacing: 5 s per kind, 30 s for every points read", () => {
   const { app } = setup();
   try {
-    assert.deepEqual(app.spaceOf('frames', 3), { group: 'm|frames|', ms: LIMITS.contentSpacingMs });
+    assert.deepEqual(app.spaceOf('objects', 3), { group: 'm|objects|', ms: LIMITS.contentSpacingMs });
     assert.deepEqual(app.spaceOf('grid', 3, { cell_m: 0.1 }), { group: 'm|grid|{"cell_m":0.1}', ms: 5000 });
     assert.deepEqual(app.spaceOf('points', 3, { voxel: 0.04 }), { group: 'm|points', ms: LIMITS.pointsSpacingMs });
     assert.deepEqual(app.spaceOf('points', 3, { voxel: 0.01 }), { group: 'm|points', ms: 30000 }); // the closer look too
     app.state.compare = 2;
-    assert.equal(app.spaceOf('frames', 2), null); // the version compared is read when asked
+    assert.equal(app.spaceOf('objects', 2), null); // the version compared is read when asked
     app.state.follow = false;
-    assert.equal(app.spaceOf('frames', 3), null); // a pinned version too
+    assert.equal(app.spaceOf('objects', 3), null); // a pinned version too
   } finally {
     teardown();
   }
@@ -127,37 +122,13 @@ test('every polled read is marked as such, so it waits in the queue while the pa
     app.syncPollers();
     Object.assign(app.state, { view: 'plan' });
     app.syncPollers();
-    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m|3', 'jobs|null', 'job:0', 'pose|m']));
-    assert.ok(asked.length >= 7 && asked.every(([, opts]) => opts && opts.poll === true), JSON.stringify(asked));
+    assert.deepEqual(new Set(started), new Set(['health', 'maps', 'summary|m|3', 'jobs|null', 'job:0']));
+    assert.ok(asked.length >= 6 && asked.every(([, opts]) => opts && opts.poll === true), JSON.stringify(asked));
     // the loader of the page knows when it is hidden
     const page = new App();
     assert.equal(page.loader.hidden(), false);
     globalThis.document.hidden = true;
     assert.equal(page.loader.hidden(), true);
-  } finally {
-    teardown();
-  }
-});
-
-test('the last pose read in progress is told in the plan view until it answers or fails', () => {
-  const { app } = setup();
-  try {
-    app.state.view = 'plan';
-    assert.equal(app.poseLoading(), true);
-    app.pose = { name: 'p' };
-    assert.equal(app.poseLoading(), false);
-    app.pose = null;
-    app.poseError = { code: 'pose_not_found', message: 'none' };
-    assert.equal(app.poseLoading(), false);
-    app.poseError = null;
-    app.plan = { overlays: { pose: false } };
-    assert.equal(app.poseLoading(), false); // the overlay is off: not read
-    app.plan = { overlays: { pose: true } };
-    app.health = { capabilities: ['O1'] };
-    assert.equal(app.poseLoading(), false); // O5 not served: not read
-    app.health = null;
-    app.state.view = 'jobs';
-    assert.equal(app.poseLoading(), false);
   } finally {
     teardown();
   }

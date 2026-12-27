@@ -88,7 +88,7 @@ function T(R, t) {
 // a camera looking along +x, level: x right = -y map, y down = -z map, z forward = +x map
 const LEVEL = [[0, 0, 1], [-1, 0, 0], [0, -1, 0]];
 
-test('heading, pitch, roll and height of a keyframe', () => {
+test('heading, pitch, roll and height of a camera', () => {
   const a = g.poseAngles(T(mul(Rz(30), LEVEL), [1, 2, 1.5]), 0.2);
   close(a.heading, 30, 1e-9);
   close(a.pitch, 0, 1e-9);
@@ -139,25 +139,7 @@ test("an object's footprint and box corners, and a camera's frustum corners", ()
   close(fr.corners[2][2], 0.6);
 });
 
-test('the comparison of two versions and a measured distance with its sigma', () => {
-  const a = [{ name: 'a', T_map_cam: T(LEVEL, [0, 0, 1]) }, { name: 'b', T_map_cam: T(LEVEL, [1, 0, 1]) },
-    { name: 'c', T_map_cam: T(mul(Rz(1), LEVEL), [2, 0, 1]) }, { name: 'only', T_map_cam: T(LEVEL, [9, 9, 9]) }];
-  const b = [{ name: 'a', T_map_cam: T(LEVEL, [0, 0, 1]) }, { name: 'b', T_map_cam: T(LEVEL, [1, 0.03, 1]) },
-    { name: 'c', T_map_cam: T(LEVEL, [2, 0, 1]) }];
-  const c = g.compareFrames(a, b);
-  assert.equal(c.common, 3);
-  assert.equal(c.moved, 2);
-  close(c.maxPos, 0.03, 1e-12);
-  close(c.medianPos, 0, 1e-12);
-  close(c.maxRot, 1, 1e-6);
-  close(c.medianRot, 0, 1e-6);
-  assert.deepEqual(c.pairs[1].from, [1, 0.03, 1]);
-  const even = g.compareFrames(a.slice(0, 2), b.slice(0, 2));
-  close(even.medianPos, 0.015, 1e-12);
-  const none = g.compareFrames(a, []);
-  assert.equal(none.common, 0);
-  assert.equal(none.medianPos, null);
-  assert.equal(none.maxRot, null);
+test('a measured distance with its sigma and bearing', () => {
   const m = g.measure([0, 0], [3, 4], 0.1);
   close(m.distance, 5);
   close(m.sigma, 0.5);
@@ -306,7 +288,7 @@ test('the 3-D view tells partial extents and the selection apart by dash and sha
   assert.ok(g.partialEdges(box).every((d) => !d));
   assert.ok(g.partialEdges(null).every((d) => !d));
   // drawn: a full box 12 segments; with a partial axis those 8 edges as dashes
-  const segs = (objects, opts) => lineArrays({ cameras: {} }, [], objects, opts)[0].length / 6 - 3; // without the axes
+  const segs = (objects, opts) => lineArrays({}, objects, opts)[0].length / 6 - 3; // without the axes
   assert.equal(segs([box]), 12);
   const partial = segs([{ ...box, extent_seen: { x: 'partial', y: 'full', z: 'full' } }]);
   assert.equal(partial, 4 + 8 * g.dashes3d([0, 0, 0], [1, 0, 0], ...g.DASHED_3D).length);
@@ -315,13 +297,14 @@ test('the 3-D view tells partial extents and the selection apart by dash and sha
   const grown = g.grownBox(box, 0.05);
   assert.deepEqual(grown.size_m, [1.1, 1.1, 1.1]);
   assert.deepEqual(box.size_m, [1, 1, 1]);
-  // the selected keyframe: a second image rectangle beyond its frustum
+  // the input image selected: a second image rectangle beyond its frustum
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-  const cam = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
-  const f = { name: 'f1', camera_id: 'c', T_map_cam: I, pose_state: 'fused' };
-  const frameSegs = (opts) => lineArrays({ cameras: { c: cam } }, [f], [], opts)[0].length / 6 - 3;
-  assert.equal(frameSegs({}), 8);
-  assert.equal(frameSegs({ select: { kind: 'keyframe', id: 'f1' } }), 12);
+  const image = { camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I }, staleAt: () => false };
+  const imageSegs = (opts) => lineArrays({}, [], { image, ...opts })[0].length / 6 - 3;
+  assert.equal(imageSegs({}), 8);
+  assert.equal(imageSegs({ select: { kind: 'image', id: 'f1' } }), 12);
+  // its pose of another version: the same frustum, dashed
+  assert.ok(imageSegs({ image: { ...image, staleAt: () => true } }) > 3 * 8);
   const legend = legend3d().map(([, t]) => t).join(' | ');
   assert.ok(legend.includes('selected: a second outline') && legend.includes('extent partial: the end faces of that axis dashed'));
   // a toggle draws again with its legend; before the first update there is nothing to draw

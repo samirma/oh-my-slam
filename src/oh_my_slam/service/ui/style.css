@@ -118,7 +118,8 @@ table.grid tr.flag td { background: #3a2a1f; }
 .scroll { overflow: auto; max-height: 60vh; }
 
 .swatch { display: inline-block; width: 1em; height: 1em; vertical-align: middle; border: 1px solid var(--text); margin-right: 4px; }
-.frame-image { max-width: 100%; display: block; border: 1px solid var(--line); margin-top: 6px; }
+.panel h3 { font-size: 1em; margin: 8px 0 4px; }
+.image-panel { border-left: 4px solid #00ff00; } /* the colour of its mark, plan.mjs PALETTE.image */
 
 details.raw summary { cursor: pointer; color: var(--muted); margin-top: 6px; }
 details.raw pre { max-height: 30vh; overflow: auto; font-size: 12px; background: var(--bg); padding: 6px; }
@@ -164,7 +165,7 @@ button.danger:disabled { border-color: var(--control); color: var(--muted); }
 .dialog-status .good::before { content: "\2713  "; }
 .dialog-status .bad::before { content: "!  "; font-weight: 700; }
 .empty-pane { padding: 48px 16px; text-align: center; }
-.images ol { list-style-position: inside; max-height: 38vh; overflow: auto; margin: 6px 0; padding: 0; }
+.images ol, .images ul { list-style-position: inside; max-height: 38vh; overflow: auto; margin: 6px 0; padding: 0; }
 .images li { display: flex; gap: 10px; align-items: center; padding: 4px; border-bottom: 1px solid var(--line); }
 .images li.flag { background: #3a2a1f; }
 .images img { object-fit: contain; background: var(--bg); flex: none; }

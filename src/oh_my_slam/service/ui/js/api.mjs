@@ -1,6 +1,6 @@
 // The console's request functions (ui.md §9, §11, §12), the only module that calls the network:
-// `get` sends every read, a GET of a route of api.md §2; `send` the writes the operator asks for,
-// and refuses any other than those of paths.mjs WRITES.
+// `get` sends every read, a GET of a route of api.md §2; `send` the writes and the locate that
+// the operator asks for (§12, §13), and refuses any other than those of paths.mjs WRITES.
 
 import { isWrite } from './paths.mjs';
 
@@ -38,7 +38,7 @@ export async function get(path, { signal = undefined, as = 'json', fetcher = glo
   return { status: r.status, body: as === 'blob' ? await r.blob() : await r.json() };
 }
 
-// A write the operator asked for (ui.md §12): {status, body}, body null when the answer has none
+// A request the operator asked for (ui.md §12, §13): {status, body}, body null when the answer has none
 // (204). Errors as `get`'s, an abort throws an AbortError. It goes through XMLHttpRequest because
 // `fetch` reports no upload progress: onProgress(sent, total) in bytes.
 export function send(method, path, { body = null, signal = undefined, onProgress = null, request = () => new XMLHttpRequest() } = {}) {

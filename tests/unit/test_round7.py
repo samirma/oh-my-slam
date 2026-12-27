@@ -85,8 +85,7 @@ def test_locate_reports_with_the_references_height_sigma(
     monkeypatch.setattr(rl, "locate", spy)
     img, _, _ = shot(base_pose(20))
     data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam",
-                                         "height_above_floor_m": 0.5}],
-                             "record": False}, {"q": img})
+                                         "height_above_floor_m": 0.5}]}, {"q": img})
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200, r.text
     assert client.check(r, "Locate")["frames"][0]["status"] == "located"

@@ -4,24 +4,22 @@
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { boundsOf, categoriesOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
+import { boundsOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
 
 export const PALETTE = {
   bg: '#1d2027',
   unknown: '#2b2f3a', free: '#f1f3f6', occupied: '#e5484d', drop: '#845ef7', pattern: '#7a8291',
-  fused: '#ffffff', provisional: '#ffcf5c', kept_at_prior: '#ff9d6b', pose: '#5ad1ff',
+  mark: '#ffffff', measure: '#5ad1ff', image: '#00ff00',
   select: '#5ad1ff', ghost: '#a9b0bb', axisX: '#ff5c5c', axisY: '#4cd964',
   region: '#7ee787', passage: '#ffcf5c', narrow: '#ff9d6b', leaf: '#d2a8ff', intrudes: '#ff5c5c',
   frontier: '#79c0ff', surface: '#e3b341',
 };
-export const CATEGORICAL = ['#5ad1ff', '#ffcf5c', '#ff9d6b', '#7ee787', '#d2a8ff', '#ff7b72', '#79c0ff', '#f2cc60'];
 const BASES = [['image', "bird's-eye image"], ['state', 'grid: state'], ['height', 'grid: height_m'], ['observations', 'grid: observations']];
-const OVERLAYS = [['keyframes', 'keyframes'], ['sigma', 'keyframe sigma circles'], ['order', 'order of addition'],
-  ['pose', 'last pose'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
+const OVERLAYS = [['image', 'input image'], ['sigma', 'input image sigma circle'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
   ['regions', 'regions'], ['passages', 'passages'], ['frontiers', 'frontiers'], ['origin', 'origin and axes'],
   ['scalebar', 'scale bar'], ['metre', '1 m lines']];
 // the capability group each overlay needs; without it the overlay is disabled, with the reason
-const OVERLAY_GROUPS = { pose: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
+const OVERLAY_GROUPS = { image: 'O5', sigma: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
 const GRID_FORM = [['cell_m', 'cell_m (m)'], ['z_min', 'z_min (m)'], ['z_max', 'z_max (m)'],
   ['footprint_radius_m', 'footprint_radius_m (m)'], ['height_cap_m', 'height_cap_m (m)']];
 
@@ -29,8 +27,7 @@ export class PlanView {
   constructor(app) {
     this.app = app;
     this.base = 'image';
-    this.overlays = Object.fromEntries(OVERLAYS.map(([k]) => [k, !['sigma', 'order', 'struck', 'metre'].includes(k)]));
-    this.colourBy = 'pose_state';
+    this.overlays = Object.fromEntries(OVERLAYS.map(([k]) => [k, !['sigma', 'struck', 'metre'].includes(k)]));
     this.view = null;
     this.fitted = null; // the map whose bounds the view was fitted to
     this.fittedReal = false; // whether that fit used the map's bounds_m (not the default box)
@@ -63,8 +60,6 @@ export class PlanView {
     this.canvas = h('canvas', { tabindex: '0', 'aria-label': 'Plan view: arrows pan, + and - zoom, 0 fits the map, Enter or Space selects or measures at the centre', 'data-key': 'plan-canvas' });
     this.baseSelect = h('select', { 'data-key': 'plan-base', 'aria-label': 'Base layer', onchange: (e) => this.setBase(e.target.value) },
       BASES.map(([v, t]) => h('option', { value: v }, t)));
-    this.colourSelect = h('select', { 'data-key': 'plan-colour', 'aria-label': 'Colour keyframes by', onchange: (e) => { this.colourBy = e.target.value; a.changed(); } },
-      [['pose_state', 'pose_state'], ['camera_id', 'camera_id'], ['added_version', 'added_version']].map(([v, t]) => h('option', { value: v }, t)));
     this.compareSelect = h('select', { 'data-key': 'plan-compare', 'aria-label': 'Compare with version', onchange: (e) => a.compare(Number(e.target.value) || null) });
     this.measureButton = button('Measure', () => { this.measuring = !this.measuring; this.marks = []; a.changed(); }, { 'data-key': 'plan-measure', 'aria-pressed': 'false' });
     this.overlayInputs = {};
@@ -85,7 +80,6 @@ export class PlanView {
     this.root = h('div', { class: 'plan' },
       h('div', { class: 'toolbar' },
         h('label', {}, 'Base ', this.baseSelect),
-        h('label', {}, 'Keyframe colour ', this.colourSelect),
         h('label', {}, 'Compare with ', this.compareSelect),
         this.measureButton,
         button('Fit', () => { this.view = null; a.changed(); }, { 'data-key': 'plan-fit' })),
@@ -132,7 +126,6 @@ export class PlanView {
   data() {
     const a = this.app;
     const out = { summary: a.summary && a.summary.map === a.state.map ? a.summary : null };
-    out.frames = a.shown('frames');
     out.objects = a.has('O8') ? a.shown('objects') : { state: 'off' };
     out.grid = a.has('O6') ? a.shown('grid', a.planOptions.gridParams) : { state: 'off' };
     if (this.base === 'image') {
@@ -141,10 +134,7 @@ export class PlanView {
     }
     // the versions read the compare picker lists (that of the version picker, kept per version)
     if (a.state.map && a.has('O2')) out.versions = a.want('versions', a.versionsVersion());
-    if (a.state.compare) {
-      out.cframes = a.want('frames', a.state.compare);
-      out.cobjects = a.has('O8') ? a.want('objects', a.state.compare) : { state: 'off' };
-    }
+    if (a.state.compare) out.cobjects = a.has('O8') ? a.want('objects', a.state.compare) : { state: 'off' };
     return out;
   }
 
@@ -179,21 +169,16 @@ export class PlanView {
     const d = this.d;
     const notes = [];
     // every read the view shows, each told while in progress (ui.md §10 "Feedback")
-    for (const [name, r] of [['keyframes', d.frames], ['objects', d.objects], ['grid', d.grid], ["bird's-eye metadata", d.birdseye], ["bird's-eye", d.png], ['versions (compare)', d.versions]]) {
+    for (const [name, r] of [['objects', d.objects], ['grid', d.grid], ["bird's-eye metadata", d.birdseye], ["bird's-eye", d.png], ['versions (compare)', d.versions]]) {
       if (!r) continue;
       if (r.state === 'loading') notes.push(h('span', { class: 'loading' }, `${name}: loading… `));
       if (r.state === 'error') notes.push(h('span', { class: 'error' }, `${name}: ${r.error.code}: ${r.error.message} `));
       if (r.state === 'off') notes.push(h('span', { class: 'muted' }, `${name}: not served by this service (capabilities) `));
       if (r.stale) notes.push(h('span', { class: 'stale-mark' }, `${name}: showing version ${r.version} (stale) `));
     }
-    const pe = this.app.poseError;
-    // a map with no recorded pose is no failure: told as an empty list is (ui.md §10 "Feedback")
-    if (this.overlays.pose && pe && pe.code === 'no_pose') notes.push(h('span', { class: 'muted' }, 'last pose: none recorded for this map '));
-    else if (this.overlays.pose && pe) notes.push(h('span', { class: 'error' }, `last pose: ${pe.code}: ${pe.message} `));
-    else if (this.overlays.pose && this.app.poseLoading()) notes.push(h('span', { class: 'loading' }, 'last pose: loading… '));
     const behind = this.app.staleText();
     if (behind) notes.push(h('span', { class: 'stale-mark' }, `${behind} `));
-    const versions = [d.frames, d.objects, d.grid].filter((r) => r && r.body).map((r) => r.body.map_version);
+    const versions = [d.objects, d.grid].filter((r) => r && r.body).map((r) => r.body.map_version);
     if (versions.length) notes.push(h('span', { class: 'muted' }, `map_version ${[...new Set(versions)].join(', ')}`));
     fill(this.note, notes);
     const grid = d.grid && d.grid.body;
@@ -211,19 +196,14 @@ export class PlanView {
     fill(this.measureOut, `distance ${fmt.metres(m.distance)} ± ${fmt.metres(m.sigma)} (scale), bearing ${fmt.degrees(m.bearing)} counter-clockwise from +x`);
   }
 
-  comparison() {
-    const d = this.d;
-    if (!d.cframes || d.cframes.state !== 'ok' || !d.frames.body) return null;
-    return g.compareFrames(listOf(d.frames.body, 'frames'), listOf(d.cframes.body, 'frames'));
-  }
-
+  // The version compared (ui.md §4): its objects are drawn as ghosts.
   renderCompare() {
-    const a = this.app;
-    if (!a.state.compare) return fill(this.compareOut, '');
-    const c = this.comparison();
-    if (!c) return fill(this.compareOut, h('span', { class: 'loading' }, `version ${a.state.compare}: loading…`));
-    fill(this.compareOut, `Against version ${a.state.compare}: ${c.common} keyframes in both, ${c.moved} moved by more than 0.01 m or 0.1°; ` +
-      `position change median ${fmt.metres(c.medianPos)}, max ${fmt.metres(c.maxPos)}; rotation change median ${fmt.degrees(c.medianRot)}, max ${fmt.degrees(c.maxRot)}.`);
+    const v = this.app.state.compare;
+    const r = v ? this.d.cobjects : null;
+    fill(this.compareOut, !r ? '' : r.state === 'ok' ? `Against version ${v}: its objects are drawn as grey ghosts.`
+      : r.state === 'error' ? h('span', { class: 'error' }, `version ${v}: ${r.error.code}: ${r.error.message}`)
+        : r.state === 'off' ? h('span', { class: 'muted' }, `version ${v}: its objects are not served by this service (capabilities)`)
+          : h('span', { class: 'loading' }, `version ${v}: loading…`));
   }
 
   renderLegend() {
@@ -265,23 +245,21 @@ export class PlanView {
       const A = meta && Array.isArray(meta.pixel_to_map) ? meta.pixel_to_map : null;
       item(rect(PALETTE.bg), `bird's-eye image (as the service draws it)${A ? `, ${fmt.metres(g.pixelSize(A))} per image pixel` : ''}`);
     }
-    const mark = (colour, hollow, small) => swatch((ctx) => { ctx.beginPath(); ctx.arc(14, 7, small ? 3 : 4.5, 0, 2 * Math.PI); ctx.lineWidth = 2; ctx.strokeStyle = PALETTE.bg; ctx.stroke(); if (hollow) { ctx.strokeStyle = colour; ctx.lineWidth = 1.5; ctx.stroke(); } else { ctx.fillStyle = colour; ctx.fill(); } });
-    if (this.overlays.keyframes) {
-      if (this.colourBy === 'pose_state') {
-        item(mark(PALETTE.fused), 'keyframe fused');
-        item(mark(PALETTE.provisional, false, true), 'provisional');
-        item(mark(PALETTE.kept_at_prior, true), 'kept_at_prior (hollow)');
-      } else {
-        for (const [v, c] of this.categories()) item(mark(c), `${this.colourBy} ${v}`);
-      }
-      item(swatch((ctx) => { ctx.strokeStyle = PALETTE.fused; ctx.beginPath(); ctx.moveTo(9, 2); ctx.lineTo(19, 12); ctx.moveTo(19, 2); ctx.lineTo(9, 12); ctx.stroke(); }), 'depth suspect (cross)');
-      item(swatch((ctx) => { ctx.strokeStyle = PALETTE.fused; ctx.beginPath(); ctx.moveTo(10, 7); ctx.lineTo(26, 7); ctx.stroke(); }), 'heading tick (direction of view)');
-      item(swatch((ctx) => { ctx.strokeStyle = PALETTE.select; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'selected');
+    const image = this.inputImage();
+    if (image) {
+      const stale = image.staleAt(this.app.state.shown);
+      item(swatch((ctx) => {
+        ctx.fillStyle = ctx.strokeStyle = PALETTE.image;
+        ctx.lineWidth = 2;
+        ctx.setLineDash(stale ? [3, 2] : []);
+        ctx.beginPath(); ctx.moveTo(5, 7); ctx.lineTo(10, 2); ctx.lineTo(15, 7); ctx.lineTo(10, 12); ctx.closePath();
+        ctx.stroke();
+        if (!stale) ctx.fill();
+        ctx.beginPath(); ctx.moveTo(15, 7); ctx.lineTo(26, 7); ctx.stroke();
+      }), stale ? `input image: its camera in version ${image.pose.version}, not the version shown (hollow, dashed), and its heading` : 'input image: its camera (filled diamond) and its heading');
+      if (this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE.image; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'input image sigma_pos_m: circle radius (m)');
     }
-    if (this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE.fused; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'keyframe sigma_pos_m: circle radius (m)');
-    if (this.overlays.order) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(2, 12); ctx.lineTo(26, 2); ctx.stroke(); }), 'order of addition per camera (not a trajectory: frames carry no time)');
-    if (this.overlays.pose) item(mark(PALETTE.pose, true), 'last recorded pose, ring with a heading tick: name, age (s), sigmas (m, °); dashed when located in another version');
-    const sides = (dash) => swatch((ctx) => { ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.strokeStyle = PALETTE.fused; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); });
+    const sides = (dash) => swatch((ctx) => { ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.strokeStyle = PALETTE.mark; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); });
     if (this.overlays.objects) {
       item(sides(g.PLAN_DASH.solid), 'object footprint (size_m about centre_m, yaw_deg) in its colour; arrow: moved from moved_from_m');
       item(sides(g.PLAN_DASH.partial), 'side of an axis whose extent is partial (dashed)');
@@ -294,21 +272,17 @@ export class PlanView {
     if (this.overlays.regions) item(rect(PALETTE.region), 'region polygon_m (dashed): id, area_m2 (m²), coverage_share (%)');
     if (this.overlays.passages) item(rect(PALETTE.passage), 'passage between jambs_m: door solid, opening dashed, narrow thick and orange; dot: centre_m; arrow: normal_deg; label: width_m; ?: to an unobserved side; leaf polygon_m (red: intrudes)');
     if (this.overlays.frontiers) item(rect(PALETTE.frontier), 'frontier at centre_m: length_m (m)');
-    if (this.app.state.compare) item(mark(PALETTE.ghost, true), `version ${this.app.state.compare} (ghost, dashed grey): keyframe circle, provisional smaller, kept_at_prior square; objects thinner with the same dashes; line: moved keyframe`);
+    if (this.app.state.compare && this.overlays.objects) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); }), `object of version ${this.app.state.compare} (ghost): its footprint thinner and grey, with the same dashes`);
     if (this.overlays.origin) item(swatch((ctx) => { ctx.lineWidth = 2; ctx.strokeStyle = PALETTE.axisX; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(24, 11); ctx.stroke(); ctx.strokeStyle = PALETTE.axisY; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(4, 1); ctx.stroke(); }), 'map origin: x red, y green, each 1 m long');
-    if (this.overlays.scalebar) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.fused; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(25, 10); ctx.moveTo(3, 6); ctx.lineTo(3, 13); ctx.moveTo(25, 6); ctx.lineTo(25, 13); ctx.stroke(); }), 'scale bar, its length in metres');
+    if (this.overlays.scalebar) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.mark; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(25, 10); ctx.moveTo(3, 6); ctx.lineTo(3, 13); ctx.moveTo(25, 6); ctx.lineTo(25, 13); ctx.stroke(); }), 'scale bar, its length in metres');
     if (this.overlays.metre) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.ghost; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(14, 14); ctx.moveTo(0, 7); ctx.lineTo(28, 7); ctx.stroke(); }), '1 m lines, 1 m apart (from 8 px per metre)');
-    if (['objects', 'surfaces', 'regions', 'passages', 'frontiers', 'order'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
-    if (this.measuring) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.pose; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(4, 7); ctx.lineTo(24, 7); ctx.stroke(); }), 'measured line; the cross at the centre is where Enter or Space places a point');
+    if (['objects', 'surfaces', 'regions', 'passages', 'frontiers'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
+    if (this.measuring) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.measure; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(4, 7); ctx.lineTo(24, 7); ctx.stroke(); }), 'measured line; the cross at the centre is where Enter or Space places a point');
     fill(this.legend, items);
   }
 
   maxObs(grid) {
     return g.maxOf(this.layer(grid, 'raw').observations.data);
-  }
-
-  categories() {
-    return categoriesOf(listOf(this.d.frames && this.d.frames.body, 'frames'), this.colourBy, CATEGORICAL);
   }
 
   // -- layers -------------------------------------------------------------------------------
@@ -416,11 +390,8 @@ export class PlanView {
     if (o.passages && list(d.grid, 'passages')) this.drawPassages(ctx, grid);
     if (o.objects && list(d.cobjects, 'objects')) this.drawObjects(ctx, d.cobjects.body.objects, true);
     if (o.objects && list(d.objects, 'objects')) this.drawObjects(ctx, d.objects.body.objects, false);
-    const frames = list(d.frames, 'frames') || [];
-    if (o.order) safely(() => this.drawOrder(ctx, frames));
-    if (o.keyframes && list(d.cframes, 'frames')) safely(() => this.drawCompare(ctx, d.cframes.body.frames));
-    if (o.keyframes) this.drawKeyframes(ctx, frames);
-    if (o.pose && this.app.pose) safely(() => this.drawPose(ctx, this.app.pose));
+    const image = this.inputImage();
+    if (image) safely(() => this.drawImageCamera(ctx, image));
     if (o.origin) this.drawOrigin(ctx);
     if (o.scalebar) this.drawScaleBar(ctx);
     this.drawLabels(ctx);
@@ -464,7 +435,7 @@ export class PlanView {
 
   // A label at (x, y), drawn at the end of the drawing (drawLabels). `rank` 0 is always drawn; of
   // the others that would overlap, the lowest rank wins, then the first.
-  label(text, x, y, colour = PALETTE.fused, rank = 0) {
+  label(text, x, y, colour = PALETTE.mark, rank = 0) {
     this.labels.push({ text, x, y, colour, rank });
   }
 
@@ -582,7 +553,7 @@ export class PlanView {
     for (const o of objects) safely(() => {
       if (o.state === 'struck' && !this.overlays.struck) return;
       const sel = !ghost && this.isSelected('object', o.id);
-      const colour = ghost ? PALETTE.ghost : sel ? PALETTE.select : Array.isArray(o.color) ? `rgb(${o.color.join(',')})` : PALETTE.fused;
+      const colour = ghost ? PALETTE.ghost : sel ? PALETTE.select : Array.isArray(o.color) ? `rgb(${o.color.join(',')})` : PALETTE.mark;
       // told apart by dash (ui.md §10): partial sides dashed, struck sides dotted, a struck
       // record's partial sides dash-dotted; a ghost thinner and grey with the same dashes
       const struck = o.state === 'struck';
@@ -600,104 +571,46 @@ export class PlanView {
     });
   }
 
-  keyframeColour(f, cats) {
-    if (this.colourBy === 'pose_state') return PALETTE[f.pose_state] || PALETTE.fused;
-    return cats.get(String(f[this.colourBy])) || PALETTE.fused;
+  // The input image to draw (ui.md §13): one with a pose, while its overlay is on.
+  inputImage() {
+    const image = this.app.located;
+    return image && image.pose && this.overlays.image ? image : null;
   }
 
-  drawKeyframes(ctx, frames) {
-    const floor = this.d.summary ? this.d.summary.floor_z_m : null;
-    const cats = this.categories();
-    for (const f of frames) safely(() => {
-      const [x, y] = g.position(f.T_map_cam);
-      const [sx, sy] = this.S(x, y);
-      const colour = this.keyframeColour(f, cats);
-      const sel = this.isSelected('keyframe', f.name);
-      const ang = g.poseAngles(f.T_map_cam, floor);
-      if (this.overlays.sigma && typeof f.sigma_pos_m === 'number') {
-        const c = new Path2D();
-        c.arc(sx, sy, Math.max(f.sigma_pos_m * this.view.scale, 1), 0, 2 * Math.PI);
-        this.stroke(ctx, c, colour, 1, [3, 3]);
-      }
-      if (ang.heading !== null) {
-        const t = new Path2D();
-        const a = ang.heading * Math.PI / 180;
-        t.moveTo(sx, sy);
-        t.lineTo(sx + 12 * Math.cos(a), sy - 12 * Math.sin(a));
-        this.stroke(ctx, t, colour, 1.5);
-      }
-      const r = f.pose_state === 'provisional' ? 3 : sel ? 6 : 4.5;
-      const m = new Path2D();
-      m.arc(sx, sy, r, 0, 2 * Math.PI);
-      if (f.pose_state === 'kept_at_prior') {
-        this.stroke(ctx, m, colour, 1.8);
-      } else {
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = PALETTE.bg;
-        ctx.stroke(m);
-        ctx.fillStyle = colour;
-        ctx.fill(m);
-      }
-      if (f.depth_suspect_version !== undefined && f.depth_suspect_version !== null) {
-        const x2 = new Path2D();
-        x2.moveTo(sx - 6, sy - 6); x2.lineTo(sx + 6, sy + 6); x2.moveTo(sx + 6, sy - 6); x2.lineTo(sx - 6, sy + 6);
-        this.stroke(ctx, x2, colour, 1.5);
-      }
-      if (sel) {
-        const ring = new Path2D();
-        ring.arc(sx, sy, 10, 0, 2 * Math.PI);
-        this.stroke(ctx, ring, PALETTE.select, 2);
-        this.label(f.name, sx + 12, sy - 8, PALETTE.select);
-      }
-    });
-  }
-
-  drawOrder(ctx, frames) {
-    const byCam = new Map();
-    for (const f of frames) {
-      if (!byCam.has(f.camera_id)) byCam.set(f.camera_id, []);
-      byCam.get(f.camera_id).push(g.position(f.T_map_cam).slice(0, 2));
+  // A diamond with a tick along its heading; hollow and dashed when its pose is of another version.
+  drawImageCamera(ctx, image) {
+    const { T, sigmaPos, version } = image.pose;
+    const [sx, sy] = this.S(...g.position(T).slice(0, 2));
+    const stale = image.staleAt(this.app.state.shown);
+    const dash = stale ? [3, 2] : [];
+    if (this.overlays.sigma && typeof sigmaPos === 'number') {
+      const c = new Path2D();
+      c.arc(sx, sy, Math.max(sigmaPos * this.view.scale, 1), 0, 2 * Math.PI);
+      this.stroke(ctx, c, PALETTE.image, 1, [3, 3]);
     }
-    for (const [cam, pts] of byCam) {
-      if (pts.length < 2) continue;
-      this.stroke(ctx, this.poly(pts, false), PALETTE.ghost, 1, [2, 3]);
-      // labelled as an order of addition, not a trajectory: frames carry no time
-      const [sx, sy] = this.S(...pts[0]);
-      this.label(`${cam}: order of addition (not a trajectory)`, sx + 6, sy + 14, PALETTE.ghost, 5);
+    const { heading } = g.poseAngles(T);
+    if (heading !== null) {
+      const a = heading * Math.PI / 180;
+      const tick = new Path2D();
+      tick.moveTo(sx + 7 * Math.cos(a), sy - 7 * Math.sin(a));
+      tick.lineTo(sx + 20 * Math.cos(a), sy - 20 * Math.sin(a));
+      this.stroke(ctx, tick, PALETTE.image, 2.5, dash);
     }
-  }
-
-  drawCompare(ctx, other) {
-    const c = this.comparison();
-    for (const f of other) safely(() => {
-      const [sx, sy] = this.S(...g.position(f.T_map_cam).slice(0, 2));
-      // its pose_state told by shape (ui.md §10): provisional smaller, kept_at_prior a square
-      const mark = g.ghostMark(f.pose_state);
-      const m = new Path2D();
-      if (mark.shape === 'square') m.rect(sx - mark.size, sy - mark.size, 2 * mark.size, 2 * mark.size);
-      else m.arc(sx, sy, mark.size, 0, 2 * Math.PI);
-      this.stroke(ctx, m, PALETTE.ghost, 1, [2, 2]);
-    });
-    for (const p of c ? c.pairs : []) {
-      if (p.moved) this.stroke(ctx, this.poly([p.from.slice(0, 2), p.to.slice(0, 2)], false), PALETTE.ghost, 1.5);
+    const m = new Path2D();
+    [[7, 0], [0, 7], [-7, 0], [0, -7]].forEach(([x, y], i) => (i ? m.lineTo(sx + x, sy + y) : m.moveTo(sx + x, sy + y)));
+    m.closePath();
+    this.stroke(ctx, m, PALETTE.image, 2, dash);
+    if (!stale) {
+      ctx.fillStyle = PALETTE.image;
+      ctx.fill(m);
     }
-  }
-
-  drawPose(ctx, pose) {
-    const [x, y] = g.position(pose.T_map_cam);
-    const [sx, sy] = this.S(x, y);
-    const stale = pose.map_version !== this.app.state.shown;
-    const ring = new Path2D();
-    ring.arc(sx, sy, 8, 0, 2 * Math.PI);
-    const ang = g.poseAngles(pose.T_map_cam);
-    if (ang.heading !== null) {
-      const a = ang.heading * Math.PI / 180;
-      ring.moveTo(sx + 8 * Math.cos(a), sy - 8 * Math.sin(a));
-      ring.lineTo(sx + 18 * Math.cos(a), sy - 18 * Math.sin(a));
+    if (this.isSelected('image', image.name)) {
+      const ring = new Path2D();
+      ring.arc(sx, sy, 13, 0, 2 * Math.PI);
+      this.stroke(ctx, ring, PALETTE.select, 2);
     }
-    this.stroke(ctx, ring, PALETTE.pose, 2, stale ? [3, 3] : []);
-    const age = fmt.age((Date.now() - Date.parse(pose.recorded_at)) / 1000);
-    this.label(`last pose ${pose.name} · ${age} ago · ± ${fmt.metres(pose.sigma_pos_m)}, ${fmt.degrees(pose.sigma_rot_deg)} · located in v${pose.map_version}${stale ? ' (stale)' : ''}`, sx + 12, sy + 16, PALETTE.pose);
+    // on the side the tick does not point to
+    this.label(`${image.name}${stale ? ` (version ${version}, stale)` : ''}`, sx + 12, heading > 0 ? sy + 20 : sy - 12, PALETTE.image);
   }
 
   drawOrigin(ctx) {
@@ -721,7 +634,7 @@ export class PlanView {
     p.moveTo(16, v.height - 16); p.lineTo(16 + len, v.height - 16);
     p.moveTo(16, v.height - 21); p.lineTo(16, v.height - 11);
     p.moveTo(16 + len, v.height - 21); p.lineTo(16 + len, v.height - 11);
-    this.stroke(ctx, p, PALETTE.fused, 2);
+    this.stroke(ctx, p, PALETTE.mark, 2);
     this.label(fmt.metres(nice), 20, v.height - 24);
   }
 
@@ -730,7 +643,7 @@ export class PlanView {
     const [cx, cy] = [this.view.width / 2, this.view.height / 2];
     const cross = new Path2D();
     cross.moveTo(cx - 8, cy); cross.lineTo(cx + 8, cy); cross.moveTo(cx, cy - 8); cross.lineTo(cx, cy + 8);
-    this.stroke(ctx, cross, PALETTE.pose, 1);
+    this.stroke(ctx, cross, PALETTE.measure, 1);
     if (!this.marks.length) return;
     const p = this.poly(this.marks, false);
     for (const [x, y] of this.marks) {
@@ -738,7 +651,7 @@ export class PlanView {
       p.moveTo(sx + 4, sy);
       p.arc(sx, sy, 4, 0, 2 * Math.PI);
     }
-    this.stroke(ctx, p, PALETTE.pose, 2);
+    this.stroke(ctx, p, PALETTE.measure, 2);
   }
 
   // -- input --------------------------------------------------------------------------------
@@ -746,19 +659,14 @@ export class PlanView {
   pick(sx, sy) {
     const d = this.d;
     const [x, y] = g.screenToMap(this.view, sx, sy);
-    let best = null, bestD = 9;
     // a list or a record field a later minor removed is skipped; the rest can still be picked
     // (ui.md §3 "Later minors")
     const near = (p, radius) => {
       const [px, py] = this.S(...p.centre_m);
       return Math.hypot(px - sx, py - sy) < radius;
     };
-    for (const f of listOf(d.frames && d.frames.body, 'frames')) safely(() => {
-      const [fx, fy] = this.S(...g.position(f.T_map_cam).slice(0, 2));
-      const dist = Math.hypot(fx - sx, fy - sy);
-      if (dist < bestD) { best = ['keyframe', f.name]; bestD = dist; }
-    });
-    if (best) return best;
+    const image = this.inputImage();
+    if (image && near({ centre_m: g.position(image.pose.T).slice(0, 2) }, 10)) return ['image', image.name];
     const objects = d.objects && d.objects.body;
     const grid = d.grid && d.grid.body;
     const tests = [

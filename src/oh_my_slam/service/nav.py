@@ -1,4 +1,4 @@
-"""The navigation and locate reads (O5, O6): ``POST locate`` and ``GET pose`` (api.md §6),
+"""The navigation and locate reads (O5, O6): ``POST locate`` (api.md §6),
 ``GET grid`` and ``GET points`` (map.md §6-7), from the versions ``derived`` keeps.
 
 Region, passage and frontier ids are stable across versions and requests: each map keeps a
@@ -13,7 +13,6 @@ import hashlib
 import json
 import math
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,7 +33,7 @@ from oh_my_slam.service.cameras import (
 )
 from oh_my_slam.service.derived import Derived, DerivedVersion
 from oh_my_slam.service.errors import ApiError, invalid
-from oh_my_slam.service.store import Store, read_scale, utc
+from oh_my_slam.service.store import Store
 
 log = get_logger("oh_my_slam.service.nav")
 
@@ -425,7 +424,7 @@ def locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
            ) -> list[dict[str, Any]]:
     """One ``LocateResult`` per frame (api.md §6): ``plain`` and ``blur`` from the image checks,
     ``few_features`` below ``relocalize.MIN_INLIERS`` keypoints (fewer than a pose needs
-    inliers), else the pose, ``prior_conflict``, or ``no_overlap`` with its ``nearest_view``.
+    inliers), else the pose, ``prior_conflict``, ``depth_inconsistent`` or ``no_overlap``.
     Each answer's sigmas and prior residual go to the service log (``locate_summary``)."""
     with log_context(f"locate {dv.name} v{dv.version}"):
         out = _locate(derived, dv, frames)
@@ -506,7 +505,7 @@ def _locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
                                "inlier_ratio": None, "ambiguity": None, "rivals": [],
                                "consistent_with_prior": None, "height_consistent": None,
                                "prior_residual_m": None, "prior_residual_deg": None,
-                               "inlier_floor_share": None, "nearest_view": None}
+                               "inlier_floor_share": None}
         if fr.depth is not None:  # oms/2.17: present only for a frame that sent depth
             res["depth_check"] = {"pose": None, "refused": 0}
         reason = checks.reason(measures, None)
@@ -540,37 +539,5 @@ def _locate(derived: Derived, dv: DerivedVersion, frames: list[LocateFrame]
             res["reason"] = o.reason
         else:  # enough keypoints, no pose: no overlap with the map
             res["reason"] = "no_overlap"
-            if o.nearest is not None:
-                kf, turn = relocalize.nearest_view(q, index, o.nearest)
-                # with that confirmed keyframe's committed sigmas (oms/2.20, api.md §6)
-                res["nearest_view"] = {"name": kf.name, "T_map_cam": np.round(kf.T, 6).tolist(),
-                                       "turn_deg": turn,
-                                       "sigma_pos_m": round(kf.sigma_pos_m, 4),
-                                       "sigma_rot_deg": round(kf.sigma_rot_deg, 3)}
         out.append(res)
     return out
-
-
-def record_pose(store: Store, name: str, version: int, located: dict[str, Any],
-                scale_source: str, scale_sigma_rel: float) -> None:
-    """The map's recorded pose (api.md §6): the located frame, the version it was located in
-    and that version's scale."""
-    atomic_write_json(store.dir(name) / "pose.json", {
-        "map_version": version, "name": located["name"], "recorded_at": utc(time.time()),
-        "T_map_cam": located["T_map_cam"], "sigma_pos_m": located["sigma_pos_m"],
-        "sigma_rot_deg": located["sigma_rot_deg"], "scale_source": scale_source,
-        "scale_sigma_rel": scale_sigma_rel})
-
-
-def recorded_pose(store: Store, name: str) -> dict[str, Any]:
-    """The recorded pose; ``no_pose`` without one. A pose recorded before its scale was stored
-    takes the scale of the version it was located in."""
-    try:
-        out: dict[str, Any] = json.loads((store.dir(name) / "pose.json").read_text())
-    except (OSError, ValueError) as exc:
-        raise ApiError("no_pose", f"map {name!r} has no recorded pose: locate a frame with "
-                       "record: true first", {"map": name}) from exc
-    if "scale_source" not in out:
-        v = store.version(name, int(out["map_version"]))
-        out["scale_source"], out["scale_sigma_rel"] = v["scale_source"], v["scale_sigma_rel"]
-    return read_scale(out)

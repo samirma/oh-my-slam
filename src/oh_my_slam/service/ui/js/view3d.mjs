@@ -1,5 +1,5 @@
 // The 3-D view (ui.md §5): the fused points of one points read over the summary's bounds, the
-// keyframes as frustums, the objects as boxes, the floor and the map axes, in hand-written
+// input image's camera as a frustum, the objects as boxes, the floor and the map axes, in hand-written
 // WebGL 2 (README "Operator console"). z is kept up.
 
 import * as g from './geom.mjs';
@@ -34,10 +34,10 @@ void main() {
   colour = vec4(vColour, 1.0);
 }`;
 const GREY = [0.55, 0.55, 0.55];
-const FRUSTUM_M = 0.25; // a keyframe's frustum depth
-const FRUSTUM_SMALL_M = 0.15; // a provisional keyframe's
-const HEIGHT_SPAN_M = 2.0;
-const SELECT_MARGIN_M = 0.05; // the selected box's second outline, this far outside it // the height colouring runs over 0-2 m above floor_z_m
+const FRUSTUM_M = 0.25; // the input image's frustum depth
+const STALE_DASH_M = [0.03, 0.02]; // its dash and gap when its pose is of another version
+const HEIGHT_SPAN_M = 2.0; // the height colouring runs over 0-2 m above floor_z_m
+const SELECT_MARGIN_M = 0.05; // the selected box's second outline, this far outside it
 const POINT_PX = { min: 1, max: 8, start: 3 }; // the points' size on the screen, in CSS pixels
 const NO_CLIP = 1e9; // metres: above every point
 const COLOUR_WORDS = {
@@ -51,7 +51,7 @@ export class View3d {
     this.app = app;
     this.colourMode = 'rgb';
     this.showStruck = false;
-    this.show = { cameras: true, boxes: true, labels: true }; // the layers over the points
+    this.show = { image: true, boxes: true, labels: true }; // the layers over the points
     this.pointPx = POINT_PX.start;
     this.uploaded = { points: null, closer: null }; // what each point mesh was filled from
     this.clip = null; // metres; null: the map's full height, the default
@@ -95,7 +95,7 @@ export class View3d {
         h('label', {}, 'Points colour ', this.colourSelect),
         h('label', {}, 'Point size ', this.sizeInput, this.sizeText),
         h('label', {}, 'Clip above ', this.clipInput),
-        layer('cameras', 'cameras'), layer('boxes', 'object boxes'), layer('labels', 'object labels'),
+        layer('image', 'input image'), layer('boxes', 'object boxes'), layer('labels', 'object labels'),
         h('label', {}, h('input', { type: 'checkbox', 'data-key': '3d-struck', onchange: (e) => { this.showStruck = e.target.checked; this.uploadLines(); this.refresh(); } }), ' struck objects'),
         button('Top view', () => { if (this.orbit) { this.orbit.pitch = 89.9; this.orbit.yaw = -90; this.draw(); } }, { 'data-key': '3d-top' }),
         button('Fit', () => { this.orbit = null; this.draw(); }, { 'data-key': '3d-fit' }),
@@ -186,7 +186,6 @@ export class View3d {
     const a = this.app;
     const params = this.pointsParams();
     this.d = {
-      frames: a.shown('frames'),
       objects: a.has('O8') ? a.shown('objects') : { state: 'off' },
       points: params && a.has('O6') ? this.pointsRead('points', this.pointsHold, params, this.boxReady()) : { state: params ? 'off' : 'none' },
       closer: this.closer ? this.pointsRead('closer', this.closerHold, this.closerParams()) : null,
@@ -250,9 +249,6 @@ export class View3d {
     if (sel && sel.kind === 'object') {
       const o = this.objects().find((x) => String(x.id) === sel.id);
       if (o) centre = o.centre_m;
-    } else if (sel && sel.kind === 'keyframe') {
-      const f = this.frames().find((x) => x.name === sel.id);
-      if (f) centre = g.position(f.T_map_cam);
     }
     if (!centre) return;
     // one such box at a time: the previous one is dropped
@@ -272,8 +268,10 @@ export class View3d {
     this.app.loader.drop((j) => closer(j.key));
   }
 
-  frames() {
-    return listOf(this.d && this.d.frames && this.d.frames.body, 'frames');
+  // The input image to draw (ui.md §13): one with a pose, while its layer is on.
+  inputImage() {
+    const image = this.app.located;
+    return image && image.pose && this.show.image ? image : null;
   }
 
   objects() {
@@ -318,8 +316,8 @@ export class View3d {
   }
 
   uploadLines() {
-    const [xyz, rgb] = lineArrays(this.summary(), this.frames(), this.objects(), {
-      select: this.app.state.select, plan: this.app.plan, showStruck: this.showStruck, closer: this.closer, cameras: this.show.cameras, boxes: this.show.boxes });
+    const [xyz, rgb] = lineArrays(this.summary(), this.objects(), {
+      select: this.app.state.select, showStruck: this.showStruck, closer: this.closer, image: this.inputImage(), shown: this.app.state.shown, boxes: this.show.boxes });
     if (this.gl) this.fillMesh(this.buffers.lines, new Float32Array(xyz), new Float32Array(rgb));
   }
 
@@ -365,7 +363,7 @@ export class View3d {
     const vp = this.viewProj(w, hgt);
     this.vp = vp;
     gl.uniformMatrix4fv(this.loc.vp, false, vp);
-    // the clip hides points only (ui.md §5): cameras, boxes and references stay
+    // the clip hides points only (ui.md §5): the camera, boxes and references stay
     const clip = this.clip === null ? NO_CLIP : this.clip;
     for (const [name, mode, size, top] of [['points', gl.POINTS, this.pointPx * dpr, clip],
       ['closer', gl.POINTS, (this.pointPx + 0.5) * dpr, clip], ['lines', gl.LINES, 1, NO_CLIP]]) {
@@ -377,30 +375,37 @@ export class View3d {
       gl.drawArrays(mode, 0, m.count);
     }
     gl.bindVertexArray(null);
+    ctx.font = '12px system-ui, sans-serif';
     if (this.show.labels) this.drawLabels(ctx, w, hgt);
+    const image = this.inputImage();
+    if (image) this.drawLabel(ctx, w, hgt, g.position(image.pose.T), `${image.name}${image.staleAt(this.app.state.shown) ? ` (version ${image.pose.version}, stale)` : ''}`, PALETTE.image);
+  }
+
+  // A text beside a point of the map, on an edge of the background's colour.
+  drawLabel(ctx, w, hgt, at, text, colour) {
+    const p = project(this.vp, at, w, hgt);
+    if (!p || p[2] > 1) return;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = PALETTE.bg;
+    ctx.strokeText(text, p[0] + 4, p[1] - 4);
+    ctx.fillStyle = colour;
+    ctx.fillText(text, p[0] + 4, p[1] - 4);
   }
 
   drawLabels(ctx, w, hgt) {
-    ctx.font = '12px system-ui, sans-serif';
     for (const o of this.objects()) {
       // a record without centre_m (a later minor removed it) has no label; the rest do
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
-      const p = project(this.vp, o.centre_m, w, hgt);
-      if (!p || p[2] > 1) continue;
       const text = `${o.label} #${o.id}${o.state === 'struck' ? ' (struck)' : o.state === 'moved' ? ' (moved)' : ''}`;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = PALETTE.bg;
-      ctx.strokeText(text, p[0] + 4, p[1] - 4);
       // in its display colour, lightened when needed to 4.5:1 on the page (ui.md §10)
-      ctx.fillStyle = textColour(colourOf(o) || g.rgbOf(PALETTE.fused));
-      ctx.fillText(text, p[0] + 4, p[1] - 4);
+      this.drawLabel(ctx, w, hgt, o.centre_m, text, textColour(colourOf(o) || g.rgbOf(PALETTE.mark)));
     }
   }
 
   renderInfo() {
     const d = this.d;
     const notes = [];
-    for (const [name, r] of [['points', d.points], ['keyframes', d.frames], ['objects', d.objects], ['closer look', d.closer]]) {
+    for (const [name, r] of [['points', d.points], ['objects', d.objects], ['closer look', d.closer]]) {
       if (!r) continue;
       if (r.state === 'loading') notes.push(h('span', { class: 'loading' }, `${name}: loading… `));
       if (r.state === 'error') notes.push(h('span', { class: 'error' }, `${name}: ${r.error.code}: ${r.error.message} `));
@@ -427,10 +432,12 @@ export class View3d {
 
   // Every layer that is on, with its units (ui.md §10).
   renderLegend() {
+    const image = this.inputImage();
     const items = legend3d({
-      colourMode: this.colourMode, colourBy: this.app.plan ? this.app.plan.colourBy : 'pose_state',
+      colourMode: this.colourMode,
       floor: this.summary() ? this.summary().floor_z_m : null, clip: this.clip,
       struck: this.showStruck, closer: Boolean(this.closer), ...this.show,
+      image: image ? (image.staleAt(this.app.state.shown) ? 'stale' : 'current') : null,
     });
     fill(this.legend, items.map(([colour, text]) => {
       const mark = h('span', { class: 'swatch', 'aria-hidden': 'true' });
@@ -446,10 +453,10 @@ export class View3d {
     const w = this.canvas.clientWidth, hgt = this.canvas.clientHeight;
     let best = null, bestD = 12;
     // what is hidden is not picked
-    for (const f of this.show.cameras ? this.frames() : []) {
-      if (!Array.isArray(f.T_map_cam)) continue;
-      const p = project(this.vp, g.position(f.T_map_cam), w, hgt);
-      if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) { best = ['keyframe', f.name]; bestD = Math.hypot(p[0] - sx, p[1] - sy); }
+    const image = this.inputImage();
+    if (image) {
+      const p = project(this.vp, g.position(image.pose.T), w, hgt);
+      if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) return ['image', image.name];
     }
     for (const o of this.show.boxes || this.show.labels ? this.objects() : []) {
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
@@ -509,11 +516,12 @@ export class View3d {
   }
 }
 
-// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, keyframe
-// frustums, object boxes and the closer-look cube. A record that lacks a field it needs (a later
+// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the
+// input image's frustum (`image`, dashed when its pose is not of the version `shown`), object
+// boxes and the closer-look cube. A record that lacks a field it needs (a later
 // minor removed it) is left out and the rest drawn; a summary without bounds_m has no floor
 // squares (ui.md §3 "Later minors").
-export function lineArrays(s, frames, objects, { select = null, plan = null, showStruck = false, closer = null, cameras = true, boxes = true } = {}) {
+export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, image = null, shown = null, boxes = true } = {}) {
   const xyz = [], rgb = [];
   const record = (draw) => {
     const px = [], pc = [];
@@ -540,33 +548,16 @@ export function lineArrays(s, frames, objects, { select = null, plan = null, sho
     seg([0, 0, 0], [0, 1, 0], [0.3, 0.85, 0.4]);
     seg([0, 0, 0], [0, 0, 1], [0.35, 0.55, 1]);
   });
-  const cams = (s && s.cameras) || {};
-  for (const f of cameras ? frames : []) record((seg) => {
-    const cam = cams[f.camera_id];
-    if (!cam) return;
-    // told apart by shape as well as colour (ui.md §10): a provisional keyframe's frustum is
-    // smaller, a kept_at_prior one open (its image rectangle and one ray to its middle), a
-    // depth-suspect one crossed
-    const fr = g.frustum(cam, f.T_map_cam, f.pose_state === 'provisional' ? FRUSTUM_SMALL_M : FRUSTUM_M);
-    const selected = select && select.kind === 'keyframe' && select.id === f.name;
-    const hex = selected ? PALETTE.select : plan ? plan.keyframeColour(f, plan.categories()) : PALETTE[f.pose_state] || PALETTE.fused;
-    const c = g.rgbOf(hex).map((v) => v / 255);
-    // the selected keyframe: a second image rectangle beyond its frustum, its shape as well as
-    // its colour (ui.md §10)
-    if (selected) {
-      const outer = g.frustum(cam, f.T_map_cam, (f.pose_state === 'provisional' ? FRUSTUM_SMALL_M : FRUSTUM_M) * 1.3);
-      for (let i = 0; i < 4; i++) seg(outer.corners[i], outer.corners[(i + 1) % 4], c);
-    }
-    if (f.pose_state === 'kept_at_prior') {
-      seg(fr.centre, [0, 1, 2].map((i) => fr.corners.reduce((acc, k) => acc + k[i] / 4, 0)), c);
-    } else {
-      for (const k of fr.corners) seg(fr.centre, k, c);
-    }
-    for (let i = 0; i < 4; i++) seg(fr.corners[i], fr.corners[(i + 1) % 4], c);
-    if (f.depth_suspect_version !== undefined && f.depth_suspect_version !== null) {
-      seg(fr.corners[0], fr.corners[2], c);
-      seg(fr.corners[1], fr.corners[3], c);
-    }
+  // drawn with the camera the image was sent with: the map may not hold it
+  if (image && image.camera) record((seg) => {
+    const c = g.rgbOf(PALETTE.image).map((v) => v / 255);
+    const line = image.staleAt(shown) ? (a, b) => { for (const [p, q] of g.dashes3d(a, b, ...STALE_DASH_M)) seg(p, q, c); } : (a, b) => seg(a, b, c);
+    const rectangle = (corners) => corners.forEach((k, i) => line(k, corners[(i + 1) % 4]));
+    const fr = g.frustum(image.camera, image.pose.T, FRUSTUM_M);
+    for (const k of fr.corners) line(fr.centre, k);
+    rectangle(fr.corners);
+    // selected: a second image rectangle beyond its frustum (ui.md §10)
+    if (select && select.kind === 'image') rectangle(g.frustum(image.camera, image.pose.T, FRUSTUM_M * 1.3).corners);
   });
   for (const o of boxes ? objects : []) record((seg) => {
     if (o.state === 'struck' && !showStruck) return;
@@ -596,10 +587,10 @@ export function lineArrays(s, frames, objects, { select = null, plan = null, sho
   return [xyz, rgb];
 }
 
-// An object's display color as 0-1 [r, g, b]; a record without `color` drawn in the fused
-// keyframe white.
+// An object's display color as 0-1 [r, g, b]; a record without `color` is drawn
+// white.
 export function objectRgb(o) {
-  return (colourOf(o) || g.rgbOf(PALETTE.fused)).map((v) => v / 255);
+  return (colourOf(o) || g.rgbOf(PALETTE.mark)).map((v) => v / 255);
 }
 
 // The clip in words (ui.md §5): null hides nothing.
@@ -609,17 +600,10 @@ function clipText(clip) {
 
 // The 3-D view's legend entries [colour or null, text] (ui.md §10: every layer that is on, with
 // its units).
-export function legend3d({ colourMode = 'rgb', colourBy = 'pose_state', floor = null, clip = null, struck = false, closer = false, cameras = true, boxes = true, labels = true } = {}) {
+export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck = false, closer = false, image = null, boxes = true, labels = true } = {}) {
   const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; ${clipText(clip)}`]];
-  if (cameras && colourBy === 'pose_state') {
-    out.push([PALETTE.fused, `keyframe fused: frustum ${fmt.metres(FRUSTUM_M)} deep`],
-      [PALETTE.provisional, `provisional: smaller frustum, ${fmt.metres(FRUSTUM_SMALL_M)} deep`],
-      [PALETTE.kept_at_prior, 'kept_at_prior: open frustum (image rectangle, one ray)']);
-  } else if (cameras) {
-    out.push([null, `keyframes coloured by ${colourBy}, as in the plan view; provisional smaller, kept_at_prior open`]);
-  }
-  if (cameras) out.push([null, 'depth suspect: frustum rectangle crossed']);
-  if (cameras || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, frustum rectangle beyond)`]);
+  if (image) out.push([PALETTE.image, `input image: its camera, a frustum ${fmt.metres(FRUSTUM_M)} deep${image === 'stale' ? ', dashed: its pose is of another version than the one shown' : ''}`]);
+  if (image || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, frustum rectangle beyond)`]);
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],
     [null, 'moved object: dashed arrow from moved_from_m to centre_m, label "(moved)"']);
@@ -628,6 +612,6 @@ export function legend3d({ colourMode = 'rgb', colourBy = 'pose_state', floor = 
   out.push(
     ['#4d5461', `floor at floor_z_m ${fmt.metres(floor)}: 1 m squares`],
     ['#ff5c5c', 'x axis, 1 m'], ['#4cd964', 'y axis, 1 m'], ['#598cff', 'z axis (up), 1 m']);
-  if (closer) out.push([PALETTE.pose, 'closer look: 1 m cube, points at voxel_m 0.010 m']);
+  if (closer) out.push([PALETTE.measure, 'closer look: 1 m cube, points at voxel_m 0.010 m']);
   return out;
 }

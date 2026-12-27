@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CATEGORICAL, PALETTE } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
+import { PALETTE } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const css = readFileSync(new URL('../../src/oh_my_slam/service/ui/style.css', import.meta.url), 'utf8');
@@ -56,7 +56,11 @@ test('text has 4.5:1 on every background it is written on; controls and legend m
   assert.match(rule('.legend canvas'), /border:\s*1px solid var\(--control\)/);
   const marks = Object.entries(PALETTE).filter(([k]) => !['bg', 'unknown'].includes(k));
   for (const [k, c] of marks) atLeast(c, vars.bg, 3, `legend mark ${k}`);
-  for (const c of CATEGORICAL) atLeast(c, vars.bg, 3, 'categorical colour');
+  // the input image's mark: its name is text, its colour no other mark's and no object's (§13)
+  atLeast(PALETTE.image, vars.bg, 4.5, 'input image name');
+  assert.ok(!Object.entries(PALETTE).some(([k, c]) => k !== 'image' && c === PALETTE.image));
+  assert.ok(!readFileSync(new URL('../../src/oh_my_slam/segmentation/colors.py', import.meta.url), 'utf8').includes(PALETTE.image));
+  assert.ok(rule('.image-panel').includes(PALETTE.image));
   // the 3-D legend's swatches are edged in the text colour
   assert.match(rule('.swatch'), /border:\s*1px solid var\(--text\)/);
   assert.ok(legend3d().every(([c, text]) => (c === null || /^#[0-9a-f]{6}$/i.test(c)) && typeof text === 'string'));

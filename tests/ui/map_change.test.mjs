@@ -1,6 +1,6 @@
-// ui.md §4 "Labels" and the last pose, §5 "Layers" and "Another map": nothing of a map stays when
+// ui.md §4 "Labels", §5 "Layers" and "Another map": nothing of a map stays when
 // another is selected, even one of equal version and object count; the view is fitted anew then,
-// not at a new version; the 3-D layers and point size; labels that would overlap; no recorded pose.
+// not at a new version; the 3-D layers and point size; labels that would overlap.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
@@ -122,8 +122,6 @@ const readout = (view) => [view.info.textContent, view.legend.textContent];
 
 test('the 3-D view shows the full height until the slider hides points, and again when it is fully raised', () => withDom(() => {
   const { app, bodies } = setup();
-  // the camera far below the top of the bounds: a ceiling or an upper storey
-  bodies['a|frames|1'] = { frames: [{ name: 'f1', pose_state: 'fused', camera_id: 'c', T_map_cam: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.4], [0, 0, 0, 1]] }] };
   app.summary = { ...summary('a', 4), bounds_m: { min: [0, 0, 0], max: [4, 4, 9] } };
   const view = view3dOf(app);
   view.closer = { centre: [0, 0, 8] };
@@ -216,14 +214,15 @@ test('the job list of the previous map is dropped when only the selected map\'s 
   assert.equal(app.jobs, null);
 }));
 
-test('cameras, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
+test('the input image, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-  const s = { cameras: { c: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 } } };
-  const segs = (o) => lineArrays(s, [{ name: 'f', camera_id: 'c', T_map_cam: I }], [box(1)], o)[0].length / 6 - 3;
-  assert.deepEqual([segs({}), segs({ cameras: false }), segs({ boxes: false }), segs({ cameras: false, boxes: false })], [20, 12, 8, 0]);
+  const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, version: 1 }, staleAt: (v) => v !== 1 };
+  const segs = (o) => lineArrays({}, [box(1)], { image, shown: 1, ...o })[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ image: null }), segs({ boxes: false }), segs({ image: null, boxes: false })], [20, 12, 8, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
-  assert.match(legend({}), /keyframe fused.*objects: box.*object label/);
-  assert.doesNotMatch(legend({ cameras: false }), /keyframe fused|depth suspect/);
+  assert.match(legend({ image: 'current' }), /input image: its camera.*objects: box.*object label/);
+  assert.match(legend({ image: 'stale' }), /input image: .*dashed: its pose is of another version/);
+  assert.doesNotMatch(legend({}), /input image|keyframe/);
   assert.doesNotMatch(legend({ boxes: false }), /objects: box|extent partial/);
   assert.doesNotMatch(legend({ labels: false }), /object label/);
   const { app } = setup();
@@ -239,21 +238,20 @@ test('cameras, boxes and labels are hidden by their toggles, with their legend a
   control('3d-show-labels').on.change({ target: { checked: false } });
   assert.deepEqual(view.labels.drawn, []);
   assert.equal(view.pick(...at()), null);
+  // the input image where the object was: drawn, named and picked, until its own toggle is off
+  app.located = { ...image, pose: { T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.5], [0, 0, 0, 1]], version: 1 } };
+  view.update();
+  assert.deepEqual(view.labels.drawn, ['f.jpg']);
+  assert.deepEqual(view.pick(...at()), ['image', 'f.jpg']);
+  app.state.shown = 2;
+  view.draw();
+  assert.deepEqual(view.labels.drawn, ['f.jpg (version 1, stale)']);
+  app.state.shown = 1;
+  control('3d-show-image').on.change({ target: { checked: false } });
+  assert.deepEqual([view.labels.drawn, view.pick(...at())], [[], null]);
   control('3d-point-size').on.input({ target: { value: '6' } });
   assert.equal(view.pointPx, 6);
   assert.ok(view.canvas.drawn.some((c) => c[0] === 'uniform1f' && c[2] === 6));
-}));
-
-test('a map with no recorded pose is told neutrally, another failure of that read as an error', () => withDom(() => {
-  const { app } = setup();
-  const plan = new PlanView(app);
-  const note = (code) => {
-    app.poseError = { code, message: 'm' };
-    plan.update();
-    return plan.note.all((e) => /last pose/.test(e.textContent) && e.tag === 'span').map((e) => [e.className, e.textContent.trim()]);
-  };
-  assert.deepEqual(note('no_pose'), [['muted', 'last pose: none recorded for this map']]);
-  assert.deepEqual(note('internal'), [['error', 'last pose: internal: m']]);
 }));
 
 test('plan labels that would overlap are left out; the selected and the pointed item keep theirs', () => withDom(() => {

@@ -81,7 +81,6 @@ up to 500 keyframes.
 | `locate.median_pos_error` | C8 | Median position error of located frames |
 | `locate.ambiguity_flagged` | C8 | Share of located frames whose pose error exceeds 0.10 m or 5° that carry a non-null `ambiguity` (a supported rival beyond 0.10 m or 5° is never silent, api.md §6) |
 | `locate.sigma_right_median` | C8 | Median `sigma_pos_m` of located frames within 0.05 m of the truth, on a clear match (`rivals` empty) |
-| `locate.nearest_view` | C8 | Share of rejected frames with `no_overlap` and a prior that carry a `nearest_view` whose turn points toward mapped structure |
 | `locate.sigma_containment` | C8 | Share of located frames whose position error ≤ 3 × `sigma_pos_m` and rotation error ≤ 3 × `sigma_rot_deg` |
 | `locate.sigma_tightness` | C8 | Information, no target: median over located frames of error / sigma (position and rotation reported separately); near 1 means sigmas neither over- nor under-confident |
 | `locate.sigma_tightness_bound` | C8 | Median over located frames of error / sigma, position and rotation separately, two-sided; maps whose `scale_source` is `monocular` are exempt from the lower bound, their scale sigma being a deliberately conservative constant (map.md §1) |
@@ -92,7 +91,7 @@ up to 500 keyframes.
 | `scale.error_metric` | C2 | Scale error with `metric` priors |
 | `scale.error_camera_height` | C2 | Scale error with camera height only |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, without priors and with a camera height (`height_above_floor_m`), \|`floor_z_m`\| ≤ 0.02 m |
-| `frame.shift` | C1 | Map-frame shift of stored keyframes between consecutive versions, median position and rotation, beyond the stated `gauge_shift` |
+| `frame.shift` | C1 | Map-frame shift between consecutive versions: the same image located in both, median position and rotation change, beyond the stated `gauge_shift` (Keyframe poses, below) |
 | `update.readable_latency` | C3 | Upload to first version containing the frame (`provisional_version` with `O3`, final commit with `O3-jobs` or other single-commit updates) |
 | `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads during an update answered from one version |
@@ -123,9 +122,21 @@ up to 500 keyframes.
 | `interactive.latency_under_load` | C12 | Locate, analyse and (when `O10` is in `capabilities`) one-frame dry-run latency while an update runs: ratio to idle latency, and absolute |
 | `locate.latency_idle` | C12 | Locate while idle, per frame of the request |
 | `update.later_wins` | C13 | `office_sequence/`: the cup is `struck`, and the other objects keep their ids and boxes |
-| `operator.lists_latency` | U1 | `GET /api/maps` on a data folder of 50 maps, one of them house-sized, and `GET /api/jobs` with 100 kept jobs, each |
-| `operator.frame_image_latency` | U4 | `GET …/frames/image` of a keyframe of a committed version, house-sized map |
+| `operator.lists_latency` | U1, U4 | `GET /api/maps` on a data folder of 50 maps, one of them house-sized, and `GET /api/jobs` with 100 kept jobs, each |
 | `operator.console_load` | U6, C12 | Locate latency (as `locate.latency_idle`) and read latency (as `reads.latency`) while two console sessions run against the same house-sized map: ratio to the same measurement without them, and absolute. Measured again while an update runs, where `interactive.latency_under_load` must still hold |
+
+**Keyframe poses.** No read returns them (map.md §2), so the evaluators take them from their own
+requests:
+* **In the map frame**, where a metric needs a keyframe's pose (the alignment to the truth, the
+  sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` in the
+  `inputs[]` of the job that added the frame. When a metric measures a later version and a job in
+  between lists the keyframe in `quality.reregistered` or `quality.replaced`, or reports
+  `quality.rebuilt` true, the keyframe may have moved: its pose is then the one locate gives its
+  image in that version, and it is left out when the image is not located.
+* **`frame.shift`** locates images of earlier updates, without a prior, in each version and in the
+  one before it (locate's `version`): at least 5 per pair of versions, spread over the updates the
+  older version holds, or all when it holds fewer. An image not located in both is left
+  out, and the result states how many were.
 
 **Interactive latency under load.** `interactive.latency_under_load` is one metric id with the
 two target parts `ratio` and `abs_s` in `examples/targets.json`; O10 has no separate metric id.
@@ -167,17 +178,16 @@ parameters of the measurement:
 **Console sessions.** The `operator.*` metrics measure the operator contract
 (high_level_spec.md §2) from a client, with no browser and no simulator truth, so either
 evaluator may run them. A console session is the reference session of ui.md §9, replayed
-request by request at its stated periods: it is the most one console page may ask. Two run at
-once for `operator.console_load`, each following the latest version. The sessions are a
-parameter of the measurement, like the gate parameters.
+request by request at its stated periods: it is the most one console page asks while it only
+views. Two run at once for `operator.console_load`, each following the latest version. The
+sessions are a parameter of the measurement, like the gate parameters.
 * **Lists.** For `operator.lists_latency` the evaluator brings the data folder to 50 maps and
   100 kept jobs through the public API, in the cheapest way: one-frame updates as fresh maps,
   and updates cancelled at once (a cancelled job is kept, api.md §4). The largest map of the
   run stands for the house-sized one. The result states the counts the lists answered and that
   map's keyframes; with fewer than 50 maps or 100 jobs the metric is not measured. The top-up
   may be switched off.
-* **Each.** `operator.lists_latency` and `operator.frame_image_latency` are judged on their
-  largest sample, as `reads.latency`.
+* **Each.** `operator.lists_latency` is judged on its largest sample, as `reads.latency`.
 * **Console load.** `operator.console_load` is measured on a map of several updates, and the
   result states its keyframes. The same locate and read calls are timed at least 5 times just
   before the two sessions start, and at least 5 times from the moment they start, so the
@@ -214,5 +224,4 @@ The evaluator checks these too; the target for each is zero violations:
 * `Server-Timing` present;
 * bird's-eye `pixel_to_map` agreeing with the objects' footprints;
 * on a service that claims `O11`: `GET /ui/` answers the console's page, `GET /api/maps` lists
-  every map the run created, every kept version's `job_id` that is not null names a job that
-  `GET /api/jobs/{id}` answers, and the frame image read answers an image for every keyframe of the latest version.
+  every map the run created, and `GET /api/jobs/{id}` answers every job of the run.

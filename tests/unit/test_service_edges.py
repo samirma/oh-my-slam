@@ -34,7 +34,7 @@ def refused(doc: dict[str, Any], field: str, code: str = "invalid_request") -> N
 def test_a_map_is_only_found_under_its_own_spelling(client: Client) -> None:  # noqa: F811
     frames, files, _ = frames_of(client, 3)
     assert client.update("home", frames, files, {"cam": CAMERA})["state"] == "committed"
-    for path in ("", "/versions", "/frames", "/pose"):
+    for path in ("", "/versions", "/objects"):
         assert client.get(f"/api/maps/HOME{path}", status=404)["error"]["code"] == "map_not_found"
     r = client.http.delete("/api/maps/HOME")
     assert r.status_code == 404 and client.check(r, None)["error"]["code"] == "map_not_found"

@@ -441,7 +441,7 @@ def test_a_lattice_locked_turn_is_depth_inconsistent(
     assert {n for n, i in st.items() if i["reason"] == "depth_inconsistent"} == {
         f"f{i}" for i in range(7)}
     assert set(st["f3"]["depth_inconsistent_with"]) == {"f0"}
-    names = [f["name"] for f in client.get("/api/maps/m/frames", "Frames")["frames"]]
+    names = [f["name"] for f in client.version("m")["frames"]]
     assert names == ["f7"]
 
 

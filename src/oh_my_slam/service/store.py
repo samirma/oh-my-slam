@@ -111,7 +111,7 @@ def clone_tree(src: Path, dst: Path) -> None:
 
 DEFAULT_KEEP_VERSIONS = 20  # versions kept per map (``--keep-versions``, README)
 def read_scale(d: dict[str, Any]) -> dict[str, Any]:
-    """``d`` (a version record, a recorded pose, a job record) with its ``scale_sigma_rel``
+    """``d`` (a version record, a job record) with its ``scale_sigma_rel``
     as it reads now: a ``monocular`` scale reads the constant, also when it was stored before
     oms/2.12 as the nominal one (map.md §1). The one place reads of a stored scale go through;
     the stored file is never rewritten."""
@@ -383,25 +383,6 @@ class Store:
                 except ApiError:
                     continue  # deleted meanwhile
             out.append(info)
-        return out
-
-    def kept_job_ids(self, name: str) -> set[str]:
-        """The ids of the jobs that committed a kept version of the map (none for a map that
-        does not exist): such a job is kept as long as that version is (api.md §4)."""
-        meta = self.meta(name)
-        if meta is None:
-            return set()
-        index = meta.get("index", {})
-        out = set()
-        for n in self.kept(name):
-            info = index.get(str(n))
-            if info is None:  # a version committed before the index was kept
-                try:
-                    info = _info(self._record(name, n, n))
-                except ApiError:
-                    continue  # deleted meanwhile
-            if info.get("job_id"):
-                out.add(str(info["job_id"]))
         return out
 
     def index_versions(self, name: str | None = None) -> dict[str, Any]:

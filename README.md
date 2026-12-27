@@ -45,7 +45,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.24) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/2.25) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
 list, revert and retention: *Versions and revert*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -85,36 +85,37 @@ they need. New maps take the *prior-first registration* (below).
   version, the first version the mapper map serves; `masks/`; `versions/<n>.json`, immutable,
   with the cameras known at that version; `mapper/`, the mapper's own map of the latest version;
   `derived/`, what the grid, points, objects, bird's-eye and locate reads use per version
-  (below); `pose.json`, the recorded pose),
+  (below)),
   `jobs/<id>.json` and the scratch folders `work/` and `trash/`.
 * **Endpoints.** Base (every implementation, in no group): `GET /api/health` and
   `GET /api/openapi.json`. `POST /api/maps/{name}/updates` (O1, with O4 statuses in `inputs[]`;
   its job O3, served here by O3-jobs; `accept_if` O9; `?dry_run=1` O10, *Dry run*),
   `GET /api/jobs/{id}` (`?wait_s` ≤ 30) and `DELETE /api/jobs/{id}` (cancel) (O3, served in full
-  by O3-jobs), `GET /api/maps/{name}` and `/frames` (`?version=`; O1),
+  by O3-jobs), `GET /api/maps/{name}` (`?version=`; O1),
   `/birdseye.png` and `/birdseye` (O1), `GET /api/maps/{name}/grid` and `/points` (O6),
-  `/objects` (O8), `POST /api/maps/{name}/locate` and `GET /api/maps/{name}/pose` (O5),
+  `/objects` (O8), `POST /api/maps/{name}/locate` (O5; with `update_map` also the update's groups),
   `DELETE /api/maps/{name}`, `GET /api/maps/{name}/versions` and
   `POST /api/maps/{name}/revert` (O2, *Versions and revert*),
-  `POST /api/frames/analyse` (O7, *Frame analysis*), and the operator reads `GET /api/maps`,
-  `GET /api/jobs` and `GET /api/maps/{name}/frames/image` (O11, *Operator console*): every
+  `POST /api/frames/analyse` (O7, *Frame analysis*), and the operator reads `GET /api/maps`
+  and `GET /api/jobs` (O11, *Operator console*): every
   endpoint of api.md §2, with the groups it names there.
   `routes.ENDPOINTS` defines them once, each with its groups (`Endpoint.groups`, empty for
   base): the router, `/api/openapi.json` (OpenAPI 3.1, its `components.schemas` the `$defs` of
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.24; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.25; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/2.24), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
+  (oms/2.25), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape, except the
-  single-client in-step narrowings and meaning changes that §7's changelog records (oms/2.2,
-  oms/2.5), each shipped with the robot-guide client's update in the same step. A change that
-  removes or renames a field would raise the major version (oms/3); none has.
+  single-client in-step removals, narrowings and meaning changes that §7's changelog records
+  (among them oms/2.2, oms/2.5 and oms/2.25), each shipped with the robot-guide client's update in
+  the same step. Any other removal or renaming of a field would raise the major version (oms/3);
+  none has.
 * **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
 * **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit. Names are
@@ -144,7 +145,7 @@ they need. New maps take the *prior-first registration* (below).
   `objects`), from the index `map.json` keeps (`store.Store.versions`; a version committed before
   the index is read from its record). Until O3 every update's version is `kind` `update`; no
   version is `provisional` or `fusing`. It takes no `?version` (400 `invalid_request`,
-  `details.field` `version`), like `GET …/pose`.
+  `details.field` `version`).
 * **Revert.** `POST /api/maps/{name}/revert {to_version}` (a JSON body, [`RevertRequest`])
   commits version *latest + 1* whose content equals `to_version` (`store.Store.revert`): its
   record (frames and poses with their states and sigmas, the similarity from the mapper's frame,
@@ -240,9 +241,9 @@ version written before oms/2.2 that named such frames `provisional` is read as `
 `store.POSE_STATES`). A stored `kept_at_prior` frame becomes `fused` in the version of a later
 job whose images confirm it (*Re-registration*, below; the anchored engine only). A client
 disconnect never touches a job; a job still running when the service stops is `failed` at the
-next start. Jobs are kept 24 hours after they end (`jobs/<id>.json`, `jobs.JOB_KEEP_S`), and
-longer while a version they committed is kept (its `job_id`, read from the map's index:
-`Store.kept_job_ids`); an expired job is deleted at the next submit or start.
+next start. Jobs are kept 24 hours after they end (`jobs/<id>.json`, `jobs.JOB_KEEP_S`), whatever
+versions are kept: an expired one is `job_not_found` at once, and its file is deleted at the next
+submit or start.
 
 **Cancel** (`DELETE /api/jobs/{id}`, map.md §3) answers the job as it then is. A queued job ends
 `cancelled` at once. A registering one is asked to stop: it ends `cancelled` at its next
@@ -960,8 +961,8 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   look `ab8c78` two independent views contradicted keyframe 020449553_0014, which agrees with
   every other stored view (yaw scan, below): two would have marked a sound keyframe. *Mark*:
   `Keyframe.suspect` (`{contradicted_by}`, `state.json`) and the version record's frame row
-  `depth_suspect {version, contradicted_by}` (copied forward by later versions; frames read
-  `depth_suspect_version`); `Keyframe.reference()` leaves it out of `_candidates`, the
+  `depth_suspect {version, contradicted_by}` (copied forward by later versions; no
+  read returns it); `Keyframe.reference()` leaves it out of `_candidates`, the
   pose-duplicate candidates, body-link `from` frames (`from_unconfirmed`), MapAnything's anchors
   and the locate index (`derived`), and the limit no longer pairs it. Its content stays (map.md
   §4 gives the reasons: fused while consistent, partial causes, the newer views fuse beside it).
@@ -2610,13 +2611,15 @@ called by `service.prior_first` after the engine placed and fused the update's k
 `POST /api/maps/{name}/locate` (multipart, as an update: a `request` part with the
 `LocateRequest`, one part per image or mask) places each frame in one version without changing the
 map (`mapping.relocalize`, from the version's derived keyframes, below). It needs no inference
-server.
+server. With `update_map: true` (oms/2.25) the same frames and cameras are also checked as an
+update before locate runs and queued as an ordinary update once it has answered (`Api._update_work`,
+`Api._submit`; the answer's `job`); that needs the inference server, as any update.
 
 * **Checks.** A frame is first measured as in an update (`mapping.checks`): `plain` or `blur`
   before matching (`too_close` is no locate reason). `few_features` is locate's own count: fewer
   SIFT keypoints for matching than a pose needs inliers (**15**, `relocalize.MIN_INLIERS`); the
   update checks' feature count plays no part. A frame with enough keypoints that gets no pose is
-  `no_overlap` (with `nearest_view`, below).
+  `no_overlap`.
   The camera's ignore mask and the frame's own are combined, rectified with the image to the
   camera's canonical pinhole (lens handling as in an update), and no feature is taken there.
 * **Matching.** SIFT (OpenCV, ≤ 2000 keypoints at ≤ 1024 px, contrast threshold 0.01: a quarter
@@ -2732,14 +2735,6 @@ server.
   `prior_conflict`).
 * **`inlier_ratio`**: query keypoints the pose explains over those with a correspondence (turn
   fits: inlier rays over matched rays).
-* **`nearest_view`** (no_overlap only, confirmed keyframes only): the keyframe with most
-  nearest-neighbour votes (the retrieval of this service: SIFT votes, no inference); for a frame
-  with a prior and no vote at all, the keyframe whose centre is nearest the prior's position, so
-  a frame with a prior always carries one. `turn_deg` from the frame's prior heading toward where
-  the keyframe looks (the mean of its keypoints' map points) seen from the prior's position,
-  counter-clockwise positive, in (−180, 180]; null without a prior. Without a prior,
-  `nearest_view` is null when no keyframe has a vote. From oms/2.20 it carries that keyframe's
-  committed `sigma_pos_m` and `sigma_rot_deg` (its version record's, 3-D RMS) as they are.
 * **Query depth** (api.md §6, oms/2.17; `relocalize.depth_verdicts`). A locate frame may send
   `depth` as an update frame does: a 16-bit PNG of the image's size, registered to it, read with
   the camera's `depth_scale_m` (default 1 mm), 0 no value, rectified with the image (nearest) and
@@ -2775,8 +2770,7 @@ server.
     rivals, not the support's base. All refused: `depth_inconsistent`. `depth_check.refused`
     counts them as distinct poses at the rival tolerance (`relocalize.distinct`: within 0.10 m
     and 5° of an earlier counted one, the same pose again). A turn fit (reached only when no
-    points fit was made, so nothing was refused) carries the count over as well
-    (`_with_votes`).
+    points fit was made, so nothing was refused) counts none.
   * **Not done in oms/2.17.** Monocular references are not tested and the query depth measures
     no reference's scale (locate never writes the map; a monocular depth's scale is estimated,
     and the depth-consistency limit tests sensor pairs only for that reason). The located pose,
@@ -2796,10 +2790,6 @@ server.
 * **Index.** The derivation worker builds each version's locate index, its nearest-neighbour
   index of every keyframe descriptor included (`Index.prepare`), right after deriving it; the
   first locate does not wait for it. Concurrent locates share it under a lock (built once).
-* **Recording.** `record: true` stores the last located frame of the request as
-  `maps/<name>/pose.json` (outside the versions), with its version's `scale_source` and
-  `scale_sigma_rel`; `GET /api/maps/{name}/pose` answers it, or `no_pose`. It takes no
-  `?version`: one answers 400 `invalid_request` with `details.field: "version"`.
 
 ### Navigation grid and points (O6)
 
@@ -3645,37 +3635,26 @@ It uses two interfaces only: the version record (`frames[]` with `name`, `camera
 1 cm per pixel or the smallest 1-2-5 step that keeps the drawn extent within 2000 px, with a
 24 px margin; the version's fused cloud (each pixel the highest point, the ceiling or roof above
 the keyframe cameras left out), every confirmed or moved object of its objects read (not the
-struck ones) as its footprint outlined in its display `color` with its id, and the keyframe
-cameras as discs with a tick where they look.
+struck ones) as its footprint outlined in its display `color` with its id. No camera is drawn
+(oms/2.25): the keyframe cameras count only in the extent the image covers and in the height above
+which the ceiling is left out.
 `GET /api/maps/{name}/birdseye` [`Birdseye`] gives `width`, `height` and `pixel_to_map`, which
 maps a pixel's centre, by its column and row indices `(u, v)`, to map `(x, y) = A (u, v, 1)`. The
 PNG's text metadata records the same `map`, `map_version`, `pixel_to_map` and its inverse
 `map_to_pixel`, the version's `scale_source` and `scale_sigma_rel` (a JSON number or `null`; C2:
 every metric output carries its scale), plus `Description`, `metres_per_pixel`, `ceiling_cut_z`
-and a `legend`. Both are drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`).
+and a `legend`. Both are drawn once per version and kept (`derived/<n>/birdseye.png`, `birdseye.json`);
+files kept from an earlier drawing (`service.birdseye.DRAWING`) are drawn again.
 
 ### Operator console (O11, oms/2.20)
 
 Specified in `specs/ui.md` and `specs/api.md` §10, and served: `capabilities` lists `O11`;
 `/ui/` answers the console's files (`service/ui/`, served by `service/console.py`; `GET /` and
-`GET /ui` redirect there with 307), and `GET /api/maps`, `GET /api/jobs` and
-`GET …/frames/image` are served. The console is plain ES modules (`service/ui/js/*.mjs`, served
-as `text/javascript`), its texts in `service/ui/texts.json`; its logic is tested by Node's
+`GET /ui` redirect there with 307), and `GET /api/maps` and `GET /api/jobs` are served. The
+console is plain ES modules (`service/ui/js/*.mjs`, served as `text/javascript`), its texts in `service/ui/texts.json`; its logic is tested by Node's
 runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, skipped without
 `node`). What the spec defers to this file, decided for the implementation:
 
-* **Stored keyframe image** (api.md §10). One JPEG per keyframe is kept in the mapper
-  map of its version (`mapping.anchored`: `<keyframe id>.jpg`, its canonical image). The frame image read answers that file, so
-  its type is `image/jpeg` (`image/png` when the stored bytes are a PNG); a version whose mapper
-  map is gone, or no longer holds the file, answers `version_gone`, as a first derivation of it
-  does (*Versions and revert*). A keyframe's image is found by its keyframe id without
-  reading the map (`backend.stored_image`). The `ETag` is a hash of the bytes; a matching
-  `If-None-Match` answers 304.
-* **Keyframe image in the page** (ui.md §9). Read when a keyframe's panel opens, at the version
-  shown then, and kept per keyframe (`main.mjs` `App.frameImage`), never per version: a new
-  version shown, followed or pinned, does not read it again. The page keeps the last 20 images
-  (the oldest dropped first); a failed read is tried again when the panel opens again; a read
-  dropped before it was sent, or answered `version_gone`, is asked at the version shown next.
 * **Palette** (ui.md §10), on the page background `#1d2027`. Contrast is WCAG's.
 
   | Use | Colour | Told apart also by |
@@ -3687,11 +3666,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | Grid: free, floor not observed (0) | `#f1f3f6` | diagonal hatch |
   | Grid: occupied | `#e5484d` (3.5:1 against free, 3.4:1 against unknown) | |
   | Grid: drop (`floor_observed` 3) | `#845ef7` (3.8:1 against free, 3.1:1 against unknown) | cross hatch |
-  | Keyframe: `fused` | `#ffffff` | filled |
-  | Keyframe: `provisional` | `#ffcf5c` | filled, smaller |
-  | Keyframe: `kept_at_prior` | `#ff9d6b` | hollow |
-  | Keyframe: depth suspect | its state's colour | a cross over the mark |
-  | Last recorded pose | `#5ad1ff` | a ring with a tick |
+  | Input image's camera (ui.md §13) | `#00ff00` | dashed when stale |
   | Weak scale in the status bar | `#ffb020` (8.9:1) | the word "weak" |
   | Control borders, legend mark edges | `#6b7382` (3.4:1; 3.0:1 on panels `#252932`) | |
 
@@ -3702,28 +3677,25 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   end by more than hue.
 * **Polls** (ui.md §9). Every poll goes through one `PollSet` (`load.mjs`), which keeps each
   read's last start and period by name across a stop: a part closed and opened again (the jobs
-  view left and entered, the last-pose overlay off and on) still sends its read at most once
-  every 2 s. A watched job (ui.md §7 *Active jobs*) stops being polled only when its last body
+  view left and entered) still sends its read at most once every 2 s. A watched job (ui.md §7 *Active jobs*) stops being polled only when its last body
   holds a terminal state or a read answers `job_not_found`; any other failed read keeps it
   polled with the back-off, and its panel shows the error above the last answer
   (`fields.mjs` `jobEnded`). At most five reads are polled at once (`LIGHT_POLLS`): the watched
   jobs share the places the other reads leave (`main.mjs` `readJob`: the one read longest ago
   first, none again within 2 s, whatever is selected meanwhile; the back-off is the job's own,
-  whichever place reads it, so a job that fails slows no other), and over the plan view a dialog, which
-  reads the job list, gives the last pose's place to a watched job.
+  whichever place reads it, so a job that fails slows no other).
 * **Feedback** (ui.md §10). A read's in-progress state is set in the task that sends it and
   drawn at the next animation frame; a failed read shows its code and message in its part: the
   map list beside the map picker, health in the status bar and the service view, the job list
-  above the list last read, the last pose in the plan view's notes.
+  above the list last read.
 * **Constants the spec fixes** (ui.md), listed here for reference: poll period 2 s, back-off
   to 30 s, heavy reads again at most every 5 s and points every 30 s, 4 requests in flight, the
   overview `voxel_m` L / 250 within 0.01–0.10 m, the closer look a 1 m cube at 0.01 m, the
   weak-scale bound 0.10, and the file budget 2 MiB.
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
-  for the console. Points are drawn 3 px wide (1-8 px, a control of the view), cameras as 0.25 m frustums: a provisional
-  keyframe's 0.15 m, a `kept_at_prior` one open (its image rectangle and one ray), a
-  depth-suspect one with its rectangle crossed. Objects are boxes in their display colour: a
+  for the console. Points are drawn 3 px wide (1-8 px, a control of the view), the input image's
+  camera as a 0.25 m frustum, dashed when stale. Objects are boxes in their display colour: a
   struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
   0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels ending "(struck)" or
   "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`). Both points reads,
@@ -3739,24 +3711,23 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   from, `schema` included (a detail panel: its record, then the whole body), written only when
   opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400
   characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`); no
-  other value (a message, a name, a label) is ever shortened. The plan and 3-D views list their other bodies (map summary, last pose, grid header,
-  bird's-eye metadata, points reads), each with every field, its `map_version` in its title and,
+  other value (a message, a name, a label) is ever shortened. The plan and 3-D
+  views list their other bodies (map summary, grid header, bird's-eye metadata, points reads), each with every field, its `map_version` in its title and,
   while it is a previous version's body (the summary until the version shown's answers, a
   grid, image or points read until the new one's), "(stale)" there and a stale note inside; the
   camera panel, drawn from the summary, likewise. Fields the console does not know are rows or
   table columns of their own, by name, in italics, with their raw value (a string as it is,
   anything else as its JSON: never rounded or given a unit by the name's suffix,
   `fields.mjs` `rawValue`). A body's own top-level fields are kept likewise in the panel drawn
-  from its lists: the keyframes (frames body), the objects (objects body), the versions view,
-  the jobs view, the service view for the map list, and each map's line of the map picker for
+  from its lists: the objects (objects body), the versions view, the jobs view, the service view for the map list, and each map's line of the map picker for
   its entry (`panels.mjs` `unknownFields`, `main.mjs` `entryExtra`). A field removed from a body
   removes its row or column, and a part that still cannot be drawn says so in that part while
   the rest of the page works. In the two views a removed list (a grid's `passages`, `frontiers`
   or `regions`, `surfaces`, a versions body's `versions`) is read as empty, and a record that
   lacks a field it needs is left out of the drawing and of the picks, the rest drawn and
   pickable; a summary without `bounds_m` fits the plan view to a 10 m square, has no 3-D floor
-  squares and no overview points read; an object without `color` is drawn in the fused-keyframe
-  white (`fields.mjs` `listOf`, `boundsOf`, `colourOf`; `view3d.mjs` `lineArrays`).
+  squares and no overview points read; an object without `color` is drawn in white
+  (`fields.mjs` `listOf`, `boundsOf`, `colourOf`; `view3d.mjs` `lineArrays`).
 * **Keyboard** (ui.md §10). Every control is a button, link, select, input or summary, reached
   by Tab with a 2 px `#ffcf5c` focus ring (3:1 or more on every background). The two views'
   canvases take the focus too: in the plan view the arrows pan by 50 px, + and - zoom about the
@@ -3774,11 +3745,13 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   until the next submit removes it.
 * **Uncertainty beside its estimate** (ui.md §3-§6). A panel writes `centre_m ± sigma_centre_m`,
   `floor_z_m ± floor_sigma_m`, `height_above_floor_m ± height_sigma_m` and
-  `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a keyframe's position and height
+  `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a located camera's position and height
   carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
   height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
-* **Changing maps** (ui.md §12). `images.mjs` (headers, cameras) and `compose.mjs` (checks, request,
-  split, following) hold the logic, `update_form.mjs` and `dialogs.mjs` the dialogs, native
+* **Changing maps and locating an image** (ui.md §12, §13). `images.mjs` (headers, cameras),
+  `compose.mjs` (checks, request, split, following) and `located.mjs` (the located camera, then
+  its job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
+  `locate_form.mjs` and `dialogs.mjs` the dialogs, native
   `<dialog>` elements; `api.mjs` `send` refuses any request that is not one of `paths.mjs`
   `WRITES`. It uses XMLHttpRequest, the only browser interface that reports upload progress.
   * The service's one limit on an update's size is `app.UPLOAD_CAP_BYTES` (512 MiB a request) and
@@ -3803,22 +3776,22 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   synthetic house-sized map (module fixture `big_house`): 540 frames on a 12 m square, 0.5 m
   apart and turning, committed in one update through the backend double (at least 500 kept), with
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
-  drawn with all keyframes and objects takes at most 3 s. The
-  frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
+  drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
   their random textures share no feature. Run on
   2026-12-20 on the serving machine through `uv run --with playwright pytest -m browser` (the
   package in an ephemeral overlay, the project's venv untouched): all its tests pass, the first
-  view of that map drawn about 0.1 s after the navigation's start on the loopback.
+  view of that map, which then drew the keyframes too, about 0.1 s after the navigation's start
+  on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
 
   | # | Decision | Reason |
   | --- | --- | --- |
   | D1 | The operator is a second audience, not a second client. The console is one more consumer of the public API. | The operator then checks exactly what the skill's scripts read, and the scope test stays one question: which contract row needs it. |
-  | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only; no revert and no locate. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and version numbers, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. Revert is the skill's own decision (C5), with its gate. |
+  | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only; no revert. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and version numbers, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. Revert is the skill's own decision (C5), with its gate. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
-  | D4 | A job list, and jobs kept as long as the versions they committed. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. A kept version must be explainable by its per-frame statuses. |
-  | D5 | A frame image read, of the stored bytes. | A pose or a rejection is judged by looking at the picture. Serving the stored file costs no image processing. |
+  | D4 | A job list. | A rejected job commits no version, so no other read names it; it is the first thing an operator looks for. |
+  | D5 | The only camera shown is that of an image the operator gives (oms/2.25). | The keyframe poses are the mapper's internal state: no request returns them. The operator's question is where one image stands, and whether to add it to the map. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
@@ -3826,7 +3799,6 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D10 | Polling at 2 s, heavy reads one at a time and kept per version, no `wait_s`, no model work by viewing. | The robot's client comes first (C12). A held request occupies the service for up to 30 s per page; reads of immutable versions need asking once. |
   | D11 | The scripts are tested by Node's built-in runner with no package, plus optional browser tests; no coverage threshold for them. | The coordinate arithmetic is where such a page goes wrong, and it is testable without a browser. Node 20, on the serving machine, has no coverage threshold flag, and a package manager is excluded by D7. |
   | D12 | The console shows unknown fields raw and tolerates missing ones; pruning follows the skill alone. | The console must not freeze the API: a field no skill script reads can still be removed. |
-  | D13 | A rejected frame's image is not kept, so it cannot be shown. | Keeping every upload is a storage decision of its own; statuses with their numbers explain a rejection in most cases. A candidate for a later minor. |
 
 ### Expected durations
 
@@ -4213,7 +4185,11 @@ The evaluators are client-side tools outside the package (`specs/evaluation.md`)
 never imports them, and the package's coverage rule does not cover them (their offline tests are
 `tests/replay_eval/`). Both read their thresholds from `examples/targets.json`, keyed by the
 metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, timing),
-`rpl_validate.py` (schema) and `rpl_targets.py` (thresholds, baseline comparison).
+`rpl_validate.py` (schema), `rpl_targets.py` (thresholds, baseline comparison) and
+`rpl_keyframes.py` (keyframe poses, evaluation.md *Keyframe poses*: from each job's own `inputs[]`,
+or by locating the image again once a later job may have moved it; `frame.shift`, from at least 5
+images per pair of consecutive versions, located in both without a prior). `reads.atomic` compares
+whole answers of the objects read (without O8, of the bird's-eye metadata).
 
 * `tools/replay_eval/replay_eval.py` replays recorded episodes against the simulator truth
   (`tools/replay_eval/README.md`).
@@ -4259,8 +4235,8 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
   same-heading pair the wrapped yaw difference of its two keyframes, null unless both are
   keyframes) and a *Turning in place* table in the summary; no metric id or target holds it. On a service that claims `O11` it also checks the console
   contracts of evaluation.md (`GET /ui/` answers an HTML page, `GET /api/maps` lists each run's
-  map, every kept version's `job_id` is answered by `GET /api/jobs/{id}`, every keyframe of the
-  latest version has an image) and measures `operator.console_load`: two console sessions
+  map, every job of the run is answered by `GET /api/jobs/{id}`) and measures
+  `operator.console_load`: two console sessions
   (`tools/replay_eval/rpl_console.py`, the reference session of ui.md §9 replayed request by
   request at its periods, each following the latest version, on its own client and thread) run
   on each split run's map (a map of several updates; the run's `console_load` entry in the
@@ -4276,9 +4252,7 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
   each update beside the sessions; the larger is judged against the one `abs_s` target. When
   that update timed no locate, it gives no sample and the pooled value stands. The run's
   `update_beside_sessions` entry states that update's `locates`, `median_s`, `p90_s` and `ratio`
-  (null without idle locates). Every frame image the
-  contract reads is timed for `operator.frame_image_latency` (the captures' maps standing for
-  the house-sized one). `operator.lists_latency`: after the runs, with their maps still in
+  (null without idle locates). `operator.lists_latency`: after the runs, with their maps still in
   place, the data folder is topped up to `--lists-maps` (50) maps with one-frame updates of the
   first capture's first frame as fresh maps, and to `--lists-jobs` (100) kept jobs with updates
   cancelled at once (a cancelled job is kept); then `GET /api/maps` and `GET /api/jobs?limit=100`
@@ -4289,8 +4263,8 @@ metric ids of evaluation.md, and share `tools/replay_eval/rpl_api.py` (client, t
   reported `not_measured` with the counts as its reason; `--lists-maps 0 --lists-jobs 0` skips
   the measurement (reason: switched off). The console sessions are a measurement parameter, like the gate parameters
   (evaluation.md): `rpl_console.PARAMETERS` (2 sessions; light reads every 2 s, heavy reads at
-  most every 5 s, points every 30 s with `max_points` 200 000, a frame image every 10 s, the
-  job list's `limit` 50), overridable with `--console-session JSON` and recorded in the result
+  most every 5 s, points every 30 s with `max_points` 200 000, the
+  job list's `limit` 50; the watched job is the map's newest), overridable with `--console-session JSON` and recorded in the result
   as `console_sessions`; `targets.json` never holds them. Its baseline is
   `~/oh-my-slam-data/evaluations/baseline_reference.json` unless `--baseline` names one (another
   `--machine` has its own, above).

@@ -48,10 +48,10 @@ test('the light polls are never more than five, and every watched job is among t
   }
 });
 
-test('a watched job takes the place of the last pose under a dialog, which has the job list', () => {
-  assert.deepEqual(page({ view: 'plan' }, { running: 'j1' }).names, ['health', 'maps', 'summary', 'job:0', 'pose']);
+test('a dialog has the job list polled beside a watched job; no view polls anything else', () => {
+  assert.deepEqual(page({ view: 'plan' }, { running: 'j1' }).names, ['health', 'maps', 'summary', 'job:0']);
   assert.deepEqual(page({ view: 'plan' }, { running: 'j1', modal: {} }).names, ['health', 'maps', 'summary', 'jobs', 'job:0']);
-  assert.deepEqual(page({ view: 'plan' }, { modal: {} }).names, ['health', 'maps', 'summary', 'jobs', 'pose']);
+  assert.deepEqual(page({ view: 'plan' }, { modal: {} }).names, ['health', 'maps', 'summary', 'jobs']);
 });
 
 test('watched jobs that share a poll take turns, each answer its own job', () => {

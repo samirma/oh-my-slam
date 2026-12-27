@@ -61,18 +61,18 @@ test('a read is shown in progress in the task that sends it, drawn at the next f
     const send = new FakeSend();
     const app = appWith(send);
     app.changed(); // a render is asked: the panel is drawn at the next animation frame
-    const r = app.want('frames');
+    const r = app.want('grid');
     // in progress at once, before the fetch answers: the request is already sent
     assert.equal(r.state, 'loading');
-    assert.equal(app.shown('frames').state, 'loading');
+    assert.equal(app.shown('grid').state, 'loading');
     assert.equal(send.calls.length, 1);
-    assert.equal(send.calls[0].path, '/api/maps/m/frames?version=3');
+    assert.equal(send.calls[0].path, '/api/maps/m/grid?version=3');
     assert.equal(app.loader.inFlight, 1);
     assert.equal(frames.length, 1);
     assert.deepEqual(timers.filter((ms) => ms >= 100), []);
-    send.calls[0].resolve({ schema: 'oms/2.20', map_version: 3, frames: [] });
+    send.calls[0].resolve({ schema: 'oms/2.20', map_version: 3 });
     await flush();
-    assert.equal(app.want('frames').state, 'ok');
+    assert.equal(app.want('grid').state, 'ok');
     // a failed read: its code and message are kept for its panel
     const o = app.want('objects');
     assert.equal(o.state, 'loading');
@@ -88,7 +88,7 @@ test('a read is shown in progress in the task that sends it, drawn at the next f
   }
 });
 
-test('a failed read shows its code and message in its panel: map list, health, job list, last pose', () => {
+test('a failed read shows its code and message in its panel: map list, health, job list, bird\'s-eye metadata', () => {
   fakeDom();
   globalThis.requestAnimationFrame = () => {};
   const app = new App();
@@ -134,32 +134,16 @@ test('a failed read shows its code and message in its panel: map list, health, j
   app.jobsError = null;
   renderJobs(app, view, side);
   assert.ok(!view.textContent.includes('job list:'));
-  // the last pose: in the plan view's notes while its overlay is on
+  // the bird's-eye metadata: in the plan view's notes, as the image
   const note = new FakeElement('div');
-  const plan = { d: { frames: null, objects: null, grid: null, png: null }, app, overlays: { pose: true }, note,
+  const plan = { d: { objects: null, grid: null, png: null, birdseye: { state: 'loading' } }, app, overlays: {}, note,
     echo: new FakeElement('div'), renderMeasure() {}, renderCompare() {}, renderLegend() {} };
-  app.poseError = new ReadError('internal', 'no pose read');
   PlanView.prototype.renderTexts.call(plan);
-  assert.ok(note.textContent.includes('last pose: internal: no pose read'));
-  plan.overlays.pose = false;
-  PlanView.prototype.renderTexts.call(plan);
-  assert.ok(!note.textContent.includes('last pose'));
-  // in progress: the last pose until it answers, the bird's-eye metadata as the image
-  app.poseError = null;
-  app.state.map = 'm';
-  app.health = { ...app.health, capabilities: ['O5'] };
-  plan.overlays.pose = true;
-  plan.d.birdseye = { state: 'loading' };
-  PlanView.prototype.renderTexts.call(plan);
-  assert.ok(note.textContent.includes('last pose: loading…'));
   assert.ok(note.textContent.includes("bird's-eye metadata: loading…"));
   plan.d.birdseye = { state: 'error', error: new ReadError('internal', 'no metadata') };
-  app.pose = { name: 'p' };
   PlanView.prototype.renderTexts.call(plan);
-  assert.ok(!note.textContent.includes('last pose'));
   assert.ok(note.textContent.includes("bird's-eye metadata: internal: no metadata"));
   app.selectMap('another');
-  assert.equal(app.poseError, null);
   app.polls.sync(new Map()); // the polls selectMap started: stopped before the DOM goes
   delete globalThis.document;
   delete globalThis.Node;

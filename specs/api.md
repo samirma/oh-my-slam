@@ -73,15 +73,12 @@ serves them, in no group. Each other endpoint's group or groups are named below 
 | `GET /api/maps/{name}` | Map summary, with the version's label vocabulary (O1) | → [`MapSummary`] |
 | `GET /api/maps/{name}/versions` | Kept versions (O2) | → [`Versions`] |
 | `POST /api/maps/{name}/revert` | Commit a copy of a kept version (O2) | [`RevertRequest`] → [`MapSummary`] |
-| `GET /api/maps/{name}/frames` | Keyframes and their poses (O1) | → [`Frames`] |
-| `GET /api/maps/{name}/frames/image` | A keyframe's stored image (O11) | → `image/jpeg` or `image/png` |
 | `GET /api/maps/{name}/objects` | Object records (O8) | → [`Objects`] |
 | `GET /api/maps/{name}/grid` | Navigation grid (O6) | → [`Grid`] |
 | `GET /api/maps/{name}/points` | Fused points inside a box (O6) | → [`Points`] |
 | `GET /api/maps/{name}/birdseye.png` | Bird's-eye image (O1) | → `image/png` |
 | `GET /api/maps/{name}/birdseye` | Its metadata (O1) | → [`Birdseye`] |
-| `POST /api/maps/{name}/locate` | Locate frames in the map (O5) | [`LocateRequest`] → [`Locate`] |
-| `GET /api/maps/{name}/pose` | Last recorded pose (O5) | → [`Pose`] |
+| `POST /api/maps/{name}/locate` | Locate frames in the map (O5); with `update_map`, also start an update with them (§6; the update's groups too) | [`LocateRequest`] → [`Locate`] |
 | `DELETE /api/maps/{name}` | Delete the map and its versions (O2) | → 204 |
 | `POST /api/frames/analyse` | Analyse one frame, no map change (O7) | [`AnalyseRequest`] → [`Analysis`] |
 
@@ -92,17 +89,12 @@ lists `O3-jobs` instead of `O3` for that subset, and either entry serves `GET /a
 `DELETE /api/jobs/{id}` and polling the update. With neither `O3` nor `O3-jobs` an update commits
 one version and blocks fusion before answering `202` with that job (§12), so its `inputs[]` are in
 the `202` body. `accept_if` is `O9` (map.md §4), and `?dry_run=1` is `O10`. `O4` is per-input
-status in update and dry-run results, not the standalone `GET …/frames` keyframe read, which is
-`O1`; map deletion and retention are `O2` (§5, map.md §2).
+status in update and dry-run results; map deletion and retention are `O2` (§5, map.md §2).
 
-Every `GET` under `/api/maps/{name}`, except `/pose` and `/versions`, accepts `?version=<n>` and
-names its version in `map_version`. `GET …/pose` takes no `?version`: the recorded pose lives
-outside the versions, and its `map_version` is the version it was located in (§6).
-`GET …/versions` takes no `?version` either: it lists every kept version (§5), so its response
-has no `map_version` (its `latest_version` names the newest). A `?version` sent to either
-answers 400 `invalid_request` with `details.field: "version"`. `GET …/frames/image` accepts
-`?version` and, being an image, names no version: a keyframe's image is the same in every
-version that holds the keyframe (§10).
+Every `GET` under `/api/maps/{name}`, except `/versions`, accepts `?version=<n>` and names its
+version in `map_version`. `GET …/versions` lists every kept version (§5), so its response has no
+`map_version` (its `latest_version` names the newest), and a `?version` sent to it answers 400
+`invalid_request` with `details.field: "version"`.
 
 `GET /api/maps` and `GET /api/jobs` are not reads of one map: they take no `?version` and name
 no `map_version`.
@@ -161,7 +153,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 
 * **Starting a job.** `POST /api/maps/{name}/updates` creates the map if it does not exist. It
   answers `202` with the [`Job`] in state `queued`, and a `Location: /api/jobs/{id}` header that
-  duplicates `job_id`.
+  duplicates `job_id`. A locate with `update_map` also starts one (§6).
 * **Watching a job.** `GET /api/jobs/{id}` returns:
   * its state, `progress` and `eta_s`;
   * `base_version`, the version its registration ran against (null for a new map, and while the
@@ -195,9 +187,8 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
     passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
     answers at once, whatever `wait_s`.
-  * Jobs are kept for at least 24 hours after they end. A job that committed a version is
-    also kept as long as any version it committed is kept (oms/2.20), so the `job_id` of a
-    kept version ([`VersionInfo`], §5) always names a job that can be read.
+  * Jobs are kept for 24 hours after they end. The `job_id` of a kept version
+    ([`VersionInfo`], §5) may therefore name a job no longer kept (`job_not_found`).
 * **Cancelling a job.** `DELETE /api/jobs/{id}` answers `200` with the [`Job`] as it is at
   that moment, at once: it never waits for the job to end (map.md §3, Cancel).
   * A `queued` job is `cancelled` in that answer.
@@ -340,7 +331,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * A frame with at least 300 image feature inliers to neighbouring keyframes is never rejected
     for distance alone. Depth correspondences never count toward these 300.
 
-  **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`, here and in [`Frames`]) include the
+  **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`) include the
   image-registration noise, calibrated so that the containment targets
   (`update.sigma_containment`, evaluation.md) are met. Since oms/2.18 a registered frame's
   sigmas on the prior-first engine (points fits, multi-view, linked and standpoint placements,
@@ -495,8 +486,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   * a frame `rejected` with reason `depth_inconsistent`, its `depth_inconsistent_with` naming
     the frames it contradicts or depended on;
   * `quality.suspect_keyframes[]`, `{name, contradicted_by[{name, agree_ratio_keyframe,
-    agree_ratio_frame}]}`: the stored keyframes the job marked suspect. Frames reads show the
-    mark as `depth_suspect_version`;
+    agree_ratio_frame}]}`: the stored keyframes the job marked suspect;
   * `quality.depth_pairs[]`, `{a, b, agree_ratio_ab, agree_ratio_ba, fails, outcome}`, on jobs
     and dry runs: `outcome` is `frame_rejected`, `keyframe_suspect` or `update_rejected` for a
     failing pair, and null for a pair that passes;
@@ -560,8 +550,9 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 
 ## 6. Locate (O5)
 
-* **Request.** `POST /api/maps/{name}/locate {frames[], record, version?}` registers each frame
-  against one version without changing the map. A locate frame takes no `body` (§4, Body
+* **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, version?, update_map?}`
+  registers each frame against one version. The map does not change unless `update_map` is true
+  (Adding the frames to the map, below). A locate frame takes no `body` (§4, Body
   links, Validation). It may carry a `depth` part (oms/2.17), with the conventions and
   validation of an update frame's (§3): see Query depth, below.
 * **Response.** [`Locate`] gives `map_version`, `scale_source`, `scale_sigma_rel`, and one entry
@@ -691,10 +682,9 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     is `rejected` with `depth_inconsistent`: its depth contradicts the map at every pose its
     images give;
   * a reference without a sensor depth image (a monocular keyframe, whose depth scale is
-    estimated) tests nothing: the query depth measures no reference's scale, and locate never
-    changes the map. A scene symmetric in depth too (a translational twin along a plain wall
-    that agrees with every reference's depth, a symmetric room's flip) keeps its rival: it is
-    the accepted degenerate case of map.md §4;
+    estimated) tests nothing: the query depth measures no reference's scale. A scene symmetric in
+    depth too (a translational twin along a plain wall that agrees with every reference's depth,
+    a symmetric room's flip) keeps its rival: it is the accepted degenerate case of map.md §4;
   * the query depth does not change the located pose, its sigmas (they keep the `none` column
     and the calibration of `locate.sigma_containment`), the floor points rule below or a turn
     fit (placed at its keyframes' own centre, reported `untested`): it only tests hypotheses;
@@ -717,7 +707,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     one that disagrees with the reported pose by more than the rival distances makes it
     `ambiguity`;
   * when no hypothesis qualifies, a floor-only fit is no pose: the frame is `rejected`
-    `no_overlap` (with `nearest_view`).
+    `no_overlap`.
 
   Without a map floor there are no floor points and this rule does not apply. The locate
   index's points are lifted from each keyframe's content depth, the depth at its own scale
@@ -751,18 +741,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
     registration extracts them (oms/2.13: SIFT at registration's contrast threshold, outside the
     ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
     constant recorded in `README.md` (currently 15).
-  * `no_overlap`: the frame has enough keypoints but gets no pose; see `nearest_view` below.
-* **Out of the mapped area.** A frame rejected with `no_overlap` carries `nearest_view`. It is
-  guaranteed when the frame has a prior. Without a prior it is allowed, with `turn_deg` null,
-  when the service can estimate one; otherwise null:
-  * the keyframe most similar to the frame by retrieval: its `name` and `T_map_cam`, and from
-    oms/2.20 its `sigma_pos_m` and `sigma_rot_deg`, that keyframe's committed position and
-    rotation sigmas (3-D RMS, §6, non-null). These two fields are optional in the schema so
-    earlier minors' bodies validate, and are present on every non-null `nearest_view` from
-    oms/2.20. Only confirmed keyframes qualify, never a `kept_at_prior` one;
-  * `turn_deg`: the signed turn from the frame's prior heading toward that keyframe's view.
-    Positive is counter-clockwise. It is null when the frame carries no prior, because the
-    frame's own heading in the map is then unknown.
+  * `no_overlap`: the frame has enough keypoints but gets no pose.
 * **Provisional frames (required once `O3` is claimed).** Locate works against a version
   whose newest frames are still provisional, using their provisional poses.
 * **Frames kept at prior.** Locate never uses a `kept_at_prior` frame as a reference.
@@ -775,11 +754,21 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   evidence. A frame whose only references that carry depth are such keyframes is located as one
   with no depth reference: from the images alone.
 * **Nothing located** is a `200` response with every frame `rejected`, not an error.
-* **Recording.** With `record: true`, the last located frame's pose is stored as the map's
-  *recorded pose*, outside the map's versions.
-  * `GET /api/maps/{name}/pose` returns it with the time it was recorded, the `map_version` it
-    was located in, its sigmas, and that version's `scale_source` and `scale_sigma_rel`.
-  * It answers `no_pose` when nothing was recorded.
+* **Adding the frames to the map** (oms/2.25). With `update_map: true` (default false) the request
+  also starts an ordinary update (§4) of the map, with the same cameras and frames: each frame's
+  prior, camera height, depth and mask as sent.
+  * The answer is the one locate gives without it, plus `job`: the queued [`Job`]. `job` is absent
+    when `update_map` is false.
+  * The job follows the update's rules alone. It takes every frame, those locate rejected
+    included, and never uses a located pose as a prior. The status and the committed pose of each
+    frame are in the job's `inputs[]`; the pose may differ from the located one.
+  * The update's validation also applies, before anything runs. A name the map already holds is
+    no error: the job rejects that frame as `duplicate`.
+  * `update_map: true` with `version` is `invalid_request` (`details.field: "update_map"`): an
+    update never starts from a chosen version.
+  * The map must exist (`map_not_found`). Making a map, `labels` and `accept_if` belong to the
+    updates endpoint.
+  * When locate answers an error, no job is queued.
 
 ## 7. Frame analysis (O7)
 
@@ -961,9 +950,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
   | `invalid_request` | 405 | no | Method not allowed on a known route |
   | `camera_conflict` | 409 | no | Camera redefined with other values |
   | `map_not_found`, `job_not_found` | 404 | no | Unknown name or id |
-  | `frame_not_found` | 404 | no | The version holds no keyframe of that name (frame image, §10; oms/2.20) |
   | `version_gone` | 410 | no | Version no longer kept, or the map is in a format the service no longer reads (`details.reason` `old_format`, map.md §1) |
-  | `no_pose` | 404 | no | No recorded pose |
   | `map_busy` | 409 | yes | Revert during a running job; delete during a queued or running job |
   | `inference_unavailable` | 503 | yes | Inference server down or restarting |
   | `out_of_memory` | 503 | yes | Device memory exhausted; the server recovers |
@@ -975,7 +962,7 @@ Only `O3` itself requires two phases, provisional frames and versions, and inter
 
 ## 10. Operator reads (O11)
 
-Three reads exist for the operator console ([ui.md](ui.md)), since oms/2.20. They are reads
+Two reads exist for the operator console ([ui.md](ui.md)), since oms/2.20. They are reads
 like the others: they never wait for an update, never need the inference server, and change
 nothing. A service that serves them and the console lists `O11` in `capabilities`.
 
@@ -1021,17 +1008,3 @@ where to look at the map.
 
   * The whole job is `GET /api/jobs/{id}`.
   * The jobs of a deleted map stay listed until their time passes.
-* **Frame image.** `GET /api/maps/{name}/frames/image?frame=<name>&version=<n>` answers the
-  colour image of a keyframe of that version (default: the latest), as the map stores it.
-  * `frame` is the keyframe's `name`, a query parameter because a frame name may hold any
-    character. Without it: `invalid_request`, `details.field: "frame"`.
-  * The body is the stored file's bytes, `image/jpeg` or `image/png`. The service does not
-    resize, re-encode or mask it for the read. The stored image may be an upright or re-encoded
-    copy of what was sent; `README.md` records what is stored.
-  * It carries an `ETag`. A keyframe's image never changes, in any version that holds it.
-  * The version holds no keyframe of that name: `frame_not_found`. This is also the answer for
-    a frame that was `rejected`: the map keeps images of keyframes only.
-  * A kept version whose stored images the service no longer holds: `version_gone`.
-* **Order of the frames read.** `GET …/frames` lists the keyframes in the map's order of
-  addition (map.md §3): an earlier job's before a later job's, and within a job in request
-  order.

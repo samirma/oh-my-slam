@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/2.24. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/2.25. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
       "pattern": "^oms/2\\.[0-9]+$",
-      "description": "Schema version of the body, oms/2.<minor>; minors are additive except the single-client in-step meaning and narrowing changes recorded in high_level_spec.md section 7."
+      "description": "Schema version of the body, oms/2.<minor>; minors are additive except the single-client in-step removals, narrowings and meaning changes recorded in high_level_spec.md section 7."
     },
     "Mat4": {
       "type": "array",
@@ -1927,84 +1927,6 @@
         }
       }
     },
-    "FrameRecord": {
-      "type": "object",
-      "required": [
-        "name",
-        "camera_id",
-        "T_map_cam",
-        "sigma_pos_m",
-        "sigma_rot_deg",
-        "pose_state",
-        "added_version"
-      ],
-      "properties": {
-        "name": {
-          "type": "string"
-        },
-        "camera_id": {
-          "type": "string"
-        },
-        "T_map_cam": {
-          "$ref": "#/$defs/Mat4"
-        },
-        "sigma_pos_m": {
-          "type": "number",
-          "description": "3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
-        },
-        "sigma_rot_deg": {
-          "type": "number",
-          "description": "3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
-        },
-        "pose_state": {
-          "enum": [
-            "provisional",
-            "fused",
-            "kept_at_prior"
-          ],
-          "description": "provisional: registered, not yet fused. kept_at_prior: the prior, unconfirmed by the images, until a later job's images confirm it, when it becomes a registered pose in that version; never a locate reference. What a kept frame contributes to the map is defined in map.md section 2 (What a frame contributes)."
-        },
-        "added_version": {
-          "type": "integer"
-        },
-        "depth_suspect_version": {
-          "type": "integer",
-          "description": "oms/2.16. Present when the depth-consistency limit marked this keyframe suspect (map.md section 4): the version that marked it. It keeps its pose and content, but is no registration or locate reference and is not paired by the limit."
-        }
-      }
-    },
-    "Frames": {
-      "type": "object",
-      "required": [
-        "schema",
-        "map",
-        "map_version",
-        "frames"
-      ],
-      "allOf": [
-        {
-          "$ref": "#/$defs/Scale"
-        }
-      ],
-      "properties": {
-        "schema": {
-          "$ref": "#/$defs/SchemaVersion"
-        },
-        "map": {
-          "type": "string"
-        },
-        "map_version": {
-          "type": "integer"
-        },
-        "frames": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/FrameRecord"
-          },
-          "description": "In the map's order of addition (map.md section 3; stated since oms/2.20): the keyframes of an earlier job before a later one's, and within a job in request order."
-        }
-      }
-    },
     "Extent": {
       "enum": [
         "full",
@@ -2771,13 +2693,14 @@
             "$ref": "#/$defs/LocateFrame"
           }
         },
-        "record": {
-          "type": "boolean",
-          "default": false
-        },
         "version": {
           "type": "integer",
           "minimum": 1
+        },
+        "update_map": {
+          "type": "boolean",
+          "default": false,
+          "description": "oms/2.25. Also start an ordinary update of the map with the same frames and cameras; the answer then carries job (api.md section 6, Adding the frames to the map). True with version is invalid_request (details.field update_map)."
         }
       }
     },
@@ -2822,7 +2745,7 @@
               "type": "null"
             }
           ],
-          "description": "depth_inconsistent (oms/2.17, only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave. few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists); carries nearest_view when the frame has a prior. prior_conflict: with a prior, no supported hypothesis lies within the conflict bound of the prior. See api.md section 6."
+          "description": "depth_inconsistent (oms/2.17, only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave. few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists). prior_conflict: with a prior, no supported hypothesis lies within the conflict bound of the prior. See api.md section 6."
         },
         "T_map_cam": {
           "oneOf": [
@@ -2953,48 +2876,6 @@
           "maximum": 1,
           "description": "oms/2.13. Share of the located pose's inliers that are floor points (api.md section 6, Floor points); null for a turn fit, without a pose or without a map floor."
         },
-        "nearest_view": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "required": [
-                "name",
-                "T_map_cam",
-                "turn_deg"
-              ],
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "description": "A confirmed keyframe, never kept_at_prior."
-                },
-                "T_map_cam": {
-                  "$ref": "#/$defs/Mat4"
-                },
-                "turn_deg": {
-                  "type": [
-                    "number",
-                    "null"
-                  ],
-                  "description": "Signed turn (CCW positive) from the frame's prior heading toward that keyframe's view; null without a prior."
-                },
-                "sigma_pos_m": {
-                  "type": "number",
-                  "minimum": 0,
-                  "description": "oms/2.20. The keyframe's committed position sigma (3-D RMS, metres). Optional in the schema so earlier minors' bodies validate; present on every non-null nearest_view from oms/2.20."
-                },
-                "sigma_rot_deg": {
-                  "type": "number",
-                  "minimum": 0,
-                  "description": "oms/2.20. The keyframe's committed rotation sigma (3-D RMS, degrees). Optional in the schema so earlier minors' bodies validate; present on every non-null nearest_view from oms/2.20."
-                }
-              }
-            }
-          ],
-          "description": "For no_overlap rejections: the most similar keyframe, else null. Only confirmed keyframes qualify, never a kept_at_prior one."
-        },
         "depth_check": {
           "type": "object",
           "required": [
@@ -3065,54 +2946,10 @@
           "items": {
             "$ref": "#/$defs/LocateResult"
           }
-        }
-      }
-    },
-    "Pose": {
-      "type": "object",
-      "required": [
-        "schema",
-        "map",
-        "map_version",
-        "name",
-        "recorded_at",
-        "T_map_cam",
-        "sigma_pos_m",
-        "sigma_rot_deg"
-      ],
-      "allOf": [
-        {
-          "$ref": "#/$defs/Scale"
-        }
-      ],
-      "properties": {
-        "schema": {
-          "$ref": "#/$defs/SchemaVersion"
         },
-        "map": {
-          "type": "string"
-        },
-        "map_version": {
-          "type": "integer",
-          "description": "The version the pose was located in. GET pose takes no ?version."
-        },
-        "name": {
-          "type": "string"
-        },
-        "recorded_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "T_map_cam": {
-          "$ref": "#/$defs/Mat4"
-        },
-        "sigma_pos_m": {
-          "type": "number",
-          "description": "3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
-        },
-        "sigma_rot_deg": {
-          "type": "number",
-          "description": "3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
+        "job": {
+          "$ref": "#/$defs/Job",
+          "description": "oms/2.25. Present only with update_map true: the queued update of the map with the same frames. Each frame's committed pose, which may differ from the located one, is in its inputs."
         }
       }
     },
@@ -3696,7 +3533,7 @@
               "O3-jobs"
             ]
           },
-          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional and intermediate fusing versions, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list, the frame image)."
+          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional and intermediate fusing versions, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list)."
         },
         "timings": {
           "type": "object",
@@ -3748,16 +3585,14 @@
             "camera_conflict",
             "map_not_found",
             "job_not_found",
-            "frame_not_found",
             "version_gone",
-            "no_pose",
             "map_busy",
             "inference_unavailable",
             "out_of_memory",
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). frame_not_found (oms/2.20, HTTP 404): the version holds no keyframe of the name the frame image read asked for."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405)."
         },
         "message": {
           "type": "string"
@@ -3770,7 +3605,7 @@
           "properties": {
             "field": {
               "type": "string",
-              "description": "For invalid_request: the body field or query parameter at fault, e.g. \"version\" on GET pose."
+              "description": "For invalid_request: the body field or query parameter at fault, e.g. \"version\" on GET versions."
             }
           },
           "description": "Machine-readable context; internal names the failing stage."

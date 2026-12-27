@@ -1,14 +1,13 @@
 """A console session (specs/evaluation.md "Console sessions"): the reference session of
-specs/ui.md §9, the most one operator console page may ask, replayed request by request at its
+specs/ui.md §9, the most one operator console page asks while it only views, replayed request by request at its
 stated periods with no browser, following the latest version of one map.
 
-* every 2 s: health, the map list, the map summary, the job list with ``limit=50`` and the last
-  pose;
-* at each new version, at most every 5 s, one after another: versions, frames, objects, the
-  default grid, the bird's-eye metadata and its PNG;
+* every 2 s: health, the map list, the map summary, the job list with ``limit=50`` and the
+  watched job (the map's newest job of the list, once it has one);
+* at each new version, at most every 5 s, one after another: versions, objects, the default
+  grid, the bird's-eye metadata and its PNG;
 * at each new version, at most every 30 s: points over the summary's bounds, ``max_points``
-  200 000, at the console's overview voxel;
-* every 10 s: one frame image (the keyframes of the version shown, in turn).
+  200 000, at the console's overview voxel.
 
 Every request is a ``GET`` and none sends ``wait_s``. A part whose capability group the service
 does not list is not read, as the console disables it (ui.md §2). An error answer is counted and
@@ -27,7 +26,6 @@ from rpl_api import Api, ApiError
 LIGHT_PERIOD_S = 2.0
 HEAVY_SPACING_S = 5.0
 POINTS_SPACING_S = 30.0
-IMAGE_PERIOD_S = 10.0
 JOB_LIMIT = 50
 MAX_POINTS = 200_000
 SESSIONS = 2  # operator.console_load: the sessions that run at once
@@ -35,8 +33,7 @@ SESSIONS = 2  # operator.console_load: the sessions that run at once
 # like the gate parameters: recorded with each result, never targets
 PARAMETERS: dict[str, float] = {
     "sessions": SESSIONS, "light_period_s": LIGHT_PERIOD_S, "heavy_spacing_s": HEAVY_SPACING_S,
-    "points_spacing_s": POINTS_SPACING_S, "image_period_s": IMAGE_PERIOD_S,
-    "job_limit": JOB_LIMIT, "max_points": MAX_POINTS}
+    "points_spacing_s": POINTS_SPACING_S, "job_limit": JOB_LIMIT, "max_points": MAX_POINTS}
 
 
 def parameters(override: dict[str, Any] | None = None) -> dict[str, float]:
@@ -74,13 +71,11 @@ class ConsoleSession:
         self.api, self.name, self.caps, self.clock = api, name, caps, clock
         self.p = parameters(params)
         self.path = f"/api/maps/{name}"
-        self.next_light = self.next_heavy = self.next_points = self.next_image = 0.0
+        self.next_light = self.next_heavy = self.next_points = 0.0
         self.latest: int | None = None  # the latest version the map summary gave
         self.bounds: dict[str, Any] = {}  # its bounds_m
         self.heavy_version: int | None = None  # the version the heavy reads were sent for
         self.points_version: int | None = None
-        self.keyframes: list[str] = []  # of the version shown, for the frame image
-        self.image_turn = 0
         self.requests: list[tuple[str, str, dict[str, Any] | None]] = []
         self.errors: dict[str, int] = {}
         self._stop = threading.Event()
@@ -103,9 +98,10 @@ class ConsoleSession:
         self.get("/api/health", "GET health", "Health")
         self.get("/api/maps", "GET maps", "Maps")
         summary = self.get(self.path, "GET map", "MapSummary")
-        self.get("/api/jobs", "GET jobs", "Jobs", {"limit": int(self.p["job_limit"])})
-        if "O5" in self.caps:
-            self.get(self.path + "/pose", "GET pose", "Pose")
+        jobs = self.get("/api/jobs", "GET jobs", "Jobs", {"limit": int(self.p["job_limit"])})
+        mine = [j["job_id"] for j in (jobs or {}).get("jobs", []) if j["map"] == self.name]
+        if mine:  # newest first (api.md §10)
+            self.get(f"/api/jobs/{mine[0]}", "GET job", "Job")
         if summary is not None:
             self.latest = int(summary["latest_version"])
             self.bounds = summary["bounds_m"]
@@ -115,9 +111,6 @@ class ConsoleSession:
         q = {"version": v}
         if "O2" in self.caps:
             self.get(self.path + "/versions", "GET versions", "Versions")
-        frames = self.get(self.path + "/frames", "GET frames", "Frames", q)
-        if frames is not None:
-            self.keyframes = [str(f["name"]) for f in frames["frames"]]
         if "O8" in self.caps:
             self.get(self.path + "/objects", "GET objects", "Objects", q)
         if "O6" in self.caps:
@@ -131,14 +124,6 @@ class ConsoleSession:
         self.get(self.path + "/points", "GET points", "Points", {
             "version": v, "min": vec(b["min"]), "max": vec(b["max"]),
             "voxel_m": overview_voxel(b), "max_points": int(self.p["max_points"])})
-
-    def image(self, v: int) -> None:
-        if not self.keyframes:
-            return
-        frame = self.keyframes[self.image_turn % len(self.keyframes)]
-        self.image_turn += 1
-        self.get(self.path + "/frames/image", "GET frame image", None,
-                 {"version": v, "frame": frame})
 
     def step(self) -> float:
         """Send what is due now; the clock instant of the next due request."""
@@ -154,10 +139,7 @@ class ConsoleSession:
                 and now >= self.next_points:
             self.points(v)
             self.points_version, self.next_points = v, now + self.p["points_spacing_s"]
-        if self.heavy_version is not None and "O11" in self.caps and now >= self.next_image:
-            self.image(self.heavy_version)
-            self.next_image = now + self.p["image_period_s"]
-        due = [self.next_light, self.next_image]
+        due = [self.next_light]
         if v is not None and v != self.heavy_version:
             due.append(self.next_heavy)
         if v is not None and "O6" in self.caps and v != self.points_version:

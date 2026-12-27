@@ -35,13 +35,13 @@ torch lives only in the inference server process: never import it in the service
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
   camera pose priors and camera parameters. A second, human audience — the operator — gets a
-  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U8); it creates, updates and deletes
-  maps and cancels jobs only on an explicit operator action, through the public API, and is no
-  reason to keep a response field.
+  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U9); it creates, updates and deletes
+  maps and cancels jobs only on an explicit operator action, through the public API. It is no reason to keep a response
+  field (exceptions: high_level_spec.md §1, Pruning).
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
 - **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/2.x; minors are
-  additive; a package copy at `src/oh_my_slam/service/api.schema.json` must equal it). Requests are
+  additive but for the recorded exceptions of high_level_spec.md §7; a package copy at `src/oh_my_slam/service/api.schema.json` must equal it). Requests are
   validated against it; tests check every response against it. `/api/openapi.json` and `SKILL.md`
   are generated from the same endpoint definitions (`service/routes.py`). Errors are typed
   (`code`, `retryable`); an unusable frame is an input status, never an error.
@@ -52,7 +52,8 @@ torch lives only in the inference server process: never import it in the service
   frame when given — the main path: every robot starts with metric priors — else the drifting
   priors', else the first-camera rule) and never re-gauged: each update fits the similarity from
   the mapper's internal frame onto the previous version's poses and the metric priors. Every
-  commit is an immutable integer version; reads name the version they answer from. Every metric
+  commit is an immutable integer version; reads name the version they answer from. An answer gives a
+  camera pose only for an image of its own request; keyframe poses are internal (map.md §2). Every metric
   output carries `scale_source` and `scale_sigma_rel`.
 - **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O2 + O3
   a job commits one version and fusion blocks it.

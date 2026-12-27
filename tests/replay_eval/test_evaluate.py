@@ -106,7 +106,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
                 "objects.id_stability", "objects.label_agreement", "objects.centre_error",
                 "features.region_set", "grid.camera_cells_free", "jobs.eta_accuracy",
                 "interactive.latency_under_load", "revert.latency", "operator.console_load",
-                "operator.lists_latency", "operator.frame_image_latency"):
+                "operator.lists_latency"):
         assert m[mid]["status"] != "not_measured", (mid, m[mid])
     # the lists were timed on a data folder topped up to 8 maps and 40 kept jobs, the fillers
     # deleted with the runs' maps afterwards
@@ -120,7 +120,6 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert lists["house_map_keyframes"] == len(NAMES) and lists["not_measured"] is None
     assert lists["timed"] == 10 and lists["max_s"] == pytest.approx(
         m["operator.lists_latency"]["value"], abs=1e-4)
-    assert m["operator.frame_image_latency"]["n"] >= len(NAMES)
     assert leftover == set()
     assert m["grid.id_stability"]["value"] == 1.0
     assert m["objects.label_agreement"]["value"] == 1.0
@@ -134,7 +133,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert c["contract.birdseye_footprints"]["violations"] == 0
     assert c["contract.reads_atomic"]["violations"] == 0
     for k in ("contract.o11_console_page", "contract.o11_maps_listed",
-              "contract.o11_version_jobs", "contract.o11_frame_images"):
+              "contract.o11_jobs_answered"):
         assert c[k]["checked"] and c[k]["violations"] == 0, (k, c[k])
     load = m["operator.console_load"]
     assert set(load["value"]) == {"ratio", "locate_s", "reads_s"} and load["basis"]
@@ -149,13 +148,18 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     # evaluation.md "While an update runs": the update beside the sessions gives its own
     # interactive.latency_under_load ratio, the one-update run none
     assert splits["single"]["update_beside_sessions"] is None
+    # evaluation.md "Keyframe poses": the images each pair of versions located, stated
+    pairs = splits["per_frame"]["frame_shift"]
+    assert [p["images"] for p in pairs] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5]
+    assert all(p["left_out"] == 0 and p["to"] == p["from"] + 1 for p in pairs)
+    assert m["frame.shift"]["value"]["pos_m"] == pytest.approx(0.0, abs=1e-9)
     beside = splits["halves"]["update_beside_sessions"]
     assert beside["locates"] >= 1 and beside["ratio"] > 0
     # the console sessions sent GET requests only, none with wait_s, ui.md section 9's reads
-    console = {p for meth, p in fake.requests if p.endswith(("/points", "/pose", ".png"))
-               or p.endswith("/frames/image") or p in ("/api/maps", "/api/jobs")}
-    assert {p.rsplit("/", 1)[-1] for p in console} >= {"points", "pose", "birdseye.png",
-                                                       "image", "maps", "jobs"}
+    console = {p for meth, p in fake.requests if p.endswith(("/points", ".png"))
+               or p in ("/api/maps", "/api/jobs")}
+    assert {p.rsplit("/", 1)[-1] for p in console} >= {"points", "birdseye.png", "maps", "jobs"}
+    assert not any(p.endswith(("/pose", "/frames", "/image")) for _, p in fake.requests)
     assert any(e.startswith("ainex-captures") for e in res["errors"])
     assert set(res["runs"]["office_sequence"]["splits"]) == {
         "single", "halves", "truth", "per_frame", "interleaved"}
@@ -273,7 +277,7 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
             job, _ = api.call("GET", f"/api/jobs/{job['job_id']}", "GET job", "Job",
                               params={"wait_s": 1})
         api.call("POST", "/api/maps/m/locate", "POST locate", "Locate",
-                 body={**body, "record": False}, parts=parts)
+                 body=body, parts=parts)
         lines = (rec / "requests.jsonl").read_text().splitlines()
         assert len(lines) >= 3 and (rec / "files").is_dir()
         with (rec / "requests.jsonl").open("a") as fh:
@@ -442,15 +446,6 @@ def test_a_png_is_read_without_pillow() -> None:
 
 def test_measures() -> None:
     s = ev.Samples()
-    a = {"frames": [{"name": "a", "T_map_cam": np.eye(4).tolist(), "pose_state": "fused"},
-                    {"name": "p", "T_map_cam": np.eye(4).tolist(), "pose_state": "kept_at_prior"},
-                    {"name": "gone", "T_map_cam": np.eye(4).tolist()}]}
-    moved = np.eye(4)
-    moved[0, 3] = 0.05
-    b = {"frames": [{"name": "a", "T_map_cam": moved.tolist()},
-                    {"name": "p", "T_map_cam": moved.tolist()}]}
-    ev.frame_shift(a, b, {"translation_m": 0.01, "rotation_deg": 0.0}, s)
-    assert s.values["frame.shift#pos_m"] == [pytest.approx(0.04)]
     obj = {"id": 1, "label": "cup", "centre_m": [0, 0, 0], "state": "confirmed", "region": None}
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "id": 2}]}, s)
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "centre_m": [5, 0, 0]}]}, s)
@@ -461,7 +456,7 @@ def test_measures() -> None:
                   ["cup"], s)
     assert s.values["update.later_wins#cup_struck"] == [1.0]
     assert s.values["update.later_wins#box_centre_delta_m"] == [pytest.approx(0.1)]
-    few = {"frames": a["frames"][:2]}
+    few = {"frames": [{"name": n, "T_map_cam": np.eye(4).tolist()} for n in "ab"]}
     assert ev.align(few, few) is None
     line = {"frames": [{"name": str(i), "T_map_cam": np.eye(4).tolist()} for i in range(3)]}
     assert ev.align(line, line) is None  # degenerate: every centre at one point
@@ -482,7 +477,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
     t = rt.Targets.load()
     appendix = {
         "locate.recall", "locate.median_pos_error", "locate.ambiguity_flagged",
-        "locate.sigma_right_median", "locate.nearest_view", "locate.sigma_containment",
+        "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
         "update.sigma_containment_kept", "scale.error_metric",
@@ -498,7 +493,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "objects.label_agreement", "objects.id_stability", "analysis.range_scan_error",
         "analysis.label_match",
         "interactive.latency_under_load", "locate.latency_idle", "update.later_wins",
-        "operator.lists_latency", "operator.frame_image_latency", "operator.console_load"}
+        "operator.lists_latency", "operator.console_load"}
     assert set(t.metrics) == appendix  # exactly the appendix ids, no gate parameters
     assert t.param("passages.geometry", "centre_tolerance_m", 0) == 0.10
     assert t.param("nothing", "x", 7.0) == 7.0

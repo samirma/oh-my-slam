@@ -3,10 +3,11 @@
 
 Each version is drawn once from what it holds (``derived``): its fused cloud, its objects'
 footprints with their ids (the confirmed and moved objects of that version's objects read;
-struck ones are not drawn) and its keyframe cameras
-(``mapping.birdseye.render``). The image and its metadata are kept with the version's derived
+struck ones are not drawn), never a camera (``mapping.birdseye.render``). The image and its metadata are kept with the version's derived
 data (``derived/<n>/birdseye.png`` and ``birdseye.json``), so both reads answer the same version
-with the same metadata. ``pixel_to_map`` maps a pixel's centre, given by its column and row
+with the same metadata; files kept from an earlier ``DRAWING`` (before 2 the image showed the
+keyframe cameras) or drawn for another version (a revert shares its target's) are drawn again.
+``pixel_to_map`` maps a pixel's centre, given by its column and row
 indices (u, v), to map x, y: ``[x, y] = A [u, v, 1]``; the PNG's text metadata records it with
 ``map_version``."""
 
@@ -19,12 +20,12 @@ from typing import Any
 import numpy as np
 
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
-from oh_my_slam.core.types import Pose
 from oh_my_slam.mapping import birdseye
 from oh_my_slam.service.derived import DerivedVersion
 
 PNG = "birdseye.png"
 META = "birdseye.json"
+DRAWING = 2  # what the image shows, kept in ``META``: raised when that changes
 
 
 def _affine(g: birdseye.Grid) -> tuple[list[list[float]], list[list[float]]]:
@@ -46,11 +47,8 @@ def _draw(dv: DerivedVersion, objects: dict[str, Any]) -> tuple[bytes, dict[str,
         R2 = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
         boxes.append(birdseye.Footprint(int(o["id"]), tuple(o["color"]),
                                         birdseye.corners(o["centre_m"], o["size_m"], R2)))
-    frames = dv.record["frames"]
-    cams = [birdseye.Camera(f["name"], "keyframe",
-                            Pose.from_matrix(np.asarray(f["T_map_cam"], np.float64)), {})
-            for f in frames]
-    centres = np.array([np.asarray(f["T_map_cam"], np.float64)[:3, 3] for f in frames])
+    centres = np.array([np.asarray(f["T_map_cam"], np.float64)[:3, 3]
+                        for f in dv.record["frames"]])
 
     def text(g: birdseye.Grid) -> dict[str, str]:
         to_map, to_px = _affine(g)
@@ -61,8 +59,8 @@ def _draw(dv: DerivedVersion, objects: dict[str, Any]) -> tuple[bytes, dict[str,
                 "scale_source": str(dv.record["scale_source"]),
                 "scale_sigma_rel": json.dumps(dv.record["scale_sigma_rel"])}
 
-    png, grid = birdseye.render(c["xyz"], c["rgb"], boxes, cams, centres.reshape(-1, 3),
-                                dv.name, text)
+    png, grid = birdseye.render(c["xyz"], c["rgb"], boxes, centres.reshape(-1, 3), dv.name,
+                                text)
     meta = {"map": dv.name, "map_version": dv.version, "width": grid.width,
             "height": grid.height, "pixel_to_map": _affine(grid)[0]}
     return png, meta
@@ -76,8 +74,9 @@ def read(dv: DerivedVersion, objects: dict[str, Any]) -> tuple[bytes, dict[str, 
              "scale_sigma_rel": dv.record["scale_sigma_rel"]}
     if meta_path.exists() and png_path.exists():
         out: dict[str, Any] = json.loads(meta_path.read_text())
-        return png_path.read_bytes(), {**out, **scale}
+        if out.pop("drawing", 1) == DRAWING and out["map_version"] == dv.version:
+            return png_path.read_bytes(), {**out, **scale}
     png, meta = _draw(dv, objects)
     atomic_write_bytes(png_path, png)
-    atomic_write_json(meta_path, meta)  # last: both exist once it does
+    atomic_write_json(meta_path, {**meta, "drawing": DRAWING})  # last: both exist once it does
     return png, {**meta, **scale}

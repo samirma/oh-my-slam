@@ -97,18 +97,11 @@ export class Loader {
   }
 
   // Heavy reads still queued that `match({key, version, path})` are never sent: their promises
-  // reject with Cancelled (a selection that changed, ui.md §9). With `running`, those in flight
-  // are aborted too and their answers dropped (also Cancelled).
-  drop(match, { running = false } = {}) {
+  // reject with Cancelled (a selection that changed, ui.md §9).
+  drop(match) {
     for (const job of this.queue.filter((j) => j.heavy && match(j))) {
       this.queue.splice(this.queue.indexOf(job), 1);
       job.reject(new Cancelled());
-    }
-    if (!running) return;
-    for (const job of this.running) {
-      if (!job.heavy || !match(job)) continue;
-      job.dropped = true;
-      job.controller.abort();
     }
   }
 
@@ -179,7 +172,7 @@ export class Loader {
     this.running.add(job);
     this.sent.push(job.path);
     if (job.space) this.spaced.set(job.space.group, { at: this.clock.now(), version: job.version });
-    const current = () => job.generation === this.generation && !job.dropped;
+    const current = () => job.generation === this.generation;
     this.send(job.path, { signal: job.controller.signal, as: job.as }).then(
       (r) => (current() ? job.resolve(r.body) : job.reject(new Cancelled())),
       (exc) => job.reject(current() && !(exc && exc.name === 'AbortError') ? exc : new Cancelled()),
@@ -264,8 +257,8 @@ export class Poller {
 
 // The page's polls (ui.md §9), by name: `sync(want)` (name -> {key, read, ok, err, backoff}) starts the
 // polls wanted and stops the others. A read polled anew under a name it was polled under before
-// (a new version, map or filter, or a part closed and opened again: the jobs view left and
-// entered, the last-pose overlay switched off and on) starts from that name's last start and
+// (a new version, map or filter, or a part closed and opened again, as the jobs view left and
+// entered) starts from that name's last start and
 // period, so it is still sent at most once a period.
 export class PollSet {
   constructor({ clock = realClock, hidden = () => false, limits = LIMITS } = {}) {

@@ -1,7 +1,7 @@
 """The operator console and its reads (O11, specs/ui.md; api.md §10): the files served at /ui/
 with their headers, the redirect and the typed errors; what the files may and may not do (one
-GET function and one for the operator's writes, no other origin, no form, no wait_s, the size, the texts); the map list, the job
-list and the frame image; and the console's own logic through Node's test runner (tests/ui/)."""
+GET function and one for the operator's writes, no other origin, no form, no wait_s, the size, the texts); the map list and the
+job list; and the console's own logic through Node's test runner (tests/ui/)."""
 
 from __future__ import annotations
 
@@ -18,10 +18,8 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping.anchored import KF_DIR
 from oh_my_slam.service import console, schema
 from oh_my_slam.service.app import CAPABILITIES, Service, create_app
-from oh_my_slam.service.backend import stored_image
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.jobs import JOB_KEEP_S, Job, Jobs
 from oh_my_slam.service.store import Store
@@ -224,14 +222,14 @@ def test_two_functions_of_one_module_send_requests_a_get_and_the_operator_s_writ
     api = _text(UI / "js" / "api.mjs")
     assert api.count("fetcher(") == 1 and "method: 'GET'" in api
     assert not re.search(r"WebSocket|EventSource|sendBeacon", api)
-    # the writes (ui.md §12): one XMLHttpRequest, opened after the check against WRITES
+    # the writes (ui.md §12) and the locate (§13): one XMLHttpRequest, opened after the check against WRITES
     assert api.count("new XMLHttpRequest(") == 1 and api.count("x.open(method, path)") == 1
     assert api.index("if (!isWrite(method, path))") < api.index("x.open(method, path)")
     # sent by the page's App alone, from the methods its dialogs call
     users = {p.name: re.findall(r"\.send\(\.\.\.writes\.(\w+)\(", _text(p))
              for p in _files() if p.suffix == ".mjs" and ("writes." in _text(p))}
     assert {k: sorted(v) for k, v in users.items()} == {
-        "main.mjs": ["cancelJob", "check", "deleteMap", "update"]}
+        "main.mjs": ["cancelJob", "check", "deleteMap", "locate", "update"]}
     for p in _files():
         if p.suffix in (".mjs", ".js", ".html", ".css"):
             text = _text(p)
@@ -248,10 +246,10 @@ def _sample(path: str) -> str:
 
 @pytest.mark.skipif(not NODE, reason=NO_NODE)
 def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> None:
-    """ui.md §1, §9, §12 and D2, D10. Reads: the console's routes (paths.mjs ROUTES, which every
+    """ui.md §1, §9, §12, §13 and D2, D10. Reads: the console's routes (paths.mjs ROUTES, which every
     path it reads must match, tests/ui/load.test.mjs) match the path of no endpoint but a GET one.
-    Writes: WRITES holds an update, its dry run, and the deletes of a map and of a job; no locate,
-    frame analysis, revert or any other write of the API, and no script but paths.mjs names one."""
+    Writes: WRITES holds an update, its dry run, the deletes of a map and of a job, and the locate
+    of an input image; no frame analysis, revert or any other write of the API, and no script but paths.mjs names one."""
     from oh_my_slam.service.routes import ENDPOINTS
 
     src = (UI / "js" / "paths.mjs").as_uri()
@@ -260,7 +258,7 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
                         "console.log(JSON.stringify([ROUTES.map((r) => r.source),"
                         "WRITES.map(([m, r]) => [m, r.source]),"
                         "[writes.update('m'), writes.check('m'), writes.deleteMap('m'),"
-                        "writes.cancelJob('j1')]]))"],
+                        "writes.cancelJob('j1'), writes.locate('m')]]))"],
                        capture_output=True, text=True, timeout=60, check=True)
     reads, allowed, sent = json.loads(r.stdout)
     routes = [re.compile(s.replace("\\/", "/")) for s in reads]
@@ -276,9 +274,11 @@ def test_the_console_reads_by_get_and_writes_only_what_section_12_names() -> Non
         # DELETE /api/maps/{name} and /api/jobs/{id} share their paths with reads
         assert p in gets or not any(route.match(p) for route in routes), (e.method, e.path)
         may = any(m == e.method and w.match(p) for m, w in patterns)
-        assert may == (e.handler in ("post_update", "delete_map", "delete_job")), e.handler
+        assert may == (e.handler in ("post_update", "post_locate", "delete_map",
+                                     "delete_job")), e.handler
     assert sent == [["POST", "/api/maps/m/updates"], ["POST", "/api/maps/m/updates?dry_run=1"],
-                    ["DELETE", "/api/maps/m"], ["DELETE", "/api/jobs/j1"]]
+                    ["DELETE", "/api/maps/m"], ["DELETE", "/api/jobs/j1"],
+                    ["POST", "/api/maps/m/locate"]]
     for m, path in sent:
         assert any(m == verb and w.match(path) for verb, w in patterns), path
     write_words = re.compile(r"/(updates|revert|locate|analyse|cancel)\b|dry_run|"
@@ -415,7 +415,6 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
         "prior_gravity_state": _enum(d["PriorGravity"]["properties"]["state"]),
         "body_link_state": _enum(d["BodyLink"]["properties"]["state"]),
         "body_link_reason": _enum(d["BodyLink"]["properties"]["reason"]),
-        "pose_state": _enum(d["FrameRecord"]["properties"]["pose_state"]),
         "object_state": _enum(d["MapObject"]["properties"]["state"]),
         "predicted": _enum(d["DryRunFrame"]["properties"]["predicted_status"]),
         "predicted_reason": _enum(d["RejectReason"]),
@@ -438,11 +437,8 @@ def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> Non
     assert "O11" in CAPABILITIES
     assert "O11" in ui.get("/api/health", "Health")["capabilities"]
     paths = ui.http.get("/api/openapi.json").json()["paths"]
-    for p in ("/api/maps", "/api/jobs", "/api/maps/{name}/frames/image"):
+    for p in ("/api/maps", "/api/jobs"):
         assert set(paths[p]) == {"get"}
-    image = paths["/api/maps/{name}/frames/image"]["get"]
-    assert set(image["responses"]["200"]["content"]) == {"image/jpeg", "image/png"}
-    assert "404" in image["responses"] and "410" in image["responses"]
     assert not any(p.startswith("/ui") or p == "/" for p in paths)
 
 
@@ -464,7 +460,6 @@ def test_the_logic_lives_in_modules_that_touch_no_page_element() -> None:
     tests = " ".join(_text(p) for p in (ROOT / "tests" / "ui").glob("*.test.mjs"))
     for name in LOGIC:
         assert f"service/ui/js/{name}" in tests, f"{name} has no logic test"
-
 
 
 @pytest.mark.skipif(not NODE, reason=NO_NODE)
@@ -707,74 +702,3 @@ def test_job_entries_of_every_state(tmp_path: Path) -> None:
     assert r["statuses"] == {"registered": 0, "provisional": 0, "kept_at_prior": 1, "rejected": 1}
     assert "x" in jobs._jobs  # reading deletes nothing
     assert jobs.entries("other", 50) == ([], False)
-
-
-# -- the frame image (api.md §10) -------------------------------------------------------------
-
-
-def test_a_keyframe_s_stored_image_is_answered_with_an_etag(ui: Console) -> None:
-    ui.update("m", 3)
-    frames = ui.get("/api/maps/m/frames", "Frames")["frames"]
-    r = ui.http.get("/api/maps/m/frames/image?frame=f1&version=1")
-    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
-    v = ui.service.store.version("m", 1)
-    internal = next(f["internal"] for f in v["frames"] if f["name"] == "f1")
-    mapper = ui.service.store.mapper_for("m", 1)
-    assert mapper is not None
-    assert r.content == (mapper / KF_DIR / f"{internal}.jpg").read_bytes()
-    etag = r.headers["etag"]
-    assert ui.http.get("/api/maps/m/frames/image?frame=f1",
-                       headers={"If-None-Match": etag}).status_code == 304
-    assert ui.http.get("/api/maps/m/frames/image?frame=f0").headers["etag"] != etag
-    assert {f["name"] for f in frames} == {"f0", "f1", "f2"}
-    # /api/openapi.json describes the whole API: the conditional read and its 304 too
-    op = ui.http.get("/api/openapi.json").json()["paths"]["/api/maps/{name}/frames/image"]["get"]
-    assert "content" not in op["responses"]["304"] and "ETag" in op["responses"]["304"]["headers"]
-    assert "ETag" in op["responses"]["200"]["headers"]
-    assert set(op["responses"]["200"]["content"]) == {"image/jpeg", "image/png"}
-    assert {"name": "If-None-Match", "in": "header"}.items() <= next(
-        p for p in op["parameters"] if p["name"] == "If-None-Match").items()
-
-
-def test_a_stored_png_is_answered_as_png(ui: Console) -> None:
-    ui.update("m", 2)
-    v = ui.service.store.version("m", 1)
-    mapper = ui.service.store.mapper_for("m", 1)
-    assert mapper is not None
-    internal = v["frames"][0]["internal"]
-    (mapper / KF_DIR / f"{internal}.jpg").write_bytes(b"\x89PNG\r\n\x1a\nrest")
-    r = ui.http.get(f"/api/maps/m/frames/image?frame={v['frames'][0]['name']}")
-    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
-
-
-def test_frame_image_errors(ui: Console, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert ui.get("/api/maps/none/frames/image?frame=a", status=404)["error"]["code"] == \
-        "map_not_found"
-    ui.update("m", 2)
-    doc = ui.get("/api/maps/m/frames/image", status=400)
-    assert doc["error"]["details"]["field"] == "frame"
-    doc = ui.get("/api/maps/m/frames/image?frame=nope", status=404)
-    assert doc["error"]["code"] == "frame_not_found" and doc["error"]["retryable"] is False
-    assert doc["error"]["details"]["frame"] == "nope"
-    store = ui.service.store
-    # the stored file is gone
-    internal = store.version("m", 1)["frames"][0]["internal"]
-    mapper = store.mapper_for("m", 1)
-    assert mapper is not None
-    (mapper / KF_DIR / f"{internal}.jpg").unlink()
-    assert ui.get("/api/maps/m/frames/image?frame=f0", status=410)["error"]["code"] == \
-        "version_gone"
-    # a version without a mapper map
-    monkeypatch.setattr(store, "mapper_for", lambda name, n: None)
-    assert ui.get("/api/maps/m/frames/image?frame=f1", status=410)["error"]["code"] == \
-        "version_gone"
-
-
-def test_a_prior_first_map_s_image_is_found_without_reading_the_map(tmp_path: Path) -> None:
-    from oh_my_slam.mapping.anchored import STATE_JSON
-
-    (tmp_path / KF_DIR).mkdir()
-    (tmp_path / STATE_JSON).write_text("{}")
-    (tmp_path / KF_DIR / "k7.jpg").write_bytes(b"\xff\xd8\xff")
-    assert stored_image(tmp_path, "k7") == tmp_path / KF_DIR / "k7.jpg"
-    assert stored_image(tmp_path, "k8") is None

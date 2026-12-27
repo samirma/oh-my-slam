@@ -1,132 +1,44 @@
-// The form that makes a map or adds images to one (ui.md §12): one dialog whose content outlives
-// it, so an update refused or rejected is corrected and sent again. What it computes is in
-// images.mjs and compose.mjs.
+// The form that makes a map or adds images to one (ui.md §12): what it shares with the one that
+// locates an image is in image_form.mjs. Its content outlives the dialog, so an update refused or
+// rejected is corrected and sent again.
 
 import * as fmt from './format.mjs';
-import { append, button, fill, h, keptDetails } from './dom.mjs';
-import { Modal, jobList, redraw } from './dialogs.mjs';
-import { byFileName, cameraGroups, focalFrom35, fovFromFocal, imageInfo, knownCameras, proposeCamera, sizeSent } from './images.mjs';
-import { activeJobs, checkSummary, chooseCameras, frameNames, multipart, nameProblem, parseHeight, parseLabels, parsePriors, runLine, say, splitParts, updateRequest, writeOff } from './compose.mjs';
-import { listOf, words } from './fields.mjs';
+import { append, button, fill, h } from './dom.mjs';
+import { redraw } from './dialogs.mjs';
+import { byFileName } from './images.mjs';
+import { ImageForm, megabytes } from './image_form.mjs';
+import { activeJobs, checkSummary, multipart, nameProblem, parseLabels, runLine, say, splitParts, updateRequest, writeOff } from './compose.mjs';
+import { words } from './fields.mjs';
 
-const HEAD_BYTES = 256 * 1024; // enough for the headers of nearly every image
-
-export class UpdateForm {
+export class UpdateForm extends ImageForm {
   constructor(app) {
-    this.app = app;
+    super(app);
     this.isNew = true;
-    this.map = null; // the map images are added to
-    this.clear();
-    this.modal = null;
-    this.busy = null; // an AbortController while a check runs, or images are prepared
-    this.step = '';
   }
 
   // -- content -----------------------------------------------------------------------------------
 
   clear() {
-    for (const i of this.items || []) URL.revokeObjectURL(i.url);
-    this.items = []; // {file, info, url, turned: the upright copy once made}
-    this.refused = []; // files that could not be added, with why
+    super.clear();
+    Object.assign(this.text, { name: '', labels: '' });
     this.reversed = false;
-    this.upright = true;
-    this.rename = false;
-    this.choices = new Map(); // camera group key -> choice (images.mjs proposeCamera)
-    this.priors = null; // {file, priors, problems}
-    this.text = { name: '', labels: '', height: '', sigma: '' };
     this.last = null; // what the footer tells: 'check' or 'run', the later of the two
     this.check = null; // the last check: {edits, dry} or {edits, error}
-    this.edited();
-  }
-
-  // The content changed: a check no longer speaks of it.
-  edited() {
-    this.edits = (this.edits || 0) + 1;
-    this.agreed = false;
-  }
-
-  t(key, vars) {
-    return say(this.app.texts, key, vars);
-  }
-
-  async add(files) {
-    const known = new Set(this.items.map((i) => fileKey(i.file)));
-    this.refused = [];
-    for (const file of files) {
-      if (known.has(fileKey(file))) continue;
-      known.add(fileKey(file));
-      try {
-        let info = imageInfo(new Uint8Array(await file.slice(0, HEAD_BYTES).arrayBuffer()));
-        if (!info) info = imageInfo(new Uint8Array(await file.arrayBuffer()));
-        if (!info) throw new Error('no size in its headers');
-        if (info.problem) throw new Error(words(this.app.texts, 'image_problem', info.problem));
-        this.items.push({ file, info, url: URL.createObjectURL(file), turned: null });
-      } catch (exc) {
-        this.refused.push(`${file.name}: ${exc.message}`);
-      }
-    }
-    this.sort();
   }
 
   // Request order is meaning (api.md §3): the natural order of the file names, or its reverse.
   sort() {
     this.items.sort((a, b) => byFileName(a.file.name, b.file.name) * (this.reversed ? -1 : 1));
-    this.edited();
-    this.refresh();
+    this.changedContent();
   }
 
-  remove(items) {
-    for (const i of items) URL.revokeObjectURL(i.url);
-    this.items = this.items.filter((i) => !items.includes(i));
-    this.edited();
-    this.refresh();
-  }
-
-  // The names the map holds, from its keyframes read (once per version, ui.md §9).
-  taken() {
-    const latest = this.isNew ? null : this.app.latestOf(this.map);
-    const r = latest ? this.app.want('frames', latest) : null;
-    return new Set(r && r.state === 'ok' ? listOf(r.body, 'frames').map((f) => f.name) : []);
-  }
-
-  // Everything the request is made of, and what keeps it from being sent: {frames, items, groups,
-  // cameras, ids, labels, height, sigma, problems (texts), ...}.
+  // The images', the map's name and the labels.
   gather() {
-    const { app } = this;
-    const problems = [];
-    const files = this.items.map((i) => i.file.name);
-    const given = frameNames(files);
-    const taken = this.taken();
-    const clash = given.filter((n) => taken.has(n)).length;
-    const names = this.rename ? frameNames(files, taken) : given;
-    const prior = given.map((n) => (this.priors ? this.priors.priors.get(n) ?? null : null));
-    // a pose of the priors file is that of the pixels as stored: such an image is never turned
-    const turned = this.items.map((i, k) => this.upright && !(prior[k] && prior[k].T_map_cam) && i.info.orientation !== 1);
-    const sizes = this.items.map((i, k) => sizeSent(i.info, turned[k]));
-    const groups = cameraGroups(this.items.map((i, k) => ({ width: sizes[k][0], height: sizes[k][1], focal35: i.info.focal35 })));
-    const cameras = this.knownCameras();
-    // a choice the operator did not make follows what is known (the map's cameras may load later)
-    for (const g of groups) if (!(this.choices.get(g.key) || {}).chosen) this.choices.set(g.key, proposeCamera(g, cameras));
-    const chosen = chooseCameras(groups, this.choices);
+    const g = super.gather();
     const labels = parseLabels(this.text.labels);
-    const height = parseHeight(this.text.height, this.text.sigma);
-    if (this.isNew) {
-      const bad = nameProblem(this.text.name, this.takenMaps());
-      if (bad) problems.push(this.t(bad, { name: this.text.name }));
-    }
-    if (!this.items.length) problems.push(this.t('images_missing'));
-    for (const [key, why] of chosen.problems) problems.push(`${key.split('|')[0]}: ${this.t(why)}`);
-    if (this.priors) {
-      problems.push(...this.priors.problems.slice(0, 5).map((p) => `${this.priors.file}: ${p}`));
-      if (!this.priors.problems.length && this.items.length && !prior.some(Boolean)) problems.push(this.t('priors_match_none'));
-    }
-    if (labels.problem) problems.push(this.t(labels.problem));
-    if (height.problem) problems.push(this.t(height.problem));
-    const idOf = new Map(groups.flatMap((g) => g.members.map((k) => [k, chosen.ids.get(g.key)])));
-    return { problems, names, given, posed: prior.some((p) => p && p.T_map_cam), clash, prior, turned, groups, labels: labels.labels, height: height.height, sigma: height.sigma,
-      cameras: chosen.cameras, known: cameras,
-      frames: names.map((name, k) => ({ name, cameraId: idOf.get(k), prior: prior[k] })),
-      target: this.isNew ? this.text.name : this.map };
+    const bad = this.isNew ? nameProblem(this.text.name, this.takenMaps()) : null;
+    return { ...g, labels: labels.labels, target: this.isNew ? this.text.name : this.map,
+      problems: [bad ? this.t(bad, { name: this.text.name }) : null, ...g.problems, labels.problem ? this.t(labels.problem) : null].filter(Boolean) };
   }
 
   // The names a new map cannot take: the maps there are and those an active job makes.
@@ -134,19 +46,7 @@ export class UpdateForm {
     return [...new Set([...(this.app.maps || []).map((m) => m.name), ...activeJobs(this.app.activeBody).map((j) => j.map)])];
   }
 
-  knownCameras() {
-    const s = this.app.summary;
-    return !this.isNew && s && s.map === this.map ? s.cameras || {} : {};
-  }
-
   // -- sending -----------------------------------------------------------------------------------
-
-  // The image as it is sent: the file's bytes, or an upright copy (kept for the next send).
-  async blobOf(item, turned) {
-    if (!turned) return item.file;
-    item.turned ||= await uprightCopy(item.file, sizeSent(item.info, true));
-    return item.turned;
-  }
 
   // The requests of what `gather` gave, in order: {items, body()}; the upright copies are made
   // first, since the split goes by the sizes sent.
@@ -162,16 +62,6 @@ export class UpdateForm {
       items: index.map((k) => items[k]),
       body: async () => multipart(updateRequest(index.map((k) => g.frames[k]), g), index.map((k) => blobs[k])),
     }));
-  }
-
-  // Bring a part of the body into sight: what arrives may be scrolled away.
-  reveal(el) {
-    if (this.modal && el.children.length) el.scrollIntoView({ block: 'start' });
-  }
-
-  tell(step) {
-    this.step = step;
-    this.refresh();
   }
 
   // Check first (api.md §4, dry run): the first request only, since a later one is judged against
@@ -241,73 +131,52 @@ export class UpdateForm {
     if (off) return this.t(off.key, off.vars);
     if (this.busy) return this.step || this.t('off_busy');
     if (app.run && app.run.active) return this.t('off_run');
-    if (g.problems.length) return g.problems.length === 1 ? g.problems[0] : this.t('off_problems', { first: g.problems[0], more: g.problems.length - 1 });
-    if (!app.activeBody) return app.jobsError ? `job list: ${app.jobsError.code}: ${app.jobsError.message}` : this.t('off_jobs');
-    if (write === 'update' && !this.agreed && activeJobs(app.activeBody, g.target).length) return this.t('off_agree');
-    return null;
+    const why = this.contentReason(g);
+    if (why || (write === 'check' && app.activeBody)) return why;
+    return this.jobsReason(g.target);
   }
 
   // -- the dialog --------------------------------------------------------------------------------
 
   open(isNew, map = null) {
-    if (isNew !== this.isNew || map !== this.map) {
-      this.isNew = isNew;
-      this.map = map;
-      for (const [key, c] of this.choices) if (c.mode === 'known') this.choices.delete(key); // another map's camera
-      this.edited();
-    }
-    this.modal = new Modal('', { onClose: () => { this.modal = null; this.app.closedModal(this); } });
+    if (isNew !== this.isNew) this.edited();
+    this.isNew = isNew;
+    this.setMap(map);
     this.told = null; // the failure the body has shown
-    this.modal.held = () => Boolean(this.busy) || Boolean(this.app.run && this.app.run.phase === 'sending');
-    this.build();
-    return this;
+    return this.openModal();
+  }
+
+  held() {
+    return super.held() || Boolean(this.app.run && this.app.run.phase === 'sending');
   }
 
   // The fields once; `refresh` draws what depends on them.
   build() {
     const t = (k, v) => this.t(k, v);
-    const field = (key, props = {}) => h(props.rows ? 'textarea' : 'input', { type: props.rows ? null : 'text', 'data-key': `form-${key}`, autocomplete: 'off', spellcheck: 'false', ...props,
-      value: this.text[key], oninput: (e) => { this.text[key] = e.target.value; this.edited(); this.refresh(); } });
     const part = (props = {}) => h('div', props);
     this.el = { outcome: part(), status: part({ class: 'dialog-status', id: 'form-status', role: 'status', 'aria-live': 'polite' }), name: part(), note: part(), list: part({ class: 'images' }), cameras: part(), priors: part({ role: 'status' }), jobs: part(), problems: part(), result: part(), actions: part({ class: 'dialog-actions' }) };
-    this.nameField = field('name', { autocapitalize: 'off', maxlength: '64' });
-    const pick = h('input', { type: 'file', multiple: true, accept: 'image/jpeg,image/png', 'data-key': 'form-images', onchange: async (e) => { await this.add([...e.target.files]); e.target.value = ''; } });
+    this.nameField = this.field('name', { autocapitalize: 'off', maxlength: '64' });
     const order = h('select', { 'data-key': 'form-order', onchange: (e) => { this.reversed = e.target.value === 'reversed'; this.sort(); } },
       h('option', { value: 'natural' }, t('order_natural')), h('option', { value: 'reversed' }, t('order_reversed')));
     order.value = this.reversed ? 'reversed' : 'natural';
-    const priors = h('input', { type: 'file', accept: 'application/json,.json', 'data-key': 'form-priors', onchange: async (e) => {
-      const [file] = e.target.files;
-      if (file) this.priors = { file: file.name, ...parsePriors(await file.text()) };
-      e.target.value = '';
-      this.regroup();
-    } });
     this.checkButton = button(t('check_go'), () => this.runCheck(), { 'data-key': 'form-check', 'aria-describedby': 'form-status' });
     this.sendButton = button('', () => this.submit(), { 'data-key': 'form-send', class: 'primary', 'aria-describedby': 'form-status' });
     this.stopButton = button(t('stop'), () => { if (this.busy) this.busy.abort(); else if (this.app.run) this.app.run.stop(); }, { 'data-key': 'form-stop' });
     this.clearButton = button(t('clear'), () => { this.clear(); this.build(); this.refresh(); }, { 'data-key': 'form-clear' });
     this.closeButton = button(t('close_form'), () => this.modal.close(), { 'data-key': 'form-close' });
     append(this.el.actions, [this.checkButton, this.sendButton, this.stopButton, this.clearButton, this.closeButton]);
-    this.modal.root.ondragover = (e) => e.preventDefault(); // a file dropped anywhere in the dialog
-    this.modal.root.ondrop = (e) => { e.preventDefault(); if (!this.busy) this.add([...e.dataTransfer.files]); };
     this.bar = h('progress', { max: '1', 'aria-label': t('progress_label') });
     fill(this.modal.foot, this.el.status, this.bar, this.el.actions);
     fill(this.modal.body, this.el.outcome,
       this.isNew ? h('section', {}, h('label', {}, t('name_label'), ' ', this.nameField), h('p', { class: 'muted' }, t('name_help')), this.el.name) : null,
-      h('section', {}, h('h3', {}, t('images_title')), h('label', { class: 'drop' }, t('images_label'), ' ', pick),
+      h('section', {}, h('h3', {}, t('images_title')), h('label', { class: 'drop' }, t('images_label'), ' ', this.imagePicker({ multiple: true })),
         h('label', {}, t('order_label'), ' ', order), h('p', { class: 'muted' }, t('order_help')), this.el.note, this.el.result, this.el.list),
       h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('camera_help')), this.el.cameras,
-        keptDetails('form-height-part', false, {}, t('height_title'), h('p', { class: 'muted' }, t('height_help')),
-          h('label', {}, t('height_label'), ' ', field('height', { inputmode: 'decimal' })), ' ', h('label', {}, t('sigma_label'), ' ', field('sigma', { inputmode: 'decimal' })))),
+        this.heightPart(t('height_title'), t('height_help'))),
       h('section', {}, h('h3', {}, t('priors_title')), h('p', {}, t('priors_turning')), h('p', { class: 'muted' }, t('priors_help')),
-        h('label', {}, t('priors_label'), ' ', priors), this.el.priors),
-      h('section', {}, h('label', {}, t('labels_label'), field('labels', { rows: '2' })), h('p', { class: 'muted' }, t('labels_help'))),
+        this.priorsPicker(), this.el.priors),
+      h('section', {}, h('label', {}, t('labels_label'), this.field('labels', { rows: '2' })), h('p', { class: 'muted' }, t('labels_help'))),
       this.el.jobs, this.el.problems);
-  }
-
-  // The images' cameras are grouped anew (a prior or the turning changes the sizes sent).
-  regroup() {
-    this.edited();
-    this.refresh();
   }
 
   refresh() {
@@ -327,14 +196,11 @@ export class UpdateForm {
       there ? button(this.t('name_add_instead', { name: there }), () => this.addInstead(there), { 'data-key': 'form-add-instead' }) : null] : []));
     this.nameField.setAttribute('aria-invalid', String(Boolean(nameBad)));
     this.refreshImages(g);
-    this.refreshCameras(g);
-    const have = g.prior.filter(Boolean).length;
-    redraw(el.priors, this.priors ? [this.priors.file, have, g.prior.length] : null, () => (this.priors ? [
-      h('p', {}, this.t('priors_read', { file: this.priors.file, have, of: g.prior.length }), ' ', button(this.t('priors_remove'), () => { this.priors = null; this.regroup(); }, { 'data-key': 'form-priors-remove' })),
-      have && have < g.prior.length ? h('p', { class: 'warn' }, this.t('priors_some')) : null] : []));
-    this.refreshJobs(g);
+    this.refreshCameras(el.cameras, g);
+    this.refreshPriors(el.priors, g, this.t('priors_some'));
+    this.refreshJobs(el.jobs, g.target);
     const update = this.reason('update', g), check = this.reason('check', g);
-    redraw(el.problems, g.problems, () => (g.problems.length ? h('ul', { class: 'error' }, g.problems.map((p) => h('li', {}, p))) : []));
+    this.refreshProblems(el.problems, g);
     this.refreshCheck();
     this.refreshStatus(told, update, check);
     const failure = told && told.tone === 'bad' ? told.text : null;
@@ -383,64 +249,19 @@ export class UpdateForm {
 
   refreshImages(g) {
     const { app, el } = this;
-    const quarter = this.items.filter((i) => i.info.orientation !== 1).length;
-    const turnedNow = g.turned.filter(Boolean).length;
     const bytes = this.items.reduce((n, i) => n + (i.turned && this.upright ? i.turned : i.file).size, 0);
     const parts = splitParts(this.items.map((i) => i.file.size)).length;
     const busy = Boolean(this.busy) || Boolean(app.run && app.run.active);
-    redraw(el.note, [this.items.length, bytes, parts, quarter, turnedNow, this.upright, g.clash, this.rename, this.refused, busy], () => [
-      this.refused.length ? h('div', { class: 'error' }, this.t('images_refused'), h('ul', {}, this.refused.map((r) => h('li', {}, r)))) : null,
+    redraw(el.note, [this.items.length, bytes, parts, g.turned, this.upright, this.refused, busy], () => [
+      this.refusedNote(),
       this.items.length ? h('p', {}, this.t('images_count', { count: this.items.length, size: megabytes(bytes) }), ' ',
         button(this.t('images_clear'), () => this.remove(this.items), { 'data-key': 'form-images-clear', disabled: busy })) : h('p', { class: 'empty' }, this.t('images_none')),
       parts > 1 ? h('p', { class: 'warn' }, this.t('images_parts', { parts })) : null,
-      quarter ? h('p', {}, this.checkbox('upright', this.t('images_upright', { count: quarter }), () => this.regroup()), ' ', this.t('images_upright_help', { count: turnedNow })) : null,
-      g.clash ? h('p', { class: 'warn' }, this.t('names_clash', { count: g.clash }), ' ', this.checkbox('rename', this.t('names_rename'), () => this.regroup())) : null]);
+      this.uprightNote(g)]);
     const status = this.current() && this.check.dry ? new Map(checkSummary(app.texts, this.check.dry, this.check).rows.map((r) => [r.name, r])) : new Map();
-    redraw(el.list, [g.names, this.items.map((i) => i.url), g.groups.map((x) => x.key), [...status.values()], busy], () => (this.items.length ? h('ol', {}, this.items.map((item, k) => {
-      const s = status.get(g.names[k]);
-      return h('li', { class: s && s.status !== 'registered' ? 'flag' : '' },
-        h('img', { src: item.url, alt: '', loading: 'lazy', decoding: 'async', width: '72', height: '54' }),
-        h('span', { class: 'about' }, h('span', {}, g.names[k]), h('span', { class: 'muted' }, `${sizeSent(item.info, g.turned[k]).join(' × ')} px · ${megabytes(item.file.size)}${g.prior[k] ? ` · prior ${g.prior[k].trust}` : ''}`),
-          s ? h('span', { class: 'words' }, s.text) : null),
-        button(this.t('image_remove'), () => this.remove([item]), { 'data-key': `form-remove-${k}`, 'aria-label': `${this.t('image_remove')} ${g.names[k]}`, disabled: busy }));
-    })) : []));
-  }
-
-  checkbox(key, label, then) {
-    return h('label', {}, h('input', { type: 'checkbox', checked: this[key], 'data-key': `form-${key}`, onchange: (e) => { this[key] = e.target.checked; then(); } }), ` ${label}`);
-  }
-
-  // One camera a group of images: a map's own, the EXIF one, a guessed field of view, or typed.
-  refreshCameras(g) {
-    redraw(this.el.cameras, g.groups.map((x) => [x.key, x.members.length, this.choices.get(x.key).mode, this.choices.get(x.key).known, knownCameras(x, g.known)]), () => g.groups.map((x) => {
-      const c = this.choices.get(x.key);
-      const known = knownCameras(x, g.known);
-      const id = x.key;
-      const choose = (values) => { Object.assign(this.choices.get(id), values, { chosen: true }); this.edited(); this.refresh(); };
-      const set = (k) => (e) => choose({ [k]: e.target.value });
-      const input = (k, label) => h('label', {}, label, ' ', h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: c[k], 'data-key': `form-cam-${k}-${id}`, oninput: set(k) }));
-      const describe = (k) => { const m = g.known[k]; return this.t('camera_known', { id: k, fx: m.fx.toFixed(1), fov: fmt.degrees(fovFromFocal(m.fx, m.width)) }); };
-      const select = h('select', { 'data-key': `form-cam-${id}`, onchange: (e) => {
-        const [mode, ...rest] = e.target.value.split(':');
-        choose(mode === 'known' ? { mode, known: rest.join(':') } : { mode });
-      } }, known.map((k) => h('option', { value: `known:${k}` }, describe(k))),
-      x.focal35 ? h('option', { value: 'exif' }, this.t('camera_exif', { f35: x.focal35, fx: focalFrom35(x.focal35, x.width, x.height).toFixed(1) })) : null,
-      h('option', { value: 'fov' }, this.t('camera_fov_option')), h('option', { value: 'manual' }, this.t('camera_manual')));
-      select.value = c.mode === 'known' ? `known:${c.known}` : c.mode;
-      return h('fieldset', {}, h('legend', {}, this.t('camera_group', { count: x.members.length, size: `${x.width} × ${x.height}` })),
-        h('label', {}, this.t('camera_label'), ' ', select),
-        c.mode === 'fov' ? h('p', { class: 'warn' }, input('fov', this.t('camera_fov_label')), ' ', this.t('camera_guess')) : null,
-        c.mode === 'manual' ? h('p', { class: 'numbers' }, input('fx', 'fx (px)'), input('fy', 'fy (px)'), input('cx', 'cx (px)'), input('cy', 'cy (px)'), input('distortion', this.t('camera_distortion_label'))) : null);
-    }));
-  }
-
-  // The jobs this update would share the worker with, the robot's included (high_level_spec.md §8).
-  refreshJobs(g) {
-    const jobs = activeJobs(this.app.activeBody);
-    const mine = jobs.filter((j) => j.map === g.target);
-    redraw(this.el.jobs, [jobs.map((j) => [j.job_id, j.state, j.progress]), mine.length, this.agreed], () => (jobs.length ? [
-      h('p', { class: 'warn' }, this.t(mine.length ? 'jobs_mine' : 'jobs_other')), jobList(this.app.texts, jobs),
-      mine.length ? this.checkbox('agreed', this.t('jobs_agree'), () => this.refresh()) : null] : []));
+    // a name being typed redraws nothing: its field has it already
+    redraw(el.list, [this.items.map((i, k) => [i.url, g.given[k]]), g.turned, g.prior.map((p) => p && p.trust), [...status.values()], busy], () => (this.items.length
+      ? h('ol', {}, this.items.map((item, k) => this.imageRow(item, k, g, busy, status.get(g.names[k])))) : []));
   }
 
   // Whether the last check speaks of the content as it is.
@@ -466,20 +287,4 @@ export class UpdateForm {
 
 export function adviceList(texts, keys) {
   return keys.length ? h('div', { class: 'advice' }, h('p', {}, say(texts, 'advice_title')), h('ul', {}, keys.map((k) => h('li', {}, words(texts, 'advice', k))))) : null;
-}
-
-const fileKey = (f) => `${f.name}|${f.size}|${f.lastModified}`;
-const megabytes = (n) => `${(n / 1e6).toFixed(1)} MB`;
-
-// The image drawn as its EXIF orientation says, as a JPEG: the service takes the pixels as they
-// are stored, where a phone's portrait photo lies on its side.
-async function uprightCopy(file, [width, height]) {
-  const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const canvas = h('canvas', { width, height });
-  if (bitmap.width === width && bitmap.height === height) canvas.getContext('2d').drawImage(bitmap, 0, 0);
-  const right = bitmap.width === width;
-  bitmap.close();
-  const blob = right ? await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.95)) : null;
-  if (!blob) throw new Error(`${file.name}: the browser could not turn it upright; untick "turn upright" to send it as stored`);
-  return blob;
 }

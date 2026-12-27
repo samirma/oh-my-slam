@@ -80,7 +80,7 @@ def test_a_frame_near_a_keyframe_is_located_with_sigmas_from_its_fit(
     assert a.sigma_pos_m is not None and b.sigma_pos_m is not None
     assert b.sigma_pos_m > a.sigma_pos_m
     assert o.inlier_ratio is not None and o.inlier_ratio > 0.9
-    assert o.consistent_with_prior is None and o.nearest in (0, 1)
+    assert o.consistent_with_prior is None
 
 
 def test_locate_sigmas_are_image_only_and_the_map_sigma_is_a_switch(
@@ -143,13 +143,13 @@ def test_a_symmetric_twin_makes_the_pose_ambiguous_and_the_prior_picks() -> None
 
 def test_a_prior_far_from_every_hypothesis_is_a_prior_conflict() -> None:
     """No supported hypothesis within 3 x the prior's sigmas: rejected prior_conflict, not
-    located with consistent_with_prior false (api.md §6); the frame keeps its nearest keyframe."""
+    located with consistent_with_prior false (api.md §6)."""
     P, D = _scene()
     idx = rl.Index([_kf("a", A, P, D)])
     far = A.copy()
     far[0, 3] += 1.0
     o = rl.locate(_query(A, P, D, prior=far), idx)
-    assert not o.located and o.reason == "prior_conflict" and o.nearest == 0
+    assert not o.located and o.reason == "prior_conflict"
     wide = rl.locate(_query(A, P, D, prior=far, prior_sigma_pos_m=0.5), idx)
     assert wide.located and wide.consistent_with_prior is True and wide.reason is None
 
@@ -190,7 +190,7 @@ def test_no_overlap_and_few_matches() -> None:
     q = rl.Query(rng.uniform(0, 300, (300, 2)).astype(np.float32),
                  rng.integers(0, 256, (300, 128)).astype(np.uint8), K, 320, 240)
     o = rl.locate(q, idx)
-    assert not o.located and o.nearest is None
+    assert not o.located and o.reason is None
     few = _query(A, P[:10], D[:10])
     assert not rl.locate(few, idx).located
     empty = rl.Query(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8), K, 320, 240)
@@ -209,40 +209,23 @@ def test_many_keyframes_are_matched_by_votes_and_the_prior() -> None:
                                   rng.uniform(0, 300, (200, 2)).astype(np.float32), Di,
                                   Pi.astype(np.float32), 0.01, 0.1))
     idx = rl.Index([*others, _kf("a", A, P, D)])
-    chosen, votes = rl.candidates(_query(A, P, D), idx)
-    assert len(idx.keyframes) - 1 in chosen and votes[-1] == votes.max()
+    assert len(idx.keyframes) - 1 in rl.candidates(_query(A, P, D), idx)
     prior = rooms.camera(-15.0, 0.0, 1.0, 0.0)
-    chosen, _ = rl.candidates(_query(A, P, D, prior=prior), idx)
+    chosen = rl.candidates(_query(A, P, D, prior=prior), idx)
     assert len(chosen) > rl.TOP_K or any(i < len(others) for i in chosen)
-    o = rl.locate(_query(A, P, D), idx)
-    assert o.located and o.nearest == len(idx.keyframes) - 1
+    assert rl.locate(_query(A, P, D), idx).located
 
 
-def test_nearest_view_turns_toward_where_the_keyframe_looks() -> None:
+def test_a_keyframe_looks_at_its_points_else_along_its_axis() -> None:
     P, D = _scene()
     kf = _kf("a", A, P, D)
-    idx = rl.Index([kf])
-    q = _query(A, P, D)
-    k, turn = rl.nearest_view(q, idx, 0)
-    assert k is kf and turn is None  # no prior: the frame's heading is unknown
-    q.prior = A
-    _, turn = rl.nearest_view(q, idx, 0)
-    assert turn is not None and abs(turn) < 15.0
-    q.prior = rooms.camera(0.0, 0.0, 1.0, 90.0)  # looking 90 deg left of the keyframe's view
-    _, turn = rl.nearest_view(q, idx, 0)
-    assert turn == pytest.approx(-90.0, abs=15.0)
+    seen = kf.xyz[np.isfinite(kf.xyz).all(axis=1)]
+    assert np.allclose(kf.view_point(), seen.mean(axis=0), atol=1e-4)
     blind = rl.Keyframe("b", A, K, kf.uv, kf.desc, np.full_like(kf.xyz, np.nan), 0.0, 0.0)
     assert np.allclose(blind.view_point(), A[:3, 3] + A[:3, 2])
-    above = A.copy()
-    above[:3, 3] = blind.view_point() - [0, 0, 1]
-    q.prior = above
-    _, turn = rl.nearest_view(q, rl.Index([blind]), 0)
-    assert turn == pytest.approx(0.0, abs=1e-6)
 
 
 def test_helpers() -> None:
-    assert rl.wrap_deg(270.0) == -90.0 and rl.yaw_deg(rooms.camera(0, 0, 0, 30.0)) == \
-        pytest.approx(30.0)
     pos, rot = rl.covariance(A, K, np.zeros((3, 2)), np.zeros((3, 3)))  # degenerate
     assert math.isinf(pos) or pos >= 0
     assert rl.pnp(np.zeros((3, 2)), np.zeros((3, 3)), K, 4.0) is None
@@ -423,18 +406,6 @@ def test_a_weak_twin_neither_flags_nor_widens() -> None:
     o = rl.locate(_query(T, P, D), idx)
     assert o.T is not None and o.ambiguity is None and rl.pose_distance(o.T, T)[0] < 0.02
     assert o.sigma_pos_m is not None and o.sigma_pos_m < 0.05
-
-
-def test_a_frame_with_a_prior_always_gets_a_nearest_keyframe() -> None:
-    """No keyframe looks like the frame (no votes): with a prior, the keyframe nearest it."""
-    P, D = _scene()
-    idx = rl.Index([_kf("a", A, P, D), _kf("b", rooms.camera(3.0, 0.0, 1.0, 0.0), P, D)])
-    rng = np.random.default_rng(9)
-    q = rl.Query(rng.uniform(0, 300, (300, 2)).astype(np.float32),
-                 rng.integers(0, 256, (300, 128)).astype(np.uint8), K, 320, 240,
-                 prior=rooms.camera(2.8, 0.0, 1.0, 0.0))
-    o = rl.locate(q, idx)
-    assert not o.located and o.nearest == 1
 
 
 def test_a_turn_with_a_prior_picks_its_hypothesis_or_conflicts() -> None:

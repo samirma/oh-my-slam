@@ -60,6 +60,10 @@ class Client:
         assert r.status_code == status, r.text
         return self.check(r, name)
 
+    def version(self, name: str, n: int | None = None) -> dict[str, Any]:
+        """A version's stored record: its keyframes and their poses, which no request returns."""
+        return self.service.store.version(name, n)
+
     def post_update(self, name: str, request: dict[str, Any], files: dict[str, bytes],
                     status: int = 202, query: str = "") -> Any:
         data, ctype = multipart(request, files)
@@ -147,10 +151,10 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     doc = client.get("/api/openapi.json")
     assert doc["openapi"] == "3.1.0"
     assert set(doc["paths"]) == {"/api/health", "/api/openapi.json", "/api/maps/{name}/updates",
-                                 "/api/maps", "/api/jobs", "/api/maps/{name}/frames/image",
-                                 "/api/jobs/{id}", "/api/maps/{name}", "/api/maps/{name}/frames",
+                                 "/api/maps", "/api/jobs",
+                                 "/api/jobs/{id}", "/api/maps/{name}",
                                  "/api/maps/{name}/grid", "/api/maps/{name}/points",
-                                 "/api/maps/{name}/locate", "/api/maps/{name}/pose",
+                                 "/api/maps/{name}/locate",
                                  "/api/maps/{name}/objects", "/api/maps/{name}/birdseye.png",
                                  "/api/maps/{name}/birdseye", "/api/maps/{name}/versions",
                                  "/api/maps/{name}/revert", "/api/frames/analyse"}
@@ -290,12 +294,12 @@ def test_later_updates_keep_the_frame_and_report_no_gauge_shift(client: Client) 
     assert g["translation_m"] < 1e-6 and g["rotation_deg"] < 1e-3 and g["scale_ratio"] == 1.0
     assert job["quality"]["previous_residuals"]["count"] == 3
     assert job["quality"]["scale_ratio_vs_prev"] == 1.0
-    fr = client.get("/api/maps/m/frames", "Frames")
-    assert len(fr["frames"]) == 6 and fr["map_version"] == 2
+    fr = client.version("m")
+    assert len(fr["frames"]) == 6 and fr["version"] == 2
     assert np.allclose(fr["frames"][0]["T_map_cam"], first["inputs"][0]["T_map_cam"], atol=1e-5)
     assert [f["added_version"] for f in fr["frames"]] == [1, 1, 1, 2, 2, 2]
-    old = client.get("/api/maps/m/frames?version=1", "Frames")
-    assert len(old["frames"]) == 3 and old["map_version"] == 1
+    old = client.version("m", 1)
+    assert len(old["frames"]) == 3 and old["version"] == 1
     assert client.get("/api/maps/m?version=1", "MapSummary")["latest_version"] == 2
 
 
@@ -561,7 +565,7 @@ def test_versions_that_do_not_exist_or_are_gone(client: Client) -> None:
         doc = client.get(f"/api/maps/m?version={q}", status=400)
         assert doc["error"]["details"]["field"] == "version"
     (client.service.store.dir("m") / "versions" / "1.json").unlink()
-    assert client.get("/api/maps/m/frames", status=410)["error"]["code"] == "version_gone"
+    assert client.get("/api/maps/m", status=410)["error"]["code"] == "version_gone"
 
 
 def test_delete_removes_a_map(client: Client) -> None:

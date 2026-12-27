@@ -1,12 +1,12 @@
 // ui.md §3 in the panels themselves, against a minimal DOM: "One version per screen" (every
 // panel drawn from a previous version's body while the version shown loads is marked stale, the
 // sources and the camera panel too) and "Later minors" (a body's own fields the console does not
-// know are shown by name with their raw value, in every panel drawn from its lists: keyframes,
+// know are shown by name with their raw value, in every panel drawn from its lists:
 // objects, versions, jobs, the map list; never rounded by their name).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { entryExtra, App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
-import { renderJobs, renderService, renderSide, renderVersions, summaryRead } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { jobKept, renderJobs, renderService, renderSide, renderVersions, summaryRead } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { cellOf, columns, rawValue, rows } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 
 class FakeNode {
@@ -47,7 +47,6 @@ const STALE = 'Showing version 3 while version loads (stale).';
 function sideApp(view = 'plan') {
   const read = (body) => ({ state: 'loading', body: { schema: 'oms/2.20', map: 'm', map_version: 3, ...body }, version: 3, stale: true });
   const results = {
-    frames: read({ frames: [{ name: 'f1' }], new_top: 0.123456 }),
     objects: read({ objects: [{ id: 1, state: 'confirmed' }], surfaces: [], x_m: 0.123456 }),
     grid: read({ cell_m: 0.05, passages: [], regions: [], frontiers: [] }),
   };
@@ -61,7 +60,7 @@ function sideApp(view = 'plan') {
     view3d: { d },
     staleText: () => null,
     summary: { schema: 'oms/2.20', map: 'm', map_version: 3, latest_version: 4, cameras: { c: { fx: 500 } } },
-    pose: null,
+    located: null,
     texts: {},
     select() {},
   };
@@ -71,7 +70,7 @@ test('every panel drawn from the previous version while the version shown loads 
   const app = sideApp();
   const side = new FakeElement('aside');
   renderSide(app, side);
-  for (const title of ['Keyframes', 'Objects', 'Map summary', 'Grid header', "Bird's-eye metadata"]) {
+  for (const title of ['Objects', 'Map summary', 'Grid header', "Bird's-eye metadata"]) {
     const p = panelOf(side, title);
     assert.ok(p, title);
     assert.match(p.children[0].textContent, /map_version 3 \(stale\)$/, title);
@@ -101,8 +100,6 @@ test('every panel drawn from the previous version while the version shown loads 
 test("a list body's unknown fields are shown by name with their raw value, never rounded by their name", () => withDom(() => {
   const side = new FakeElement('aside');
   renderSide(sideApp(), side);
-  const frames = panelOf(side, 'Keyframes');
-  assert.ok(frames.textContent.includes('new_top0.123456'));
   const objects = panelOf(side, 'Objects');
   assert.ok(objects.textContent.includes('x_m0.123456'));
   assert.ok(!objects.textContent.includes('0.12 m'));
@@ -129,6 +126,9 @@ test('the versions, jobs and service views and the map picker keep a body\'s unk
   };
   renderVersions(app, view, side);
   assert.ok(view.textContent.includes('extra_topkept'));
+  // a version's job is a link while the job may be kept, 24 hours after its end; then its id
+  const now = Date.parse('2026-12-21T10:00:00Z');
+  assert.deepEqual(['2026-12-20T10:00:01Z', '2026-12-20T09:59:59Z', undefined].map((at) => jobKept({ created_at: at }, now)), [true, false, true]);
   renderJobs(app, view, side);
   assert.ok(view.textContent.includes('page_s0.123456'));
   assert.ok(view.textContent.includes('weird_m') && view.textContent.includes('1.23456'));

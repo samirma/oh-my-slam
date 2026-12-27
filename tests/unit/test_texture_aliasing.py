@@ -616,8 +616,7 @@ def test_locate_results_validate() -> None:
     res = {"name": "q", "status": "located", "reason": None, "T_map_cam": A.tolist(),
            "sigma_pos_m": 0.1, "sigma_rot_deg": 1.0, "inlier_ratio": 0.5, "ambiguity": None,
            "rivals": [], "consistent_with_prior": None, "height_consistent": None,
-           "prior_residual_m": 0.2, "prior_residual_deg": 1.0, "inlier_floor_share": 0.1,
-           "nearest_view": None}
+           "prior_residual_m": 0.2, "prior_residual_deg": 1.0, "inlier_floor_share": 0.1}
     validate("LocateResult", res)
 
 

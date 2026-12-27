@@ -50,11 +50,6 @@ def replayer(ep: Any, handler: Handler, caps: tuple[str, ...] = ("O1",), **opt: 
     return r
 
 
-def frames_body(v: int, names: list[str] | None = None) -> dict[str, Any]:
-    return {"map_version": v, "frames": [{"name": n, "T_map_cam": [[1, 0, 0, 0]] * 4}
-                                         for n in names or []]}
-
-
 def test_probe_warnings_and_consistency(ep: Any) -> None:
     stop = threading.Event()
 
@@ -86,7 +81,7 @@ def test_update_error_and_idle_probes(ep: Any) -> None:
     def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
         if route == "POST updates":
             raise err("invalid_request")
-        return frames_body(1)
+        raise AssertionError(route)
 
     r = replayer(ep, handler, probes=False)
     event = ep.events[0]
@@ -96,9 +91,8 @@ def test_update_error_and_idle_probes(ep: Any) -> None:
     assert r.probe_frame is None
 
 
-def test_locates_before_the_map_and_new_versions(ep: Any) -> None:
+def test_locates_before_the_map(ep: Any) -> None:
     frames = ep.frames(ep.events[0])
-    seen: list[str] = []
 
     def missing(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
         raise err("map_not_found", 404)
@@ -112,18 +106,6 @@ def test_locates_before_the_map_and_new_versions(ep: Any) -> None:
 
     with pytest.raises(ApiError):
         replayer(ep, broken).plan_locate(frames[:1], "plan")
-
-    def located(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
-        seen.append(route)
-        if route == "POST locate":
-            return {"map_version": 3, "frames": []}
-        return frames_body(3)
-
-    r = replayer(ep, located)
-    r.plan_locate(frames[:1], "plan")
-    assert seen == ["POST locate", "GET frames"] and 3 in r.rec.frames
-    r.plan_locate(frames[:1], "plan")
-    assert seen[-1] == "POST locate"
 
 
 def test_run_delete_errors_and_empty_events(ep: Any) -> None:
@@ -173,9 +155,10 @@ def test_final_reads_without_a_second_version(ep: Any) -> None:
             return {"latest_version": 1}
         if route == "GET versions":
             return {"versions": []}
-        return frames_body(1)
+        raise AssertionError(route)
 
     r = replayer(ep, handler, caps=("O2",))
+    r.rec.frames[1] = {"frames": []}
     r.final_reads()
     assert "POST revert" not in routes and r.rec.revert_s is None
 

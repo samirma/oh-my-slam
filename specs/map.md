@@ -632,7 +632,9 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   once written. A version holds:
   * the frames and their poses, each pose marked `provisional` (registered, not yet fused;
     only once `O3` itself is claimed, §3),
-    `fused`, or `kept_at_prior` (the prior, unconfirmed by the images);
+    `fused`, or `kept_at_prior` (the prior, unconfirmed by the images). They are the mapper's
+    internal state: no request returns them. An answer gives a camera pose only for an image of
+    its own request (api.md §4, §6);
   * the cloud and its free-space fusion;
   * **What a frame contributes.** Occupancy, heights (the `height_m` layer and object
     heights), the cloud, object records and all scale evidence (depth, camera height) come only
@@ -990,8 +992,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * the grid inputs;
   * the scale;
   * the label vocabulary (§5);
-  * each keyframe's colour image, as stored (oms/2.20): the frame image read answers it
-    (api.md §10). The image of a rejected frame is not kept;
+  * each keyframe's colour image, for the mapper's own use. The image of a rejected frame is not
+    kept;
   * the metadata.
 * **Ignored pixels.** A pixel in the union of the camera's ignore mask and the frame's own mask
   contributes nothing anywhere, on every engine, in every use. The list is examples, not the
@@ -1100,8 +1102,8 @@ becomes a job with a `job_id`. A job goes through these states:
   judged against the one-job run's (`objects.centre_error` and `objects.label_agreement`,
   after the similarity the evaluator fits on the shared keyframes' centres, so the shared
   keyframes' poses may differ only by what that alignment absorbs), and each run's own
-  stored-keyframe movement stays within `frame.shift` between its consecutive versions. There
-  is no separate cross-run pose metric.
+  map frame stays within `frame.shift` between its consecutive versions. There is no separate
+  cross-run pose metric.
 
 ## 4. Quality report and gate (O9)
 
@@ -1682,8 +1684,10 @@ There is no whole-map cloud read.
 ## 8. Bird's-eye image (O1)
 
 `GET /api/maps/{name}/birdseye.png` draws the version seen from above:
-* the cloud, the footprints of the present objects (`confirmed` or `moved`) with their ids,
-  and the keyframe cameras. `struck` objects are not drawn;
+* the cloud, and the footprints of the present objects (`confirmed` or `moved`) with their ids.
+  `struck` objects are not drawn;
+* no camera. The keyframe cameras' positions only count in the extent the image covers and in the
+  height above which a ceiling is left out (`README.md`);
 * the PNG's text metadata records `map_version` and `pixel_to_map`, an affine map from pixel to
   map x, y: (u, v) are integer column and row indices, and `pixel_to_map` maps them to the
   centre of pixel (u, v).

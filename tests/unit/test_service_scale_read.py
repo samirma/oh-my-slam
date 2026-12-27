@@ -1,5 +1,5 @@
-"""A monocular scale reads the constant in every response (map.md §1, oms/2.12): a version, a
-recorded pose or a job record stored before with the nominal 0.10 answers 0.65 everywhere; the
+"""A monocular scale reads the constant in every response (map.md §1, oms/2.12): a version or a
+job record stored before with the nominal 0.10 answers 0.65 everywhere; the
 stored files are not rewritten and other scale sources read as stored."""
 
 from __future__ import annotations
@@ -34,16 +34,14 @@ def test_every_read_of_a_monocular_version_reports_the_constant(
     app, room, K = room_map
     P = look_at(np.array([1.5, 0.4, 1.3]), np.array([0.1, 0, 0.5]))
     png = _png(render(room, P, K).rgb)
-    req = {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}], "record": True}
+    req = {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]}
 
     def reads() -> list[tuple[str, float]]:
-        docs = [app.get("/api/maps/room", "MapSummary"), app.get("/api/maps/room/frames", "Frames"),
-                app.get("/api/maps/room/grid", "Grid"),
+        docs = [app.get("/api/maps/room", "MapSummary"), app.get("/api/maps/room/grid", "Grid"),
                 app.get("/api/maps/room/objects", "Objects"),
                 app.get("/api/maps/room/birdseye", "Birdseye"),
                 app.get("/api/maps/room/points?min=-3,-3,-1&max=3,3,3", "Points"),
-                app.locate("room", req, {"q": png}),
-                app.get("/api/maps/room/pose", "Pose")]
+                app.locate("room", req, {"q": png})]
         return [(d["scale_source"], d["scale_sigma_rel"]) for d in docs]
 
     # a version that is not monocular reads as stored
@@ -54,15 +52,6 @@ def test_every_read_of_a_monocular_version_reports_the_constant(
     assert set(reads()) == {("monocular", 0.65)}
     stored = json.loads((app.service.store.dir("room") / "versions" / "1.json").read_text())
     assert stored["scale_sigma_rel"] == 0.10
-    # the recorded pose's own copy, and the version's it falls back on
-    path = app.service.store.dir("room") / "pose.json"
-    old = json.loads(path.read_text())
-    old["scale_sigma_rel"] = 0.10
-    path.write_text(json.dumps(old))
-    assert app.get("/api/maps/room/pose", "Pose")["scale_sigma_rel"] == 0.65
-    del old["scale_source"], old["scale_sigma_rel"]
-    path.write_text(json.dumps(old))
-    assert app.get("/api/maps/room/pose", "Pose")["scale_sigma_rel"] == 0.65
     # a job record an earlier release wrote (a restart loads it)
     vid = app.get("/api/maps/room/versions", "Versions")["versions"][0]["job_id"]
     job = app.get(f"/api/jobs/{vid}", "Job")

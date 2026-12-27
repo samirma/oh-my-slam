@@ -6,6 +6,7 @@ for locate. Every body is checked against api.schema.json."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import math
 import time
 from collections.abc import Iterator
@@ -121,8 +122,6 @@ def scene_frames(nav: Nav, scene: rooms.Scene, poses: list[np.ndarray], start: i
     frames, files = [], {}
     for i, T in enumerate(poses, start=start):
         img = nav.backend.add(sparse(1000 + i), T)
-        import hashlib
-
         nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = scene.depth(T)
         files[f"i{i}"] = img
         frames.append({"name": f"s{i}", "image": f"i{i}", "camera_id": "cam", "prior": metric(T)})
@@ -298,7 +297,6 @@ def room_map(nav: Nav) -> tuple[Nav, Any, Any]:
     K = Intrinsics(300.0, 300.0, 160.0, 120.0, 320, 240)
     room = default_room()
     frames, files = [], {}
-    import hashlib
     import io
 
     from PIL import Image
@@ -328,12 +326,10 @@ def _png(rgb: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
-def test_locate_places_frames_with_sigmas_and_records_the_pose(room_map: tuple[Nav, Any, Any]
-                                                               ) -> None:
+def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> None:
     from tests.synth.scene import look_at, render
 
     nav, room, K = room_map
-    assert nav.get("/api/maps/room/pose", status=404)["error"]["code"] == "no_pose"
     truth = []
     files: dict[str, bytes] = {}
     frames = []
@@ -344,8 +340,8 @@ def test_locate_places_frames_with_sigmas_and_records_the_pose(room_map: tuple[N
         frames.append({"name": f"q{i}", "image": f"q{i}", "camera_id": "cam"})
     frames[1]["prior"] = metric(truth[1])
     frames[1]["height_above_floor_m"] = 1.3
-    doc = nav.locate("room", {"frames": frames, "record": True}, files)
-    assert doc["map_version"] == 1 and doc["scale_source"] == "priors"
+    doc = nav.locate("room", {"frames": frames}, files)
+    assert "job" not in doc and doc["map_version"] == 1 and doc["scale_source"] == "priors"
     for res, T in zip(doc["frames"], truth, strict=True):
         assert res["status"] == "located" and res["reason"] is None
         err = np.linalg.norm(np.asarray(res["T_map_cam"])[:3, 3] - T[:3, 3])
@@ -356,23 +352,8 @@ def test_locate_places_frames_with_sigmas_and_records_the_pose(room_map: tuple[N
         assert 0 < res["inlier_ratio"] <= 1 and res["ambiguity"] is None and res["rivals"] == []
     assert doc["frames"][0]["consistent_with_prior"] is None
     assert doc["frames"][1]["consistent_with_prior"] is True
-    pose = nav.get("/api/maps/room/pose", "Pose")
-    assert pose["name"] == "q1" and pose["map_version"] == 1
-    assert pose["T_map_cam"] == doc["frames"][1]["T_map_cam"]
     h = nav.get("/api/health", "Health")
     assert h["timings"]["locate_per_frame"]["count"] == 2
-    assert (pose["scale_source"], pose["scale_sigma_rel"]) == (doc["scale_source"],
-                                                               doc["scale_sigma_rel"])
-    bad = nav.get("/api/maps/room/pose?version=1", status=400)["error"]
-    assert bad["code"] == "invalid_request" and bad["details"]["field"] == "version"
-    # a pose recorded before its scale was stored takes its version's
-    import json
-
-    path = nav.service.store.dir("room") / "pose.json"
-    old = json.loads(path.read_text())
-    del old["scale_source"], old["scale_sigma_rel"]
-    path.write_text(json.dumps(old))
-    assert nav.get("/api/maps/room/pose", "Pose")["scale_source"] == "priors"
     # a prior 0.6 m off: within 3 x hypot(the drifting defaults' 0.20 m, the 0.15 m monocular
     # floor), beyond 3 x hypot(the metric ones' 0.05 m, 0.15 m), where no hypothesis agrees
     # with it: prior_conflict (api.md §6; 0.3 m before the oms/2.5 floor)
@@ -383,10 +364,10 @@ def test_locate_places_frames_with_sigmas_and_records_the_pose(room_map: tuple[N
     drifting, conflict = nav.locate("room", {"frames": req}, {"q0": files["q0"]})["frames"]
     assert drifting["status"] == "located" and drifting["consistent_with_prior"] is True
     assert conflict["status"] == "rejected" and conflict["reason"] == "prior_conflict"
-    assert conflict["T_map_cam"] is None and conflict["nearest_view"] is None
+    assert conflict["T_map_cam"] is None
 
 
-def test_locate_rejects_unusable_frames_and_points_away_from_no_overlap(
+def test_locate_rejects_unusable_frames_and_those_off_the_map(
         room_map: tuple[Nav, Any, Any]) -> None:
     from tests.fakes.service import plain
 
@@ -399,18 +380,10 @@ def test_locate_rejects_unusable_frames_and_points_away_from_no_overlap(
               {"name": "b", "image": "b", "camera_id": "cam", "prior": metric(far)}]
     doc = nav.locate("room", {"frames": frames}, files)
     a, b = doc["frames"]
-    assert a["status"] == "rejected" and a["reason"] == "plain" and a["nearest_view"] is None
+    assert a["status"] == "rejected" and a["reason"] == "plain"
     assert b["status"] == "rejected" and b["reason"] == "no_overlap"
-    assert -180 <= b["nearest_view"]["turn_deg"] <= 180  # guaranteed with a prior
-    # oms/2.20: that confirmed keyframe's committed sigmas
-    nv = b["nearest_view"]
-    rec = next(f for f in nav.service.store.version("room", 1)["frames"] if f["name"] == nv["name"])
-    assert rec["pose_state"] != "kept_at_prior"
-    assert nv["sigma_pos_m"] == pytest.approx(rec["sigma_pos_m"], abs=1e-4)
-    assert nv["sigma_rot_deg"] == pytest.approx(rec["sigma_rot_deg"], abs=1e-3)
-    assert nv["sigma_pos_m"] > 0 and nv["sigma_rot_deg"] > 0
-    with pytest.raises(AssertionError):
-        nav.get("/api/maps/room/pose", "Pose")
+    # an answer gives a pose for the request's own images only: no keyframe's (oms/2.25)
+    assert b["T_map_cam"] is None and "nearest_view" not in b
 
 
 def test_a_kept_frame_with_fewer_keypoints_than_a_pose_needs_is_few_features(
@@ -432,7 +405,6 @@ def test_a_kept_frame_with_fewer_keypoints_than_a_pose_needs_is_few_features(
                      {"b": textured(77)})
     b = doc["frames"][0]
     assert b["status"] == "rejected" and b["reason"] == "few_features"
-    assert b["nearest_view"] is None
     monkeypatch.setattr(relocalize, "extract", real)
     from oh_my_slam.mapping import checks
 
@@ -440,6 +412,161 @@ def test_a_kept_frame_with_fewer_keypoints_than_a_pose_needs_is_few_features(
     doc = nav.locate("room", {"frames": [{"name": "b", "image": "b", "camera_id": "cam"}]},
                      {"b": textured(77)})
     assert doc["frames"][0]["reason"] == "no_overlap"
+
+
+def _q(nav: Nav, room: Any, K: Any) -> tuple[bytes, np.ndarray]:
+    """A new image of the room, and its pose."""
+    from tests.synth.scene import look_at, render
+
+    P = look_at(np.array([1.4, 0.4, 1.3]), np.array([0.0, 0.0, 0.5]))
+    r = render(room, P, K)
+    img = nav.backend.add(_png(r.rgb), P.matrix())
+    nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = r.depth
+    return img, P.matrix()
+
+
+def _ended(nav: Nav, job_id: str) -> dict[str, Any]:
+    while (doc := nav.get(f"/api/jobs/{job_id}?wait_s=5", "Job"))["state"] in (
+            "queued", "registering"):
+        pass
+    return dict(doc)
+
+
+def test_locate_with_update_map_also_queues_an_ordinary_update(
+        room_map: tuple[Nav, Any, Any]) -> None:
+    """api.md §6 "Adding the frames to the map" (oms/2.25): the answer is the one locate gives
+    without it plus the queued job, which takes every frame, those locate rejected too, with
+    the priors as sent, never a located pose."""
+    from tests.fakes.service import plain
+
+    nav, room, K = room_map
+    img, T = _q(nav, room, K)
+    cam2 = {"fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240}
+    off = T.copy()
+    off[0, 3] += 0.02
+    req = {"cameras": {"cam2": cam2},
+           "frames": [{"name": "q", "image": "q", "camera_id": "cam2", "prior": metric(off)},
+                      {"name": "wall", "image": "w", "camera_id": "cam"},
+                      {"name": "k0", "image": "q", "camera_id": "cam"}]}
+    files = {"q": img, "w": plain(320, 240)}
+    bare = nav.locate("room", {**req, "update_map": False}, files)
+    assert "job" not in bare and nav.service.store.latest("room") == 1
+    seen: list[Any] = []
+    submit = nav.service.jobs.submit
+    nav.monkeypatch.setattr(nav.service.jobs, "submit",
+                            lambda *a, **k: seen.append(a[1]) or submit(*a, **k))
+    doc = nav.locate("room", {**req, "update_map": True}, files)
+    job = doc.pop("job")
+    assert doc == bare and doc["map_version"] == 1
+    assert [f["status"] for f in doc["frames"]] == ["located", "rejected", "located"]
+    assert job["state"] == "queued" and job["map"] == "room" and job["inputs"] is None
+    (work,) = seen
+    assert [f.prior for f in work.frames] == [metric(off), None, None]  # as sent
+    assert list(work.cameras) == ["cam2"] and work.accept_if is None and work.labels == []
+    done = _ended(nav, job["job_id"])
+    assert done["state"] == "committed" and done["result_version"] == 2, done
+    q, wall, k0 = done["inputs"]
+    assert q["status"] == "registered" and q["T_map_cam"] is not None
+    assert (wall["status"], wall["reason"]) == ("rejected", "plain")
+    assert (k0["status"], k0["reason"], k0["duplicate_of"]) == ("rejected", "duplicate", "k0")
+    assert "cam2" in nav.get("/api/maps/room", "MapSummary")["cameras"]
+
+
+def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
+        room_map: tuple[Nav, Any, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import namedtuple
+
+    from oh_my_slam.service import app as app_mod
+    from oh_my_slam.service import nav as nav_mod
+    from oh_my_slam.service.errors import ApiError
+
+    nav, room, K = room_map
+    img, _ = _q(nav, room, K)
+    ran: list[int] = []
+    real = nav_mod.locate
+    monkeypatch.setattr(nav_mod, "locate", lambda *a: ran.append(1) or real(*a))
+    f = {"name": "q", "image": "q", "camera_id": "cam"}
+    req = {"frames": [f], "update_map": True}
+    files = {"q": img}
+
+    def refused(status: int, code: str, field: str | None = None, name: str = "room",
+                **more: Any) -> None:
+        e = nav.locate(name, {**req, **more}, files, status)["error"]
+        assert e["code"] == code and e["details"].get("field") == field, e
+
+    refused(400, "invalid_request", "update_map", version=1)
+    refused(404, "map_not_found", name="nomap")  # only the updates endpoint makes a map
+    refused(400, "invalid_request", "labels", labels=["mug"])
+    refused(400, "invalid_request", "accept_if", accept_if={})
+    with monkeypatch.context() as m:
+        def down() -> None:
+            raise ApiError("inference_unavailable", "down")
+
+        m.setattr(nav.service, "require_inference", down)
+        refused(503, "inference_unavailable")
+        nav.locate("room", {"frames": [f]}, files)  # locate alone needs no inference server
+        assert ran.pop() == 1
+    with monkeypatch.context() as m:
+        usage = namedtuple("usage", "total used free")
+        m.setattr(app_mod.shutil, "disk_usage", lambda p: usage(1, 1, 0))
+        refused(413, "payload_too_large")
+    with monkeypatch.context() as m:  # what the update alone refuses, before locate runs
+        def bad(*a: Any) -> Any:
+            raise ApiError("camera_conflict", "conflict", {"field": "cameras.cam"})
+
+        m.setattr(app_mod, "update_work", bad)
+        refused(409, "camera_conflict", "cameras.cam")
+    assert ran == [] and nav.service.jobs.active_jobs("room") == []
+    assert nav.service.store.latest("room") == 1 and nav.service.store.names() == {"room"}
+
+
+def test_no_job_is_queued_when_locate_answers_an_error(
+        room_map: tuple[Nav, Any, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from oh_my_slam.service import nav as nav_mod
+
+    nav, room, K = room_map
+    img, _ = _q(nav, room, K)
+    req = {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}], "update_map": True}
+    jobs = len(nav.get("/api/jobs", "Jobs")["jobs"])
+    with monkeypatch.context() as m:
+        def boom(*a: Any) -> Any:
+            raise RuntimeError("bug")
+
+        m.setattr(nav_mod, "locate", boom)
+        assert nav.locate("room", req, {"q": img}, 500)["error"]["code"] == "internal"
+    real = nav_mod.locate
+
+    def deleted_meanwhile(*a: Any) -> Any:
+        out = real(*a)
+        assert nav.service.store.delete("room")
+        return out
+
+    monkeypatch.setattr(nav_mod, "locate", deleted_meanwhile)
+    assert nav.locate("room", req, {"q": img}, 404)["error"]["code"] == "map_not_found"
+    assert len(nav.get("/api/jobs", "Jobs")["jobs"]) == jobs
+    assert nav.service.store.names() == set()  # never made again
+
+
+def test_a_map_that_holds_a_recorded_pose_file_loads_as_any_other(
+        room_map: tuple[Nav, Any, Any]) -> None:
+    """Before oms/2.25 locate could leave a ``pose.json`` in the map's folder: nothing reads it,
+    and it goes with the map."""
+    import json
+
+    nav, room, K = room_map
+    img, T = _q(nav, room, K)
+    path = nav.service.store.dir("room") / "pose.json"
+    path.write_text(json.dumps({"map_version": 1, "name": "q", "T_map_cam": T.tolist()}))
+    assert nav.get("/api/maps/room", "MapSummary")["map_version"] == 1
+    for gone in ("pose", "frames", "frames/image?frame=k0"):
+        e = nav.get(f"/api/maps/room/{gone}", status=404)["error"]
+        assert e["code"] == "invalid_request" and e["details"]["field"] == "path"
+    frame = {"name": "q", "image": "q", "camera_id": "cam", "prior": metric(T)}
+    bad = nav.locate("room", {"frames": [frame], "record": True}, {"q": img}, 400)["error"]
+    assert bad["details"]["field"] == "record"
+    job = nav.locate("room", {"frames": [frame], "update_map": True}, {"q": img})["job"]
+    assert _ended(nav, job["job_id"])["state"] == "committed"
+    assert nav.http.delete("/api/maps/room").status_code == 204 and not path.exists()
 
 
 def test_locate_requests_are_validated(room_map: tuple[Nav, Any, Any]) -> None:
@@ -694,7 +821,7 @@ def test_locate_uses_the_map_s_camera_mask_and_a_repeated_camera(
     assert again["frames"][0]["status"] == "located"
     monkeypatch.setattr(relocalize, "locate", lambda q, index: relocalize.Outcome())
     doc = nav.locate("room", {"frames": [f]}, {"q": img})
-    assert doc["frames"][0]["reason"] == "no_overlap" and doc["frames"][0]["nearest_view"] is None
+    assert doc["frames"][0]["reason"] == "no_overlap"
 
 
 def test_passages_do_not_depend_on_the_cell_size(rooms_map: Nav) -> None:
@@ -733,8 +860,7 @@ def test_a_commit_prepares_the_locate_index_and_the_read_answers(
     monkeypatch.setattr(nav_mod, "grid", lambda *a, **k: grids.append(a[2]) or real_grid(*a, **k))
     T = rooms.tour()[0]
     img = rooms_map.backend.add(textured(1000), T)
-    rooms_map.locate("house", {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}],
-                               "record": False}, {"q": img})
+    rooms_map.locate("house", {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]}, {"q": img})
     assert built == []  # the committed version's index: no locate builds it
     rooms_map.get("/api/maps/house/objects", "Objects")
     for _ in range(2):

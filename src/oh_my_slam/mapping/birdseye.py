@@ -3,23 +3,20 @@ draws each version with ``render``).
 
 An orthographic projection along the map's up axis (+z) onto its horizontal plane, one scale for
 both axes, as one 8-bit RGB PNG: image right is map +x, image up is map +y (seen from above). The
-image always covers the whole map — every map point, every OBB footprint, every keyframe camera
-centre — and the cameras it draws, so one map and one set of cameras give one pixel grid. From bottom to top:
+image always covers the whole map — every map point, every OBB footprint and every keyframe camera
+centre — so one map gives one pixel grid. No camera is drawn: the keyframe cameras count only in
+that extent and in the height the ceiling is sought above. From bottom to top:
 
 * ``cloud`` — the map cloud in its photos' colours, each pixel the highest point that falls in it, without the ceiling or roof (``ceiling_cut``).
 * ``obb`` — every object of the map as the footprint of its upright OBB, outlined opaque in its
   colour (``OUTLINE_PX``, no anti-aliasing: the colour contract's exact triple), with its id in
   that colour on a tag of the background colour above the footprint; the tags lie under every
   outline.
-* the cameras: keyframes as small discs, a located camera as a triangle pointing where it looks, tagged with its ``Camera.tag`` (the
-  number of its image among the inputs, from 1) where no other camera's tag is; each with its
-  viewing direction projected onto the horizontal plane.
 
 Scale: ``MIN_METRES_PER_PX`` (1 cm) per pixel, or the smallest 1-2-5 step that keeps the drawn
 extent within ``MAX_SIDE_PX``; the grid is aligned to the scale, with ``MARGIN_PX`` around it. The
-PNG's text metadata (``render``) maps pixels to map coordinates
-and records the ceiling cut, the cameras' records and a
-legend of the marks drawn (``MARKS``: shape, colours, meaning)."""
+PNG's text metadata (``render``) maps pixels to map coordinates and records the ceiling cut and a
+legend of the marks drawn (``MARKS``: shape, meaning)."""
 
 from __future__ import annotations
 
@@ -33,24 +30,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from oh_my_slam.core.images import png_bytes
-from oh_my_slam.core.types import Pose
 
-LAYERS = ("cloud", "obb")
 MIN_METRES_PER_PX = 0.01
 MAX_SIDE_PX = 2000  # the drawn extent's long side at most (the margins come on top)
-MARGIN_PX = 24  # around the drawn extent: room for the markers and tags at its edge
+MARGIN_PX = 24  # around the drawn extent: room for the outlines and tags at its edge
 BACKGROUND = (0x15, 0x17, 0x1C)  # a dark canvas, no object colour
 OUTLINE_PX = 2
 LABEL_PX = 12  # font size of the id tags (Pillow's default font)
 TAG_PAD_PX = 2
-# cameras: a located camera white with a black edge, a keyframe a light grey-blue; none of them
-# is an object colour (OKLab chroma below the palette's 0.08, or lighter than its 0.93)
-CAMERA_FILL = (0xFF, 0xFF, 0xFF)
-CAMERA_EDGE = (0x00, 0x00, 0x00)
-KEYFRAME_FILL = (0xC9, 0xD1, 0xDC)
-LOCATED_PX = (11.0, 7.0, 7.0)  # triangle: apex ahead of the centre, base behind it, half-width
-KEYFRAME_PX = 3.0  # disc radius
-HEADING_PX = {"located": 20.0, "keyframe": 9.0}
 # Ceiling or roof (ceiling_cut): over the points higher than every keyframe camera centre by
 # CEILING_CLEARANCE_M, in CEILING_BIN_M bins, a layer is CEILING_SLAB_BINS consecutive bins holding
 # at least CEILING_DENSITY times the median non-empty layer's points and covering at least
@@ -66,35 +53,12 @@ CEILING_CELL_M = 0.25
 CEILING_MARGIN_M = 0.15
 
 
-def _hex(rgb: tuple[int, int, int]) -> str:
-    return "#{:02x}{:02x}{:02x}".format(*rgb)
-
-
-# the legend: each mark the image can draw, by layer or camera kind, with its shape and colours
-# ("fill", "edge": #rrggbb) and what it shows, in the order it is drawn
+# the legend: each mark the image draws, with its shape and what it shows, in the order it is drawn
 MARKS: dict[str, dict[str, str]] = {
     "cloud": {"shape": "points", "text": "the map's points seen from above, in their own colours"},
     "obb": {"shape": "outline", "text": "an object's OBB footprint, outlined in the object's "
                                         "colour and tagged with its id"},
-    "keyframe": {"shape": "disc", "fill": _hex(KEYFRAME_FILL), "edge": _hex(CAMERA_EDGE),
-                 "text": "a keyframe's camera, its tick pointing where it looked"},
-    "located": {"shape": "triangle", "fill": _hex(CAMERA_FILL), "edge": _hex(CAMERA_EDGE),
-                "text": "a located camera, its tip and its line pointing where it looks, tagged "
-                        "with the number of its image among the inputs (1: the first)"},
 }
-
-
-@dataclass(frozen=True)
-class Camera:
-    """A camera the image draws: ``kind`` "located" or "keyframe"; ``record`` what the metadata
-    records of it, keyed ``key``; ``tag`` the
-    text a located camera is tagged with (none: no tag)."""
-
-    key: str
-    kind: str
-    T_map_cam: Pose
-    record: dict[str, Any]
-    tag: str = ""
 
 
 @dataclass(frozen=True)
@@ -209,15 +173,6 @@ class Footprint:
     corners: NDArray[np.float64]
 
 
-def heading(T: Pose) -> NDArray[np.float64]:
-    """The viewing direction (camera +z) projected onto the horizontal plane, as a unit vector;
-    for a camera looking straight up or down, its image's up direction instead."""
-    d = np.asarray(T.R[:2, 2], np.float64)
-    if float(np.hypot(*d)) <= 1e-6:
-        d = -np.asarray(T.R[:2, 1], np.float64)  # a rotation's z and y are never both vertical
-    return d / float(np.hypot(*d))
-
-
 def _font(size: int) -> Any:
     from PIL import ImageFont
 
@@ -244,64 +199,11 @@ def _draw_objects(draw: Any, grid: Grid, objects: Sequence[Footprint]) -> None:
         draw.line([*pts, pts[0]], fill=tuple(o.color), width=OUTLINE_PX, joint="curve")
 
 
-TAG_OFFSETS_PX = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1), (-1, -1))
-TAG_GAP_PX = 10  # from a camera's centre to its tag, then a ring farther out per try
-
-
-def tag_box(c: NDArray[Any], w: int, h: int, taken: list[tuple[int, int, int, int]],
-            width: int, height: int) -> tuple[int, int, int, int]:
-    """Where a camera's tag of ``w`` x ``h`` pixels goes, near its centre ``c``: the first spot
-    around it (below, above, right, left, then the diagonals, on rings ``TAG_GAP_PX`` apart)
-    inside the image that overlaps no box of ``taken``, else the first one."""
-    spots = []
-    for ring in (1, 2, 3):
-        for dx, dy in TAG_OFFSETS_PX:
-            x = c[0] + dx * TAG_GAP_PX * ring - w / 2 + dx * w / 2
-            y = c[1] + dy * TAG_GAP_PX * ring - h / 2 + dy * h / 2
-            x, y = round(min(max(x, 0), width - w)), round(min(max(y, 0), height - h))
-            spots.append((x, y, x + w - 1, y + h - 1))
-    free = (b for b in spots if not any(b[0] <= t[2] and t[0] <= b[2] and b[1] <= t[3]
-                                         and t[1] <= b[3] for t in taken))
-    return next(free, spots[0])
-
-
-def _draw_tag(draw: Any, grid: Grid, cam: Camera, taken: list[tuple[int, int, int, int]]) -> None:
-    """A located camera's tag: its text, black on white with a black edge, where no other tag
-    is."""
-    font = _font(LABEL_PX)
-    left, top, right, bottom = draw.textbbox((0, 0), cam.tag, font=font)
-    w, h = right - left + 2 * TAG_PAD_PX, bottom - top + 2 * TAG_PAD_PX
-    box = tag_box(grid.pixels(cam.T_map_cam.t[:2])[0] - 0.5, w, h, taken, grid.width,
-                  grid.height)
-    taken.append(box)
-    draw.rectangle(box, fill=CAMERA_FILL, outline=CAMERA_EDGE)
-    draw.text((box[0] + TAG_PAD_PX - left, box[1] + TAG_PAD_PX - top), cam.tag, fill=CAMERA_EDGE,
-              font=font)
-
-
-def _draw_camera(draw: Any, grid: Grid, cam: Camera) -> None:
-    c = grid.pixels(cam.T_map_cam.t[:2])[0] - 0.5
-    d = heading(cam.T_map_cam) * [1.0, -1.0]  # image v grows down
-    n = np.array([-d[1], d[0]])
-    tip = tuple(c + d * HEADING_PX[cam.kind])
-    if cam.kind == "keyframe":
-        draw.line([tuple(c), tip], fill=KEYFRAME_FILL, width=1)
-        r = KEYFRAME_PX
-        draw.ellipse((c[0] - r, c[1] - r, c[0] + r, c[1] + r), fill=KEYFRAME_FILL,
-                     outline=CAMERA_EDGE)
-        return
-    draw.line([tuple(c), tip], fill=CAMERA_EDGE, width=4)
-    draw.line([tuple(c), tip], fill=CAMERA_FILL, width=2)
-    ahead, behind, half = LOCATED_PX  # a located camera
-    shape = [c + d * ahead, c - d * behind + n * half, c - d * behind - n * half]
-    draw.polygon([tuple(p) for p in shape], fill=CAMERA_FILL, outline=CAMERA_EDGE)
-
-
 def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
-           cameras: Sequence[Camera], keyframe_centres: NDArray[Any], name: str,
+           keyframe_centres: NDArray[Any], name: str,
            extra_text: Callable[[Grid], dict[str, str]]) -> tuple[bytes, Grid]:
-    """The bird's-eye image of a cloud (``xyz``, ``rgb`` in the map frame), the objects'
-    footprints and ``cameras``, and its pixel grid. ``keyframe_centres`` (N, 3) are the map's
+    """The bird's-eye image of a cloud (``xyz``, ``rgb`` in the map frame) and the objects'
+    footprints, and its pixel grid. ``keyframe_centres`` (N, 3) are the map's
     keyframe camera centres: the image covers them and the ceiling cut starts above them.
     ``extra_text`` gives text metadata (key -> text) of the grid, added to or replacing the
     image's own."""
@@ -309,9 +211,7 @@ def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
 
     xyz = np.asarray(xyz, np.float64).reshape(-1, 3)
     centres = np.asarray(keyframe_centres, np.float64).reshape(-1, 3)
-    extent = [xyz[:, :2], centres[:, :2], *(o.corners for o in objects),
-              np.array([c.T_map_cam.t[:2] for c in cameras]).reshape(-1, 2)]
-    shown = np.concatenate(extent)
+    shown = np.concatenate([xyz[:, :2], centres[:, :2], *(o.corners for o in objects)])
     grid = grid_for(shown if len(shown) else np.zeros((1, 2)))  # an empty map: its origin
     cut = ceiling_cut(xyz, float(centres[:, 2].max()) if len(centres) else None)
     img = np.empty((grid.height, grid.width, 3), np.uint8)
@@ -324,24 +224,13 @@ def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
     draw = ImageDraw.Draw(canvas)
     draw.fontmode = "1"  # no anti-aliasing: every pixel drawn is exactly its colour
     _draw_objects(draw, grid, objects)
-    order = {"keyframe": 0, "located": 1}
-    ordered = sorted(cameras, key=lambda c: order[c.kind])
-    for cam in ordered:
-        _draw_camera(draw, grid, cam)
-    taken: list[tuple[int, int, int, int]] = []
-    for cam in ordered:  # over every marker, each where no other tag is
-        if cam.tag:
-            _draw_tag(draw, grid, cam, taken)
-    kinds = {c.kind for c in cameras}
-    legend = [{"mark": k, **MARKS[k]} for k in MARKS if k in LAYERS or k in kinds]
     text = {
         "Description": description(name, grid.s),
         "pixel_to_map": _compact(grid.pixel_to_map()),
         "map_to_pixel": _compact(grid.map_to_pixel()),
         "metres_per_pixel": _compact(grid.s),
         "ceiling_cut_z": _compact(None if cut is None else round(cut, 6)),
-        "cameras": _compact({c.key: c.record for c in cameras}),
-        "legend": _compact(legend),
+        "legend": _compact([{"mark": k, **m} for k, m in MARKS.items()]),
     }
     text.update(extra_text(grid))
     return png_bytes(np.asarray(canvas), text=text), grid
@@ -350,11 +239,10 @@ def render(xyz: NDArray[Any], rgb: NDArray[Any], objects: Sequence[Footprint],
 def description(name: str, s: float) -> str:
     """The image's ``Description``, in words: the map, the projection and its axes, the scale and
     what it shows."""
-    shown = "its point cloud and its objects' OBBs"
     return (f"Bird's-eye image of the map {name}, seen from straight above (an orthographic "
             f"projection along the map's +z: image right is map +x, image up is map +y) at "
-            f"{s:g} m per pixel, showing {shown} under the cameras. Its text metadata maps its "
-            "pixels to map coordinates.")
+            f"{s:g} m per pixel, showing its point cloud and its objects' OBBs. Its text "
+            "metadata maps its pixels to map coordinates.")
 
 
 def _compact(obj: Any) -> str:

@@ -21,10 +21,12 @@ from urllib.parse import parse_qs, urlparse
 import numpy as np
 from PIL import Image, ImageDraw
 from rpl_labels import LabelRule
+from rpl_validate import Validator
 
 from .synth import DOOR_Y, house
 
 ALL_CAPS = [f"O{i}" for i in range(1, 12)]
+VALIDATOR = Validator()
 NOW = "2026-11-09T10:00:00Z"
 PAGE = b"<!DOCTYPE html>\n<html><head><title>console</title></head><body></body></html>\n"
 TERMINAL = ("committed", "rejected", "cancelled", "failed")
@@ -91,7 +93,7 @@ class Config:
     gate_reject: set[str] = field(default_factory=set)  # jobs holding these frames are rejected
     durations: tuple[float, float, float] = (0.02, 0.05, 0.12)  # queued, registering, fusing
     gauge_shift: float = 0.0
-    move_on_update: float = 0.0  # stored keyframes move this much (map m) at each update
+    move_on_update: float = 0.0  # the map frame's content moves this much (map m) at each update
     invalid_health: bool = False
     no_server_timing: bool = False
     fail_route: str | None = None  # answer 500 internal on this path suffix
@@ -127,6 +129,7 @@ class MapState:
     cameras: dict[str, Any] = field(default_factory=dict)
     versions: list[dict[str, Any]] = field(default_factory=list)  # each: frames list, kind, ...
     frames: dict[str, dict[str, Any]] = field(default_factory=dict)
+    moved: float = 0.0  # move_on_update, summed
 
 
 class Fake:
@@ -144,7 +147,6 @@ class Fake:
         self.analysed_labels: list[list[str]] = []  # the labels of each analyse request
         self.depths: list[str] = []
         self.heights: list[float] = []
-        self.images: dict[str, bytes] = {}  # stored keyframe images by frame name
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.server.daemon_threads = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -166,7 +168,7 @@ class Fake:
         m = self.maps[name]
         v = len(m.versions) + 1
         m.versions.append({"version": v, "kind": kind, "job_id": job.id if job else None,
-                           "frames": [dict(r) for r in m.frames.values()]})
+                           "moved": m.moved, "frames": [dict(r) for r in m.frames.values()]})
         return v
 
     def advance(self, job: Job) -> None:
@@ -187,22 +189,14 @@ class Fake:
             if job.map not in self.maps:
                 self.maps[job.map] = MapState(self.pending_sim.pop(job.map))
             m = self.maps[job.map]
-            for row in m.frames.values():
-                T = np.asarray(row["T_map_cam"])
-                T[0, 3] += self.cfg.move_on_update
-                row["T_map_cam"] = T.tolist()
+            m.moved += self.cfg.move_on_update if m.versions else 0.0
             for i in job.inputs:
                 if i["status"] != "rejected":
                     m.frames[i["name"]] = {
-                        "name": i["name"], "camera_id": i["camera_id"],
-                        "T_map_cam": i["T_map_cam"], "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5,
-                        "pose_state": "provisional", "added_version": len(m.versions) + 1}
+                        "name": i["name"], "camera_id": i["camera_id"]}
             job.provisional = self.commit(job.map, "provisional", job)
             job.state = "fusing"
         if age >= q + r + f and job.state == "fusing":
-            m = self.maps[job.map]
-            for row in m.frames.values():
-                row["pose_state"] = "fused"
             job.result = self.commit(job.map, "update", job)
             job.state = "committed"
 
@@ -284,13 +278,6 @@ class Fake:
                 "xyz": empty("float32", 3), "object_id": empty("uint32", None),
                 "rgb": empty("uint8", 3), **self.scale(name)}
 
-    def frame_image(self, name: str, q: dict[str, list[str]]) -> bytes:
-        v = self.version_of(name, q)
-        frame = q.get("frame", [""])[0]
-        if frame not in {r["name"] for r in v["frames"]} or frame not in self.images:
-            raise FakeError(404, "frame_not_found", f"no keyframe {frame}")
-        return self.images[frame]
-
     # ---- answers ----------------------------------------------------------------------------
     def health(self) -> dict[str, Any]:
         stat = {"median_s": 0.1, "p90_s": 0.2, "count": 0, "source": "default"}
@@ -318,11 +305,6 @@ class Fake:
 
     def scale(self, name: str) -> dict[str, Any]:
         return {"scale_source": "priors", "scale_sigma_rel": 0.01}
-
-    def frames(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
-        v = self.version_of(name, q)
-        return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
-                **self.scale(name), "frames": v["frames"]}
 
     def summary(self, name: str, v: dict[str, Any] | None = None) -> dict[str, Any]:
         m = self.maps[name]
@@ -425,11 +407,13 @@ class Fake:
                 **self.scale(name), "objects": out, "surfaces": surfaces}
 
     def locate(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        errors = VALIDATOR.errors("LocateRequest", req)
+        if errors:
+            raise FakeError(400, "invalid_request", errors[0])
         self.locate_priors.extend(f.get("prior") for f in req["frames"])
         m = self.maps[name]
-        v = m.versions[-1]
+        v = self.version_of(name, {"version": [req["version"]]} if "version" in req else {})
         out = []
-        kf = v["frames"][0] if v["frames"] else None
         for f in req["frames"]:
             n = f["name"]
             T = self.cfg.truth[n]
@@ -437,27 +421,19 @@ class Fake:
                     "inlier_ratio": None, "ambiguity": None, "rivals": [],
                     "consistent_with_prior": None, "height_consistent": None}
             if n in self.cfg.locate_reject:
-                nv = None
-                if kf is not None:
-                    kt = self.cfg.truth[kf["name"]]
-                    turn = (math.degrees(math.atan2(kt[1, 2], kt[0, 2]) -
-                                         math.atan2(T[1, 2], T[0, 2])) + 180) % 360 - 180
-                    prior = f.get("prior", {}).get("trust", "none") != "none"
-                    nv = {"name": kf["name"], "T_map_cam": kf["T_map_cam"],
-                          "turn_deg": turn if prior else None}
-                out.append({**base, "status": "rejected", "reason": "no_overlap",
-                            "nearest_view": nv})
+                out.append({**base, "status": "rejected", "reason": "no_overlap"})
                 continue
             Tw = T.copy()
             Tw[0, 3] += self.cfg.locate_offset.get(n, 0.0)
+            Tm = m.sim.pose_to_map(Tw)
+            Tm[0, 3] += v["moved"]
             amb = {"pos_m": 0.5, "rot_deg": 90.0} if n in self.cfg.ambiguous else None
             out.append({**base, "status": "located", "reason": None,
                         "rivals": [] if amb is None else [{**amb, "support": 0.5}],
-                        "T_map_cam": m.sim.pose_to_map(Tw).tolist(), "sigma_pos_m": 0.01,
+                        "T_map_cam": Tm.tolist(), "sigma_pos_m": 0.01,
                         "sigma_rot_deg": 0.5, "inlier_ratio": 0.8, "ambiguity": amb,
                         "consistent_with_prior": True if "prior" in f else None,
-                        "height_consistent": None,
-                        "nearest_view": None})
+                        "height_consistent": None})
         return {"schema": "oms/2.15", "map": name, "map_version": v["version"],
                 **self.scale(name), "frames": out}
 
@@ -642,16 +618,10 @@ class Fake:
                 return 204, None
             if tail == "":
                 return 200, self.summary(name)
-            if tail == "frames" and parts[4:] == ["image"]:
-                return 200, self.frame_image(name, q)
-            if tail == "frames":
-                return 200, self.frames(name, q)
             if tail == "birdseye.png":
                 return 200, birdseye_png(BIRDSEYE, self.objects(name, q))
             if tail == "points":
                 return 200, self.points(name, q)
-            if tail == "pose":
-                raise FakeError(404, "no_pose", "no pose recorded")
             if tail == "grid":
                 return 200, self.grid(name, q)
             if tail == "objects":
@@ -734,7 +704,6 @@ class Fake:
                                 if "height_above_floor_m" in f)
             self.depths.extend(f["depth"] for f in req["frames"]
                                if "depth" in f and f["depth"] in files)
-            self.images.update({f["name"]: files[f["image"]] for f in req["frames"]})
             if name in self.maps:
                 self.maps[name].cameras.update(req.get("cameras", {}))
             job = Job(uuid.uuid4().hex[:8], name, [f["name"] for f in req["frames"]], inputs,

@@ -61,8 +61,8 @@ export function instant(iso, now = Date.now()) {
 
 // Fields that are shares (0 to 1) without the _share suffix: an object's detection vote's
 // `share` (map.md §5 detection_votes), the quality report's pair overlap and agreement ratios
-// (map.md §4).
-const SHARES = /^(share|overlap|agree_ratio_[a-z]+)$/;
+// (map.md §4), a locate's inlier ratio and a rival's support (api.md §6).
+const SHARES = /^(share|overlap|agree_ratio_[a-z]+|inlier_ratio|support)$/;
 
 // A value of a field by its unit suffix (api.md naming): _m metres, _deg degrees, _rel and
 // _share percentages, _s seconds; other numbers as they are; anything else as JSON.

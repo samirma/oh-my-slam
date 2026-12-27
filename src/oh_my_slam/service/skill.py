@@ -40,9 +40,9 @@ def render() -> str:
         f'description: "Short reference of the oh-my-slam HTTP API (schema {SCHEMA_VERSION}) for '
         "the robot-guide skill's client: update jobs (and dry runs) that build an anchored map "
         "from camera frames with pose priors, per-frame status and the quality gate; the map "
-        "summary, keyframes, objects and support surfaces, navigation grid, points near a place "
+        "summary, objects and support surfaces, navigation grid, points near a place "
         "and bird's-eye image of any kept version; locating frames with uncertainty and "
-        "ambiguity, the recorded pose; analysing one frame without changing a map (objects, "
+        "ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, "
         "the best match per label, image masks, points, a range scan); health and "
         'timings."',
         "---",
@@ -75,7 +75,7 @@ def render() -> str:
         "Groups are those of `capabilities` (base: always served). A non-dry update is O1 and "
         "answers O4 statuses in `inputs[]`; its job, polled and cancelled through "
         "`/api/jobs/{id}`, is O3, which O3-jobs serves in full; `accept_if` is O9 and "
-        "`?dry_run=1` O10.",
+        "`?dry_run=1` O10. Locate's `update_map` needs the update's groups too.",
         "",
         "An update answers `202` with a job (`Location: /api/jobs/{id}`); poll it with "
         "`?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. "
@@ -98,6 +98,12 @@ def render() -> str:
         "  -F f0=@f0.jpg",
         "curl -s 'http://HOST:9091/api/jobs/JOB_ID?wait_s=30'",
         "```",
+        "",
+        "`POST /api/maps/{name}/locate` gives each frame's pose in the map (`frames[]`, with its "
+        "sigmas and `ambiguity`) and leaves the map as it is. With `update_map: true` (never with "
+        "`version`) it also queues an ordinary update with the same frames, those it rejected "
+        "included: the answer's `job` is that update, to poll as any other; its `inputs[]` give "
+        "each frame's status and committed pose.",
         "",
         "`POST /api/frames/analyse` analyses one frame and changes nothing: `outputs` chooses "
         "`objects`, `masks`, `points`, `range_scan`, `depth` and `depth_sigma`; `labels` are "

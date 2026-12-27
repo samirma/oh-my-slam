@@ -314,7 +314,7 @@ def test_a_dry_run_and_a_versioned_locate_hold_their_version(
 
     monkeypatch.setattr(nav, "locate_frames", frames)
     fr, files = frames_for(client, [base_pose(25.0)], tag="q", depth=False, trust=None)
-    data, ctype = multipart({"frames": fr, "version": 2, "record": False}, files)
+    data, ctype = multipart({"frames": fr, "version": 2}, files)
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200, r.text
     assert r.json()["map_version"] == 2 and seen[-1] == {("m", 2): 1}
@@ -343,7 +343,7 @@ def test_delete_is_busy_while_a_job_is_queued_and_revert_is_not(
         assert jobs.get(j["job_id"]).state == "queued"  # the outer hold still pauses it
     done = client.wait(j["job_id"])
     assert done["state"] == "committed" and done["base_version"] == 4
-    assert [f["name"] for f in client.get("/api/maps/m/frames", "Frames")["frames"]] \
+    assert [f["name"] for f in client.version("m")["frames"]] \
         == ["a0", "g0"]
 
 

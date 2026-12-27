@@ -88,10 +88,13 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert [u["label"] for u in objs["unmatched_map"]] == ["Chair"]
     assert res["label_rule"]["examples"]["Apple_1"] == "apple"
     assert ov["objects.label_agreement"]["value"] == 1.0
-    # nearest_view turns are judged only in the prior replay: turn_deg is null without a prior
     runs = res["episodes"]["e041"]["runs"]
-    assert runs["metric"]["metrics"]["locate.nearest_view"]["value"] == 1.0
-    assert runs["none"]["metrics"]["locate.nearest_view"]["status"] == "no_samples"
+    # evaluation.md "Keyframe poses": frame.shift locates images without a prior in each version
+    # and the one before it, and the result states how many were left out
+    pairs = runs["metric"]["info"]["frame_shift"]
+    assert pairs and all(p["to"] == p["from"] + 1 and p["images"] >= 1 for p in pairs)
+    assert ov["frame.shift"]["value"]["pos_m"] == pytest.approx(0.0, abs=1e-9)
+    assert not any(p.endswith(("/frames", "/pose")) for _, p in fake.requests)
     assert ov["diag.prior_residual_m"]["value"] == pytest.approx(0.01)
     assert res["episodes"]["e041"]["passed"] is True
     assert res["health"]["start"]["capabilities"] == ALL_CAPS
@@ -100,7 +103,7 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert set(e["runs"]) == {"metric", "none"}
     assert e["floor_plan"] is True
     for mid in ("locate.recall", "locate.ambiguity_flagged", "diag.ambiguity_rule",
-                "locate.nearest_view", "inputs.reason_agreement", "contract.inputs",
+                "inputs.reason_agreement", "contract.inputs",
                 "reads.atomic", "contract.schema_valid", "contract.server_timing",
                 "grid.camera_cells_free", "features.region_set", "contract.band_as_asked",
                 "passages.door_recall", "passages.geometry", "objects.relations",

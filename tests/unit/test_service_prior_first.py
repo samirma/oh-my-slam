@@ -134,7 +134,7 @@ def test_cold_start_then_a_sweep(client: Client) -> None:
     assert q["prior_residuals"]["count"] == 7 and q["rejected_share"] == 0.0
     assert q["rebuilt"] is False and q["accepted"]
     assert set(job["timings_s"]) >= {"checks", "clone", "register", "fusion", "commit", "total"}
-    frames = client.get("/api/maps/m/frames", "Frames")
+    frames = client.version("m")
     assert len(frames["frames"]) == 7 and {f["pose_state"] for f in frames["frames"]} == {"fused"}
     summary = client.get("/api/maps/m", "MapSummary")
     assert summary["floor_z_m"] is not None and abs(summary["floor_z_m"]) < 0.05
@@ -189,7 +189,7 @@ def test_bare_frames_with_priors_are_kept_at_them(client: Client) -> None:
     assert job["inputs"][1]["prior_residual_m"] == 0.0
     assert job["inputs"][1]["sigma_pos_m"] == 0.02  # the prior's own sigma
     assert job["quality"]["rejected_share"] == 0.0 and job["quality"]["max_displacement_m"] is None
-    rows = client.get("/api/maps/m/frames", "Frames")["frames"]
+    rows = client.version("m")["frames"]
     assert [f["pose_state"] for f in rows] == ["kept_at_prior"] * 2
     # a camera-only frame then has no confirmed keyframe to register against
     fr, files = frames_for(client, [base_pose(5)], tag="n", trust=None, depth=False)
@@ -232,7 +232,7 @@ def test_provisional_rejected_and_the_gate(client: Client) -> None:
     # low_confidence_share is over the registered frames: none here (map.md §4)
     assert q["rejected_share"] == round(2 / 3, 4) and q["low_confidence_share"] == 0.0
     assert job["inputs"][0]["prior_residual_m"] == 0.0
-    frames = client.get("/api/maps/m/frames", "Frames")["frames"]
+    frames = client.version("m")["frames"]
     assert [f["pose_state"] for f in frames] == ["fused", "fused", "kept_at_prior"]
     summary = client.get("/api/maps/m", "MapSummary")
     assert summary["provisional_frames"] == 0  # the O3 state, not a kept frame
@@ -517,8 +517,7 @@ def test_grid_points_and_locate_read_an_anchored_map(client: Client) -> None:
     img, _, _ = shot(base_pose(45))
     from tests.fakes.service import multipart
 
-    data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam"}],
-                             "record": False}, {"q": img})
+    data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]}, {"q": img})
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200, r.text
 
@@ -707,7 +706,7 @@ def test_a_closing_sweep_from_one_standpoint_passes_the_gauge_gate(client: Clien
     assert q["gauge_shift"]["translation_m"] == 0.0 and q["gauge_shift"]["rotation_deg"] == 0.0
     assert q["previous_residuals"]["count"] == 6 and q["previous_residuals"]["max_m"] == 0.0
     assert all(i["prior_residual_m"] <= 0.02 for i in job["inputs"])
-    frames = client.get("/api/maps/m/frames", None)["frames"]
+    frames = client.version("m")["frames"]
     assert len(frames) == 12
 
 
@@ -790,7 +789,7 @@ def test_a_too_close_origin_and_late_frames_without_one(client: Client) -> None:
     assert [(i["status"], i["reason"]) for i in job["inputs"]] == [
         ("kept_at_prior", "too_close"), ("rejected", "no_overlap")]
     assert job["inputs"][0]["scene_distance_m"] == 0.15
-    frames = client.get("/api/maps/m/frames", "Frames")["frames"]
+    frames = client.version("m")["frames"]
     assert [f["pose_state"] for f in frames] == ["kept_at_prior"]
 
 
@@ -843,7 +842,7 @@ def test_a_stored_kept_frame_is_re_registered_by_a_later_job(client: Client) -> 
     q = job["quality"]
     assert [e["name"] for e in q["reregistered"]] == ["k0"]
     assert q["previous_residuals"]["count"] == 2  # a0, a1: the re-registered one left out
-    frames = {f["name"]: f for f in client.get("/api/maps/m/frames", "Frames")["frames"]}
+    frames = {f["name"]: f for f in client.version("m")["frames"]}
     assert frames["k0"]["pose_state"] == "fused"
     # the next dry run has nothing kept left to predict
     fr, files = frames_for(client, [base_pose(200)], tag="e")

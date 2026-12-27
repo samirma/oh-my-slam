@@ -49,8 +49,7 @@ def files_of(nav: Nav) -> dict[str, bytes]:  # noqa: F811
 
 
 @pytest.mark.parametrize("path", [
-    "", "?version=1", "/frames", "/objects", "/grid", "/birdseye", "/birdseye.png",
-    "/frames/image?frame=a",
+    "", "?version=1", "/objects", "/grid", "/birdseye", "/birdseye.png",
     "/points?min=0,0,0&max=1,1,1"])
 def test_every_read_answers_version_gone(old: Nav, path: str) -> None:
     before = files_of(old)
@@ -80,7 +79,7 @@ def test_the_openapi_document_names_version_gone(old: Nav) -> None:
     """api.md §3: the document is generated from the definitions, which name every such answer."""
     paths = old.get("/api/openapi.json", None)["paths"]
     for method, path in (("post", "/api/maps/{name}/updates"), ("post", "/api/frames/analyse"),
-                         ("get", "/api/maps/{name}/pose"), ("post", "/api/maps/{name}/locate")):
+                         ("get", "/api/maps/{name}/grid"), ("post", "/api/maps/{name}/locate")):
         assert "version_gone" in paths[path][method]["responses"]["410"]["description"], path
     update = paths["/api/maps/{name}/updates"]["post"]["responses"]["503"]["description"]
     assert "out_of_memory" in update and "inference_unavailable" in update

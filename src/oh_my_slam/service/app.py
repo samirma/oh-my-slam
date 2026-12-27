@@ -28,11 +28,10 @@ from oh_my_slam.mapping import body as bl
 from oh_my_slam.service import analyse, console, nav, openapi, prior_level, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
-from oh_my_slam.service.backend import stored_image
 from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, same_camera
 from oh_my_slam.service.derived import Derived, DerivedVersion
 from oh_my_slam.service.errors import ApiError, invalid
-from oh_my_slam.service.jobs import Jobs
+from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.prior_first import camera_only, classes
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
@@ -187,13 +186,6 @@ class FileParts:
                 raise invalid(name, f"the multipart part {name!r} is named by no image, depth or "
                               "ignore_mask field of the request: name it there, or do not send "
                               "it")
-
-
-def suspect_version(f: dict[str, Any]) -> dict[str, Any]:
-    """A frames read entry's ``depth_suspect_version`` (oms/2.16, map.md §4): the version that
-    marked the keyframe suspect, when one did."""
-    got = f.get("depth_suspect")
-    return {} if not got else {"depth_suspect_version": int(got["version"])}
 
 
 def whole(raw: str) -> int | None:
@@ -455,36 +447,6 @@ class Api:
         jobs, truncated = self.s.jobs.entries(name, limit)
         return body({"jobs": jobs, "truncated": truncated})
 
-    async def get_frame_image(self, request: Request) -> Response:
-        """A keyframe's stored image (O11, api.md §10): the stored file's bytes, with an ETag."""
-        name, _, v = self._version(request)
-        frame = request.query_params.get("frame")
-        if not frame:
-            raise invalid("frame", "frame (the keyframe's name) is required")
-        n = int(v["version"])
-        rec = next((f for f in v["frames"] if f["name"] == frame), None)
-        if rec is None:
-            raise ApiError("frame_not_found", f"version {n} of map {name!r} holds no keyframe "
-                           f"named {frame!r} (the map keeps images of keyframes only, not of "
-                           "rejected frames)", {"map": name, "version": n, "frame": frame})
-        data = await run_in_threadpool(self._frame_image, name, n, rec)
-        etag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
-        if etag in request.headers.get("if-none-match", ""):
-            return Response(status_code=304, headers={"ETag": etag})
-        media = "image/png" if data[:4] == b"\x89PNG" else "image/jpeg"
-        return Response(data, media_type=media, headers={"ETag": etag})
-
-    def _frame_image(self, name: str, n: int, rec: dict[str, Any]) -> bytes:
-        """The bytes of a keyframe's stored image; ``version_gone`` when the mapper map of
-        version ``n`` no longer holds them."""
-        mapper = self.s.store.mapper_for(name, n)  # version_gone when it is no longer kept
-        path = None if mapper is None else stored_image(mapper, str(rec["internal"]))
-        if path is None:
-            raise ApiError("version_gone", f"version {n} of map {name!r} no longer holds its "
-                           "stored images", {"map": name, "version": n,
-                                             "latest_version": self.s.store.latest(name)})
-        return path.read_bytes()
-
     def _own_name(self, name: str) -> None:
         """``invalid_request`` for a new map whose name differs only in case from a map's or a
         waiting job's: a disk that ignores case would keep both in one folder."""
@@ -495,6 +457,33 @@ class Api:
                 if other.lower() == name.lower():
                     raise invalid("name", f"map name {name!r} differs only in case from the map "
                                   f"{other!r}: use that name, or another one")
+
+    def _room(self, data: bytes) -> None:
+        """``payload_too_large`` when the data disk has no room for an upload's job."""
+        free = shutil.disk_usage(self.s.store.root).free
+        if free < FREE_DISK_FACTOR * len(data):
+            raise ApiError("payload_too_large", f"only {free} bytes are free on the data disk "
+                           "for this upload — free disk space or send fewer frames",
+                           {"free_bytes": free})
+
+    async def _update_work(self, name: str, req: dict[str, Any], parts: dict[str, bytes],
+                           dry: bool = False) -> UpdateWork:
+        """The job of an ``UpdateRequest`` (``update_work``), with the cameras and frames of the
+        map's queued and running jobs known to it."""
+        pending: dict[str, dict[str, Any]] = {}
+        pending_frames: dict[str, Any] = {}
+        for j in self.s.jobs.active_jobs(name):
+            pending.update(getattr(j.work, "cameras", None) or {})
+            pending_frames.update({fw.name: fw for fw in getattr(j.work, "frames", None) or []})
+        return await run_in_threadpool(update_work, self.s.store, name, req, parts,
+                                       None if dry else pending, pending_frames)
+
+    def _submit(self, name: str, work: UpdateWork) -> Job:
+        """The queued job of an update."""
+        latest = self.s.store.latest(name)
+        keyframes = len(self.s.store.version(name, latest)["frames"]) if latest else 0
+        return self.s.jobs.submit(name, work, len(work.frames), camera_only(work), classes(work),
+                                  keyframes)
 
     async def post_update(self, request: Request) -> Response:
         name = check_name(request.path_params["name"])
@@ -508,11 +497,7 @@ class Api:
             raise invalid("dry_run", "dry runs (?dry_run=1) are not served by this service")
         t0 = time.perf_counter()
         data = await read_body(request, self.s.upload_cap)
-        free = shutil.disk_usage(self.s.store.root).free
-        if free < FREE_DISK_FACTOR * len(data):
-            raise ApiError("payload_too_large", f"only {free} bytes are free on the data disk "
-                           "for this upload — free disk space or send fewer frames",
-                           {"free_bytes": free})
+        self._room(data)
         parts = parse_multipart(request.headers.get("content-type", ""), data)
         _stage(request, "upload", t0)
         t0 = time.perf_counter()
@@ -523,13 +508,7 @@ class Api:
             schema.validate("UpdateRequest", without_bodies(req))
         except ApiError as exc:
             raise schema.label_error(exc) from exc
-        pending: dict[str, dict[str, Any]] = {}
-        pending_frames: dict[str, Any] = {}
-        for j in self.s.jobs.active_jobs(name):
-            pending.update(getattr(j.work, "cameras", None) or {})
-            pending_frames.update({fw.name: fw for fw in getattr(j.work, "frames", None) or []})
-        work = await run_in_threadpool(update_work, self.s.store, name, req, parts,
-                                       None if dry else pending, pending_frames)
+        work = await self._update_work(name, req, parts, dry)
         _stage(request, "validate", t0)
         if dry:
             assert self.s.dry_run is not None
@@ -537,11 +516,8 @@ class Api:
             out = await run_in_threadpool(self.s.dry_run, work)
             _stage(request, "dry_run", t0)
             return body(out)
-        latest = self.s.store.latest(name)
-        keyframes = len(self.s.store.version(name, latest)["frames"]) if latest else 0
         self._own_name(name)  # again: nothing runs between this and the job that takes the name
-        job = self.s.jobs.submit(name, work, len(work.frames), camera_only(work), classes(work),
-                                 keyframes)
+        job = self._submit(name, work)
         return JSONResponse(job.queued_view, 202, {"Location": f"/api/jobs/{job.id}"})
 
     async def get_job(self, request: Request) -> Response:
@@ -642,15 +618,6 @@ class Api:
         return body(self._summary(name, self.s.store.require(name),
                                   self.s.store.version(name, n)))
 
-    async def get_frames(self, request: Request) -> Response:
-        name, _, v = self._version(request)
-        keys = ("name", "camera_id", "T_map_cam", "sigma_pos_m", "sigma_rot_deg", "pose_state",
-                "added_version")
-        return body({"map": name, "map_version": v["version"],
-                     "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"],
-                     "frames": [{**{k: f[k] for k in keys}, **suspect_version(f)}
-                                for f in v["frames"]]})
-
     def _derived(self) -> Derived:
         assert self.s.derived is not None, "the service derives versions (main.serve)"
         return self.s.derived
@@ -733,6 +700,8 @@ class Api:
         return body(meta)
 
     async def post_locate(self, request: Request) -> Response:
+        """Locate frames (api.md §6); with ``update_map``, also start an ordinary update with
+        them: checked as one before anything runs, queued once locate has answered."""
         name = check_name(request.path_params["name"])
         self.s.store.require(name)
         t0 = time.perf_counter()
@@ -744,10 +713,19 @@ class Api:
             raise invalid("request", "no multipart part named 'request' (the JSON body)")
         req = schema.parse(parts["request"], "the 'request' part", "request")
         schema.validate("LocateRequest", req)
+        adds = bool(req.get("update_map"))
+        if adds:
+            if "version" in req:
+                raise invalid("update_map", "update_map: an update never starts from a chosen "
+                              "version: omit version, or update_map")
+            await run_in_threadpool(self.s.require_inference)
+            self._room(data)
         # the version it answers from, held from now until it ends (map.md §2 Holds)
         # (JSON Schema's integer takes 8.0 too)
         n = self._hold(request, name, int(req["version"]) if "version" in req else None)
         frames = await run_in_threadpool(nav.locate_frames, self.s.store, name, req, parts)
+        work = await self._update_work(
+            name, {k: v for k, v in req.items() if k != "update_map"}, parts) if adds else None
         v = self.s.store.version(name, n)
         dv = await run_in_threadpool(self._derived().get, name, v["version"])
         _stage(request, "prepare", t0)
@@ -756,22 +734,12 @@ class Api:
         dt = time.perf_counter() - t0
         _stage(request, "locate", t0)
         self.s.timings.add("locate_per_frame", dt / len(frames), len(frames))
-        located = [r for r in results if r["status"] == "located"]
-        if req.get("record") and located:
-            nav.record_pose(self.s.store, name, v["version"], located[-1], v["scale_source"],
-                            v["scale_sigma_rel"])
-        return body({"map": name, "map_version": v["version"],
-                     "scale_source": v["scale_source"], "scale_sigma_rel": v["scale_sigma_rel"],
-                     "frames": results})
-
-    async def get_pose(self, request: Request) -> Response:
-        name = check_name(request.path_params["name"])
-        if "version" in request.query_params:
-            raise invalid("version", "GET …/pose takes no ?version: the recorded pose lives "
-                          "outside the versions, and its map_version is the version it was "
-                          "located in")
-        self.s.store.require(name)
-        return body({"map": name, **nav.recorded_pose(self.s.store, name)})
+        out = {"map": name, "map_version": v["version"], "scale_source": v["scale_source"],
+               "scale_sigma_rel": v["scale_sigma_rel"], "frames": results}
+        if work is not None:
+            self.s.store.require(name)  # deleted meanwhile: this update never makes a map
+            out["job"] = self._submit(name, work).queued_view
+        return body(out)
 
     async def post_analyse(self, request: Request) -> Response:
         analyser = self.s.analyser

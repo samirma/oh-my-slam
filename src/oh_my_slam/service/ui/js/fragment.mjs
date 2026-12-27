@@ -1,9 +1,11 @@
 // The selection as the URL's fragment (ui.md §3):
 // #map=<name>&version=<n|latest>&view=<plan|3d|jobs|versions|service>&select=<kind>:<id>&job=<id>
-// each value percent-encoded; unknown keys are ignored.
+// each value percent-encoded; unknown keys and kinds are ignored. The input image (ui.md §13) is
+// not part of it, chosen or not.
 
 export const VIEWS = ['plan', '3d', 'jobs', 'versions', 'service'];
 const KEYS = ['map', 'version', 'view', 'select', 'job'];
+const KINDS = ['object', 'surface', 'passage', 'region', 'frontier', 'camera'];
 
 // The fragment of a selection {map, version ('latest' or a number), view, select: {kind, id},
 // job}; absent values are left out.
@@ -11,7 +13,7 @@ export function writeFragment(sel) {
   const parts = [];
   for (const key of KEYS) {
     let v = sel[key];
-    if (key === 'select') v = v ? `${v.kind}:${v.id}` : null;
+    if (key === 'select') v = v && KINDS.includes(v.kind) ? `${v.kind}:${v.id}` : null;
     if (v === null || v === undefined || v === '') continue;
     parts.push(`${key}=${encodeURIComponent(String(v))}`);
   }
@@ -41,7 +43,7 @@ export function readFragment(hash) {
       if (VIEWS.includes(value)) out.view = value;
     } else if (key === 'select') {
       const colon = value.indexOf(':');
-      if (colon > 0) out.select = { kind: value.slice(0, colon), id: value.slice(colon + 1) };
+      if (KINDS.includes(value.slice(0, Math.max(colon, 0)))) out.select = { kind: value.slice(0, colon), id: value.slice(colon + 1) };
     } else if (value !== '') {
       out[key] = value;
     }

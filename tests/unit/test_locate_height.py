@@ -32,8 +32,7 @@ def test_a_locate_on_a_camera_height_scale(client: Client) -> None:  # noqa: F81
     def locate(height: float) -> dict[str, Any]:
         data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam",
                                              "height_above_floor_m": height,
-                                             "height_sigma_m": 0.01}],
-                                 "record": False}, {"q": img})
+                                             "height_sigma_m": 0.01}]}, {"q": img})
         r = client.http.post("/api/maps/m/locate", content=data,
                              headers={"content-type": ctype})
         assert r.status_code == 200, r.text

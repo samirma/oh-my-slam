@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import threading
 import time
 from collections.abc import Callable
@@ -15,6 +13,7 @@ from rpl_api import Api, ApiError, Part
 from rpl_episode import Episode, Event, Frame
 from rpl_geometry import Arr, inv_T
 from rpl_images import mime
+from rpl_keyframes import Ledger, held, version_read
 
 TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 # the gate the skill sends (specs/evaluation.md, C6); an empty accept_if checks nothing
@@ -90,7 +89,6 @@ class LocateObs:
     response: dict[str, Any]
     seconds: float
     source: str  # plan | fallback
-    with_prior: bool = False  # the request's frames carried priors
 
 
 @dataclass
@@ -101,7 +99,9 @@ class Record:
     capabilities: list[str]
     sent: list[str] = field(default_factory=list)
     jobs: list[JobObs] = field(default_factory=list)
+    # the keyframes of each committed version (rpl_keyframes.Ledger.commit)
     frames: dict[int, dict[str, Any]] = field(default_factory=dict)
+    shifts: list[dict[str, Any]] = field(default_factory=list)  # frame.shift (Ledger.shifts)
     objects: dict[int, dict[str, Any]] = field(default_factory=dict)
     locates: list[LocateObs] = field(default_factory=list)
     probe_versions: list[tuple[float, int]] = field(default_factory=list)
@@ -131,10 +131,6 @@ class Record:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def digest(frames_body: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(frames_body["frames"], sort_keys=True).encode()).hexdigest()
-
-
 class Replayer:
     def __init__(self, api: Api, episode: Episode, mode: str, capabilities: list[str],
                  map_name: str, options: Options) -> None:
@@ -143,6 +139,7 @@ class Replayer:
         self.rec = Record(episode.id, mode, map_name, sorted(capabilities))
         self.by_name = {f.name: f for f in episode.all_frames()}
         self.path = MAP.format(name=map_name)
+        self.ledger = Ledger(self.locate_again if "O5" in self.caps else None)
         self.anchor_run: str | None = None
         self.probe_frame: Frame | None = None
         # analysis.label_match: the truth labels of the objects in a frame's view, sent as
@@ -212,21 +209,21 @@ class Replayer:
         return {"cameras": cams, "frames": entries}, parts
 
     # ---- reads ----------------------------------------------------------------------------
-    def read_frames(self, version: int | None, api: Api | None = None) -> dict[str, Any]:
-        params = None if version is None else {"version": version}
-        body, _ = (api or self.api).call("GET", self.path + "/frames", "GET frames", "Frames",
-                                         params=params)
-        v = int(body["map_version"])
-        with self.rec.lock:
-            self.rec.frames.setdefault(v, body)
-        return dict(body)
-
     def locate(self, frames: list[Frame], api: Api | None = None) -> tuple[dict[str, Any], float]:
         body, parts = self.body_and_parts(frames)
-        body["record"] = False
         res, s = (api or self.api).call("POST", self.path + "/locate", "POST locate", "Locate",
                                         body=body, parts=parts)
         return dict(res), s
+
+    def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
+        """Images of earlier updates located in ``version``, without a prior (evaluation.md
+        "Keyframe poses")."""
+        body, parts = self.body_and_parts([self.by_name[n] for n in names])
+        for entry in body["frames"]:
+            entry["prior"] = {"trust": "none"}
+        res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
+                               body={**body, "version": version}, parts=parts)
+        return list(res["frames"])
 
     def analyse(self, f: Frame, T_map_cam: list[list[float]] | None = None,
                 api: Api | None = None, labels: list[str] | None = None
@@ -266,11 +263,10 @@ class Replayer:
         api = self.api.clone()
         while not stop.wait(self.opt.probe_interval_s):
             try:
-                body = self.read_frames(None, api)
-                v = int(body["map_version"])
+                v, d = version_read(api, self.path, self.caps)
                 with self.rec.lock:
                     self.rec.probe_versions.append((time.monotonic(), v))
-                    self.rec.digests.setdefault(v, digest(body))
+                    self.rec.digests.setdefault(v, d)
                 if self.probe_frame is not None and "O5" in self.caps:
                     _, s = self.locate([self.probe_frame], api)
                     self.rec.busy_locate_s.append(s)
@@ -290,13 +286,12 @@ class Replayer:
             self.rec.digests.clear()
         for v, d in sorted(pending.items()):
             try:
-                body, _ = self.api.call("GET", self.path + "/frames", "GET frames", "Frames",
-                                        params={"version": v})
+                again = version_read(self.api, self.path, self.caps, v)
             except ApiError as e:
                 if e.code != "version_gone":
                     raise
                 continue
-            self.rec.consistency.append(int(body["map_version"]) == v and digest(body) == d)
+            self.rec.consistency.append(again == (v, d))
 
     # ---- one update -----------------------------------------------------------------------
     def update(self, event: Event, frames: list[Frame]) -> JobObs:
@@ -349,11 +344,11 @@ class Replayer:
             if prober.is_alive():
                 prober.join()
         self.rec.sent.extend(obs.names)
-        for key in ("provisional_version", "result_version"):
-            if job.get(key) is not None:
-                self.read_frames(int(job[key]))
         self.check_consistency()
         result = job.get("result_version")
+        if result is not None:
+            self.rec.frames[int(result)] = self.ledger.commit(
+                job, lambda n: self.by_name[n].camera_id)
         if result is not None and "O8" in self.caps:
             objs, _ = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
                                     params={"version": result})
@@ -361,6 +356,8 @@ class Replayer:
         if result is not None and "O6" in self.caps:  # grid.id_stability: one grid per version
             self.rec.grids[int(result)] = self.grid_at(int(result))[0]
         self.idle_probes(job)
+        if result is not None:
+            self.rec.shifts += self.ledger.shifts(job)
         return obs
 
     def idle_probes(self, job: dict[str, Any]) -> None:
@@ -394,12 +391,8 @@ class Replayer:
                 raise
             self.rec.warnings.append(f"locate before the map exists: {len(frames)} frames")
             return
-        self.rec.locates.append(LocateObs([f.name for f in frames], res, s, source,
-                                          with_prior=self.mode == "metric"))
+        self.rec.locates.append(LocateObs([f.name for f in frames], res, s, source))
         self.idle_locate(s, len(frames))
-        v = int(res["map_version"])
-        if v not in self.rec.frames:
-            self.read_frames(v)
 
     # ---- the whole replay -----------------------------------------------------------------
     def run(self) -> Record:
@@ -435,10 +428,10 @@ class Replayer:
     def final_reads(self) -> None:
         summary, _ = self.api.call("GET", self.path, "GET map", "MapSummary")
         self.rec.summary = summary
-        frames = self.read_frames(None)
-        keyframes = [r for r in frames["frames"] if r["name"] in self.by_name]
+        latest = self.rec.frames[max(self.rec.frames)]
+        keyframes = latest["frames"]
         if "O5" in self.caps and not any(lo.source == "plan" for lo in self.rec.locates):
-            kept = {r["name"] for r in keyframes}
+            kept = set(held(latest))
             rest = [self.by_name[n] for n in self.rec.sent if n not in kept]
             for i in range(0, len(rest), self.opt.locate_batch):
                 self.plan_locate(rest[i:i + self.opt.locate_batch], "fallback")
@@ -466,9 +459,9 @@ class Replayer:
         if "O2" in self.caps:
             self.rec.versions, _ = self.api.call("GET", self.path + "/versions",
                                                  "GET versions", "Versions")
-            latest = int(summary["latest_version"])
-            if latest >= 2:
+            newest = int(summary["latest_version"])
+            if newest >= 2:
                 res, self.rec.revert_s = self.api.call(
                     "POST", self.path + "/revert", "POST revert", "MapSummary",
-                    body={"to_version": latest - 1})
-                self.rec.revert_ok = int(res["map_version"]) == latest + 1
+                    body={"to_version": newest - 1})
+                self.rec.revert_ok = int(res["map_version"]) == newest + 1

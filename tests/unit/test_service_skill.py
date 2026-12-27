@@ -49,4 +49,4 @@ def test_every_endpoint_carries_the_groups_api_md_names() -> None:
     doc = build("test")
     assert doc["paths"]["/api/health"]["get"]["tags"] == ["base"]
     assert doc["paths"]["/api/jobs/{id}"]["delete"]["tags"] == ["O3", "O3-jobs"]
-    assert "| `GET /api/maps/{name}/frames` | O1 |" in skill.render()
+    assert "| `GET /api/maps/{name}/objects` | O8 |" in skill.render()

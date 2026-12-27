@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
-import hashlib
 import itertools
 import json
 import math
@@ -44,6 +43,7 @@ from rpl_console import PARAMETERS as CONSOLE
 from rpl_console import Consoles, parameters
 from rpl_floorplan import poly_distance
 from rpl_geometry import umeyama
+from rpl_keyframes import Ledger, held, version_read
 from rpl_metrics import fusion_per_frame, grid_id_matches, layer
 from rpl_targets import DEFAULT_TARGETS, Targets, compare, judge, reduce
 from rpl_validate import DEFAULT_SCHEMA, Validator
@@ -68,7 +68,6 @@ REDUCE = {
     "grid.camera_cells_free": "share", "objects.id_stability": "share",
     "objects.label_agreement": "share", "objects.centre_error": "median",
     "revert.latency": "max", "operator.lists_latency": "max",
-    "operator.frame_image_latency": "max",
 }
 PARTS = {
     "frame.shift": {"pos_m": "median", "rot_deg": "median"},
@@ -89,14 +88,15 @@ BASIS = {
     "objects.centre_error": "split runs against the one-update run, aligned on shared keyframes "
                             "(no truth)",
     "objects.label_agreement": "split runs against the one-update run, paired by geometry",
+    "frame.shift": "images of earlier updates located without a prior in each version and the "
+                   "one before it, beyond the stated gauge shift; each run's frame_shift states "
+                   "the images tried and left out per pair",
     "objects.id_stability": "present objects at the same place in consecutive versions",
     "update.later_wins": "office_sequence split runs, examples/ground_truth absent objects",
     "operator.lists_latency": "GET /api/maps and GET /api/jobs (limit 100) after the data "
                               "folder was topped up to 50 maps (one-frame filler maps beside "
                               "the runs' maps, the largest standing for the house-sized one) "
                               "and 100 kept jobs (cancelled filler updates)",
-    "operator.frame_image_latency": "every keyframe of each run's latest version (the reference "
-                                    "captures' maps standing for the house-sized one)",
     "operator.console_load": "two console sessions (ui.md section 9 reference session) on each "
                              "split run's map (several updates; its keyframes stated under the "
                              "run's console_load): locate of its keyframes and its grid and "
@@ -106,9 +106,9 @@ BASIS = {
 TRUTH = "needs simulator truth: tools/replay_eval/replay_eval.py"
 NOT_MEASURED = {
     "locate.median_pos_error": TRUTH, "locate.ambiguity_flagged": TRUTH,
-    "locate.sigma_right_median": TRUTH, "locate.nearest_view": TRUTH + " (frames with priors)",
-    "locate.sigma_containment": TRUTH, "locate.sigma_tightness": TRUTH,
-    "locate.sigma_tightness_bound": TRUTH, "update.sigma_tightness": TRUTH,
+    "locate.sigma_right_median": TRUTH, "locate.sigma_containment": TRUTH,
+    "locate.sigma_tightness": TRUTH, "locate.sigma_tightness_bound": TRUTH,
+    "update.sigma_tightness": TRUTH,
     "update.sigma_tightness_bound": TRUTH,
     "update.sigma_containment": TRUTH, "update.sigma_containment_kept": TRUTH,
     "scale.error_metric": TRUTH + " (metric priors)",
@@ -368,31 +368,6 @@ class Samples:
             self.contracts.setdefault(k, []).extend(v)
 
 
-def digest(frames_body: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(frames_body["frames"], sort_keys=True).encode()).hexdigest()
-
-
-def angle_deg(Ra: np.ndarray, Rb: np.ndarray) -> float:
-    c = (float(np.trace(Ra.T @ Rb)) - 1.0) / 2.0
-    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
-
-
-def frame_shift(a: dict[str, Any], b: dict[str, Any], gauge: dict[str, Any] | None,
-                s: Samples) -> None:
-    """frame.shift: each keyframe fused in version ``a`` and present in ``b``, beyond the stated
-    gauge shift."""
-    g = gauge or {"translation_m": 0.0, "rotation_deg": 0.0}
-    after = {r["name"]: r for r in b["frames"]}
-    for r in a["frames"]:
-        if r.get("pose_state", "fused") != "fused" or r["name"] not in after:
-            continue
-        Ta, Tb = np.asarray(r["T_map_cam"]), np.asarray(after[r["name"]]["T_map_cam"])
-        s.add("frame.shift#pos_m", max(0.0, float(np.linalg.norm(Tb[:3, 3] - Ta[:3, 3]))
-                                       - float(g["translation_m"])))
-        s.add("frame.shift#rot_deg", max(0.0, angle_deg(Ta[:3, :3], Tb[:3, :3])
-                                         - float(g["rotation_deg"])))
-
-
 def present(objs: dict[str, Any]) -> list[dict[str, Any]]:
     return [o for o in objs["objects"] if o.get("state") != "struck"]
 
@@ -451,7 +426,7 @@ def camera_cells(grid: dict[str, Any], frames: dict[str, Any], cams: dict[str, A
 
 
 OUTLINE_REACH_PX = 2  # how far from a footprint's edge its outline may be drawn
-OUTLINE_MIN_SHARE = 0.5  # of a footprint's edge, found drawn (a keyframe's mark covers a little)
+OUTLINE_MIN_SHARE = 0.5  # of a footprint's edge, found drawn (another outline may cover a little)
 
 
 def footprint(o: dict[str, Any]) -> Any:
@@ -617,6 +592,8 @@ class Runner:
         self.jobs: list[dict[str, Any]] = []
         self.probe: Path | None = None
         self.console_info: dict[str, Any] | None = None  # operator.console_load's map, stated
+        self.ledger = Ledger(self.locate_again if "O5" in caps else None)
+        self.shifts: list[dict[str, Any]] = []  # frame.shift: the images of each pair, stated
 
     def body(self, paths: list[Path]) -> tuple[dict[str, Any], list[Part]]:
         parts = [(f"f{i}", p.name, p.read_bytes(),
@@ -628,10 +605,16 @@ class Runner:
 
     def locate(self, paths: list[Path]) -> tuple[dict[str, Any], float]:
         body, parts = self.body(paths)
-        body["record"] = False
         res, sec = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
                                  body=body, parts=parts)
         return dict(res), sec / len(paths)
+
+    def locate_again(self, names: list[str], version: int) -> list[dict[str, Any]]:
+        """Images of earlier updates located in ``version`` (evaluation.md "Keyframe poses")."""
+        body, parts = self.body([self.c.folder / n for n in names])
+        res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
+                               body={**body, "version": version}, parts=parts)
+        return list(res["frames"])
 
     def dry_run(self, paths: list[Path]) -> float:
         """A dry run of ``paths`` (O10), its seconds per frame."""
@@ -640,17 +623,10 @@ class Runner:
                                params={"dry_run": 1}, body=body, parts=parts)
         return sec / len(paths)
 
-    def read_frames(self, version: int | None) -> dict[str, Any]:
-        params = None if version is None else {"version": version}
-        body, _ = self.api.call("GET", self.path + "/frames", "GET frames", "Frames",
-                                params=params)
-        return dict(body)
-
     def beside_job(self, job: dict[str, Any], sessions: bool, seen: dict[int, Any]) -> None:
         """One read and timed locate (and dry run) beside a job still running, before its next poll."""
         with contextlib.suppress(ApiError):  # the map may not exist yet
-            fb = self.read_frames(None)
-            seen.setdefault(int(fb["map_version"]), digest(fb))
+            seen.setdefault(*version_read(self.api, self.path, self.caps))
             if "O5" in self.caps and self.probe is not None and job["state"] not in TERMINAL:
                 _, sec = self.locate([self.probe])
                 if sessions:  # its own group (under_load_ratios)
@@ -707,23 +683,21 @@ class Runner:
             self.s.check("contract.job_survives_disconnect", job["state"] in TERMINAL - {"failed"})
         for v, d in seen.items():  # reads atomic: the same version reads the same again
             try:
-                again = self.read_frames(v)
+                again = version_read(self.api, self.path, self.caps, v)
             except ApiError as e:
                 if e.code != "version_gone":
                     raise
                 continue
-            ok = int(again["map_version"]) == v and digest(again) == d
+            ok = again == (v, d)
             self.s.add("reads.atomic", ok)
             self.s.check("contract.reads_atomic", ok)
         if t_readable is not None:
             self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
         if job["state"] == "committed":
-            after = None
-            with contextlib.suppress(ApiError, TypeError):  # its size bounds the metric
-                after = self.read_frames(int(job["result_version"]))
-            per = fusion_per_frame(job, t0, t_fusing, t_end,
-                                   None if after is None else len(after["frames"]))
+            after = self.ledger.commit(job, lambda _: "cam")
+            self.frames[int(job["result_version"])] = after
+            per = fusion_per_frame(job, t0, t_fusing, t_end, len(held(after)))
             if per is not None:
                 self.s.add("fusion.time_per_frame", per)
             measured = t_end - t_post
@@ -799,35 +773,21 @@ class Runner:
         for sec in busy[1]:
             self.s.add("operator.console_load#reads_s", sec)
 
-    def operator_contracts(self, version: int) -> None:
-        """The O11 contracts of evaluation.md on this run's map: the map list names it, every
-        kept version's job is answered, and every keyframe of ``version`` has an image."""
+    def operator_contracts(self) -> None:
+        """The O11 contracts of evaluation.md on this run's map: the map list names it, and
+        every job of the run is answered."""
         maps, _ = self.api.call("GET", "/api/maps", "GET maps", "Maps")
         self.s.check("contract.o11_maps_listed",
                      self.name in {m["name"] for m in maps["maps"]})
-        if "O2" in self.caps:
-            vs, _ = self.api.call("GET", self.path + "/versions", "GET versions", "Versions")
-            for v in vs["versions"]:
-                if v.get("job_id") is None:
-                    continue
-                try:
-                    self.api.call("GET", f"/api/jobs/{v['job_id']}", "GET job", "Job")
-                    ok = True
-                except ApiError:
-                    ok = False
-                self.s.check("contract.o11_version_jobs", ok)
-        for f in self.frames[version]["frames"]:
+        for j in self.jobs:
             try:
-                data, sec = self.api.call("GET", self.path + "/frames/image", "GET frame image",
-                                          None, params={"version": version, "frame": f["name"]})
-                ok = is_image(data)
-                self.s.add("operator.frame_image_latency", sec)
+                self.api.call("GET", f"/api/jobs/{j['job_id']}", "GET job", "Job")
+                ok = True
             except ApiError:
                 ok = False
-            self.s.check("contract.o11_frame_images", ok)
+            self.s.check("contract.o11_jobs_answered", ok)
 
     def reads(self, version: int) -> None:
-        self.frames[version] = self.read_frames(version)
         objs = None
         if "O8" in self.caps:
             objs, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects",
@@ -848,6 +808,14 @@ class Runner:
             png, _ = self.api.call("GET", self.path + "/birdseye.png", "GET birdseye.png",
                                    params={"version": version})
             self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs, png))
+
+    def frame_shift(self, job: dict[str, Any]) -> None:
+        """frame.shift of the job just committed; the images of each pair stated in the result."""
+        for pair in self.ledger.shifts(job):
+            for pos, rot in pair.pop("samples"):
+                self.s.add("frame.shift#pos_m", pos)
+                self.s.add("frame.shift#rot_deg", rot)
+            self.shifts.append(pair)
 
     def under_load_ratios(self) -> dict[str, Any] | None:
         """interactive.latency_under_load#ratio over the run's idle median: one for the updates
@@ -880,7 +848,6 @@ class Runner:
         paths = self.c.frames()
         chunks = split(len(paths), self.how, self.c.splits_from_truth[0]
                        if self.how == "truth" else None)
-        gauges: dict[int, Any] = {}
         for k, idx in enumerate(chunks):
             # the last update of a split run runs beside two console sessions (evaluation.md
             # operator.console_load): interactive.latency_under_load must still hold
@@ -890,11 +857,10 @@ class Runner:
                                sessions=beside and "O11" in self.caps)
             v = job.get("result_version")
             if v is not None:
-                gauges[int(v)] = (job.get("quality") or {}).get("gauge_shift")
                 self.reads(int(v))
+                self.frame_shift(job)
         versions = sorted(self.frames)
         for a, b in itertools.pairwise(versions):
-            frame_shift(self.frames[a], self.frames[b], gauges.get(b), self.s)
             if a in self.grids and b in self.grids:
                 for ok in grid_id_matches(self.grids[a], self.grids[b]):
                     self.s.add("grid.id_stability", ok)
@@ -902,7 +868,7 @@ class Runner:
             object_ids(a, b, self.s)
         beside_sessions = self.under_load_ratios()
         if versions and "O5" in self.caps:
-            kf = {r["name"] for r in self.frames[versions[-1]]["frames"]}
+            kf = set(held(self.frames[versions[-1]]))
             mine = [p for p in paths if p.name in kf][:LOCATE_BATCH]
             if mine:
                 res, sec = self.locate(mine)
@@ -910,9 +876,9 @@ class Runner:
                 for r in res["frames"]:
                     self.s.add("locate.recall", r["status"] == "located")
         if versions and "O11" in self.caps:
-            self.operator_contracts(versions[-1])
+            self.operator_contracts()
             if self.how != "single":  # on the maps of several updates
-                kf = {r["name"] for r in self.frames[versions[-1]]["frames"]}
+                kf = set(held(self.frames[versions[-1]]))
                 self.console_load(versions[-1], [p for p in paths if p.name in kf][
                     :LOCATE_BATCH], len(kf))
         if "O2" in self.caps and len(versions) >= 2:
@@ -930,18 +896,12 @@ class Runner:
                 "frames": self.frames[versions[-1]] if versions else None,
                 "objects": self.objects[-1] if self.objects else None,
                 "console_load": self.console_info, "update_beside_sessions": beside_sessions,
-                "headings": turned}
+                "headings": turned, "frame_shift": self.shifts}
 
     def finish(self, keep: bool) -> None:
         if not keep:
             with contextlib.suppress(ApiError):
                 self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
-
-
-def is_image(data: Any) -> bool:
-    """A JPEG or PNG file's bytes."""
-    return isinstance(data, bytes) and (data[:3] == b"\xff\xd8\xff"
-                                        or data[:8] == b"\x89PNG\r\n\x1a\n")
 
 
 # evaluation.md "Lists": below these counts operator.lists_latency is not measured

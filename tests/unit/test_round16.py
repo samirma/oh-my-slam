@@ -630,7 +630,7 @@ def test_a_gated_job_reports_the_poses_it_would_commit(client: Client) -> None: 
     res = [r["prior_residual_m"] for r in done["inputs"]
            if r["status"] == "registered" and r["prior_residual_m"] is not None]
     assert q["max_displacement_m"] == max(res)
-    frames = {f["name"]: f for f in client.get("/api/maps/c/frames", "Frames")["frames"]}
+    frames = {f["name"]: f for f in client.version("c")["frames"]}
     for r in done["inputs"]:
         if r["status"] == "registered":
             assert np.allclose(frames[r["name"]]["T_map_cam"], r["T_map_cam"], atol=1e-5)

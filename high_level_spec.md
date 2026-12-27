@@ -13,8 +13,9 @@ runs the robot, must be able to check what it acts on, and makes, extends and de
 hand. The operator is served by the **operator
 console** (§6, [specs/ui.md](specs/ui.md)), a web page over the same API. The
 operator is not a second client: the console adds no map feature. It changes a map only on an
-explicit action of the operator, never by itself or as a side effect of viewing. It shows what the client contract already provides, and needs three reads of
-its own (api.md §10): the map list, the job list and a keyframe's image.
+explicit action of the operator, never by itself or as a side effect of viewing. It shows what the
+client contract already provides. Of its own it needs two reads (api.md §10: the map list and the
+job list) and locate's `update_map` (api.md §6).
 
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
@@ -35,7 +36,8 @@ by the language model:
 **Pruning.** A response field that no skill script reads is a candidate for removal. The skill
 publishes the fields its client reads, and the rest are pruned in a later minor version. The
 console is never a reason to keep a field: it shows whatever a body holds (ui.md §3). Only the
-operator reads themselves (api.md §10), which the skill does not call, are outside this rule.
+operator reads (api.md §10) and locate's `update_map` with its `job` (api.md §6), which the skill
+does not use, are outside this rule.
 
 This document states requirements. Detailed decisions are recorded in `README.md` and must not
 contradict it. Examples of such decisions: defaults, thresholds, encodings, palette.
@@ -63,7 +65,7 @@ Each row is something the skill needs. Each row's test is in §11.
 | C5 | To undo an update that made the map worse, in seconds. | Revert to a kept version (api.md §5) |
 | C6 | To reject an update automatically when it would damage the map. | Quality report and `accept_if` gate (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
-| C8 | Where the camera is, with an uncertainty and a warning when the answer is ambiguous. | Locate (api.md §6) |
+| C8 | Where the camera is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
 | C9 | Where the robot can go: free, occupied and unknown floor, the frontiers, rooms and doorways. | Navigation grid (map.md §6) |
 | C10 | The objects of the scene: what, where, how big, their real colour, whether they moved. | Object records (map.md §5) |
 | C11 | What the camera sees now, without changing the map: objects, points, and a range scan. | Frame analysis (api.md §7) |
@@ -77,13 +79,14 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | # | The operator needs | Provided by |
 | --- | --- | --- |
 | U1 | To choose a map and one of its versions without knowing their names. | Map list (api.md §10), versions; pickers (ui.md §3) |
-| U2 | To see the map as the robot uses it: where it may drive, where its cameras stood, which objects it holds and where. | Plan view and 3-D view (ui.md §4–§5) |
+| U2 | To see the map as the robot uses it: where it may drive, which objects it holds and where. | Plan view and 3-D view (ui.md §4–§5) |
 | U3 | To see how far each number can be trusted: the scale's source and sigma, pose, object, support-surface and passage sigmas, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
-| U4 | To see what became of each frame of an update, and why, beside the frame's image. | Job list and frame image (api.md §10); jobs view (ui.md §7) |
+| U4 | To see what became of each frame of an update, and why. | Job list (api.md §10); jobs view (ui.md §7) |
 | U5 | To see whether the service is healthy and what it is busy with. | Service view (ui.md §8) |
 | U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
 | U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
 | U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
+| U9 | To see where the camera of an image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate an image (ui.md §13), locate (api.md §6) |
 
 ## 3. Frames and units
 
@@ -165,10 +168,10 @@ Every JSON body follows [specs/api.schema.json](specs/api.schema.json), a flat, 
 Schema (draft 2020-12). Each response names its schema version in `schema`. A change that
 removes or renames a field raises the major version, as does one that narrows a field's allowed
 values or changes its meaning — **except** while there is one client updated in step with the
-service, when a value narrowing or meaning change may ship in a minor of the same `oms/2.x` line
-if the client update lands in the same step and the minor's entry below explicitly records the
-narrowing or meaning change (as in oms/2.2 and oms/2.5 below). Those recorded in-step minors are
-the exceptions to value/meaning compatibility; every other minor only adds fields or enum
+service, when a removal, value narrowing or meaning change may ship in a minor of the same
+`oms/2.x` line if the client update lands in the same step and the minor's entry below explicitly
+records it (as in oms/2.2, oms/2.5 and oms/2.25 below). Those recorded in-step minors are the
+exceptions to compatibility; every other minor only adds fields or enum
 values, or changes no schema shape. The skill's client is written
 against this schema.
 
@@ -191,21 +194,22 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.13 | Texture-aliasing guards in registration and locate; no drift correction from one view; `prior_residual_sent_*`, `inlier_floor_share`, locate's `prior_residual_*`, `drift_correction.held` and `agreeing_frames`; ignored pixels never filled before a model sees the image | map.md §2, §1; api.md §4, §6, §7 |
 | oms/2.14 | The keyframe depth scale, measured by motion stereo: `stereo_scale` | map.md §1, §2; api.md §4 |
 | oms/2.15 | Body links: a frame's `body`, a camera's `body_mount`, `body_link`, `stereo_scale.link_neighbours`; link-measured scales as evidence of a map's scale (`scale_source` `baseline`) | api.md §4; map.md §1, §2 |
-| oms/2.16 | A depth contradiction rejects frames (`reason` `depth_inconsistent`, `depth_inconsistent_with`) or marks a stored keyframe suspect (`quality.suspect_keyframes`, `depth_suspect_version`) instead of rejecting the whole update; `depth_pairs[].outcome` | map.md §4; api.md §4 |
+| oms/2.16 | A depth contradiction rejects frames (`reason` `depth_inconsistent`, `depth_inconsistent_with`) or marks a stored keyframe suspect (`quality.suspect_keyframes`) instead of rejecting the whole update; `depth_pairs[].outcome` | map.md §4; api.md §4 |
 | oms/2.17 | A locate frame's `depth`: `depth_check`, the locate reason `depth_inconsistent`; rivals' `outside_prior` | api.md §6 |
 | oms/2.18 | The prior scale (`quality.prior_scale`, `quality.replaced`); odometry epochs (`odometry_epoch`, `drift_correction.restarted`); the reference sigma; locate's prior placement (`prior_residual_placed_*`) | map.md §1, §2, §4; api.md §3, §4, §6 |
 | oms/2.19 | No new shape: a depth pair fails only on a supported contradiction; a thin rotation-only fit is kept at its prior | map.md §4, §2 |
-| oms/2.20 | The operator console and its reads (O11): `GET /api/maps`, `GET /api/jobs`, `GET …/frames/image`, the error `frame_not_found`. No new shape: how long a job is kept; the order of the frames read. Additive optional fields (present from oms/2.20, optional in the schema so earlier minors validate): `nearest_view` `sigma_pos_m` and `sigma_rot_deg`; support-surface `sigma_height_m` and `sigma_polygon_m`; passage `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` | ui.md; api.md §10, §4, §6, §9; map.md §5–§6 |
+| oms/2.20 | The operator console and its reads (O11): `GET /api/maps`, `GET /api/jobs`. Additive optional fields (present from oms/2.20, optional in the schema so earlier minors validate): support-surface `sigma_height_m` and `sigma_polygon_m`; passage `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` | ui.md; api.md §10; map.md §5–§6 |
 | oms/2.21 | Meaning change accepted within a minor because the single client is updated in step: an input's `depth_scale` is the factor applied to its content in place of k, so it is also present for a confident measured scale (`stereo_scale.judged` false), not only for the floor check's. No new shape: that content rule; silhouettes left out of the depth-consistency counts between two new `metric` frames, and the fewest of them rejected | map.md §1, §2, §4; api.md §4 |
 | oms/2.22 | Reject the union of tied minimum depth covers. Add `rotation_inconsistent` as a frame rejection reason for rotation repair without priors, and `prediction_uncertain` on dry-run frames | map.md §2, §4; api.md §4; ui.md §12 |
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
+| oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: `GET …/frames`, `GET …/frames/image` and the error `frame_not_found`; `GET …/pose`, locate's `record` and the error `no_pose`; locate's `nearest_view`. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
 
 ## 8. Concurrency and latency
 
-* **Reads.** Reads never wait for an update. These are map summary, objects, grid, frames,
-  bird's-eye image, last pose, jobs, and versions (O2), and the operator reads (O11): map
-  list, job list and frame image.
+* **Reads.** Reads never wait for an update. These are map summary, objects, grid, points,
+  bird's-eye image, jobs, and versions (O2), and the operator reads (O11): map list and job
+  list.
 * **Interactive and bulk work.** Once `O3` is claimed, locate, frame analysis, dry runs and
   job registration run in the interactive lane, with priority over fusion in the bulk lane.
   Before `O3`, including `O3-jobs`, a single worker may instead give locate, frame analysis
@@ -216,9 +220,9 @@ behaviour of each entry is specified in the sections named, and only there.
   of the service ends it.
 * **Operator console.** Viewing only reads, within the per-page bounds of ui.md §9, and enters no
   lane. The robot's client is measured with consoles open: `operator.console_load`
-  (specs/evaluation.md). An update or a dry run the operator sends has no lane of its own: it
-  takes its turn with the robot's, so the console shows the active jobs and warns first
-  (ui.md §12).
+  (specs/evaluation.md). An update, a dry run or a locate the operator sends has no lane of its
+  own: it takes its turn with the robot's. Before an update the console shows the active jobs and
+  warns (ui.md §12).
 * **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
   * upload to frame readable in a map version: `update.readable_latency`;
   * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
@@ -226,7 +230,7 @@ behaviour of each entry is specified in the sections named, and only there.
 ## 9. Uncertainty
 
 Every estimate the skill acts on carries its uncertainty in the same response:
-* camera poses, including the keyframe pose in `nearest_view`: position and rotation sigmas;
+* camera poses: position and rotation sigmas;
 * a located camera: also its ambiguity, the distance to the second-best hypothesis;
 * object centres: a sigma, and whether each extent was seen in full or partially;
 * the map scale: its source and relative sigma;
@@ -235,8 +239,8 @@ Every estimate the skill acts on carries its uncertainty in the same response:
   polygon-boundary sigma (map.md §5); older estimates without them have unknown uncertainty;
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
 
-The console shows each of these beside the estimate it belongs to, never the estimate alone
-(ui.md §3–§6).
+An estimate the console shows has its uncertainty beside it, never the estimate alone
+(ui.md §3–§6, §13).
 
 ## 10. Constraints
 
@@ -330,9 +334,8 @@ These features are removed because the client never uses them.
   (O11, ui.md) is not that application: it is a page over the public API, with no
   route of its own beyond its files.
 * Video input and frame sampling (`-fps`).
-* PLY and PNG variants of update and locate, the bird's-eye layers option, and the "last known
-  camera". Two things remain: the bird's-eye image, as a versioned read, and the last
-  *recorded* pose (api.md §6).
+* PLY and PNG variants of update and locate, and the bird's-eye layers option. The bird's-eye
+  image remains, as a versioned read.
 * The map list as a call of the skill, and `agent_skill.md`. `SKILL.md` is a short API
   reference. The map list exists only as an operator read (`GET /api/maps`, api.md §10).
 * The rule to ask the user before updating an existing map.

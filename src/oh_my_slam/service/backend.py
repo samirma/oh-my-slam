@@ -133,15 +133,6 @@ class Backend(Protocol):
         """End the external engine's call of a running job (the service stops)."""
 
 
-def stored_image(mapper_dir: Path, internal: str) -> Path | None:
-    """A keyframe's stored colour image (the frame image read, api.md §10; README "Operator
-    console"), found without reading the map; None when the map no longer holds it."""
-    from oh_my_slam.mapping.anchored import KF_DIR
-
-    path = mapper_dir / KF_DIR / f"{internal}.jpg"
-    return path if path.is_file() else None
-
-
 def read_anchored(mapper_dir: Path) -> InternalMap:
     """A stored map as the derived reads see it: its frame is the map frame (metres), its
     keyframes' ids are the internal names, the depth of a keyframe is its grid at the map's depth

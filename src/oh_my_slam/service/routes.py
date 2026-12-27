@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 @dataclass(frozen=True)
 class Param:
     name: str
-    where: str  # "path" | "query" | "header"
+    where: str  # "path" | "query"
     type: str  # JSON Schema type
     description: str
     required: bool = False
@@ -31,7 +31,7 @@ class Endpoint:
     request: str | None = None  # $defs name of the body
     multipart: bool = False  # the body is the ``request`` part of a multipart form
     params: tuple[Param, ...] = field(default_factory=tuple)
-    media: str | None = None  # the media type(s), ", "-separated, of a body that is not JSON
+    media: str | None = None  # the media type of a body that is not JSON
     # an operator read (O11, api.md §10): in /api/openapi.json, not among SKILL.md's endpoints
     operator: bool = False
     # the capability groups (high_level_spec.md §12) api.md §2 names for it; () for the base
@@ -97,19 +97,6 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "target's derived reads", {200: "MapSummary"},
              ("map_not_found", "version_gone", "map_busy", "invalid_request",
               "payload_too_large"), request="RevertRequest", params=(MAP,), groups=("O2",)),
-    Endpoint("GET", "/api/maps/{name}/frames", "get_frames", "Keyframes and their poses",
-             {200: "Frames"}, ("map_not_found", "version_gone", "invalid_request"),
-             params=(MAP, VERSION), groups=("O1",)),
-    Endpoint("GET", "/api/maps/{name}/frames/image", "get_frame_image",
-             "A keyframe's stored colour image (O11, the operator console): the stored file's "
-             "bytes, with an ETag; frame_not_found when the version holds no keyframe of that "
-             "name (a rejected frame's image is not kept)", {200: None, 304: None},
-             ("map_not_found", "frame_not_found", "version_gone", "invalid_request"),
-             params=(MAP, VERSION, Param("frame", "query", "string", "The keyframe's name.",
-                                         required=True),
-                     Param("If-None-Match", "header", "string", "An ETag this read answered "
-                           "earlier: 304 with no body while the image still has it.")),
-             media="image/jpeg, image/png", operator=True, groups=("O11",)),
     Endpoint("GET", "/api/maps/{name}/objects", "get_objects", "Object records and support "
              "surfaces", {200: "Objects"}, ("map_not_found", "version_gone", "invalid_request"),
              params=(MAP, VERSION), groups=("O8",)),
@@ -150,24 +137,20 @@ ENDPOINTS: tuple[Endpoint, ...] = (
                            "(default 200000); truncated says whether it applied.", minimum=1,
                            maximum=2000000, default=200000)), groups=("O6",)),
     Endpoint("GET", "/api/maps/{name}/birdseye.png", "get_birdseye_png",
-             "Bird's-eye image: the cloud, the objects' footprints with their ids and the "
-             "keyframe cameras seen from above; its text metadata records map_version and "
-             "pixel_to_map", {200: None}, ("map_not_found", "version_gone", "invalid_request"),
+             "Bird's-eye image: the cloud and the objects' footprints with their ids, seen from "
+             "above, no camera drawn; its text metadata records map_version and pixel_to_map", {200: None}, ("map_not_found", "version_gone", "invalid_request"),
              params=(MAP, VERSION), media="image/png", groups=("O1",)),
     Endpoint("GET", "/api/maps/{name}/birdseye", "get_birdseye",
              "The bird's-eye image's metadata: size, pixel_to_map and the version's "
              "scale_source and scale_sigma_rel", {200: "Birdseye"},
              ("map_not_found", "version_gone", "invalid_request"), params=(MAP, VERSION),
              groups=("O1",)),
-    Endpoint("POST", "/api/maps/{name}/locate", "post_locate", "Locate frames in the map",
+    Endpoint("POST", "/api/maps/{name}/locate", "post_locate", "Locate frames in the map; "
+             "the map does not change, unless update_map is true: then an ordinary update with "
+             "the same frames is queued too, and the answer carries its job",
              {200: "Locate"}, ("invalid_request", "camera_conflict", "map_not_found",
-                               "version_gone", "payload_too_large"),
+                               "version_gone", "inference_unavailable", "payload_too_large"),
              request="LocateRequest", multipart=True, params=(MAP,), groups=("O5",)),
-    Endpoint("GET", "/api/maps/{name}/pose", "get_pose",
-             "Last recorded pose, with the version it was located in and that version's scale; "
-             "takes no ?version (400 invalid_request, details.field version)", {200: "Pose"},
-             ("map_not_found", "no_pose", "version_gone", "invalid_request"), params=(MAP,),
-             groups=("O5",)),
     Endpoint("DELETE", "/api/maps/{name}", "delete_map", "Delete the map and its versions; "
              "map_busy while a job of the map is queued or running (never cancels a job)",
              {204: None}, ("map_not_found", "map_busy", "invalid_request"), params=(MAP,),

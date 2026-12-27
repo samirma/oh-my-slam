@@ -16,8 +16,8 @@ const flush = async () => { for (let i = 0; i < 20; i++) await null; };
 const T = [[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3], [0, 0, 0, 1]];
 
 test('what disables a write: no answer, a missing group, the inference server', () => {
-  const health = (state, capabilities = ['O1', 'O2', 'O3-jobs', 'O10']) => ({ health: { capabilities, inference: { state } }, down: false });
-  for (const w of ['update', 'check', 'remove', 'cancel']) {
+  const health = (state, capabilities = ['O1', 'O2', 'O3-jobs', 'O5', 'O10']) => ({ health: { capabilities, inference: { state } }, down: false });
+  for (const w of ['update', 'check', 'remove', 'cancel', 'locate']) {
     assert.equal(writeOff(w, health('ready')), null, w);
     assert.equal(writeOff(w, { ...health('ready'), down: true }).key, 'off_down');
     assert.equal(writeOff(w, { health: null, down: false }).key, 'off_unknown');
@@ -25,7 +25,7 @@ test('what disables a write: no answer, a missing group, the inference server', 
   }
   assert.equal(writeOff('update', health('degraded')), null);
   for (const s of ['down', 'starting']) assert.deepEqual(writeOff('update', health(s)), { key: 'off_inference', vars: { state: s } });
-  assert.equal(writeOff('remove', health('down')), null); // a delete runs no model
+  for (const w of ['remove', 'locate']) assert.equal(writeOff(w, health('down')), null, w); // they run no model
   assert.equal(writeOff('check', health('ready', ['O1', 'O3'])).vars.group, 'O10');
 });
 
@@ -34,9 +34,8 @@ test('a map name: the service\'s rule, a name taken, one that differs by case al
     ['name_missing', 'name_invalid', 'name_invalid', 'name_invalid', 'name_taken', 'name_case', null]);
 });
 
-test('frame names are the files\', made unique, and new where the map holds them', () => {
+test('frame names are the files\', made unique', () => {
   assert.deepEqual(frameNames(['a.jpg', 'a.jpg', 'b']), ['a.jpg', 'a (2).jpg', 'b']);
-  assert.deepEqual(frameNames(['a.jpg', 'b'], new Set(['a.jpg', 'a (2).jpg', 'b'])), ['a (3).jpg', 'b (2)']);
 });
 
 test('labels and the camera height as typed', () => {
@@ -253,7 +252,7 @@ class FakeRequest {
   abort() { this.onabort(); }
 }
 
-test('the write function sends the writes of §12 alone and types the errors', async () => {
+test('the write function sends the writes of §12 and the locate of §13 alone and types the errors', async () => {
   const x = new FakeRequest({ status: 202, responseText: '{"job_id":"j"}' });
   const seen = [];
   const answer = send(...writes.update('a/b'), { body: 'B', request: () => x, onProgress: (a, b) => seen.push([a, b]) });
@@ -261,6 +260,7 @@ test('the write function sends the writes of §12 alone and types the errors', a
   assert.deepEqual(await answer, { status: 202, body: { job_id: 'j' } });
   assert.deepEqual([x.asked, x.body, seen], [['POST', '/api/maps/a%2Fb/updates'], 'B', [[1, 2]]]);
   assert.deepEqual(await send(...writes.deleteMap('m'), { request: () => new FakeRequest({ status: 204, responseText: '' }) }), { status: 204, body: null });
+  assert.equal(isWrite(...writes.locate('a/b')), true);
   const error = (status, responseText) => send(...writes.cancelJob('j'), { request: () => new FakeRequest({ status, responseText }) }).then(() => null, (e) => [e.code, e.message, e.status]);
   assert.deepEqual(await error(409, '{"error":{"code":"map_busy","message":"a job"}}'), ['map_busy', 'a job', 409]);
   assert.deepEqual(await error(502, '<html>'), ['http_502', 'HTTP 502', 502]);
@@ -272,7 +272,7 @@ test('the write function sends the writes of §12 alone and types the errors', a
   stop.abort();
   await assert.rejects(cut, { name: 'AbortError' });
   await assert.rejects(send(...writes.check('m'), { request: () => hung, signal: stop.signal }), { name: 'AbortError' });
-  for (const [m, p] of [['POST', '/api/maps/m/revert'], ['POST', '/api/maps/m/locate'], ['POST', '/api/frames/analyse'], ['DELETE', '/api/maps/m/versions'], ['GET', '/api/maps'], ['PUT', '/api/maps/m']]) {
+  for (const [m, p] of [['POST', '/api/maps/m/revert'], ['POST', '/api/frames/analyse'], ['DELETE', '/api/maps/m/versions'], ['GET', '/api/maps'], ['PUT', '/api/maps/m']]) {
     assert.equal(isWrite(m, p), false, p);
     await assert.rejects(send(m, p, { request: () => assert.fail('sent') }), /never sends/);
   }
@@ -280,7 +280,7 @@ test('the write function sends the writes of §12 alone and types the errors', a
 
 test('the reads kept of a deleted map are forgotten, the others stay', async () => {
   const loader = new Loader(async (path) => ({ body: path }));
-  for (const key of ['m|1|frames', 'n|1|frames']) loader.cache.set(key, { state: 'ok', body: key });
+  for (const key of ['m|1|objects', 'n|1|objects']) loader.cache.set(key, { state: 'ok', body: key });
   loader.forget((key) => key.startsWith('m|'));
-  assert.deepEqual([...loader.cache.keys()], ['n|1|frames']);
+  assert.deepEqual([...loader.cache.keys()], ['n|1|objects']);
 });

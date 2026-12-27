@@ -221,9 +221,9 @@ def test_validator_full_and_minimal() -> None:
     assert v.errors("Nope", {}) == ["unknown schema definition 'Nope'"]
     m = rpl_validate.Validator(use_jsonschema=False)
     assert not m.full
-    assert m.errors("Frames", {"schema": "oms/2.1", "map": "m", "map_version": 1, "frames": [],
+    assert m.errors("Locate", {"schema": "oms/2.1", "map": "m", "map_version": 1, "frames": [],
                                "scale_source": "priors", "scale_sigma_rel": 0}) == []
-    errs = m.errors("Frames", {"schema": "x/1"})
+    errs = m.errors("Locate", {"schema": "x/1"})
     assert any("scale_source" in e for e in errs) and any("does not match" in e for e in errs)
     assert m.errors("Health", [1]) == ["<root>: expected an object for Health"]
     m.defs["Mixed"] = {"required": ["a"], "allOf": [{"type": "object"}]}

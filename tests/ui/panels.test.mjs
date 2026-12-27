@@ -152,10 +152,9 @@ test('a job committed the newest of its provisional, result and latest versions'
 });
 
 test('the 3-D legend names every layer drawn, with its units, and the closer look while on', () => {
-  const plain = legend3d({ floor: 0.02, clip: 2.4 });
+  const plain = legend3d({ floor: 0.02, clip: 2.4, image: 'current' });
   const all = plain.map(([, t]) => t).join(' | ');
-  for (const want of ['clip above 2.40 m', 'frustum 0.25 m deep', '0.15 m deep', 'kept_at_prior: open', 'crossed',
-    'size_m (m)', 'floor_z_m 0.020 m: 1 m squares', 'x axis, 1 m', 'y axis, 1 m', 'z axis (up), 1 m']) {
+  for (const want of ['clip above 2.40 m', 'frustum 0.25 m deep', 'size_m (m)', 'floor_z_m 0.020 m: 1 m squares', 'x axis, 1 m', 'y axis, 1 m', 'z axis (up), 1 m']) {
     assert.ok(all.includes(want), want);
   }
   assert.ok(!all.includes('closer look'));
@@ -164,7 +163,6 @@ test('the 3-D legend names every layer drawn, with its units, and the closer loo
   assert.ok(all.includes('moved object: dashed arrow from moved_from_m to centre_m'));
   assert.ok(!all.includes('struck object'));
   assert.ok(legend3d({ struck: true }).some(([, t]) => t.includes('struck object (shown): box edges dotted')));
-  assert.ok(legend3d({ colourBy: 'camera_id' }).some(([, t]) => t.includes('coloured by camera_id')));
   assert.ok(legend3d({ colourMode: 'height' })[0][1].includes('height above floor_z_m'));
   assert.ok(legend3d({ clip: null })[0][1].includes('clip off: full height'));
 });

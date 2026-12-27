@@ -108,12 +108,12 @@ def test_versions_list_and_revert_commit_a_copy(client: Client) -> None:  # noqa
     raced = client.get("/api/maps/m/versions", "Versions")
     store.kept = real  # type: ignore[method-assign]
     assert raced == doc
-    v1 = client.get("/api/maps/m/frames?version=1", "Frames")
+    v1 = client.version("m", 1)
     s = _revert(client, 1)
     assert s["map_version"] == 4 and s["latest_version"] == 4 and s["frames"] == 1
     assert s["cameras"] == client.get("/api/maps/m?version=1", "MapSummary")["cameras"]
-    v4 = client.get("/api/maps/m/frames", "Frames")
-    assert v4["map_version"] == 4 and v4["frames"] == v1["frames"]
+    v4 = client.version("m")
+    assert v4["version"] == 4 and v4["frames"] == v1["frames"]
     assert v4["scale_source"] == v1["scale_source"]
     info = client.get("/api/maps/m/versions", "Versions")["versions"][-1]
     assert (info["kind"], info["job_id"], info["reverted_to"]) == ("revert", None, 1)
@@ -124,12 +124,12 @@ def test_versions_list_and_revert_commit_a_copy(client: Client) -> None:  # noqa
     fr, files = frames_for(client, [base_pose(25.0)], tag="d")
     job = client.update("m", fr, files)
     assert job["state"] == "committed" and job["base_version"] == 4
-    v5 = client.get("/api/maps/m/frames", "Frames")
+    v5 = client.version("m")
     assert [f["name"] for f in v5["frames"]] == ["a0", "d0"]
     assert v5["frames"][0]["T_map_cam"] == v1["frames"][0]["T_map_cam"]
     # a revert to the latest copies it too; a revert to a revert as well
     assert _revert(client, 4)["map_version"] == 6
-    assert client.get("/api/maps/m/frames", "Frames")["frames"] == v1["frames"]
+    assert client.version("m")["frames"] == v1["frames"]
 
 
 def test_revert_refusals(client: Client) -> None:  # noqa: F811
@@ -275,7 +275,7 @@ def _near_occupied(c: Client, name: str) -> int:
     rows, cols = np.nonzero(st == 2)
     xy = np.c_[ox + (cols + 0.5) * 0.05, oy + (rows + 0.5) * 0.05]
     cams = np.array([np.asarray(f["T_map_cam"])[:2, 3]
-                     for f in c.get(f"/api/maps/{name}/frames", "Frames")["frames"]])
+                     for f in c.version(name)["frames"]])
     d = np.linalg.norm(xy[:, None, :] - cams[None], axis=2).min(1) if len(xy) else np.zeros(0)
     return int((d < 0.5).sum())
 

@@ -51,16 +51,16 @@ test('at most 4 requests in flight, heavy reads one at a time', async () => {
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o));
   const got = [];
-  for (let i = 0; i < 3; i++) loader.heavy(`/api/maps/m/frames?version=${i + 1}`).then((b) => got.push(b));
+  for (let i = 0; i < 3; i++) loader.heavy(`/api/maps/m/objects?version=${i + 1}`).then((b) => got.push(b));
   for (let i = 0; i < 5; i++) loader.light(`/api/health?${i}`);
   await flush();
   assert.equal(f.calls.length, 4);
-  assert.equal(f.calls.filter((c) => c.path.includes('frames')).length, 1);
+  assert.equal(f.calls.filter((c) => c.path.includes('objects')).length, 1);
   assert.equal(loader.inFlight, 4);
   f.answer(0, { v: 1 });
   await flush();
   assert.equal(loader.inFlight, 4);
-  assert.equal(f.calls.filter((c) => c.path.includes('frames')).length, 2);
+  assert.equal(f.calls.filter((c) => c.path.includes('objects')).length, 2);
   assert.deepEqual(got, [{ v: 1 }]);
   for (let i = 1; i < f.calls.length; i++) if (!f.calls[i].done) f.answer(i, {});
   await flush();
@@ -153,20 +153,20 @@ test('a version no longer shown nor compared: its queued heavy reads are never s
 test('a changed item drops the queued reads of the previous one, by key', async () => {
   const f = new FakeSend();
   const loader = new Loader((p, o) => f.send(p, o));
-  const busy = loader.heavy('/frames?version=1', { version: 1, key: 'm|frames|1|' });
-  const before = loader.heavy('/image?frame=a', { version: 1, key: 'm|frameImage|1|a' });
-  const now = loader.heavy('/image?frame=b', { version: 1, key: 'm|frameImage|1|b' });
+  const busy = loader.heavy('/objects?version=1', { version: 1, key: 'm|objects|1|' });
+  const before = loader.heavy('/grid?cell_m=a', { version: 1, key: 'm|grid|1|a' });
+  const now = loader.heavy('/grid?cell_m=b', { version: 1, key: 'm|grid|1|b' });
   await flush();
-  loader.drop((j) => j.key.includes('|frameImage|') && !j.key.endsWith('|b'));
+  loader.drop((j) => j.key.includes('|grid|') && !j.key.endsWith('|b'));
   await assert.rejects(before, Cancelled);
   f.answer(0, {});
   await busy;
   await flush();
   f.answer(1, { b: true });
   assert.deepEqual(await now, { b: true });
-  assert.deepEqual(f.calls.map((c) => c.path), ['/frames?version=1', '/image?frame=b']);
+  assert.deepEqual(f.calls.map((c) => c.path), ['/objects?version=1', '/grid?cell_m=b']);
   // a dropped read is asked again when wanted again
-  const again = loader.heavy('/image?frame=a', { version: 1, key: 'm|frameImage|1|a' });
+  const again = loader.heavy('/grid?cell_m=a', { version: 1, key: 'm|grid|1|a' });
   await flush();
   f.answer(2, { a: true });
   assert.deepEqual(await again, { a: true });
@@ -292,20 +292,20 @@ test('a part closed and opened again within 2 s does not poll its read again bef
   assert.deepEqual(starts.filter(([t]) => t !== 'h'), [['j', 0]]);
   await clock.advance(1);
   assert.deepEqual(starts.filter(([t]) => t !== 'h'), [['j', 0], ['j2', 2000]]);
-  // the same with the last-pose overlay off and on, under a new key (another map) as well
-  polls.sync(new Map([['pose', entry('pose|a', 'p')]]));
+  // the same with a poll that ends and begins again, under a new key (another map) as well
+  polls.sync(new Map([['other', entry('other|a', 'p')]]));
   await clock.advance(100);
   polls.sync(new Map());
   assert.equal(polls.pollers.size, 0);
-  polls.sync(new Map([['pose', entry('pose|b', 'p2')]]));
+  polls.sync(new Map([['other', entry('other|b', 'p2')]]));
   await clock.advance(1899);
   assert.deepEqual(starts.filter(([t]) => t.startsWith('p')), [['p', 2000]]);
   await clock.advance(1);
   assert.deepEqual(starts.filter(([t]) => t.startsWith('p')), [['p', 2000], ['p2', 4000]]);
   // a poll kept under the same key is left running; a hidden page is woken through the set
-  const kept = polls.pollers.get('pose').poller;
-  polls.sync(new Map([['pose', entry('pose|b', 'p3')]]));
-  assert.equal(polls.pollers.get('pose').poller, kept);
+  const kept = polls.pollers.get('other').poller;
+  polls.sync(new Map([['other', entry('other|b', 'p3')]]));
+  assert.equal(polls.pollers.get('other').poller, kept);
   hidden = true;
   await clock.advance(2000);
   assert.equal(starts.at(-1)[1], 4000);
@@ -424,23 +424,21 @@ test('a new version whose summary brings new bounds makes one points read, at mo
 
 test('every path is a GET route of api.md §2, with ?version= on every versioned read', () => {
   const sent = [paths.health(), paths.maps(), paths.jobs(), paths.jobs('a&b', 50), paths.job('j1'),
-    paths.versions('m'), paths.pose('m')];
+    paths.versions('m')];
   for (const kind of VERSIONED) {
     const p = kind === 'points' ? paths.points('m', 7, [0, 0, 0], [1, 1, 1], 0.04, 200000)
-      : kind === 'frameImage' ? paths.frameImage('m', 7, 'a&b c/d')
-        : kind === 'grid' ? paths.grid('m', 7, { cell_m: 0.1, blind_disc: 'none', z_min: null, z_max: '' })
-          : paths[kind]('m', 7);
+      : kind === 'grid' ? paths.grid('m', 7, { cell_m: 0.1, blind_disc: 'none', z_min: null, z_max: '' })
+        : paths[kind]('m', 7);
     assert.match(p, /[?&]version=7(&|$)/, p);
     sent.push(p);
   }
   for (const p of sent) assert.ok(isApiRoute(p), p);
-  assert.ok(!isApiRoute('/api/maps/m/locate'));
+  for (const gone of ['frames?version=1', 'frames/image?version=1&frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
   assert.ok(!isApiRoute('/api/frames/analyse'));
   assert.ok(!isApiRoute('/api/maps/m/revert'));
-  assert.ok(ROUTES.length >= 7);
+  assert.ok(ROUTES.length >= 6);
   assert.equal(paths.jobs('a&b'), '/api/jobs?map=a%26b&limit=50');
   assert.equal(paths.jobs(), '/api/jobs?limit=50');
-  assert.ok(paths.frameImage('m', 1, 'a&b c').endsWith('frame=a%26b%20c'));
   assert.equal(paths.grid('m', 2), '/api/maps/m/grid?version=2');
   assert.ok(paths.grid('m', 2, { cell_m: 0.1, z_min: null }).endsWith('&cell_m=0.1'));
   assert.equal(paths.points('m', 1, [0, 1, 2], [3, 4, 5], 0.04, 200000),
@@ -529,9 +527,9 @@ test("a followed version's heavy read is sent its spacing after the previous ver
   await clock.advance(100); // 5 s: the views move to v2
   const p2 = loader.heavy('/png?version=2', { version: 2, space: png });
   loader.heavy('/points?version=2', { version: 2, space: pts });
-  loader.heavy('/frames?version=2', { version: 2 }); // no spacing of its own: not held behind them
+  loader.heavy('/objects?version=2', { version: 2 }); // no spacing of its own: not held behind them
   await flush();
-  assert.deepEqual(f.calls.map((c) => c.path), ['/png?version=1', '/points?version=1', '/frames?version=2']);
+  assert.deepEqual(f.calls.map((c) => c.path), ['/png?version=1', '/points?version=1', '/objects?version=2']);
   assert.equal(loader.spaceWait({ space: png, version: 2 }), 4900);
   assert.equal(loader.spaceWait({ space: png, version: 1 }), 0); // the same version: no wait
   f.answer(2, {});
@@ -571,26 +569,4 @@ test("a followed version's heavy read is sent its spacing after the previous ver
   assert.ok(!f.calls.some((c) => c.path === '/points?version=3'));
   await clock.advance(1);
   assert.equal(f.calls.at(-1).path, '/points?version=3'); // 30 s after v2's points read
-});
-
-test('a read dropped while in flight is aborted and its answer dropped; a queued-only drop leaves it', async () => {
-  const f = new FakeSend();
-  const loader = new Loader((p, o) => f.send(p, o));
-  const a = loader.heavy('/img?a', { key: 'a' });
-  await flush();
-  loader.drop((j) => j.key === 'a');
-  assert.equal(f.calls[0].signal.aborted, false);
-  loader.drop((j) => j.key === 'b', { running: true });
-  assert.equal(f.calls[0].signal.aborted, false);
-  loader.drop((j) => j.key === 'a', { running: true });
-  assert.equal(f.calls[0].signal.aborted, true);
-  await assert.rejects(a, Cancelled);
-  assert.equal(loader.isKept('a'), false);
-  // a light read in flight is never dropped this way
-  const l = loader.light('/api/health');
-  await flush();
-  loader.drop(() => true, { running: true });
-  assert.equal(f.calls[1].signal.aborted, false);
-  f.answer(1, { h: 1 });
-  assert.deepEqual(await l, { h: 1 });
 });

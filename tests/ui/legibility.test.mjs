@@ -62,21 +62,15 @@ test('struck and partial together stay apart by dash, in the plan view and the 3
   assert.ok(Math.abs(dd[1][0][0] - 0.14) < 1e-9 && Math.abs(dd[2][0][0] - 0.2) < 1e-9);
   // drawn: a struck box with a partial axis has its partial end faces dash-dotted, the rest dotted
   const box = { id: 1, centre_m: [0, 0, 0.5], size_m: [1, 1, 1], yaw_deg: 0, color: [10, 20, 30] };
-  const segs = (o) => lineArrays({ cameras: {} }, [], [o], { showStruck: true })[0].length / 6 - 3;
+  const segs = (o) => lineArrays({}, [o], { showStruck: true })[0].length / 6 - 3;
   const per = (pattern) => g.dashes3d([0, 0, 0], [1, 0, 0], ...pattern).length;
   assert.equal(segs({ ...box, state: 'struck' }), 12 * per(g.DOTTED_3D));
   assert.equal(segs({ ...box, state: 'struck', extent_seen: { x: 'partial' } }), 4 * per(g.DOTTED_3D) + 8 * per(g.DASHDOT_3D));
   assert.notEqual(segs({ ...box, state: 'struck', extent_seen: { x: 'partial' } }), segs({ ...box, state: 'struck' }));
   assert.match(legend3d({ struck: true }).map(([, t]) => t).join(' '), /dash-dotted/);
-  // a version compared: its keyframes' pose_state told by shape
-  const marks = ['fused', 'provisional', 'kept_at_prior'].map((s) => JSON.stringify(g.ghostMark(s)));
-  assert.equal(new Set(marks).size, 3);
-  assert.deepEqual(g.ghostMark('kept_at_prior'), { shape: 'square', size: 4 });
-  assert.ok(g.ghostMark('provisional').size < g.ghostMark('fused').size);
-  // the plan view draws every footprint side and every ghost keyframe through them
+  // the plan view draws every footprint side through them
   const src = readFileSync(new URL('../../src/oh_my_slam/service/ui/js/plan.mjs', import.meta.url), 'utf8');
   assert.match(src, /g\.sideDash\(struck, partial\)/);
-  assert.match(src, /g\.ghostMark\(f\.pose_state\)/);
 });
 
 test('the fit to the bounds holds every corner of the box in the view, at any aspect and direction', () => {
@@ -105,7 +99,7 @@ test('the fit to the bounds holds every corner of the box in the view, at any as
 test("an input's status, reason and detail are followed by the line of plain words", () => {
   assert.deepEqual(inputTableColumns(['name', 'status', 'reason', 'detail', 'inliers']), ['name', 'status', 'reason', 'detail', INPUT_LINE, 'inliers']);
   // a reason first seen after other fields is brought beside the status, the line after it
-  assert.deepEqual(inputTableColumns(['name', 'status', 'T_map_cam', 'reason']), ['name', 'status', 'reason', INPUT_LINE, 'T_map_cam']);
+  assert.deepEqual(inputTableColumns(['name', 'status', 'T_map_cam', 'inliers', 'reason']), ['name', 'status', 'reason', INPUT_LINE, 'inliers']);
   assert.deepEqual(inputTableColumns(['status', 'x']), ['status', INPUT_LINE, 'x']);
   assert.deepEqual(inputTableColumns([]), [INPUT_LINE]);
   withDom(() => {
@@ -205,7 +199,7 @@ test('the versions read in progress or failed is told beside the version picker 
   assert.equal(els['version-note'].textContent, '');
   // the plan view's compare picker reads the same body; its state is in the view's notes
   const note = new FakeElement('div');
-  const plan = { d: { versions: { state: 'error', error: { code: 'internal', message: 'no versions' } } }, app, overlays: { pose: false }, note,
+  const plan = { d: { versions: { state: 'error', error: { code: 'internal', message: 'no versions' } } }, app, overlays: {}, note,
     echo: new FakeElement('div'), renderMeasure() {}, renderCompare() {}, renderLegend() {} };
   PlanView.prototype.renderTexts.call(plan);
   assert.ok(note.textContent.includes('versions (compare): internal: no versions'));
@@ -219,27 +213,15 @@ test('the versions read in progress or failed is told beside the version picker 
   app.polls.sync(new Map());
 }));
 
-test("the plan view's sources show the raw bodies of the version compared; a keyframe's panel its job's", () => withDom(() => {
+test("the plan view's sources show the raw body of the version compared", () => withDom(() => {
   const ok = (body, version) => ({ state: 'ok', body: { schema: 'oms/2.20', map: 'm', map_version: version, ...body }, version, stale: false });
-  const cframes = ok({ frames: [{ name: 'g1' }] }, 2);
   const cobjects = ok({ objects: [], surfaces: [] }, 2);
-  const frames = ok({ frames: [{ name: 'f1', added_version: 3 }] }, 3);
-  const job = { schema: 'oms/2.20', job_id: 'j3', state: 'committed', inputs: [{ name: 'f1', status: 'registered', reason: null, detail: null, inliers: 7 }] };
   const app = {
-    state: { map: 'm', shown: 3, view: 'plan', compare: 2, select: { kind: 'keyframe', id: 'f1' } }, texts, has: () => true,
-    shown: (kind) => (kind === 'frames' ? frames : { state: 'none' }), want: () => ({ state: 'ok', body: { versions: [{ version: 3, job_id: 'j3' }] } }),
-    versionsVersion: () => 3, jobOnce: () => job, frameImage: () => ({ state: 'none' }), planOptions: { gridParams: null },
-    plan: { overlays: { struck: false }, d: { cframes, cobjects } }, staleText: () => null, summary: null, pose: null, select() {}, showJob() {},
+    state: { map: 'm', shown: 3, view: 'plan', compare: 2, select: null }, texts, has: () => true, shown: () => ({ state: 'none' }), planOptions: { gridParams: null },
+    plan: { overlays: { struck: false }, d: { cobjects } }, staleText: () => null, summary: null, located: null, select() {},
   };
   const side = new FakeElement('aside');
   renderSide(app, side);
   const titles = side.all('summary').map((s) => s.textContent);
-  assert.ok(titles.some((t) => t.startsWith('Keyframes compared (ghosts) · map_version 2')), titles.join(' | '));
   assert.ok(titles.some((t) => t.startsWith('Objects compared (ghosts) · map_version 2')));
-  assert.ok(titles.includes('Raw body of job j3'));
-  // the keyframe's input status: status, reason and detail, then the line, then the rest
-  const text = side.textContent;
-  const at = (s) => text.indexOf(s);
-  assert.ok(at('statusregistered') >= 0 && at('statusregistered') < at(texts.contribution.registered));
-  assert.ok(at(texts.contribution.registered) < at('inliers7'));
 }));

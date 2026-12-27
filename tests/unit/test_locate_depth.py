@@ -472,9 +472,3 @@ def test_outside_prior_is_the_conflict_bound_and_rivals_of_carries_it() -> None:
     got = rl.rivals_of(TRUTH, [near, far], [10, 8], 10, [False, True])
     assert [r["outside_prior"] for r in got] == [False, True]
     assert "outside_prior" not in rl.rivals_of(TRUTH, [far], [8], 10)[0]
-
-
-def test_a_turn_fit_keeps_the_points_stage_s_refused_count() -> None:
-    base = rl.Outcome(votes=np.array([3, 1]), nearest=0, depth_refused=2)
-    got = rl._with_votes(rl.Outcome(T=TRUTH, method="turn"), base)
-    assert (got.depth_refused, got.nearest, list(got.votes)) == (2, 0, [3, 1])

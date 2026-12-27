@@ -1,5 +1,5 @@
-"""Cancel (``DELETE /api/jobs/{id}``, map.md §3 Cancel) and job retention (api.md §4, oms/2.20:
-at least 24 hours after a job ends, and as long as a version it committed is kept)."""
+"""Cancel (``DELETE /api/jobs/{id}``, map.md §3 Cancel) and job retention (api.md §4:
+24 hours after a job ends, whatever versions are kept)."""
 
 from __future__ import annotations
 
@@ -213,56 +213,31 @@ def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
 # -- retention (api.md §4) -----------------------------------------------------------------------
 
 
-def test_jobs_are_kept_a_day_and_while_a_version_they_committed_is_kept(tmp_path: Path) -> None:
-    asked: list[str] = []
-
-    def committed(name: str) -> set[str]:
-        asked.append(name)
-        return {"held"}
-
+def test_jobs_are_kept_a_day_whatever_versions_are_kept(tmp_path: Path) -> None:
     now = time.time()
     old = now - 1.5 * JOB_KEEP_S
-    jobs = Jobs(tmp_path, lambda job, changed: None, committed=committed)
-    for j in (Job("held", "m", old, "committed", result_version=3, ended=old),
-              Job("gone", "m", old, "committed", result_version=2, ended=old),
-              Job("other", "n", old, "committed", result_version=1, ended=old),
+    jobs = Jobs(tmp_path, lambda job, changed: None)
+    for j in (Job("gone", "m", old, "committed", result_version=3, ended=old),
               Job("nothing", "p", old, "rejected", ended=old),
               Job("young", "m", now, "committed", result_version=4, ended=now - 0.9 * JOB_KEEP_S)):
         (tmp_path / f"{j.id}.json").write_text(json.dumps(j.record()))
     jobs.load()
-    assert sorted(jobs._jobs) == ["held", "young"]
-    assert sorted(asked) == ["m", "n"]  # once per map; never for a job that committed nothing
-    assert not (tmp_path / "gone.json").exists() and (tmp_path / "held.json").exists()
-    entries, _ = jobs.entries(None, 50)
-    assert [e["job_id"] for e in entries] == ["young", "held"]
-    jobs.get("young").ended = old
-    jobs.submit("m", None)
-    assert "young" not in jobs._jobs and "held" in jobs._jobs
+    assert sorted(jobs._jobs) == ["young"]
+    assert not (tmp_path / "gone.json").exists() and (tmp_path / "young.json").exists()
+    assert [e["job_id"] for e in jobs.entries(None, 50)[0]] == ["young"]
+    jobs.get("young").ended = old  # its day passes: gone at once, its file at the next submit
+    assert jobs.entries(None, 50) == ([], False)
     with pytest.raises(ApiError) as e:
         jobs.get("young")
-    assert "24 hours" in e.value.message
+    assert e.value.code == "job_not_found" and "24 hours" in e.value.message
+    assert (tmp_path / "young.json").exists()
+    jobs.submit("m", None)
+    assert "young" not in jobs._jobs and not (tmp_path / "young.json").exists()
 
 
-def test_kept_job_ids_come_from_the_kept_versions(ui: Console) -> None:  # noqa: F811
-    store: Store = ui.service.store
-    assert store.kept_job_ids("none") == set()
-    a = ui.update("m", 2)
-    b = ui.update("m", 2, start=2)
-    assert store.kept_job_ids("m") == {a["job_id"], b["job_id"]}
-    r = ui.http.post("/api/maps/m/revert", json={"to_version": a["result_version"]})
-    assert r.status_code == 200, r.text
-    assert store.kept_job_ids("m") == {a["job_id"], b["job_id"]}  # a revert names no job
-    meta = store.meta("m")
-    assert meta is not None
-    meta["index"].pop(str(a["result_version"]))  # committed before the index was kept
-    store._write_meta("m", meta)
-    assert a["job_id"] in store.kept_job_ids("m")
-    real = store._record
-
-    def gone(name: str, n: int, latest: int) -> dict[str, Any]:
-        if n == a["result_version"]:
-            raise ApiError("version_gone", "deleted meanwhile")
-        return real(name, n, latest)
-
-    store._record = gone  # type: ignore[method-assign]
-    assert store.kept_job_ids("m") == {b["job_id"]}
+def test_a_kept_version_may_name_a_job_no_longer_kept(ui: Console) -> None:  # noqa: F811
+    job = ui.update("m", 2)
+    ui.service.jobs.get(job["job_id"]).ended = time.time() - 2 * JOB_KEEP_S
+    (v,) = ui.get("/api/maps/m/versions", "Versions")["versions"]
+    assert v["job_id"] == job["job_id"]
+    assert ui.get(f"/api/jobs/{v['job_id']}", status=404)["error"]["code"] == "job_not_found"

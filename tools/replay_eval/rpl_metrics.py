@@ -32,6 +32,7 @@ from rpl_floorplan import (
     wall_between,
 )
 from rpl_geometry import Arr, Sim3, angle_deg, inv_T, mat4, optical_yaw_deg, umeyama, wrap_deg
+from rpl_keyframes import held
 from rpl_labels import LabelRule
 from rpl_replay import JobObs, Record
 from rpl_targets import Targets, judge, reduce
@@ -73,9 +74,6 @@ DEFS: list[Def] = [
         "that carry a non-null ambiguity", "share", "share", ("O5",)),
     Def("locate.sigma_right_median", "C8", "Median sigma_pos_m (world metres) of located frames "
         "within 0.05 m of the truth with rivals empty", "median", "m", ("O5",)),
-    Def("locate.nearest_view", "C8", "Rejected no_overlap frames sent with a prior that carry a "
-        "nearest_view whose turn points toward the keyframe's view (within 45°); one without a "
-        "nearest_view, or with a null turn, is a miss", "share", "share", ("O5",)),
     Def("locate.sigma_containment", "C8", "Located frames with position error <= 3 sigma_pos_m "
         "and rotation error <= 3 sigma_rot_deg", "share", "share", ("O5",)),
     Def("locate.sigma_tightness", "C8", "Median error / sigma of located frames, position and "
@@ -102,9 +100,9 @@ DEFS: list[Def] = [
         "and its verification (within): that error over 3 x the stated scale_sigma_rel, and "
         "with a camera height and no priors |floor_z_m| over 0.02 m (<= 1 passes)", "max",
         "ratio", parts=(("error", "max", "ratio"), ("within", "max", "ratio"))),
-    Def("frame.shift", "C1", "Shift of stored keyframes between consecutive versions beyond "
-        "gauge_shift (medians)", "median", "", parts=(("pos_m", "median", "m"),
-                                                         ("rot_deg", "median", "deg"))),
+    Def("frame.shift", "C1", "Pose change of the same image located in consecutive versions, "
+        "beyond gauge_shift (medians)", "median", "", ("O5",),
+        parts=(("pos_m", "median", "m"), ("rot_deg", "median", "deg"))),
     Def("update.readable_latency", "C3", "Upload to frame readable in a version (p90 over jobs)",
         "p90", "s"),
     Def("fusion.time_per_frame", "C3", "Fusion time per new frame (p90 over jobs)", "p90", "s"),
@@ -252,7 +250,6 @@ class Params:
     too_close_m: float = 0.35
     plain_m: float = 1.5
     overlap_m: float = 1.5
-    turn_tol_deg: float = 45.0
     door_m: float = 0.3
     door_centre_tol_m: float = 0.10  # targets.json passages.geometry parameters
     door_width_tol_m: float = 0.10
@@ -348,23 +345,22 @@ def alignment(rec: Record, by_name: dict[str, Frame], min_spread: float,
     positions at one height along a line: its roll about that line is free, which moves every
     point below the cameras, such as the floor, by up to twice their height."""
     for job in rec.jobs:
-        for key in ("provisional_version", "result_version"):
-            v = job.job.get(key)
-            if v is None or int(v) not in rec.frames:
-                continue
-            rows = [r for r in rec.frames[int(v)]["frames"] if r["name"] in by_name
-                    and by_name[r["name"]].truth is not None]
-            if len(rows) < 2:
-                continue
-            src = np.array([frame_pose(r)[:3, 3] for r in rows])
-            dst = np.array([by_name[r["name"]].truth[:3, 3] for r in rows])  # type: ignore
-            if np.linalg.norm(dst.max(axis=0) - dst.min(axis=0)) < min_spread:
-                continue
-            try:
-                sim, rms = umeyama(src, dst, min_ratio=1e-3 if full_rotation else math.inf)
-            except ValueError:
-                continue
-            return sim, int(v), rms
+        v = job.job.get("result_version")
+        if v is None or int(v) not in rec.frames:
+            continue
+        rows = [r for r in rec.frames[int(v)]["frames"] if r["name"] in by_name
+                and by_name[r["name"]].truth is not None]
+        if len(rows) < 2:
+            continue
+        src = np.array([frame_pose(r)[:3, 3] for r in rows])
+        dst = np.array([by_name[r["name"]].truth[:3, 3] for r in rows])  # type: ignore
+        if np.linalg.norm(dst.max(axis=0) - dst.min(axis=0)) < min_spread:
+            continue
+        try:
+            sim, rms = umeyama(src, dst, min_ratio=1e-3 if full_rotation else math.inf)
+        except ValueError:
+            continue
+        return sim, int(v), rms
     return None
 
 
@@ -622,7 +618,7 @@ class Measure:
         self.inputs()
         self.update_sigmas()
         self.scale()
-        self.stability()
+        self.shift()
         if "O5" in self.caps:
             self.locate()
         if "O6" in self.caps and self.rec.grid is not None:
@@ -661,7 +657,7 @@ class Measure:
             result = j.job.get("result_version")
             after = None if result is None else self.rec.frames.get(int(result))
             per = fusion_per_frame(j.job, j.t_start, j.t_fusing, j.t_end,
-                                   None if after is None else len(after["frames"]))
+                                   None if after is None else len(held(after)))
             if per is not None:
                 s.add("fusion.time_per_frame", per)
             if has(self.caps, "O3|O3-jobs"):
@@ -898,27 +894,16 @@ class Measure:
         self.s.add("scale.error_by_direction#error", max(errors))
         self.s.add("scale.error_by_direction#within", max(ratios))
 
-    def stability(self) -> None:
-        gauge: dict[int, dict[str, Any]] = {}
-        for j in self.rec.jobs:
-            g = (j.job.get("quality") or {}).get("gauge_shift")
-            for key in ("provisional_version", "result_version"):
-                if j.job.get(key) is not None and g:
-                    gauge[int(j.job[key])] = g
+    def shift(self) -> None:
+        """frame.shift (evaluation.md "Keyframe poses"): the images located in both versions of
+        each consecutive pair; ``info``: per pair, how many were tried and left out."""
         scale = self.al[0].s if self.al is not None else 1.0
-        versions = sorted(self.rec.frames)
-        for a, b in itertools.pairwise(versions):
-            after = {r["name"]: r for r in self.rec.frames[b]["frames"]}
-            g = gauge.get(b, {"translation_m": 0.0, "rotation_deg": 0.0})
-            for r in self.rec.frames[a]["frames"]:
-                if r.get("pose_state", "fused") != "fused" or r["name"] not in after:
-                    continue
-                Ta, Tb = frame_pose(r), frame_pose(after[r["name"]])
-                d = float(np.linalg.norm(Tb[:3, 3] - Ta[:3, 3]))
-                self.s.add("frame.shift#pos_m",
-                           max(0.0, d - float(g["translation_m"])) * scale)
-                self.s.add("frame.shift#rot_deg", max(0.0, angle_deg(Ta[:3, :3], Tb[:3, :3])
-                                                   - float(g["rotation_deg"])))
+        for pair in self.rec.shifts:
+            for pos, rot in pair["samples"]:
+                self.s.add("frame.shift#pos_m", pos * scale)
+                self.s.add("frame.shift#rot_deg", rot)
+        self.s.info["frame_shift"] = [{k: v for k, v in pair.items() if k != "samples"}
+                                      for pair in self.rec.shifts]
 
     # ---- O5 ---------------------------------------------------------------------------------
     def locate(self) -> None:
@@ -939,9 +924,9 @@ class Measure:
         for lo in rec.locates:
             if lo.response.get("scale_source") == "monocular":
                 s.info["locate_monocular"] = True
-            kfs = [self.by_name[r["name"]] for r in
-                   rec.frames.get(int(lo.response["map_version"]), {"frames": []})["frames"]
-                   if r["name"] in self.by_name]
+            kfs = [self.by_name[n] for n in
+                   held(rec.frames.get(int(lo.response["map_version"]), {"frames": []}))
+                   if n in self.by_name]
             for r in lo.response["frames"]:
                 f = self.by_name[r["name"]]
                 T = f.truth
@@ -977,20 +962,6 @@ class Measure:
                                 s.add(f"{mid}#rot", e_rot / float(sr))
                     if e_pos <= 0.10 and e_rot <= 5.0:
                         s.add("diag.ambiguity_null_on_right", amb is None)
-                nv = r.get("nearest_view")
-                # judged only for frames sent with a prior: turn_deg is null without one; such a
-                # frame without a nearest_view is a miss
-                if r["status"] == "rejected" and r.get("reason") == "no_overlap" \
-                        and lo.with_prior and not nv:
-                    s.add("locate.nearest_view", False)
-                elif r["status"] == "rejected" and r.get("reason") == "no_overlap" and nv \
-                        and nv["name"] in self.by_name and lo.with_prior:
-                    kt = self.by_name[nv["name"]].truth
-                    assert kt is not None
-                    want = wrap_deg(optical_yaw_deg(kt[:3, :3]) - optical_yaw_deg(T[:3, :3]))
-                    turn = nv.get("turn_deg")
-                    s.add("locate.nearest_view", turn is not None and
-                          abs(wrap_deg(float(turn) - want)) <= self.p.turn_tol_deg)
 
     # ---- O6 ---------------------------------------------------------------------------------
     def grid(self) -> None:

@@ -6,9 +6,9 @@ hard limit), ``cancelled`` (``DELETE /api/jobs/{id}``) or ``failed`` (an error).
 one version. A cancel ends a queued job at once; a running one ends at its next checkpoint
 (each ``changed()``, and just before its commit), committing nothing; once the job commits, a
 cancel changes nothing (map.md §3 Cancel: there is no fusion phase to stop). Each job is kept as
-``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends and as
-long as a version it committed is kept (api.md §4, oms/2.20); one that was running when the
-service stopped is ``failed`` when it starts again."""
+``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends,
+whatever versions are kept (api.md §4); one that was running when the service stopped is
+``failed`` when it starts again."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from oh_my_slam.service.store import read_scale, utc
 
 log = get_logger("oh_my_slam.service.jobs")
 
-JOB_KEEP_S = 24 * 3600.0  # at least 24 hours after a job ends (api.md §4)
+JOB_KEEP_S = 24 * 3600.0  # how long a job is kept after it ends (api.md §4)
 MAX_WAIT_S = 30.0
 ACTIVE = ("queued", "registering", "fusing")
 STATUSES = ("registered", "provisional", "kept_at_prior", "rejected")  # an input's (api.md §4)
@@ -167,14 +167,10 @@ class Jobs:
     (an exception fails it as ``internal``)."""
 
     def __init__(self, folder: Path, runner: Runner,
-                 predict: Callable[..., float] = lambda *a: 0.0,
-                 committed: Callable[[str], set[str]] = lambda name: set()) -> None:
+                 predict: Callable[..., float] = lambda *a: 0.0) -> None:
         self.folder = folder
         self.runner = runner
         self.predict = predict  # seconds an update of so many frames (camera-only) takes
-        # the ids of the jobs that committed a kept version of a map (``Store.kept_job_ids``):
-        # such a job is kept as long as that version is (api.md §4, oms/2.20)
-        self.committed = committed
         self._jobs: dict[str, Job] = {}
         self._cond = threading.Condition()
         # the long polls waiting now (``wait``): each one's event loop and wake-up
@@ -202,30 +198,27 @@ class Jobs:
                                      "send the update again", {"stage": "service_stop"}).body()
                 self._save(job)
             self._jobs[job.id] = job
-        for jid in self._expired(now):
-            del self._jobs[jid]
-            (self.folder / f"{jid}.json").unlink(missing_ok=True)
+        self._expire()
 
     def _save(self, job: Job) -> None:
         atomic_write_json(self.folder / f"{job.id}.json", job.record())
 
-    def _expired(self, now: float) -> set[str]:
-        """The jobs no longer kept: ended more than ``JOB_KEEP_S`` ago, and none of the versions
-        they committed is kept (the version store's index names its job)."""
-        old = [j for j in self._jobs.values() if j.ended is not None and now - j.ended > JOB_KEEP_S]
-        kept: dict[str, set[str]] = {}
-        out = set()
-        for j in old:
-            if j.result_version is not None and j.map not in kept:
-                kept[j.map] = self.committed(j.map)
-            if j.id not in kept.get(j.map, set()):
-                out.add(j.id)
-        return out
+    @staticmethod
+    def _expired(job: Job, now: float) -> bool:
+        """Whether a job is no longer kept: it ended more than ``JOB_KEEP_S`` ago."""
+        return job.ended is not None and now - job.ended > JOB_KEEP_S
 
     def _expire(self) -> None:
-        for jid in self._expired(time.time()):
+        now = time.time()
+        for jid in [j.id for j in self._jobs.values() if self._expired(j, now)]:
             del self._jobs[jid]
             (self.folder / f"{jid}.json").unlink(missing_ok=True)
+
+    def _kept(self, job_id: str) -> Job | None:
+        """The job while it is kept: an expired one is gone at once, its file at the next submit
+        or start (``_expire``)."""
+        job = self._jobs.get(job_id)
+        return None if job is None or self._expired(job, time.time()) else job
 
     # -- jobs ------------------------------------------------------------------------------------
 
@@ -244,17 +237,16 @@ class Jobs:
 
     def get(self, job_id: str) -> Job:
         with self._cond:
-            job = self._jobs.get(job_id)
+            job = self._kept(job_id)
         if job is None:
             raise ApiError("job_not_found", f"no job {job_id!r} (jobs are kept for 24 hours "
-                           "after they end, and while a version they committed is kept)",
-                           {"job_id": job_id})
+                           "after they end)", {"job_id": job_id})
         return job
 
     def first_gravity(self, job_id: str | None) -> float | None:
         """``quality.prior_gravity_deg`` of a kept job, None without one."""
         with self._cond:
-            job = self._jobs.get(job_id or "")
+            job = self._kept(job_id or "")
             angle = ((job.quality if job else None) or {}).get("prior_gravity_deg")
         return None if angle is None else float(angle)
 
@@ -348,9 +340,10 @@ class Jobs:
         ``JobEntry`` bodies, newest ``created_at`` first, at most ``limit``; and whether the
         limit cut the list. Reading it deletes nothing."""
         with self._cond:
-            gone = self._expired(time.time())
+            now = time.time()
             kept = sorted((j for j in self._jobs.values()
-                           if (map_name is None or j.map == map_name) and j.id not in gone),
+                           if (map_name is None or j.map == map_name)
+                           and not self._expired(j, now)),
                           key=lambda j: -j.created)
             return [self._entry(j) for j in kept[:limit]], len(kept) > limit
 

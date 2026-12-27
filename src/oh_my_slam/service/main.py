@@ -186,7 +186,7 @@ def serve(store: Store, host: str, port: int) -> int:
         backend = InferenceBackend()
         timings = Timings(store.root / "timings.json")
         updater = Updater(store, backend, timings)
-        jobs = Jobs(store.jobs, updater, timings.predict_update, store.kept_job_ids)
+        jobs = Jobs(store.jobs, updater, timings.predict_update)
         jobs.load()
         inference = Inference()
         inference.ensure_started()

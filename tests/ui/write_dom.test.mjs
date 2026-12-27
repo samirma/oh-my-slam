@@ -1,4 +1,4 @@
-// ui.md §12 in the page itself, against a minimal DOM: the update form and the two confirmations,
+// ui.md §12 and §13 in the page itself, against a minimal DOM: the update form and the two confirmations,
 // what they send and when, a single submission, the content kept after an error, the focus given
 // back, a deleted map forgotten, and the notice of a run.
 import test from 'node:test';
@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
 import { ReadError } from '../../src/oh_my_slam/service/ui/js/api.mjs';
-import { renderJobs } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { renderJobs, renderSide } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 const flush = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => { setImmediate(r); }); };
@@ -47,10 +48,10 @@ function page({ maps = [{ name: 'room', latest_version: 2, kept_versions: 2, fra
   };
   globalThis.CSS = { escape: (s) => s };
   const app = new App();
-  Object.assign(app, { texts, maps, health: { capabilities: ['O1', 'O2', 'O3-jobs', 'O10'], inference: { state: 'ready' } }, downSince: null });
+  Object.assign(app, { texts, maps, health: { capabilities: ['O1', 'O2', 'O3-jobs', 'O5', 'O10'], inference: { state: 'ready' } }, downSince: null });
   app.changed = () => { if (app.modal) app.modal.refresh(); };
   app.syncPollers = () => {};
-  app.want = () => ({ state: 'ok', body: { frames: [{ name: 'old.jpg' }] } });
+  app.want = () => assert.fail('a form reads nothing of the map');
   const sent = [];
   app.send = (method, path, o = {}) => new Promise((resolve, reject) => sent.push({ method, path, o, resolve: (b) => resolve({ body: b }), reject }));
   const key = (k) => body.querySelector(`[data-key="${k}"]`);
@@ -65,7 +66,7 @@ const png = (name, w = 320, h = 240) => {
   new DataView(b.buffer).setUint32(16, w);
   new DataView(b.buffer).setUint32(20, h);
   b.set([8, 2], 24);
-  return new File([b], name, { type: 'image/png' });
+  return new File([b], name, { type: 'image/png', lastModified: 1 });
 };
 const requestOf = (call) => JSON.parse(call.o.body.get('request'));
 
@@ -181,7 +182,7 @@ test('a refused update keeps the form, tells the code, and can be sent again', a
   assert.equal(sent.length, 2);
 });
 
-test('a taken name offers the map; adding warns of its active job and of names it holds', async () => {
+test('a taken name offers the map; adding warns of its active job; a name can be changed', async () => {
   const { app, body, key, type, click, jobs } = page();
   app.openForm(true);
   jobs();
@@ -195,10 +196,17 @@ test('a taken name offers the map; adding warns of its active job and of names i
   await key('form-images').fire('change', { target: { files: [png('old.jpg'), png('new.png')] } });
   await flush();
   assert.match(body.textContent, /maybe the robot's/);
-  assert.match(body.textContent, /name the map already holds: 1/);
   assert.equal(key('form-send').disabled, true);
   await key('form-agreed').fire('change', { target: { checked: true } });
   assert.equal(key('form-send').disabled, false);
+  // each image's name is a field: neither empty nor another's, and sent as typed
+  for (const [name, why] of [['', /Each image needs a name/], ['old.jpg', /same name/]]) {
+    await type('form-name-0', name);
+    assert.match(body.textContent, why);
+    assert.equal(key('form-send').disabled, true);
+  }
+  await type('form-name-0', 'hall 1');
+  assert.deepEqual(app.form.gather().frames.map((f) => f.name), ['hall 1', 'old.jpg']);
 });
 
 test('a name that differs only by case offers the map by its own name, whose camera is typed still', async () => {
@@ -301,7 +309,7 @@ test('a map is deleted once its name is typed and no job of it is active; nothin
   const { app, body, sent, key, type, click, jobs } = page();
   app.state.map = 'room';
   app.selectMap = (m) => { app.state.map = m; };
-  app.loader.cache.set('room|2|frames', { state: 'ok' });
+  app.loader.cache.set('room|2|objects', { state: 'ok' });
   app.run = { active: false, phase: 'done', map: 'room', parts: [{}], at: 0, sent: 1, jobs: [{ inputs: [] }], isNew: true };
   app.openDelete();
   assert.match(body.textContent, /cannot be undone/);
@@ -360,4 +368,157 @@ test('a rejected first job says in the jobs view that no map was created, and wh
   renderJobs(app, new FakeElement('section'), side);
   assert.match(side.textContent, /No map was created/);
   assert.match(side.textContent, /no baseline/);
+});
+
+// -- ui.md §13 -----------------------------------------------------------------------------------
+
+const POSE = [[1, 0, 0, 1], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
+const answer = (name, extra = {}, result = {}) => ({ map: 'room', map_version: 2, frames: [{ name, status: 'located', reason: null, T_map_cam: POSE, sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [], ...result }], ...extra });
+
+function locatePage() {
+  const p = page();
+  Object.assign(p.app.state, { map: 'room', shown: 1, view: 'jobs' });
+  p.app.openLocate();
+  return p;
+}
+const choose = async (p, ...files) => { await p.key('form-images').fire('change', { target: { files } }); await flush(); };
+const tick = (p, on) => p.key('form-adding').fire('change', { target: { checked: on } });
+
+test('an image is located in the version shown, once and only when asked; its camera is drawn, the map not changed', async () => {
+  const p = locatePage();
+  const { app, sent, key, type, click } = p;
+  assert.equal(key('form-send').disabled, true); // no image yet
+  await choose(p, png('a.png'), png('b.png'));
+  assert.match(app.locateForm.modal.body.textContent, /Only the first image was taken/);
+  await choose(p, png('c.png')); // another image takes its place
+  assert.deepEqual(app.locateForm.items.map((i) => i.file.name), ['c.png']);
+  await type('form-height', '1.2');
+  await type('form-name-0', 'hall');
+  assert.equal(sent.length, 0);
+  assert.equal(app.activeBody, null); // the job list is not needed: nothing is added
+  click('form-send');
+  key('form-send').fire('click');
+  await flush();
+  assert.deepEqual(sent.map((c) => [c.method, c.path]), [['POST', '/api/maps/room/locate']]);
+  const doc = requestOf(sent[0]);
+  assert.deepEqual([doc.version, 'update_map' in doc, doc.frames.length, doc.frames[0].name, doc.frames[0].height_above_floor_m], [1, false, 1, 'hall', 1.2]);
+  assert.equal(key('form-close').disabled, true); // held while it runs
+  sent[0].resolve(answer('hall'));
+  await flush();
+  assert.equal(app.modal, null);
+  assert.deepEqual([app.located.name, app.located.pose.T, app.state.view], ['hall', POSE, 'plan']);
+  assert.equal(app.located.camera.width, 320);
+  assert.equal(app.locateForm.items.length, 1); // kept until cleared
+  app.renderNotice();
+  assert.match(document.getElementById('notice').textContent, /hall was located in version 2/);
+});
+
+test('with the option on: latest and no version, the active-job confirmation; the job\'s commit moves the camera and empties the form', async () => {
+  const p = locatePage();
+  const { app, sent, key, click, jobs } = p;
+  await choose(p, png('a.png'));
+  await tick(p, true);
+  assert.equal(key('form-send').disabled, true); // the job list is not read yet
+  jobs({ job_id: 'r1', map: 'room', state: 'registering', progress: 0.5 });
+  assert.match(app.locateForm.modal.body.textContent, /maybe the robot's/);
+  assert.equal(key('form-send').disabled, true);
+  await key('form-agreed').fire('change', { target: { checked: true } });
+  click('form-send');
+  await flush();
+  const doc = requestOf(sent[0]);
+  assert.deepEqual([doc.update_map, 'version' in doc], [true, false]);
+  sent[0].resolve(answer('a.png', { job: { job_id: 'j7', map: 'room', state: 'queued' } }));
+  await flush();
+  assert.deepEqual([app.located.waiting, app.state.job, app.watched.get('j7').state], ['j7', 'j7', 'queued']);
+  assert.equal(app.locateForm.items.length, 1);
+  const moved = [[1, 0, 0, 9], ...POSE.slice(1)];
+  app.onJob({ job_id: 'j7', map: 'room', state: 'committed', result_version: 3, inputs: [{ name: 'a.png', status: 'registered', T_map_cam: moved, sigma_pos_m: 0.01, sigma_rot_deg: 0.1 }] });
+  assert.deepEqual([app.located.pose.T[0][3], app.located.pose.version, app.locateForm.items.length, app.locateForm.adding], [9, 3, 0, false]);
+  app.renderNotice();
+  assert.match(document.getElementById('notice').textContent, /a\.png was added to the map: it is in version 3/);
+});
+
+test('an error or no answer draws nothing new, keeps the form and is told; with the option on it may have started a job', async () => {
+  const p = locatePage();
+  const { app, sent, click, jobs } = p;
+  const before = { map: 'room', name: 'before', pose: null, waiting: null };
+  app.located = before;
+  await choose(p, png('a.png'));
+  const status = () => app.locateForm.el.status.textContent;
+  const fail = async (exc) => { click('form-send'); await flush(); sent.at(-1).reject(exc); await flush(); };
+  await fail(new ReadError('version_gone', 'no such version', 404));
+  assert.match(status(), /not located\. version_gone: no such version/);
+  await fail(new ReadError('unreachable', 'no answer'));
+  assert.match(status(), /No answer.*map was not changed/);
+  await tick(p, true);
+  assert.doesNotMatch(status(), /No answer/); // the form changed: the failure is no longer told
+  jobs();
+  await fail(new ReadError('unreachable', 'no answer'));
+  assert.match(status(), /may have started a job/);
+  // stopped before the request had left: nothing to tell; after it: it may have started a job
+  const stop = async (part) => {
+    click('form-send');
+    await flush();
+    sent.at(-1).o.onProgress(part, 100);
+    click('form-stop');
+    assert.equal(sent.at(-1).o.signal.aborted, true);
+    sent.at(-1).reject(Object.assign(new Error('stopped'), { name: 'AbortError' }));
+    await flush();
+  };
+  await stop(40);
+  assert.equal(app.locateForm.error, null);
+  await stop(100);
+  assert.match(status(), /may have started a job/);
+  assert.equal(app.located, before);
+  assert.deepEqual([app.locateForm.items.length, app.locateForm.adding, app.modal !== null], [1, true, true]);
+});
+
+test('locating needs O5 alone; its option needs an update\'s groups, and is disabled with the reason', async () => {
+  const p = locatePage();
+  const { app, key } = p;
+  await choose(p, png('a.png'));
+  app.health = { capabilities: ['O1', 'O5'], inference: { state: 'down' } };
+  app.modal.refresh();
+  assert.equal(key('form-send').disabled, false); // no model is run
+  assert.equal(key('form-adding').disabled, true);
+  assert.match(app.locateForm.modal.body.textContent, /which this service does not serve/);
+  app.health = { capabilities: ['O1', 'O2', 'O3-jobs', 'O5'], inference: { state: 'down' } };
+  app.modal.refresh();
+  assert.equal(key('form-adding').disabled, false);
+  await tick(p, true);
+  assert.match(app.locateForm.el.status.textContent, /inference server is not ready/);
+  app.health = { capabilities: ['O1', 'O2'], inference: { state: 'ready' } };
+  assert.match(app.whyOff()['locate-image'], /needs O5/);
+});
+
+test('the input image\'s panel: its pose with sigmas, its warning and its job; cleared by the operator and with its map', async () => {
+  const { app } = locatePage();
+  app.locateForm.modal.close();
+  Object.assign(app, { shown: () => ({ state: 'none' }), summary: { map: 'room', map_version: 2, floor_z_m: 0.5 } });
+  app.state.shown = 2;
+  app.state.view = 'plan';
+  const image = (extra, result) => new LocatedImage({ map: 'room', name: 'a.png', camera: {}, body: answer('a.png', extra, result) });
+  app.showLocated(image({}, { ambiguity: { pos_m: 2, rot_deg: 90 }, rivals: [{ pos_m: 2, rot_deg: 90, support: 0.5 }] }));
+  const side = new FakeElement('aside');
+  const text = () => { renderSide(app, side); return side.textContent; };
+  assert.match(text(), /Input image: a\.pngmap_version 2/);
+  assert.match(text(), /1\.00 m ± 0\.020 m/);
+  assert.match(text(), /another place in the map also fits this image, 2\.00 m and 90\.0° away/);
+  assert.match(text(), /support 50\.0 %/);
+  app.select('image', 'a.png');
+  side.querySelector('[data-key="image-clear"]').fire('click');
+  assert.deepEqual([app.located, app.state.select, app.note], [null, null, null]);
+  assert.doesNotMatch(text(), /Input image/);
+  // another image takes its place; another map keeps nothing of it
+  app.showLocated(image({ job: { job_id: 'j8', map: 'room', state: 'queued' } }));
+  app.showLocated(image({}, { status: 'rejected', reason: 'plain', T_map_cam: null }));
+  assert.match(text(), /could not be located in version 2\. The image is too plain/);
+  assert.doesNotMatch(text(), /j8|Camera pose, located/);
+  app.maps = [{ name: 'room', latest_version: 2 }, { name: 'hall', latest_version: 1 }];
+  app.selectMap('hall');
+  assert.deepEqual([app.located, app.note], [null, null]);
+  // answered after its map was left: told, not drawn
+  app.showLocated(image({}));
+  assert.equal(app.located, null);
+  assert.match(app.note.text, /was located/);
 });

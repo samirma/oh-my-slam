@@ -34,7 +34,7 @@ test("leaving the image base layer: its bird's-eye reads still queued are never 
   const { app, send } = setup();
   try {
     const plan = Object.assign(Object.create(PlanView.prototype), { app, base: 'image' });
-    app.want('frames'); // in flight
+    app.want('versions', 3); // in flight
     app.want('birdseye'); // queued
     app.want('birdseyePng'); // queued
     app.want('objects'); // queued: still shown by the plan view
@@ -45,11 +45,11 @@ test("leaving the image base layer: its bird's-eye reads still queued are never 
     assert.equal(app.results.has(app.key('birdseye', 3, '')), false);
     assert.equal(app.results.has(app.key('birdseyePng', 3, '')), false);
     assert.equal(app.results.get(app.key('objects', 3, '')).state, 'loading');
-    send.calls[0].resolve({ frames: [] });
+    send.calls[0].resolve({ versions: [] });
     await flush();
     send.calls[1].resolve({ objects: [] });
     await flush();
-    assert.deepEqual(send.paths(), ['/api/maps/m/frames?version=3', '/api/maps/m/objects?version=3']);
+    assert.deepEqual(send.paths(), ['/api/maps/m/versions', '/api/maps/m/objects?version=3']);
     // between grid layers nothing is dropped; back on the image layer it is asked again
     app.want('grid');
     plan.setBase('state');
@@ -69,7 +69,7 @@ test("leaving the image base layer: its bird's-eye reads still queued are never 
 test('a custom grid replaced, and a closer look cleared or replaced: their queued reads are never sent', async () => {
   const { app, send } = setup();
   try {
-    app.want('frames'); // in flight: the others queue behind it
+    app.want('versions', 3); // in flight: the others queue behind it
     const old = { cell_m: 0.1 };
     app.planOptions.gridParams = old;
     app.want('grid', 3, old);
@@ -87,10 +87,10 @@ test('a custom grid replaced, and a closer look cleared or replaced: their queue
     app.want('points', 3, { min: [0, 0, 0], max: [1, 1, 1], voxel: 0.01, maxPoints: 200000 });
     app.want('points', 3, { min: [0, 0, 0], max: [9, 9, 9], voxel: 0.04, maxPoints: 200000 }); // the overview
     view.dropCloser();
-    send.calls[0].resolve({ frames: [] });
+    send.calls[0].resolve({ versions: [] });
     await flush();
     // neither the old custom grid nor the closer look: the overview, still open, is sent next
-    assert.deepEqual(send.paths(), ['/api/maps/m/frames?version=3', '/api/maps/m/points?version=3&min=0,0,0&max=9,9,9&voxel_m=0.04&max_points=200000']);
+    assert.deepEqual(send.paths(), ['/api/maps/m/versions', '/api/maps/m/points?version=3&min=0,0,0&max=9,9,9&voxel_m=0.04&max_points=200000']);
   } finally {
     delete globalThis.document;
   }

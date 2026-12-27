@@ -56,16 +56,19 @@ export class Modal {
 }
 
 // Draw `el` anew when `sig` (what it is drawn from) changed, keeping the focus on the control of
-// the same data-key.
+// the same data-key, and the caret in it.
 export function redraw(el, sig, build) {
   const text = JSON.stringify(sig);
   if (el.dataset.sig === text) return;
   el.dataset.sig = text;
   const active = document.activeElement;
   const key = active && el.contains(active) ? active.dataset.key : null;
+  const at = key && active.type === 'text' ? active.selectionStart : null;
   fill(el, build());
   const again = key ? el.querySelector(`[data-key="${CSS.escape(key)}"]`) : null;
-  if (again) again.focus();
+  if (!again) return;
+  again.focus();
+  if (at !== null && again.setSelectionRange) again.setSelectionRange(at, at); // where it was typed in
 }
 
 // The queued and running jobs a write would meet, as a list; `mine` those of the map itself.

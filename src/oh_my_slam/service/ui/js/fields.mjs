@@ -207,19 +207,20 @@ export function inputText(texts, key, value) {
 }
 
 // The columns of a job's inputs table (ui.md §7): every field any input holds, in the order
-// first seen (name, status, ... T_map_cam included); and the inputs with status `filter` (every
+// first seen; and the inputs with status `filter` (every
 // input when it is empty), in request order.
 export function inputColumns(inputs) {
   return [...new Set(listOf({ inputs }, 'inputs').flatMap((i) => (i && typeof i === 'object' ? Object.keys(i) : [])))];
 }
 // The inputs table's columns (ui.md §7): the fields of inputColumns with status, reason and
 // detail together after the name, followed by INPUT_LINE, the column of the plain-words line
-// (frameLine) saying what happened to the frame and what it contributes.
+// (frameLine) saying what happened to the frame and what it contributes. A pose is left to the
+// input image's panel (ui.md §13) and the raw body.
 export const INPUT_LINE = 'what happened';
 const INPUT_HEAD = ['status', 'reason', 'detail'];
 export function inputTableColumns(keys) {
   const head = INPUT_HEAD.filter((k) => keys.includes(k));
-  const rest = keys.filter((k) => !INPUT_HEAD.includes(k));
+  const rest = keys.filter((k) => !INPUT_HEAD.includes(k) && k !== 'T_map_cam');
   const at = rest.includes('name') ? rest.indexOf('name') + 1 : 0;
   return [...rest.slice(0, at), ...head, INPUT_LINE, ...rest.slice(at)];
 }
@@ -238,13 +239,6 @@ export function orderJobs(jobs) {
 // A job's duration in seconds: from created_at to ended_at, or to `now` while it runs.
 export function jobDuration(job, now = Date.now()) {
   return ((job.ended_at ? Date.parse(job.ended_at) : now) - Date.parse(job.created_at)) / 1000;
-}
-
-// The values of field `by` of the keyframes, sorted (numbers by value), each with its colour of
-// `palette` in turn: the plan's categorical keyframe colours (ui.md §4).
-export function categoriesOf(frames, by, palette) {
-  const values = [...new Set((frames || []).map((f) => String(f[by])))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
-  return new Map(values.map((v, i) => [v, palette[i % palette.length]]));
 }
 
 // -- text colours over the page (ui.md §10: text at least 4.5:1 on its background)

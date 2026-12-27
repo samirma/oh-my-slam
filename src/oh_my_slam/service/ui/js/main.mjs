@@ -1,7 +1,7 @@
 // The operator console's page (specs/ui.md): the selection (map, version, view, item) kept in
 // the URL's fragment, the status bar, the pickers and the views. Every read goes through
-// api.mjs `get`, under the limits of load.mjs; every write (ui.md §12) through its `send`, only
-// from a control the operator uses.
+// api.mjs `get`, under the limits of load.mjs; every write (ui.md §12) and the locate (§13)
+// through its `send`, only from a control the operator uses.
 
 import { get, ReadError, send } from './api.mjs';
 import { Cancelled, LIMITS, Loader, PollSet, Spacer } from './load.mjs';
@@ -16,9 +16,10 @@ import { renderJobs, renderService, renderSide, renderVersions } from './panels.
 import { UpdateRun, runLine, say, writeOff } from './compose.mjs';
 import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
 import { UpdateForm } from './update_form.mjs';
+import { LocateForm } from './locate_form.mjs';
+import { locatedOutcome } from './located.mjs';
 
 const LIGHT_POLLS = 5; // the polls kept at once (ui.md §9: light polls in total per 2 s)
-const IMAGES_KEPT = 20; // keyframe images kept (each a stored image, read when its panel opens)
 const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, versions: 'O2', service: null };
 
 export class App {
@@ -42,11 +43,8 @@ export class App {
     this.jobErrors = new Map(); // job id -> the last failed read of a watched job, until one answers
     this.jobIds = []; // the watched jobs that have not ended: they share the job polls (syncPollers)
     this.jobReads = new Map(); // job id -> {name, at, period}: the poll that read it last, when, and the job's own period
-    this.pose = null;
-    this.poseError = null;
     this.gone = null; // a pinned version no longer kept
     this.results = new Map(); // key -> {state, body, error}
-    this.images = new Map(); // `${map}|${frame}` -> {state, body, error}: keyframe images, per keyframe
     this.lastGood = new Map(); // kind -> {map, version, body}: what a panel shows while loading
     this.polls = new PollSet({ hidden: () => document.hidden }); // the polls of ui.md §9, by name
     this.versionSpacer = new Spacer(LIMITS.contentSpacingMs);
@@ -57,11 +55,13 @@ export class App {
     // the writes (ui.md §12)
     this.send = send;
     this.form = null; // the update form, its content kept while the page is open
+    this.locateForm = null; // the form that locates an image, its content kept too
+    this.located = null; // the input image (ui.md §13, located.mjs LocatedImage), or null
     this.modal = null; // the open dialog, or null
     this.activeBody = null; // every map's jobs, read while a dialog is open
     this.run = null; // the update this page sent last (compose.mjs UpdateRun), until dismissed
     this.bar = null; // the notice's upload progress
-    this.note = null; // what the last deletion did, until dismissed
+    this.note = null; // what the last deletion or locate did, {tone, text, image}, until dismissed
     this.cancelled = new Set(); // the jobs this page asked to cancel
     this.mapsEpoch = 0; // counts the deletions: a map list asked before one is dropped
   }
@@ -128,41 +128,6 @@ export class App {
     return { group, ms: points ? LIMITS.pointsSpacingMs : LIMITS.contentSpacingMs };
   }
 
-  // A keyframe's stored image (ui.md §9): the same in every version that holds the keyframe
-  // (api.md §10), so it is read once, at the version shown when its panel opens, and kept per
-  // keyframe: never read again because the version shown changed. A read never sent (dropped
-  // with its version) or answered version_gone is asked again; a failed one when the panel
-  // opens again (select). At most IMAGES_KEPT images are kept, the oldest dropped first.
-  frameImage(frame) {
-    const { map, shown } = this.state;
-    if (!map || !shown) return { state: 'none' };
-    const id = `${map}|${frame}`;
-    const got = this.images.get(id);
-    if (got) return got;
-    const entry = { state: 'loading' };
-    this.images.set(id, entry);
-    for (const old of this.images.keys()) {
-      if (this.images.size <= IMAGES_KEPT) break;
-      this.images.delete(old);
-    }
-    const key = `${map}|frameImage|${JSON.stringify({ frame })}`;
-    this.loader.heavy(paths.frameImage(map, shown, frame), { as: 'blob', key, version: shown }).then((body) => {
-      if (this.images.get(id) !== entry) return;
-      this.images.set(id, { state: 'ok', body });
-      this.changed();
-    }, (exc) => {
-      if (this.images.get(id) !== entry) return;
-      if (exc instanceof Cancelled || exc.code === 'version_gone') {
-        this.images.delete(id);
-        if (exc.code === 'version_gone' && shown === this.state.shown) this.versionGone(shown);
-      } else {
-        this.images.set(id, { state: 'error', error: exc });
-      }
-      this.changed();
-    });
-    return entry;
-  }
-
   // As `want` for the version shown, but while it loads (or failed) the last answer of the
   // same kind for this map is given, marked stale (ui.md §3).
   shown(kind, extra = null) {
@@ -175,16 +140,6 @@ export class App {
     const prev = this.lastGood.get(tag);
     if (prev && prev.map === this.state.map) return { ...r, body: prev.body, version: prev.version, stale: true };
     return { ...r, version: this.state.shown, stale: false };
-  }
-
-  // A job read once (not polled): the job that added a keyframe (ui.md §6); null until it
-  // answers, {error} when it is no longer kept.
-  jobOnce(id) {
-    if (this.watched.has(id)) return this.watched.get(id);
-    this.watched.set(id, null);
-    this.loader.light(paths.job(id)).then((b) => { this.watched.set(id, b); this.changed(); },
-      (e) => { if (e instanceof Cancelled) this.watched.delete(id); else this.watched.set(id, { error: e, job_id: id }); this.changed(); });
-    return null;
   }
 
   // The version the versions read is asked at: the latest, moving to a new latest at most every
@@ -225,7 +180,6 @@ export class App {
     if (name === this.state.map) return;
     this.loader.cancel();
     this.results.clear();
-    this.images.clear();
     this.lastGood.clear();
     this.versionSpacer.cancel();
     this.versionsSpacer.cancel();
@@ -233,8 +187,7 @@ export class App {
     Object.assign(this.state, { map: name, shown: null, pinned: null, follow: true, compare: null, select: null });
     this.summary = null;
     this.summaryError = null;
-    this.pose = null;
-    this.poseError = null;
+    this.clearLocated();
     this.gone = null;
     this.planOptions.gridParams = null;
     if (!this.jobsAll) this.jobs = null; // the previous map's jobs
@@ -312,18 +265,10 @@ export class App {
     this.changed();
   }
 
-  // Choose an item: chosen again in a list or a view it is deselected (`toggle`); a link opens
-  // it whatever was chosen before.
-  select(kind, id, { toggle = true } = {}) {
+  // Choose an item: chosen again in a list or a view it is deselected.
+  select(kind, id) {
     const same = this.state.select && this.state.select.kind === kind && String(this.state.select.id) === String(id);
-    this.state.select = same && toggle ? null : { kind, id: String(id) };
-    // the image of a keyframe no longer selected is not sent, and one in flight is dropped with
-    // its answer (ui.md §9)
-    const keep = this.state.select && this.state.select.kind === 'keyframe' ? JSON.stringify({ frame: this.state.select.id }) : null;
-    this.loader.drop((j) => typeof j.key === 'string' && j.key.includes('|frameImage|') && !j.key.endsWith(`|${keep}`), { running: true });
-    // a keyframe's panel opened: an image whose read failed is read again
-    const img = keep ? this.images.get(`${this.state.map}|${this.state.select.id}`) : null;
-    if (img && img.state === 'error') this.images.delete(`${this.state.map}|${this.state.select.id}`);
+    this.state.select = same ? null : { kind, id: String(id) };
     this.changed();
   }
 
@@ -360,8 +305,8 @@ export class App {
   }
 
   // -- polls (ui.md §9): health and the map list always, the summary of the map shown, the
-  // job list in the jobs view, the jobs watched while active, the last pose in the plan view; at
-  // most LIGHT_POLLS of them, the watched jobs taking turns in what the others leave
+  // job list in the jobs view, the jobs watched while active; at most LIGHT_POLLS of them, the
+  // watched jobs taking turns in what the others leave
 
   syncPollers() {
     const want = new Map();
@@ -382,11 +327,10 @@ export class App {
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
     if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
+    if (this.located && this.located.waiting) watch.add(this.located.waiting);
     this.jobIds = [...watch].filter((id) => !jobEnded(this.watched.get(id), this.jobErrors.get(id)));
     const jobs = this.jobIds.length;
-    // a dialog over the plan view reads the job list: a watched job then takes the pose's place
-    const pose = map && view === 'plan' && this.has('O5') && this.planOverlay('pose') && !(want.has('jobs') && jobs);
-    const free = LIGHT_POLLS - want.size - (pose ? 1 : 0);
+    const free = LIGHT_POLLS - want.size;
     // the polls of the watched jobs keep their names whatever job is watched, and so their spacing
     for (let k = 0; k < Math.min(free, jobs); k += 1) {
       const name = `job:${k}`;
@@ -399,9 +343,6 @@ export class App {
         ok: kept((b) => { this.jobReads.get(id).period = LIMITS.pollMs; this.jobErrors.delete(id); this.watched.set(id, b); this.onJob(b); }),
         err: kept((e) => { const r = this.jobReads.get(id); r.period = Math.min(r.period * 2, LIMITS.maxPollMs); this.onJobError(id, e); }),
       });
-    }
-    if (pose) {
-      want.set('pose', { key: `pose|${map}`, read: () => poll(paths.pose(map)), ok: (b) => { this.pose = b; this.poseError = null; this.changed(); }, err: (e) => { this.pose = null; this.poseError = e; this.changed(); } });
     }
     // a read polled anew (a new version, map or filter, or its part reopened): its spacing holds
     this.polls.sync(want);
@@ -418,17 +359,6 @@ export class App {
     const id = due.reduce((a, b) => (last(b).at < last(a).at ? b : a));
     this.jobReads.set(id, { name, at, period: last(id).period });
     return id;
-  }
-
-  planOverlay(name) {
-    return this.plan ? this.plan.overlays[name] : true;
-  }
-
-  // The last pose is polled and has not answered yet (ui.md §10 "Feedback": a read in progress
-  // shows in its panel).
-  poseLoading() {
-    return Boolean(this.state.map) && this.state.view === 'plan' && this.has('O5') && Boolean(this.planOverlay('pose'))
-      && this.pose === null && this.poseError === null;
   }
 
   onHealth(b) {
@@ -490,6 +420,7 @@ export class App {
     if (map && committed !== null && committed > (map.latest_version || 0)) map.latest_version = committed;
     if (map && b.map === this.state.map && this.state.follow) this.syncVersion();
     if (this.run) this.run.onJob(b);
+    this.followLocated((image) => image.onJob(b));
     if (!JOB_ACTIVE.includes(b.state)) this.syncPollers();
     this.changed();
   }
@@ -503,6 +434,7 @@ export class App {
     if (!got || typeof got.state !== 'string') this.watched.set(id, { error: e, job_id: id });
     if (jobEnded(this.watched.get(id), e)) {
       if (this.run) this.run.onGone(id, e);
+      this.followLocated((image) => image.onGone(id, e));
       this.syncPollers();
     }
     this.changed();
@@ -537,6 +469,12 @@ export class App {
     this.openModal(this.form.open(isNew, isNew ? null : this.state.map));
   }
 
+  openLocate() {
+    if (this.modal || !this.state.map) return;
+    this.locateForm ||= new LocateForm(this);
+    this.openModal(this.locateForm.open(this.state.map));
+  }
+
   openDelete() {
     const entry = (this.maps || []).find((m) => m.name === this.state.map);
     if (entry && !this.modal) this.openModal(new DeleteDialog(this, entry));
@@ -556,6 +494,44 @@ export class App {
 
   sendCheck(map, body, options) {
     return this.send(...writes.check(map), { body, ...options }).then((r) => r.body);
+  }
+
+  // -- the input image (ui.md §13) --------------------------------------------------------------
+
+  sendLocate(map, body, options) {
+    return this.send(...writes.locate(map), { body, ...options }).then((r) => r.body);
+  }
+
+  // A locate answered: its image takes the place of the one before, and its panel is in the plan
+  // and 3-D views. An image located in a map no longer chosen is told, not drawn.
+  showLocated(image) {
+    this.clearLocated();
+    this.note = { ...locatedOutcome(this.texts, image), image: true };
+    if (image.job) {
+      this.watched.set(image.job.job_id, image.job);
+      this.state.job = image.job.job_id; // the one the jobs view opens
+    }
+    if (image.map === this.state.map) {
+      this.located = image;
+      if (!['plan', '3d'].includes(this.state.view)) this.setView('plan');
+    }
+    if (image.job) this.onJob(image.job); // it may have ended already
+    this.syncPollers();
+    this.changed();
+  }
+
+  clearLocated() {
+    this.located = null;
+    if (this.note && this.note.image) this.note = null;
+    if (this.state.select && this.state.select.kind === 'image') this.state.select = null;
+  }
+
+  // What a poll read of the image's job, told when it changes what became of the image.
+  followLocated(tell) {
+    const image = this.located;
+    if (!image || !image.waiting) return;
+    tell(image);
+    if (!image.waiting) this.note = { ...locatedOutcome(this.texts, image), image: true };
   }
 
   // Send an update in its parts and follow it: its job in the jobs view, its map once a part has
@@ -611,7 +587,7 @@ export class App {
     }
     this.forgetMap(name);
     if (this.run && !this.run.active) this.run = null;
-    this.note = say(this.texts, key, { map: name });
+    this.note = { tone: 'good', text: say(this.texts, key, { map: name }) };
     this.changed();
   }
 
@@ -788,7 +764,7 @@ export class App {
     const off = (write) => { const r = writeOff(write, this); return r && r.key !== 'off_inference' ? say(this.texts, r.key, r.vars) : null; };
     const busy = this.run && this.run.active ? say(this.texts, 'off_run') : null;
     const none = !this.state.map || this.latestOf(this.state.map) === null ? say(this.texts, 'off_no_map') : null;
-    return { 'new-map': off('update') || busy, 'add-images': off('update') || busy || none, 'delete-map': off('remove') || none };
+    return { 'new-map': off('update') || busy, 'add-images': off('update') || busy || none, 'locate-image': off('locate') || busy || none, 'delete-map': off('remove') || none };
   }
 
   renderActions() {
@@ -804,12 +780,13 @@ export class App {
     if (note.textContent !== text) fill(note, text);
   }
 
-  // What became of the operator's last write: the update being sent or followed, or a deletion.
+  // What became of the operator's last request: the update being sent or followed, a deletion, or
+  // an image located.
   renderNotice() {
     const el = document.getElementById('notice');
     const { note } = this; // told first: it is the newer, an update being followed comes back after
     const run = note ? null : this.run;
-    const line = note ? { tone: 'good', text: note } : run ? runLine(this.texts, run, this.maps, run.priors) : null;
+    const line = note ?? (run ? runLine(this.texts, run, this.maps, run.priors) : null);
     el.hidden = !line;
     const more = run && run.active && !run.stopAfter && run.at + 1 < run.parts.length;
     const t = (k) => say(this.texts, k);
@@ -887,8 +864,9 @@ export class App {
     for (const b of document.querySelectorAll('#tabs button')) b.addEventListener('click', () => this.setView(b.dataset.view));
     document.getElementById('new-map').addEventListener('click', () => this.openForm(true));
     document.getElementById('add-images').addEventListener('click', () => this.openForm(false));
+    document.getElementById('locate-image').addEventListener('click', () => this.openLocate());
     document.getElementById('delete-map').addEventListener('click', () => this.openDelete());
-    window.addEventListener('beforeunload', (e) => { if (this.run && this.run.unsent) e.preventDefault(); });
+    window.addEventListener('beforeunload', (e) => { if ((this.run && this.run.unsent) || (this.locateForm && this.locateForm.busy)) e.preventDefault(); });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return;
       this.loader.wake();

@@ -1,4 +1,5 @@
-// The logic of the console's writes (ui.md §12), with no page element: when a write may be sent
+// The logic of the console's writes (ui.md §12) and of the request that locates an image (§13),
+// with no page element: when a write may be sent
 // and why not, the checks of what the operator typed, the update request and its parts, the
 // run of an update sent in one or several requests, and the plain words of its outcome.
 
@@ -23,6 +24,7 @@ const NEEDS = {
   check: [['O10']],
   remove: [['O2']],
   cancel: [['O3', 'O3-jobs']],
+  locate: [['O5']], // it runs no model
 };
 
 // Why `write` cannot be sent now, as {key, vars} of `say`, or null: the service does not answer,
@@ -60,10 +62,9 @@ export function nameProblem(name, names) {
   return names.some((n) => n.toLowerCase() === name.toLowerCase()) ? 'name_case' : null;
 }
 
-// The frames' names: each file's, a repeated one with a number (`a.jpg`, `a (2).jpg`), and with
-// `avoid` also those the map holds (a name it holds is rejected as a duplicate, api.md §3).
-export function frameNames(files, avoid = new Set()) {
-  const used = new Set(avoid);
+// The frames' names: each file's, a repeated one with a number (`a.jpg`, `a (2).jpg`).
+export function frameNames(files) {
+  const used = new Set();
   return files.map((file) => {
     const dot = file.lastIndexOf('.');
     const [stem, ext] = dot > 0 ? [file.slice(0, dot), file.slice(dot)] : [file, ''];
@@ -166,6 +167,12 @@ export function updateRequest(frames, { cameras = {}, labels = [], height = null
     })),
     ...(labels.length ? { labels } : {}),
   };
+}
+
+// The LocateRequest (api.md §6) of one frame, made as an update's: in `version` of the map, or,
+// with `update`, in the latest one and also added to the map (ui.md §13).
+export function locateRequest(frame, { cameras, height, sigma, update, version }) {
+  return { ...updateRequest([frame], { cameras, height, sigma }), ...(update ? { update_map: true } : { version }) };
 }
 
 // The multipart body (api.md §1) of a request and its images' Blobs, in frame order.

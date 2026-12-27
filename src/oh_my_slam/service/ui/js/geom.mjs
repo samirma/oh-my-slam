@@ -1,6 +1,6 @@
 // What the console computes from a body (ui.md §4-§6, §11): binary arrays, the grid, the
-// bird's-eye image and the screen as maps of the map frame, a keyframe's angles, footprints,
-// boxes and frustums, the comparison of two versions and a measured distance. No page element
+// bird's-eye image and the screen as maps of the map frame, a camera's angles, footprints,
+// boxes and frustums, and a measured distance. No page element
 // is touched here, so Node's test runner checks it all.
 
 const SIZES = { uint8: 1, uint16: 2, uint32: 4, float32: 4 };
@@ -196,7 +196,7 @@ export function axes(T) {
 
 const VERTICAL_DEG = 5;
 
-// A keyframe's angles and height (ui.md §6): heading counter-clockwise from +x (null within 5
+// A camera's angles and height (ui.md §6): heading counter-clockwise from +x (null within 5
 // degrees of vertical), pitch positive upward, roll 0 when the image's horizontal is level.
 export function poseAngles(T, floorZ = null) {
   const { r, d, f } = axes(T);
@@ -299,14 +299,6 @@ export function sideDash(struck, partial) {
   return partial ? PLAN_DASH.partial : PLAN_DASH.solid;
 }
 
-// The mark of a keyframe of the version compared (a ghost, ui.md §4) in the plan view: a dashed
-// grey outline whose shape tells its pose_state apart (§10): a circle of 4 px, smaller (2.5 px)
-// when provisional, a square (4 px half-side) when kept_at_prior.
-export function ghostMark(poseState) {
-  if (poseState === 'kept_at_prior') return { shape: 'square', size: 4 };
-  return { shape: 'circle', size: poseState === 'provisional' ? 2.5 : 4 };
-}
-
 // A moved object's arrow in the 3-D view, from where it was to where it is: its shaft dashed
 // (DASHED_3D) and a head of two 0.1 m strokes at `to`, 25° either side of the shaft, in the
 // horizontal plane. [start, end] pairs; none when the two points coincide.
@@ -333,47 +325,7 @@ export function frustum(cam, T, depth = 0.3) {
   };
 }
 
-// -- comparing two versions (ui.md §4)
-
-function rotationDeg(A, B) {
-  // the angle of A^T B
-  let tr = 0;
-  for (let i = 0; i < 3; i++) for (let k = 0; k < 3; k++) tr += A[k][i] * B[k][i];
-  return Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2))) * DEG;
-}
-
-function median(values) {
-  if (!values.length) return null;
-  const s = [...values].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
-
-export const MOVED_M = 0.01;
-export const MOVED_DEG = 0.1;
-
-// The keyframes both frames reads hold, by name: how many moved by more than 0.01 m or 0.1
-// degrees, the median and maximum position and rotation change, and each pair.
-export function compareFrames(shown, other) {
-  const byName = new Map(other.map((f) => [f.name, f]));
-  const pairs = [];
-  for (const f of shown) {
-    const g = byName.get(f.name);
-    if (!g) continue;
-    const a = position(f.T_map_cam), b = position(g.T_map_cam);
-    const dPos = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    const dRot = rotationDeg(f.T_map_cam, g.T_map_cam);
-    pairs.push({ name: f.name, from: b, to: a, dPos, dRot, moved: dPos > MOVED_M || dRot > MOVED_DEG });
-  }
-  const pos = pairs.map((p) => p.dPos), rot = pairs.map((p) => p.dRot);
-  return {
-    common: pairs.length,
-    moved: pairs.filter((p) => p.moved).length,
-    medianPos: median(pos), maxPos: pos.length ? Math.max(...pos) : null,
-    medianRot: median(rot), maxRot: rot.length ? Math.max(...rot) : null,
-    pairs,
-  };
-}
+// -- measuring (ui.md §4)
 
 // Two points: distance, bearing counter-clockwise from +x in [0, 360), and the distance's
 // sigma from the scale's (distance x scale_sigma_rel).

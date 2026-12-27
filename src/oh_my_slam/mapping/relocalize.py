@@ -339,16 +339,6 @@ def pose_distance(A: Array, B: Array) -> tuple[float, float]:
     return float(np.linalg.norm(A[:3, 3] - B[:3, 3])), _rot_deg(A[:3, :3], B[:3, :3])
 
 
-def yaw_deg(T: Array) -> float:
-    """Heading of a camera: its optical axis in the horizontal plane, CCW from map +x."""
-    z = np.asarray(T, np.float64)[:3, 2]
-    return math.degrees(math.atan2(z[1], z[0]))
-
-
-def wrap_deg(a: float) -> float:
-    return (a + 180.0) % 360.0 - 180.0
-
-
 def _skew(w: Array) -> Array:
     return np.array([[0.0, -w[2], w[1]], [w[2], 0.0, -w[0]], [-w[1], w[0], 0.0]])
 
@@ -483,8 +473,6 @@ class Outcome:
     method: str = ""
     reason: str | None = None  # "prior_conflict": no supported hypothesis agrees with the prior
     rivals: list[dict[str, Any]] = field(default_factory=list)  # strongest first
-    nearest: int | None = None  # keyframe index most similar by votes (for no_overlap)
-    votes: NDArray[np.int64] = field(default_factory=lambda: np.zeros(0, np.int64))
     height_sigma_m: float | None = None  # the height_sigma its height test used (``z_sigma``)
     # the share of its inliers that are floor points (api.md §6, oms/2.13); None without a
     # points fit or a map floor
@@ -618,18 +606,18 @@ def _pair(a: Keyframe, b: Keyframe) -> NDArray[np.int64]:
     return _matches(q, b)
 
 
-def candidates(q: Query, index: Index) -> tuple[list[int], NDArray[np.int64]]:
-    """(keyframes to match, votes per keyframe)."""
+def candidates(q: Query, index: Index) -> list[int]:
+    """The keyframes to match."""
     n = len(index.keyframes)
-    votes = index.votes(q.desc)
     if n <= MATCH_ALL:
         chosen = list(range(n))
     else:
+        votes = index.votes(q.desc)
         chosen = [int(i) for i in np.argsort(-votes, kind="stable")[:TOP_K] if votes[i] > 0]
     for i in near_prior(q, index)[:PRIOR_KEYFRAMES]:
         if i not in chosen:
             chosen.append(i)
-    return chosen, votes
+    return chosen
 
 
 def near_prior(q: Query, index: Index) -> list[int]:
@@ -852,19 +840,11 @@ def _first(h: Hypothesis, iq: NDArray[np.int64]) -> dict[int, int]:
 
 def locate(q: Query, index: Index) -> Outcome:
     """The pose of a frame in the index's map (see the module docstring)."""
-    chosen, votes = candidates(q, index)
-    out = Outcome(votes=votes)
-    if votes.size and votes.max() > 0:
-        out.nearest = int(np.argmax(votes))
-    elif q.prior is not None and index.keyframes:
-        # no keyframe looks alike: a frame with a prior still gets the keyframe nearest it
-        c = q.prior[:3, 3]
-        out.nearest = int(np.argmin([float(np.linalg.norm(k.centre - c))
-                                     for k in index.keyframes]))
+    out = Outcome()
     px = PX_THRESHOLD * max(q.width, q.height) / 640.0
     iq_l, xyz_l, kf_l, s_l, ray_q, ray_k, ray_kf, h_l = [], [], [], [], [], [], [], []
     per_kf: list[tuple[int, int]] = []
-    for i in chosen:
+    for i in candidates(q, index):
         kf = index.keyframes[i]
         m = _matches(q, kf)
         if len(m) < MIN_PAIR_MATCHES:
@@ -990,7 +970,7 @@ def locate(q: Query, index: Index) -> Outcome:
         if turned is not None:
             # a turn fit stands at its keyframes' own centre: no depth test (oms/2.17)
             turned.depth_pose = None if q.depth is None else UNTESTED
-            return _with_votes(turned, out)
+            return turned
     return out
 
 
@@ -1118,14 +1098,6 @@ def plausible(h: Hypothesis, kfs: NDArray[np.int64], index: Index) -> bool:
     per = np.bincount(kfs[h.mask], minlength=len(index.keyframes))
     return int((per >= MIN_PAIR_MATCHES).sum()) >= PLAUSIBLE_KEYFRAMES \
         or int(per.max()) >= 2 * MIN_INLIERS
-
-
-def _with_votes(o: Outcome, base: Outcome) -> Outcome:
-    """A turn fit's outcome with what the frame's points stage found: its votes, nearest
-    keyframe and the hypotheses its depth refused (oms/2.17)."""
-    o.votes, o.nearest = base.votes, base.nearest
-    o.depth_refused = base.depth_refused
-    return o
 
 
 def _refine(h: Hypothesis, K: Array, uv: Array, xyz: Array, iq: NDArray[np.int64]) -> Array:
@@ -1357,16 +1329,3 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
 
 
 MIN_PX_SIGMA_DEG = 0.05
-
-
-def nearest_view(q: Query, index: Index, k: int) -> tuple[Keyframe, float | None]:
-    """The keyframe ``k`` and the signed turn (deg, CCW) from the frame's prior heading toward
-    where that keyframe looks (the mean of its keypoints' points), seen from the prior's
-    position; None without a prior (the frame's heading in the map is unknown)."""
-    kf = index.keyframes[k]
-    if q.prior is None:
-        return kf, None
-    target = kf.view_point() - q.prior[:3, 3]
-    heading = math.degrees(math.atan2(target[1], target[0])) if np.hypot(*target[:2]) > 1e-6 \
-        else yaw_deg(kf.T)
-    return kf, round(wrap_deg(heading - yaw_deg(q.prior)), 2)

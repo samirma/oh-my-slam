@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as fmt from '../../src/oh_my_slam/service/ui/js/format.mjs';
 import { readFragment, writeFragment } from '../../src/oh_my_slam/service/ui/js/fragment.mjs';
-import { PAGE_BG, SIGMA_OF, categoriesOf, contrast, contribution, frameLine, inputColumns, inputText, inputsWith, jobDuration, orderJobs, parseColour, rows, textColour, withSigma, words } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { PAGE_BG, SIGMA_OF, contrast, contribution, frameLine, inputColumns, inputText, inputsWith, jobDuration, orderJobs, parseColour, rows, textColour, withSigma, words } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 
@@ -63,7 +63,7 @@ test('a value is formatted by its field name', () => {
 
 test('the fragment is written and read back, whatever the names hold', () => {
   for (const map of ['home', 'a&b', 'x#y', 'dir/name', 'with space', 'Küche-ü', 'é=1']) {
-    const sel = { map, version: 12, view: '3d', select: { kind: 'keyframe', id: 'f&#/ é:1' }, job: 'j&1' };
+    const sel = { map, version: 12, view: '3d', select: { kind: 'object', id: 'f&#/ é:1' }, job: 'j&1' };
     const back = readFragment(writeFragment(sel));
     assert.deepEqual(back, sel);
   }
@@ -73,6 +73,11 @@ test('the fragment is written and read back, whatever the names hold', () => {
 });
 
 test('unknown keys and values a fragment cannot hold are ignored', () => {
+  // a kind the console does not know, or the input image, which is not part of a link (§13)
+  for (const kind of ['keyframe', 'image']) {
+    assert.equal(readFragment(`#map=m&select=${kind}:f1`).select, null);
+    assert.equal(writeFragment({ map: 'm', select: { kind, id: 'f1' } }), '#map=m');
+  }
   const got = readFragment('#foo=1&map=m&version=0&view=nowhere&select=nokind&job=&bad=%E0%A4%A&broken');
   assert.deepEqual(got, { map: 'm', version: null, view: null, select: null, job: null });
   assert.deepEqual(readFragment(''), { map: null, version: null, view: null, select: null, job: null });
@@ -189,12 +194,6 @@ test('the job list: active jobs first, then the newest; a duration until now whi
   const start = Date.parse('2026-12-20T10:00:00Z');
   assert.equal(jobDuration({ created_at: '2026-12-20T10:00:00Z', ended_at: '2026-12-20T10:00:12.5Z' }), 12.5);
   assert.equal(jobDuration({ created_at: '2026-12-20T10:00:00Z', ended_at: null }, start + 3000), 3);
-});
-
-test('keyframe categories are sorted, numbers by value, each with its colour in turn', () => {
-  const cats = categoriesOf([{ v: 10 }, { v: 2 }, { v: 2 }, { v: 'b' }], 'v', ['#1', '#2']);
-  assert.deepEqual([...cats], [['2', '#1'], ['10', '#2'], ['b', '#1']]);
-  assert.equal(categoriesOf(null, 'v', ['#1']).size, 0);
 });
 
 test('a label is written with 4.5:1 on the page, in its object\'s hue', () => {

@@ -281,7 +281,7 @@ def test_one_bad_frame_is_rejected_alone_and_the_rest_commits(
     assert p["t1"]["predicted_reason"] == "depth_inconsistent"
     assert p["t1"]["depth_inconsistent_with"] == st["t1"]["depth_inconsistent_with"]
     assert pred["quality"]["depth_pairs"] == q["depth_pairs"]
-    names = [f["name"] for f in client.get("/api/maps/m/frames", "Frames")["frames"]]
+    names = [f["name"] for f in client.version("m")["frames"]]
     assert "t1" not in names and {"t0", "t2", "t3"} <= set(names)
 
 
@@ -308,8 +308,7 @@ def test_a_stored_keyframe_contradicted_by_a_look_is_marked_suspect(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """A stored view whose depth the later look contradicts from several anchored standpoints
     is marked suspect: the look commits whole, ``quality.suspect_keyframes`` lists it with its
-    contradicting frames, the version records the mark (frames read
-    ``depth_suspect_version``, the mapper's store), and from then on it is no reference, no
+    contradicting frames, the version records the mark (its record, the mapper's store), and from then on it is no reference, no
     locate reference and never paired."""
     fr, files = frames_for(client, [base_pose(20.0 * k) for k in range(9)], tag="b")
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
@@ -329,11 +328,9 @@ def test_a_stored_keyframe_contradicted_by_a_look_is_marked_suspect(
     sus = [r for r in q["depth_pairs"] if "b4" in (r["a"], r["b"]) and r["fails"]]
     assert sus and {r["outcome"] for r in sus} == {"keyframe_suspect"}
     assert pred["quality"]["suspect_keyframes"] == q["suspect_keyframes"]
-    frames = client.get("/api/maps/m/frames", "Frames")["frames"]
-    assert [f.get("depth_suspect_version") for f in frames if f["name"] == "b4"] == [2]
-    assert all("depth_suspect_version" not in f for f in frames if f["name"] != "b4")
     store = client.service.store
     rec = store.version("m", 2)
+    assert all(not f.get("depth_suspect") for f in rec["frames"] if f["name"] != "b4")
     row = next(f for f in rec["frames"] if f["name"] == "b4")
     assert row["depth_suspect"]["version"] == 2 and row["depth_suspect"]["contradicted_by"] == by
     am = AnchoredMap.load(store.mapper_dir("m"))

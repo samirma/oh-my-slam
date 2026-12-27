@@ -11,9 +11,7 @@ ERRORS: dict[str, tuple[int, bool]] = {
     "camera_conflict": (409, False),
     "map_not_found": (404, False),
     "job_not_found": (404, False),
-    "frame_not_found": (404, False),  # the frame image read (api.md §10, oms/2.20)
     "version_gone": (410, False),
-    "no_pose": (404, False),
     "map_busy": (409, True),
     "inference_unavailable": (503, True),
     "out_of_memory": (503, True),
