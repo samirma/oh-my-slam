@@ -301,6 +301,33 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     `quality.drift_correction` reports whether the rule held a frame (`held`) and the views
     that agreed (`agreeing_frames`, §4);
   * after a change is accepted, the job's frames are re-tested under the new estimate;
+  * **Closing a job.** When a job ends, the estimate takes in its registered frames that have an
+    independent image-only pose and that did not make the estimate themselves (a change accepted
+    in this job was fitted from them already): the new correction is the weighted mean of what
+    each of them implies and of what the estimate in force predicts. A view is measured against
+    references the map itself holds only so well, so views of a loosely held group do not undo a
+    correction that better-held views gave. Position and yaw are weighed separately; pitch and
+    roll weigh by Prior rotation sigma where a prior has a tilt sigma:
+    - a view's variance is that of its calibrated image sigma plus its references' own as
+      committed (§2, Reference sigma; in a component seeded at a prior, with the seed's). The
+      estimate's is its own plus what the odometry may have drifted between its reference prior
+      and the job's last one: the growth of the client's variance between the two as sent, and
+      the drift-grown rates over their distance;
+    - **shared error.** The map placed those references through this estimate or an earlier state
+      of it, so their errors are not independent. The smallest of the references' variances and
+      the estimate's own is taken as common to all: it is subtracted from each before weighing
+      and added back to the result's variance. A view of a group held as well as the estimate
+      therefore moves it as its images say, and so follows real drift. The rest is
+      common to the job's views of one seeded component, or of one main reference outside them:
+      they count together as one view whose image error is averaged. Between jobs it is not tracked: as the odometry
+      travels on, a group seen again and again does draw the estimate toward itself;
+    - the result's variance is the estimate's own from then on, stored with the map. An estimate
+      fitted in the job has the smallest variance among its views (image and references) and
+      their priors; one stored before this rule has its fit's, or the prior's as sent;
+    - without an estimate in force the priors as sent take its place, each by its own sigma.
+
+    The conflict tests, the support rules, the fit and the registration of the job's own frames
+    keep the calibrated sigmas;
   * **Drift-grown sigma.** A frame placed through the drift estimate has the root sum of
     squares of its prior's sigma and the drift estimate's own sigma at that pose. The drift
     estimate's sigma includes its extrapolation away from the frames that supported it: it
@@ -858,7 +885,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     depth-consistency margin (§4), `low_confidence_share`. The frame's own sigmas (the image
     pose's calibrated ones and their fusion with the prior) stay what weighs the frame against
     its own measurements: the prior checks and looseness tests, the fusion weights, the drift
-    estimate, the height gate and the floor check.
+    fit (§1; closing a job adds the references' sigma), the height gate and the floor check.
   * **Re-registration.** A stored `kept_at_prior` frame is eligible when a new registered frame of
     the job covers at least 10 % of its image (the overlap of §1, with the kept frame as the
     reference) and matches it with at least the registration minimum of inliers (the `README.md`
@@ -1519,6 +1546,13 @@ A cell under an overhang that lies wholly above the band's `z_max`, such as a ta
 the band, is free if it was seen through below the overhang, and unknown otherwise. Only surfaces
 inside the band make a cell occupied. `floor_observed` (below) says whether the floor itself was
 seen there.
+
+**Prepared answers.** A new version's first grid request should not pay for the computation. The
+default grid is computed before the version is published. The last request of a map that named
+other parameters is computed again for each new version, right after it is published: the job and
+the commit never wait for it, and a request that arrives meanwhile waits for that computation
+instead of starting a second one. What was last asked is not kept across a service restart. Preparing
+a version changes its answers no more than a client's reading it would.
 
 **Parameters.**
 * `cell_m`: the cell size.

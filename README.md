@@ -45,7 +45,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/2.25) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/2.26) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (versions
 list, revert and retention: *Versions and revert*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -104,13 +104,13 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.25; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/2.26; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/2.25), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
+  (oms/2.26), which `SchemaVersion` holds to the oms/2 line (`^oms/2\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape, except the
   single-client in-step removals, narrowings and meaning changes that §7's changelog records
   (among them oms/2.2, oms/2.5 and oms/2.25), each shipped with the robot-guide client's update in
@@ -649,7 +649,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   estimate is the one in force when the job starts (every frame predicted from it, whatever its
   place in the request); after the job its registered drifting frames, in canonical name order,
   become the new reference and supporters (`Drift.confirm`, with the odometry-scale evidence;
-  the reference pose is then the weighted fit of *Robust drift estimate* below, oms/2.5):
+  the reference pose is then the weighted mean of *Closing a job* below):
   later jobs do not depend on the request order either. A monocular frame's odometry-scale
   evidence measures its image baseline on its main reference's own depth alone (its scale held,
   `FIXED_SCALE_SIGMA`; oms/2.5): with drifting priors weighed by their sigmas the references sit
@@ -660,6 +660,18 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   `end_job`): from the same estimate, over every frame's final placement in canonical order,
   so a drifting frame only `retry_kept` confirmed counts like the others and none counts
   twice.
+* **Closing a job** (map.md §1, `_close_drift`, `_closed_drift`, `_apart`). The estimate's
+  reference pose, at the last confirmed frame's prior, is the weighted mean of what the job's
+  registered drifting frames imply and of what the estimate in force predicts, never a committed
+  pose alone. A view's variance counts its references' (`Placement.ref_sigmas`), the estimate's
+  its own (`Drift.sigma`) and the drift since its reference (`Drift.sigma_since`: the growth of
+  the client's sigmas, `DRIFT_POS_REL` and `DRIFT_ROT_DEG_PER_M` over the distance); the
+  smallest of the references' and the estimate's own variances is common to all and weighs
+  against none, and the views of one group (`Placement.ref_group`) count together as one. The
+  frames a fit accepted in the job was made from (`Drift.made`) are not counted again. Before, a view weighed by its image sigma alone against the priors as sent, and
+  the estimate in force did not count: on a recorded drive (24 jobs, 82 views), one view of a
+  group seeded at a prior of 19° sigma took a correction of 16.7° down to 8.7°, and the views
+  after it lay about 12° off.
 * **Robust drift estimate** (map.md §1 "Drift estimate", `AnchoredMap._fit_drift`). After the
   job is registered, the drift is fitted over its drifting-prior frames whose images give a pose
   (registered, rejected `prior_conflict`, or kept `conflict_unsupported` when it can support
@@ -672,9 +684,7 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   imply, each at 1/σ_image² (its calibrated sigma; a rotation-only pose's centre not at all),
   and of those their priors as sent imply (the identity correction), each at 1/σ_prior² by the
   prior's own sigma (rotations by the weighted chordal mean): a correction the priors' sigmas
-  do not allow is not made. After the job (`_close_drift`) the estimate's reference is that
-  weighted fit over the job's registered drifting frames at the last one's prior, never its
-  committed pose alone, so image errors no longer ratchet from job to job. A change larger than 3 × its own sigma (the RMS of its inliers'
+  do not allow is not made. A change larger than 3 × its own sigma (the RMS of its inliers'
   combined sigmas over √n), and a first estimate (the map has none yet: the identity, on a map
   its drifting priors created or after an epoch restart too), need robust support (oms/2.2 P12): min(3, n) supporting inliers, n the
   job's drifting-prior frames that *can* support an estimate, whatever their final status, at
@@ -3602,7 +3612,9 @@ band) and of the objects read. A read never waits for a derivation (high_level_s
 derivations hold only their own version's lock, never one a read of another version takes. Each
 map's latest version stays in memory (with its index and answers) beside the 3 most recent
 others (`CACHE_VERSIONS`); a version keeps its read answers per parameters (`ANSWERS`: 16 keys;
-the first read computes, concurrent ones wait for it). A version that preparation could not
+the first read computes, concurrent ones wait for it). Once a version is published, the worker
+computes the last grid asked of that map with parameters of its own (`Derived.published`,
+`Api.grid_asked`; map.md §6, Prepared answers), unless a newer version is out already. A version that preparation could not
 derive (an error, or a version committed before this) is derived by its first read, and its
 index by the worker. Under `maps/<name>/derived/<n>/`: `volume.npz` (the previous
 version's volume plus the new or moved image-confirmed frames' rays — a `kept_at_prior` frame

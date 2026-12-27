@@ -402,6 +402,9 @@ def update_work(store: Store, name: str, req: dict[str, Any], parts: dict[str, b
 class Api:
     def __init__(self, service: Service) -> None:
         self.s = service
+        # each map's last grid request with parameters of its own, computed again for every new
+        # version once it is published (map.md §6 "Prepared answers"); in memory only
+        self.grid_asked: dict[str, nav.GridParams] = {}
 
     async def health(self, request: Request) -> Response:
         inference = await run_in_threadpool(self.s.inference.state)
@@ -647,8 +650,10 @@ class Api:
         dv = await run_in_threadpool(self._derived().get, name, v["version"])
         _stage(request, "derive", t0)
         t1 = time.perf_counter()
-        answer = await run_in_threadpool(nav.grid_answer, dv, self._ids(), cell, z_min, z_max,
-                                         foot, cap, disc)
+        asked = (cell, z_min, z_max, foot, cap, disc)
+        answer = await run_in_threadpool(nav.grid_answer, dv, self._ids(), *asked)
+        if asked != nav.DEFAULT_GRID:  # the default one is computed before every publication
+            self.grid_asked[name] = asked
         out = body(answer.body)
         _stage(request, "grid", t1)
         # what the client waits for: the whole read, the body serialised, a cold read too
@@ -789,6 +794,7 @@ class Api:
                            "map once it has ended", {"job_id": job.id, "state": job.state})
         if not await run_in_threadpool(self.s.store.delete, name):
             raise ApiError("map_not_found", f"no map named {name!r}", {"map": name})
+        self.grid_asked.pop(name, None)
         return Response(status_code=204)
 
 
@@ -834,11 +840,17 @@ def create_app(service: Service) -> ASGIApp:
 
         def reads(dv: DerivedVersion, files: dict[str, Any]) -> None:
             """A version's default grid (5 cm) and objects answers, before it is published."""
-            nav.grid_answer(dv, api._ids(), nav.DEFAULT_CELL_M, *nav.DEFAULT_Z_BAND, None,
-                            nav.HEIGHT_CAP_M)
+            nav.grid_answer(dv, api._ids(), *nav.DEFAULT_GRID)
             objects_read.body(service.store, derived, api._ids(), dv, files)
 
+        def asked_grid(dv: DerivedVersion) -> None:
+            """The grid the map's client last asked for, on its new version (map.md §6)."""
+            asked = api.grid_asked.get(dv.name)
+            if asked is not None:
+                nav.grid_answer(dv, api._ids(), *asked)
+
         derived.prepared.append(reads)
+        derived.published.append(asked_grid)
     routes = [Route(e.path, _wrap(getattr(api, e.handler)), methods=[e.method])
               for e in ENDPOINTS] + console.routes()
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})

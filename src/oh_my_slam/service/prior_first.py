@@ -766,12 +766,24 @@ def _input(fr: _Frame, pl: Placement | None, am: AnchoredMap | None = None) -> d
     got = stereo_scale(k)
     if got is not None:
         row["stereo_scale"] = got
+    if pl.status in ("registered", "provisional"):
+        row["group_seed"] = group_seed(am, pl)
     if pl.reason == "depth_inconsistent":  # oms/2.16 (map.md §4 "Resolution")
         row["depth_inconsistent_with"] = list(pl.depth_with)
     link = body_link(fr, pl, am)
     if link is not None:
         row["body_link"] = link
     return row
+
+
+def group_seed(am: AnchoredMap | None, pl: Placement) -> str | None:
+    """The name of the frame at whose prior alone a registered frame's group stands (api.md §4
+    ``group_seed``, oms/2.26; map.md §2 match graph, step 2): None when images tie the frame to
+    the map's origin. A seed dropped as a duplicate leaves the group's first frame to name it."""
+    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
+    if am is None or k is None or k.seed is None:
+        return None
+    return (am.keyframe(k.seed) or next(m for m in am.keyframes if m.seed == k.seed)).name
 
 
 def job_bodies(frames: list[_Frame]) -> dict[str, Any]:

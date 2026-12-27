@@ -251,6 +251,9 @@ class Derived:
         # what preparation also computes for each version before it is published (the objects
         # read's answer: ``objects.body``), with the version's committed JSON files
         self.prepared: list[Callable[[DerivedVersion, dict[str, Any]], Any]] = []
+        # what the worker computes for a map's latest version once it is published (the grid as
+        # the map's client last asked for it: ``app``); no job or commit waits for it
+        self.published: list[Callable[[DerivedVersion], Any]] = []
         store.listeners.append(self.committed)
         store.pruned.append(self.forget)
         store.replacing.append(self.replacing)
@@ -387,8 +390,16 @@ class Derived:
             try:
                 dv = self.get(*item)  # derived now if preparation did not
                 self.index(dv)  # ... and its locate index (built once: ``index``)
+                for hook in self.published:
+                    if self._is_latest(dv):  # a newer version's own turn comes: not this one's
+                        hook(dv)
             except Exception:
                 log.exception("deriving %s version %d failed", *item)
+
+    def _is_latest(self, dv: DerivedVersion) -> bool:
+        with self._lock:
+            pinned = self._latest.get(dv.name)
+        return pinned is not None and pinned[1] is dv
 
     # -- reads ----------------------------------------------------------------------------------
 

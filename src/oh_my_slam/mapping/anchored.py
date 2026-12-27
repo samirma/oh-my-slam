@@ -124,7 +124,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -2078,13 +2078,22 @@ class Drift:
     # the odometry epoch its drifting priors belong to (map.md §1 "Odometry epochs", oms/2.18):
     # a frame of another epoch restarts it
     epoch: int = 0
+    # the estimate's own sigma in the map at its reference (position m, rotation deg) and the
+    # reference prior's as sent (map.md §1 "Closing a job"); None: a state written before them
+    sigma: tuple[float, float] | None = None
+    sent: tuple[float, float] = (0.0, 0.0)
+    # the job's frames it was fitted from (``_fit_obs``): closing the job does not count them
+    # again; never written
+    made: set[str] = field(default_factory=set)
 
     def to_json(self) -> dict[str, Any]:
         return {"ref_T": None if self.ref_T is None else self.ref_T.tolist(),
                 "ref_prior": None if self.ref_prior is None else self.ref_prior.tolist(),
                 "odo_scale": self.odo_scale, "evidence": self.evidence,
                 "fit_sigma": list(self.fit_sigma), "support": self.support,
-                "pending": [v.to_json() for v in self.pending], "epoch": self.epoch}
+                "pending": [v.to_json() for v in self.pending], "epoch": self.epoch,
+                "sigma": None if self.sigma is None else list(self.sigma),
+                "sent": list(self.sent)}
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Drift:
@@ -2095,7 +2104,20 @@ class Drift:
                     [list(c) for c in d.get("support", [])])
         out.pending = [DriftView.from_json(v) for v in d.get("pending", [])]
         out.epoch = int(d.get("epoch", 0))
+        if d.get("sigma") is not None:
+            out.sigma = (float(d["sigma"][0]), float(d["sigma"][1]))
+            out.sent = (float(d["sent"][0]), float(d["sent"][1]))
         return out
+
+    def sigma_since(self, P: Array, sent: tuple[float, float]) -> tuple[float, float]:
+        """What the odometry may have drifted (m, deg) from the reference to a later prior ``P``
+        sent with the sigmas ``sent`` (map.md §1 "Closing a job"): the growth of the client's own
+        sigmas, and the drift-grown rates over the distance between the two priors."""
+        assert self.ref_prior is not None
+        d = float(np.linalg.norm(P[:3, 3] - self.ref_prior[:3, 3]))
+        gp, gr = (math.sqrt(max(0.0, s ** 2 - r ** 2)) for s, r in zip(sent, self.sent,
+                                                                     strict=True))
+        return math.hypot(gp, DRIFT_POS_REL * d), math.hypot(gr, DRIFT_ROT_DEG_PER_M * d)
 
     def predict(self, P: Array, sigma_pos: float, sigma_rot: float,
                 sigma_tilt: float | None = None) -> tuple[Array, float, float]:
@@ -2525,6 +2547,13 @@ class Placement:
     prior_share: tuple[float, float] = (0.0, 0.0)
     main_ref: str | None = None
     own_sigmas: tuple[float, float] | None = None
+    # its image pose's references' own sigma in the map (m, deg: the root of their inlier-weighted
+    # mean variance), None when unknown: how well the map holds what the pose is measured against
+    # (map.md §1 "Closing a job")
+    ref_sigmas: tuple[float, float] | None = None
+    # whose error its references share: the seed of the component its main reference lies in, or
+    # that reference itself when images tie it to the origin
+    ref_group: str | None = None
     # a frame kept at its prior (method ``prior``) with an image-only pose (``align_T``): that
     # pose's method, pnp or rotation (``image_method``)
     kept_image_method: str | None = None
@@ -2816,6 +2845,15 @@ class _DriftObs:
     pl: Placement
     sigma_tilt: float | None = None  # its prior's ``sigma_tilt_deg`` (map.md §1)
 
+    def refs(self) -> tuple[float, float]:
+        """The sigma of the references its image-only pose is measured against (0: unknown)."""
+        return self.pl.ref_sigmas or (0.0, 0.0)
+
+    def in_map(self) -> tuple[float, float]:
+        """The sigma of its image-only pose in the map: its own and its references'."""
+        (ip, ir), (rp, rr) = self.sigma_image, self.refs()
+        return math.hypot(ip, rp), math.hypot(ir, rr)
+
 
 @dataclass
 class DriftView:
@@ -2940,7 +2978,7 @@ def _drift_outliers(d: Drift, obs: list[_DriftObs], inliers: set[int]) -> dict[i
     return out
 
 
-def _refined_drift(trial: Drift, obs: list[_DriftObs]) -> Drift:
+def _refined_drift(trial: Drift, obs: list[_DriftObs], refs: bool = False) -> Drift:
     """A trial drift estimate refined over its inliers ``obs`` (map.md §1 "Drift estimate",
     oms/2.5): its reference pose as the weighted mean of the reference poses each inlier implies
     (its image-only pose back through its odometry from the reference prior, weighed by its
@@ -2948,14 +2986,15 @@ def _refined_drift(trial: Drift, obs: list[_DriftObs]) -> Drift:
     prior as sent implies (the identity correction, ``1/σ_prior²`` per frame by the prior's own
     sigma), so a correction the priors' sigmas do not allow is not made; rotations by their
     weighted chordal mean, a prior's yaw by its rotation sigma and its pitch and roll by its
-    tilt sigma when it has one (``sigmas.axis_weights``, map.md §1 "Prior rotation sigma")."""
+    tilt sigma when it has one (``sigmas.axis_weights``, map.md §1 "Prior rotation sigma").
+    With ``refs`` an image-only pose counts its references' sigma too (``_closed_drift``)."""
     assert trial.ref_prior is not None
     Rs, wr, cs, wp = [], [], [], []
     for o in obs:
         D = np.linalg.inv(trial.ref_prior) @ o.P
         D[:3, 3] *= trial.odo_scale
         for T, (sp, sr), st, centre in (
-                (o.T, o.sigma_image, None, not o.rotation_only),
+                (o.T, o.in_map() if refs else o.sigma_image, None, not o.rotation_only),
                 (o.P, o.sigma_prior, o.sigma_tilt, True)):
             R = T[:3, :3] @ D[:3, :3].T
             Rs.append(R)
@@ -2969,6 +3008,79 @@ def _refined_drift(trial: Drift, obs: list[_DriftObs]) -> Drift:
     R = U @ np.diag([1.0, 1.0, float(np.linalg.det(U @ Vt))]) @ Vt
     c = np.average(np.asarray(cs), axis=0, weights=np.asarray(wp))
     return Drift(pose(R, c), trial.ref_prior.copy(), trial.odo_scale, epoch=trial.epoch)
+
+
+def _closed_drift(new: Drift, used: Drift, obs: list[_DriftObs]) -> None:
+    """The estimate ``new`` (its reference at the job's last confirmed prior, sent with the
+    sigmas ``new.sent``) after the job registered under ``used``, ``obs`` its registered
+    observations ``used`` was not itself fitted from (map.md §1 "Closing a job"): the weighted
+    mean of the reference poses the observations imply and of the one the estimate in force
+    predicts (weights: ``_apart``). A prior's pitch and roll (gravity) weigh by its tilt sigma
+    when it has one. An estimate of unknown sigma (a state written before it was kept) has its
+    fit's, or the prior's as sent when no fit made it. Without an estimate in force, the fit
+    against the priors as sent (``_refined_drift``)."""
+    assert new.ref_prior is not None
+    if used.ref_T is None:
+        new.ref_T = _refined_drift(new, obs, refs=True).ref_T
+        new.sigma = _first_sigma(obs)
+        return
+    if used.sigma is None:
+        (fp, fr), (sp, sr) = used.fit_sigma, new.sent
+        used = replace(used, sigma=(fp or sp, fr or sr), sent=new.sent)
+    assert used.sigma is not None
+    grown = used.sigma_since(new.ref_prior, new.sent)
+    E = used.predict(new.ref_prior, 0.0, 0.0)[0]
+    w_held, w_rot, sr = _apart(used.sigma[1], grown[1], MIN_SIGMA_ROT_DEG,
+                               [(o.sigma_image[1], o.refs()[1], o.pl.ref_group) for o in obs])
+    M = w_held * E[:3, :3]
+    back = []
+    for o, w in zip(obs, w_rot, strict=True):
+        D = np.linalg.inv(new.ref_prior) @ o.P
+        D[:3, 3] *= new.odo_scale
+        back.append(D)
+        M = M + w * o.T[:3, :3] @ D[:3, :3].T
+        if o.sigma_tilt is not None:
+            M = M + sigmas.axis_weights(0.0, 1.0 / max(o.sigma_tilt, MIN_SIGMA_ROT_DEG) ** 2) \
+                @ o.P[:3, :3] @ D[:3, :3].T
+    U, _, Vt = np.linalg.svd(M)
+    R = U @ np.diag([1.0, 1.0, float(np.linalg.det(U @ Vt))]) @ Vt
+    at = [(o, D) for o, D in zip(obs, back, strict=True) if not o.rotation_only]
+    w_held, w_pos, sp = _apart(used.sigma[0], grown[0], MIN_SIGMA_POS_M,
+                               [(o.sigma_image[0], o.refs()[0], o.pl.ref_group) for o, _ in at])
+    c = np.average(np.asarray([E[:3, 3], *(o.T[:3, 3] - R @ D[:3, 3] for o, D in at)]), axis=0,
+                   weights=np.asarray([w_held, *w_pos]))
+    new.ref_T = pose(R, c)
+    new.sigma = (sp, sr)
+
+
+def _apart(held: float, grown: float, floor: float, seen: list[tuple[float, float, str | None]]
+           ) -> tuple[float, list[float], float]:
+    """The weights of ``_closed_drift`` on one axis: the estimate in force has the sigma ``held``
+    at its reference and ``grown`` since, each view of ``seen`` its image's sigma, its
+    references' and their group (``Placement.ref_group``). Returns the estimate's
+    weight, the views' and the sigma of their mean. The smallest variance of the references and
+    the estimate is common to all (the map placed the references through that estimate or its
+    forebears) and weighs against none; the rest of a group's is common to its views, which
+    together count as one: more of them average their images' error, never their group's."""
+    shared = min([held, *(ref for _, ref, _ in seen)]) ** 2
+    w_held = 1.0 / max(held ** 2 - shared + grown ** 2, floor ** 2)
+    own = [1.0 / max(img, floor) ** 2 for img, _, _ in seen]
+    ws = [0.0] * len(seen)
+    for g in {g for _, _, g in seen}:
+        at = [i for i, v in enumerate(seen) if v[2] == g]
+        n = sum(own[i] for i in at)
+        ref = sum(own[i] * seen[i][1] ** 2 for i in at) / n
+        for i in at:
+            ws[i] = own[i] / n / (ref - shared + 1.0 / n)
+    return w_held, ws, math.sqrt(shared + 1.0 / (w_held + sum(ws)))
+
+
+def _first_sigma(obs: list[_DriftObs]) -> tuple[float, float]:
+    """A drift estimate's own sigma (m, deg) when ``obs`` alone made it: the smallest of their
+    sigmas in the map (hypot(image, references)) and of their priors', which they share."""
+    return (min(min([o.sigma_prior[0]] + ([] if o.rotation_only else [o.in_map()[0]]))
+                for o in obs),
+            min(min(o.sigma_prior[1], o.in_map()[1]) for o in obs))
 
 
 def _drift_sigma(obs: list[_DriftObs]) -> tuple[float, float]:
@@ -4318,13 +4430,28 @@ class AnchoredMap:
         left to the seed floor (``_seed_floor``). Its main reference is set."""
         n = np.bincount(ref_of, minlength=len(cands)).astype(np.float64)
         used = [j for j in range(len(cands)) if n[j] > 0]
-        pl.main_ref = cands[int(np.argmax(n))].id
-        if all(cands[j].seed is not None and cands[j].seed_sigma is not None for j in used):
-            return pl
+        main = cands[int(np.argmax(n))]
+        pl.main_ref, pl.ref_group = main.id, main.seed or main.id
         w = n / n.sum()
         vp = float(sum(w[j] * cands[j].sigma_pos_m ** 2 for j in used))
         vr = float(sum(w[j] * cands[j].sigma_rot_deg ** 2 for j in used))
+        pl.ref_sigmas = (math.sqrt(vp), math.sqrt(
+            float(sum(w[j] * self._yaw_sigma(cands[j]) ** 2 for j in used))))
+        if all(cands[j].seed is not None and cands[j].seed_sigma is not None for j in used):
+            return pl
         return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
+
+    def _yaw_sigma(self, k: Keyframe) -> float:
+        """A keyframe's yaw sigma in the map (deg). Its committed one is the RMS over the axes
+        (``sigmas.axes_rms``): in a component seeded at a prior with a tilt sigma, the seed's
+        share is the yaw sigma that RMS came from."""
+        seed = None if k.seed is None else self.keyframe(k.seed)
+        tilt = None if seed is None or seed.prior is None else seed.prior.get("sigma_tilt_deg")
+        if tilt is None or k.seed_sigma is None:
+            return k.sigma_rot_deg
+        rms = k.seed_sigma[1] ** 2
+        return math.sqrt(max(rms, 3.0 * rms - 2.0 * tilt ** 2)
+                         + max(0.0, k.sigma_rot_deg ** 2 - rms))
 
     def composed_with_refs(self, pl: Placement) -> Placement:
         """A MapAnything placement with its references' own sigmas composed in (map.md §2
@@ -4333,10 +4460,15 @@ class AnchoredMap:
         feature inliers to weigh them by). Unchanged without a known reference, or when they
         all lie in a seeded component (left to the seed floor, ``_seed_floor``)."""
         ks = [k for r in pl.refs for k in [self.keyframe(r)] if k is not None]
-        if all(k.seed is not None and k.seed_sigma is not None for k in ks):
-            return pl  # also without a known reference
+        if not ks:
+            return pl
         vp = float(np.mean([k.sigma_pos_m ** 2 for k in ks]))
         vr = float(np.mean([k.sigma_rot_deg ** 2 for k in ks]))
+        pl.ref_sigmas = (math.sqrt(vp), math.sqrt(
+            float(np.mean([self._yaw_sigma(k) ** 2 for k in ks]))))
+        pl.ref_group = ks[0].seed or ks[0].id
+        if all(k.seed is not None and k.seed_sigma is not None for k in ks):
+            return pl
         return _with_refs(pl, math.sqrt(vp), math.sqrt(vr))
 
     def _image_conflict(self, f: FrameIn, img: Any, cands: list[Keyframe], T0: Array,
@@ -6658,11 +6790,12 @@ class AnchoredMap:
         """``_fit_drift``'s fit over the observations ``obs`` the one-view rule left in."""
         base = _drift_inliers(used, obs)
         best, best_in = None, base
+        sent = (0.0, 0.0)  # the best trial's reference prior's sigmas
         for o in sorted(obs, key=lambda o: o.name):
             trial = Drift(o.T, o.P, used.odo_scale, epoch=used.epoch)
             got = _drift_inliers(trial, obs)
             if len(got) > len(best_in):
-                best, best_in = trial, got
+                best, best_in, sent = trial, got, o.sigma_prior
         if best is None:
             return None, _drift_outliers(used, obs, base)
         fitted = _refined_drift(best, [o for o in obs if o.index in best_in])
@@ -6689,6 +6822,9 @@ class AnchoredMap:
                      dp, dr, got_n, n)
             return None, _drift_outliers(used, obs, base)
         fitted.fit_sigma = (sp, sr)
+        within = [o for o in obs if o.index in best_in]
+        fitted.sigma = _first_sigma(within)
+        fitted.sent, fitted.made = sent, {o.name for o in within}
         fitted.support = [o.P[:3, 3].tolist() for o in obs if o.index in best_in]
         fitted.pending = list(used.pending)
         return fitted, _drift_outliers(fitted, obs, best_in)
@@ -6699,9 +6835,8 @@ class AnchoredMap:
         registered drifting frame in canonical order (map.md §2: the request order never
         matters) as the new reference and a supporting frame (``Drift.confirm``: its
         odometry-scale evidence); the reference pose at the last one's prior is then the weighted
-        fit over the job's registered drifting frames (``_refined_drift``: each image-only pose
-        by its calibrated sigma against its prior as sent by the prior's own sigma, map.md §1,
-        oms/2.5), not its committed pose."""
+        fit over the job's registered drifting frames and the estimate in force
+        (``_closed_drift``, map.md §1 "Closing a job"), not its committed pose."""
         self.drift = copy.deepcopy(used)
         for i in sorted(range(len(frames)), key=lambda j: _order(frames, j)):
             f = frames[i]
@@ -6715,9 +6850,12 @@ class AnchoredMap:
             if pl.status == "registered" and pl.T is not None and pl.method != "linked" \
                     and pl.method not in PRIOR_PLACED:
                 self.drift.confirm(pl.T, P, self.fixed_odo())
+                # its own sigma is unknown until the job's views give it (``_closed_drift``)
+                self.drift.sigma, self.drift.sent = None, _prior_sigmas(f.prior)
         obs = [o for o in self._drift_evidence(frames, out) if o.pl.status == "registered"]
         if obs:
-            self.drift.ref_T = _refined_drift(self.drift, obs).ref_T
+            _closed_drift(self.drift, used, [o for o in obs if o.name not in used.made])
+        self.drift.made = set()
         # the views the one-view rule held are kept for later jobs, those that agreed on an
         # allowed correction consumed (map.md §1, oms/2.13)
         gone = set(self._rule[2]) | {v.name for v in self._held}

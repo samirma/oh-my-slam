@@ -785,6 +785,7 @@ def test_ids_match_by_centre_and_area(tmp_path: Path) -> None:
 
     store = Store(tmp_path / "d")
     store.create()
+    store.dir("m").mkdir()
     ids = Ids(store)
     c = np.array([1.0, 1.0])
     assert ids.assign("m", "regions", [(c, 10.0), (c + 5, 4.0)]) == [1, 2]
@@ -972,3 +973,81 @@ def test_a_prior_without_a_placer_is_used_as_sent() -> None:
                                  None, {"trust": "metric", "T_map_cam": T.tolist()}, None, None)
     q, _ = service_nav._query(fr, 0.0)
     assert q.prior is not None and np.allclose(q.prior, T)
+
+
+def test_the_last_asked_grid_is_ready_after_each_new_version(rooms_map: Nav) -> None:
+    """map.md §6 "Prepared answers": the grid last asked for with parameters of its own is
+    computed for the next version without a request; the default one never replaces it."""
+    from oh_my_slam.service import nav as service_nav
+
+    url = "/api/maps/house/grid?z_max=1.2&footprint_radius_m=0.15825"
+    old = rooms_map.get(url, "Grid")
+    rooms_map.get("/api/maps/house/grid", "Grid")
+    key = ("grid", 0.05, 0.05, 1.2, 0.15825, 1.2)
+
+    frames, files = scene_frames(rooms_map, rooms.two_rooms(), rooms.tour()[:1], start=500)
+    frames[0]["prior"]["T_map_cam"][0][3] += 0.4  # a stand of its own, no pose duplicate
+    job = rooms_map.update("house", frames, files, {})
+    assert job["state"] == "committed", str(job["quality"])
+    dv = rooms_map.service.derived.get("house", job["result_version"])
+    deadline = time.monotonic() + 30
+    while key not in dv._answers and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert key in dv._answers
+
+    def computed(*_: Any) -> Any:
+        raise AssertionError("computed again")
+
+    rooms_map.monkeypatch.setattr(service_nav, "grid", computed)
+    new = rooms_map.get(url, "Grid")
+    assert new["map_version"] == job["result_version"] > old["map_version"]
+
+
+def test_an_older_version_is_not_prepared(rooms_map: Nav) -> None:
+    """Only the latest version's grid is computed ahead (the real supersession)."""
+    derived = rooms_map.service.derived
+    old = derived.get("house", 1)
+    assert derived._is_latest(old)
+    frames, files = scene_frames(rooms_map, rooms.two_rooms(), rooms.tour()[:1], start=600)
+    frames[0]["prior"]["T_map_cam"][0][3] += 0.4
+    job = rooms_map.update("house", frames, files, {})
+    assert job["state"] == "committed", str(job["quality"])
+    derived.get("house", job["result_version"])
+    seen: list[int] = []
+    derived.published.append(lambda dv: seen.append(dv.version))
+    derived._queue.put(("house", 1))
+    derived._queue.put(("house", job["result_version"]))
+    derived.stop()
+    assert 1 not in seen and job["result_version"] in seen
+
+
+def test_a_refused_grid_is_not_remembered_and_a_deleted_map_is_forgotten(rooms_map: Nav) -> None:
+    from oh_my_slam.service import nav as service_nav
+
+    derived = rooms_map.service.derived
+    dv, (prepare,) = derived.get("house", 1), derived.published
+    real, seen = service_nav.grid_answer, []
+
+    def refuse(*_: Any) -> Any:
+        raise service_nav.invalid("cell_m", "too many cells")
+
+    def prepared() -> list[Any]:
+        """The parameters the next version's grid would be computed with."""
+        seen.clear()
+        rooms_map.monkeypatch.setattr(service_nav, "grid_answer",
+                                      lambda dv, ids, *asked: seen.append(asked))
+        prepare(dv)
+        rooms_map.monkeypatch.setattr(service_nav, "grid_answer", real)
+        return list(seen)
+
+    rooms_map.monkeypatch.setattr(service_nav, "grid_answer", refuse)
+    rooms_map.get("/api/maps/house/grid?z_max=1.1", status=400)
+    assert prepared() == []
+    rooms_map.get("/api/maps/house/grid?z_max=1.1", "Grid")
+    assert [a[2] for a in prepared()] == [1.1]
+    assert rooms_map.http.delete("/api/maps/house").status_code == 204
+    assert prepared() == []
+    # a computation under way when the map went does not bring its folder back
+    ids = service_nav.Ids(rooms_map.service.store)
+    assert ids.assign("house", "regions", [(np.zeros(2), 1.0)]) == [1]
+    assert not rooms_map.service.store.dir("house").exists()

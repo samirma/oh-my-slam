@@ -204,6 +204,7 @@ behaviour of each entry is specified in the sections named, and only there.
 | oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
 | oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
 | oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: `GET …/frames`, `GET …/frames/image` and the error `frame_not_found`; `GET …/pose`, locate's `record` and the error `no_pose`; locate's `nearest_view`. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
+| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on | api.md §4 |
 
 ## 8. Concurrency and latency
 
