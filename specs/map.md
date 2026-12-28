@@ -180,7 +180,7 @@ where its row allows omission.
 | --- | --- |
 | `id` | Positive integer (§2, Ids). |
 | `label`, `detected_as[]`, `score` | Label chosen (Label choice, below), labels it was detected as, and confidence. |
-| `label_scores[]` | Up to the 3 best label candidates of the record, `{label, score}`: the first is `label`, the rest follow by score, highest first. `score` is the label's `detection_votes[].share`. A label without a share, or one the record cannot carry (Doorways, below), is no candidate, and the list is empty when `label` has no share. Present whenever the map's label vocabulary holds client labels; otherwise it may be omitted. Map objects only. |
+| `label_scores[]` | Up to the 3 best label candidates of the record, `{label, score}`: the first is `label`, the rest follow by score, highest first. `score` is the label's `detection_votes[].share`. A label without a share is no candidate, and the list is empty when `label` has no share. Present whenever the map's label vocabulary holds client labels; otherwise it may be omitted. Map objects only. |
 | `detection_votes[]` | `{label, share}`, highest share first: `share` is the number of frames that gave that label over the number of registered frames that had the object in view, detected or not. The shares sum to at most 1. Map objects only. |
 | `centre_m`, `size_m`, `yaw_deg` | Upright oriented box in the map frame: z is up, x is the longer horizontal side. |
 | `sigma_centre_m` | One-sigma uncertainty of the centre. |
