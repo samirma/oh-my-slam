@@ -45,7 +45,8 @@ things are outside this rule:
 * locate's `update_map` with its `job` (api.md §6), which is for the skill and the operator alike
   and which the skill need not use;
 * `camera_id` of a job's input (api.md §4), the only field added to another answer for the console:
-  it tells which of the map's cameras took an image, so the console can draw its lens (ui.md §15).
+  it tells which of the map's cameras took an image, so the console can draw each camera at
+  its newest placed image only (ui.md §14), with its lens (ui.md §15).
 
 This document states requirements. Detailed decisions are recorded in `README.md` and must not
 contradict it. Examples of such decisions: defaults, thresholds, encodings, palette.
@@ -96,7 +97,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
 | U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
 | U9 | To see where the camera of each image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate images (ui.md §13), locate (api.md §6) |
-| U10 | To follow the map as updates arrive, and to see where the cameras of the last one's images stood. | Current state (ui.md §3); last cameras (ui.md §14), over the jobs of api.md §4, §10 |
+| U10 | To follow the map as updates arrive, and to see where each camera of the last one stood at its newest placed image. | Current state (ui.md §3); last cameras (ui.md §14), over the jobs of api.md §4, §10 |
 
 ## 3. Frames and units
 
@@ -163,10 +164,10 @@ commit replaces as a whole. No request can ask for an earlier state, compare wit
 * **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
   of the request itself (for a job, of the update that made it). The camera poses of earlier
   requests are the mapper's internal working data: no request asks for them, and no answer, image
-  or list gives them. The console shows only the cameras of the images the operator gives
-  (ui.md §13) and those of the images of the map's last update, read from that update's own job
-  (ui.md §14). A camera's mount on the robot's body (`T_body_cam`) is no such pose: it does not say
-  where the camera stood.
+  or list gives them. The console shows only the camera poses of the images the operator gives
+  (ui.md §13) and of those of the map's last update, read from that update's own job, and of the
+  latter draws each camera at its newest placed image only (ui.md §14). A camera's mount on the
+  robot's body (`T_body_cam`) is no such pose: it does not say where the camera stood.
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).

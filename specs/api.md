@@ -136,7 +136,10 @@ error code `invalid_request` (§9).
   compared as map.md §5 defines (case-folded, `_` as a space). An invalid label refuses the
   request with `invalid_request` (`details.field: "labels"`); it is never a frame status. The
   objects read reports the effect on each record's label as `label_scores` (oms/2.4, map.md §5).
-* **Request order** is the order of addition (map.md §3).
+* **Request order** is the order of addition (map.md §3). A client sends the images of one camera in
+  the order they were taken: in the map a later frame wins, and the console draws each camera at
+  the last of its placed images (ui.md §14). The service does not check this order and refuses no
+  request for it.
 * **`analyse`** takes one frame, with its camera inline or by id of a map's camera (`map`
   given).
 

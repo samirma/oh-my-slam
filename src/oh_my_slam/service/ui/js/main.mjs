@@ -124,7 +124,7 @@ export class App {
     return this.last.on && this.lastServed && MAP_VIEWS.includes(this.state.view) && this.reads.current !== null;
   }
 
-  // The cameras to draw: one for each image the last update placed.
+  // The cameras to draw: those of the last update, each at its newest placed image.
   get lastCameras() {
     const summary = this.summaryRead();
     return this.lastServed ? this.last.marks(this.reads, summary && summary.body.cameras) : [];

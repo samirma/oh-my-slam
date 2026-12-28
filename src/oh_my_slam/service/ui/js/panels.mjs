@@ -173,8 +173,9 @@ function poseFields(app, pose) {
   return fieldList(poseRows(pose, s ? s.body.floor_z_m : null));
 }
 
-// The last cameras' panel (ui.md §14): their update; of several images, the list of them all, and
-// the part of the one chosen: what became of it and its pose; the update's job and its raw body.
+// The last cameras' panel (ui.md §14): their update; of several images, the list of them all, drawn
+// or not, and the part of the one chosen: what became of it and its pose; the update's job and its
+// raw body.
 function lastPanel(app) {
   const t = (key) => say(app.texts, key);
   const { last, lastCameras: marks, state: { select } } = app;
@@ -185,13 +186,12 @@ function lastPanel(app) {
   // chosen again in the list, the panel stays and no image is chosen
   const row = ({ id, input }) => {
     const on = id === select.id;
-    return h('li', {}, button(lastRow(app.texts, input), () => app.select(LAST, on ? NONE_CHOSEN : id), { class: on ? 'selected' : '', 'aria-pressed': String(on), 'data-key': `item-last-${id}` }));
+    return h('li', {}, button(lastRow(app.texts, input, marks.some((m) => m.id === id)), () => app.select(LAST, on ? NONE_CHOSEN : id), { class: on ? 'selected' : '', 'aria-pressed': String(on), 'data-key': `item-last-${id}` }));
   };
-  const mark = chosen && marks.find((m) => m.id === chosen.id);
   return h('section', { class: 'panel last-panel', 'aria-label': title }, heading(title, job.updated_at),
     told(lastLines(app.texts, last, marks)),
     items.length > 1 ? h('ul', { class: 'list' }, items.map(row)) : null,
-    chosen ? [h('h3', {}, chosen.input.name), told(lastPartLines(app.texts, chosen.input, mark ?? null)), mark ? poseFields(app, mark.pose) : null] : null,
+    chosen ? [h('h3', {}, chosen.input.name), told(lastPartLines(app.texts, last, chosen, marks)), chosen.pose ? poseFields(app, chosen.pose) : null] : null,
     h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'last-job')),
     rawBody(job, { key: 'last-job', ...(chosen ? { record: chosen.input } : {}) }));
 }

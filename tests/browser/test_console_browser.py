@@ -3,10 +3,10 @@ its offline mapper double: every view draws with no script error and no refused 
 neither an input image nor a last camera shows no camera in the plan, in 3-D or in a list; two
 images located without the option show their cameras in both views and leave the map's ``updated_at``
 as it was; with the option their job is in the jobs view and after the commit both poses drawn are
-the job's, with a last camera at the place of each; a rejected image shows its reason and no
-camera; after another client's update of six images six frustums are drawn in both views, each
-selectable, a second update replaces them all, and their switch takes them from both, also after a
-reload; whatever the pan, zoom and orbit a frustum stays on the map points of its camera, and one
+the job's, with a last camera at the place of their camera's newest one; a rejected image shows its
+reason and no camera; after another client's update of twelve images of two cameras two frustums are
+drawn in both views, each at its camera's newest placed image and selectable, a second update
+replaces both, and their switch takes them from both, also after a reload; whatever the pan, zoom and orbit a frustum stays on the map points of its camera, and one
 behind a wall is seen through it, fainter; a frame name that holds markup is shown as
 text; a link restores its selection; on the ``image`` base layer an object's overlay lies on the
 footprint the bird's-eye image draws, within 2 px; an object label that holds markup is shown as
@@ -113,9 +113,11 @@ class Site:
         self.shots: dict[tuple[str, str], bytes] = {}  # (map, frame name) -> the image committed
 
     def commit(self, name: str, names: list[str], poses: list[Any] | None = None,
-               timeout: float = 30) -> dict[str, Any]:
+               cameras: list[str] | None = None, timeout: float = 30) -> dict[str, Any]:
         """One update of map ``name`` with frames named ``names`` (at ``poses``, else the four
-        of ``POSES`` in turn) sent as metric priors, waited for."""
+        of ``POSES`` in turn) sent as metric priors, each by its one of ``cameras``, else all by
+        one, waited for."""
+        by = cameras or ["cam"] * len(names)
         frames: list[dict[str, Any]] = []
         files: dict[str, bytes] = {}
         for k, frame in enumerate(names):
@@ -123,9 +125,9 @@ class Site:
             self.n += 1
             T = POSES[i % 4] if poses is None else poses[k]
             files[f"img{i}"] = self.shots[name, frame] = self.backend.add(textured(i), T)
-            frames.append({"name": frame, "image": f"img{i}", "camera_id": "cam",
+            frames.append({"name": frame, "image": f"img{i}", "camera_id": by[k],
                            "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
-        data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": frames}, files)
+        data, ctype = multipart({"cameras": dict.fromkeys(by, CAMERA), "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
         assert r.status_code == 202, r.text
@@ -673,7 +675,7 @@ def poses_shown(pg: Any) -> dict[str, dict[str, Any]]:
 
 
 def last_poses(pg: Any) -> dict[str, Any]:
-    """The last cameras' poses as drawn, by name, in request order."""
+    """The last cameras' poses as drawn, by the name of the image each is drawn at."""
     return dict(pg.evaluate("() => omsConsole.lastCameras.map((c) => [c.name, c.pose.T])"))
 
 
@@ -799,10 +801,11 @@ def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         assert (p["from"], p["at"]) == ("job", doc["updated_at"])
         assert p["T"] == committed[n]["T_map_cam"] != located[n]["T"]
         assert p["sigmaPos"] == committed[n]["sigma_pos_m"]
-    # their job is the last update: a last camera is at the place of each, the panels of all
-    # within reach
-    until(pg, "omsConsole.lastCameras.length === 2 && !omsConsole.lastCameras[0].stale")
-    assert last_poses(pg) == {n: p["T"] for n, p in drawn.items()}
+    # their job is the last update: a last camera is at the place of their camera's newest one, the
+    # panels of all within reach
+    assert len({i["camera_id"] for i in doc["inputs"]}) == 1
+    until(pg, "omsConsole.lastCameras.some((c) => c.name === 'query.jpg' && !c.stale)")
+    assert last_poses(pg) == {"query.jpg": drawn["query.jpg"]["T"]}
     pg.click("#tabs button[data-view='plan']")
     legend = pg.locator("#view .legend")
     legend.get_by_text("input image: the frustum of its camera").wait_for()
@@ -835,14 +838,16 @@ def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
 # -- the last cameras and their frustums (ui.md §14, §15) -----------------------------------------
 
 
-# apart from each other, and from the map's origin, whose axes are drawn over a camera: level,
-# tilted, straight down
-SIX = [pose(30, 0.2, 2.6), pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90),
-       pose(150, 3.4, 2.2), pose(200, 3.4, 1.0, tilt_deg=60), pose(-60, 3.2, -0.4)]
+# apart from each other, and from the map's origin, whose axes are drawn over a camera: tilted,
+# straight down, level
+THREE = [pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90), pose(150, 3.4, 2.2)]
+# two cameras, each turning on the spot, their images alternating
+TURN = [T for i in range(6)
+        for T in (pose(30 + 60 * i, 0.8, 2.4), pose(150 + 60 * i, 3.2, 1.8, tilt_deg=30))]
 
 
 def drawn_last(pg: Any, view: str, names: list[str], poses: list[Any]) -> None:
-    """The last cameras are those of ``names`` at ``poses``, one frustum each and no other."""
+    """The last cameras are at the images ``names``, at ``poses``: one frustum each, no other."""
     pg.click(f"#tabs button[data-view='{view}']")
     pg.locator(f"canvas[data-key='{view}-canvas']").wait_for()
     until(pg, "omsConsole.plan.view" if view == "plan" else "omsConsole.view3d && omsConsole.view3d.vp")
@@ -853,13 +858,15 @@ def drawn_last(pg: Any, view: str, names: list[str], poses: list[Any]) -> None:
 def test_the_cameras_of_another_client_s_update_are_drawn_and_replaced_until_switched_off(
         site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/ui/" + frag(map="attic", view="plan"))
-    until(pg, "omsConsole.lastCameras.length === 3")
-    six = [f"b{i}" for i in range(6)]
-    doc = site.commit("attic", six, SIX)  # with no action of the operator
-    until(pg, "omsConsole.lastCameras.length === 6 && !omsConsole.lastCameras[0].stale", timeout=20)
+    until(pg, "omsConsole.lastCameras.map((c) => c.name).join() === 'a2'")  # three of one camera
+    twelve = [f"b{i:02d}" for i in range(12)]
+    # with no action of the operator
+    doc = site.commit("attic", twelve, TURN, ["left", "right"] * 6)
+    until(pg, "omsConsole.lastCameras.length === 2 && !omsConsole.lastCameras[0].stale", timeout=20)
     until_at(pg, doc["updated_at"])
-    poses = [i["T_map_cam"] for i in doc["inputs"]]
-    assert last_poses(pg) == dict(zip(six, poses, strict=True))
+    assert [i["status"] == "rejected" for i in doc["inputs"]] == [False] * 12
+    newest, poses = twelve[-2:], [i["T_map_cam"] for i in doc["inputs"][-2:]]
+    assert last_poses(pg) == dict(zip(newest, poses, strict=True))
     for view in ("plan", "3d"):
         if view == "3d":  # from above at a slant, its boxes and names off: each frustum by itself
             pg.click("#tabs button[data-view='3d']")
@@ -867,38 +874,53 @@ def test_the_cameras_of_another_client_s_update_are_drawn_and_replaced_until_swi
             pg.evaluate("() => { const v = omsConsole.view3d; v.setShown('boxes', false); "
                         "v.setShown('labels', false); "
                         "v.orbit = { target: [2, 1.5, 1], yaw: -90, pitch: 60, distance: 6 }; v.draw(); }")
-        drawn_last(pg, view, six, poses)
-        assert pg.locator(".last-switch").inner_text().split("\n")[-1].startswith("6 cameras, ")
-        assert "last camera, of an image of the map's last update: its frustum" in pg.locator(
-            "#view .legend").inner_text()
+        drawn_last(pg, view, newest, poses)
+        assert pg.locator(".last-switch").inner_text().split("\n")[-1].startswith(
+            "2 cameras, 12 images, ")
+        assert ("last camera, at its newest placed image of the map's last update: its frustum"
+                in pg.locator("#view .legend").inner_text())
         # each selected by a click inside its frustum as drawn; then the panel shows its image
         canvas = pg.locator(f"canvas[data-key='{view}-canvas']")
         panel = pg.locator("#side .last-panel")
-        for name, T in zip(six, poses, strict=True):
+        for name, T in zip(newest, poses, strict=True):
             x, y = on_screen(pg, view, T).mean(axis=0)
             canvas.click(position={"x": float(x), "y": float(y)})
             panel.get_by_role("heading", name=name).wait_for()
             assert re.search(r"position x, y, z\s+[^\n]*±", panel.inner_text())
             assert panel.locator("[aria-pressed='true']").inner_text().startswith(name)
+        # the panel lists the twelve; one that is not drawn shows its part, and nothing more is drawn
+        rows = panel.locator("[data-key^='item-last-']")
+        texts = rows.all_inner_texts()
+        assert [t.split(" · ")[0] for t in texts] == twelve
+        assert [t.split(" · ")[0] for t in texts if t.endswith(" · drawn")] == newest
+        rows.nth(2).click()
+        panel.get_by_text("This image is not drawn: b10, a newer image of its camera, is.").wait_for()
+        assert re.search(r"position x, y, z\s+[^\n]*±", panel.inner_text())
+        drawn_last(pg, view, newest, poses)
         assert "last_camera" not in pg.url and "select" not in urlsplit(pg.url).fragment
         pg.click(f"[data-key='{view}-last-open']")  # chosen again: closed
         panel.wait_for(state="detached")
 
-    # a second update, one of its images rejected: they replace the six
-    more = [pose(100, 0.4, 2.2), pose(0, 3.0, -0.6), pose(45, 2.2, 2.6, tilt_deg=45)]
-    doc = site.commit("attic", ["c0", "c1", "c1"], more)
-    assert [i["status"] == "rejected" for i in doc["inputs"]].count(True) == 1
-    placed = [i for i in doc["inputs"] if i["status"] != "rejected"]
-    until(pg, "omsConsole.lastCameras.length === 2 && !omsConsole.lastCameras[0].stale", timeout=20)
+    # a second update, the newest image of one camera rejected: they replace the two, that camera at
+    # the image before
+    more = [pose(100, 0.4, 2.2), pose(0, 3.0, -0.6), pose(45, 2.2, 2.6, tilt_deg=45), pose(200, 3.4, 1.0)]
+    doc = site.commit("attic", ["c0", "d0", "c1", "c1"], more, ["left", "right"] * 2)
+    assert [i["status"] == "rejected" for i in doc["inputs"]] == [False, False, False, True]
+    until(pg, "omsConsole.lastCameras.map((c) => c.name).join() === 'c1,d0' "
+              "&& !omsConsole.lastCameras[0].stale", timeout=20)
     until_at(pg, doc["updated_at"])
     for view in ("3d", "plan"):
-        drawn_last(pg, view, ["c0", "c1"], [i["T_map_cam"] for i in placed])
-        assert "2 cameras of 3 images" in pg.locator(".last-switch").inner_text()
+        drawn_last(pg, view, ["c1", "d0"], [doc["inputs"][i]["T_map_cam"] for i in (2, 1)])
+        assert "2 cameras, 4 images, " in pg.locator(".last-switch").inner_text()
     pg.click("[data-key='plan-last-open']")
     rows = pg.locator("#side .last-panel [data-key^='item-last-']")
-    rows.nth(2).wait_for()
-    assert [r.split(" · ")[0] for r in rows.all_inner_texts()] == ["c0", "c1", "c1"]
-    assert sum("rejected" in r for r in rows.all_inner_texts()) == 1
+    rows.nth(3).wait_for()
+    texts = rows.all_inner_texts()
+    assert [t.split(" · ")[0] for t in texts] == ["c0", "d0", "c1", "c1"]
+    assert [t.endswith(" · drawn") for t in texts] == [False, True, True, False]
+    assert "rejected" in texts[3]
+    rows.nth(1).click()
+    pg.locator("#side .last-panel").get_by_text("Newer images of this camera were rejected").wait_for()
     pg.click("[data-key='plan-last-open']")
 
     def gone() -> None:
@@ -933,7 +955,7 @@ def test_moving_turning_and_zooming_a_view_leaves_each_frustum_on_its_map_points
         site: Site, page: Page) -> None:
     """The defect this guards against: a mark whose place, direction or size in the map follows
     the point of view. Where a frustum is expected is computed here from the pose of the job."""
-    doc = site.commit("lab", ["m0", "m1", "m2"], [SIX[1], SIX[2], SIX[3]])
+    doc = site.commit("lab", ["m0", "m1", "m2"], THREE, ["cam", "left", "right"])
     poses = [i["T_map_cam"] for i in doc["inputs"]]
     pg = page.open(f"{site.url}/ui/" + frag(map="lab", view="plan"))
     until_at(pg, doc["updated_at"])
@@ -1063,7 +1085,7 @@ def _kind(path: str) -> str | None:
 def test_a_session_stays_within_the_reference_session(site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/ui/" + frag(map="yard", view="plan"))
     until_at(pg, site.updated_at("yard"))
-    until(pg, "omsConsole.lastCameras.length === 3")
+    until(pg, "omsConsole.lastCameras.map((c) => c.name).join() === 'y2'")
     before = site.http.get("/api/jobs?map=yard").json()["jobs"][0]["job_id"]
     pg.wait_for_timeout(1000)
     made = site.commit("yard", ["y3"])  # a commit of another client while the page shows the map

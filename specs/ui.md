@@ -18,9 +18,10 @@ locates images in one (§13).
 * **Changes only on request.** The console changes a map only by the actions of §12 and by
   the update option of §13, each started by the operator; viewing changes nothing. It sends no
   frame analysis.
-* **Cameras.** The only cameras a view, list or panel shows are those of the images the operator
-  gives (§13) and the **last cameras**, those of the images of the map's last update (§14;
-  high_level_spec.md §5, Camera poses). The map's keyframes appear only as counts and by name.
+* **Cameras.** The only camera poses the console shows are those of the images the operator gives
+  (§13) and of the images of the map's last update (§14; high_level_spec.md §5, Camera poses). Of
+  that update the views draw the **last cameras** only: each of its cameras, at its newest placed
+  image (not `rejected`). The map's keyframes appear only as counts and by name.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
   not, within the load bound of §9, until the operator uses an action of §12 or §13.
 * **Units.** Metres, degrees and seconds, with the unit written beside every number. Frames
@@ -189,9 +190,9 @@ The map in three dimensions, z up.
 
 ## 6. Detail panels
 
-* **Camera pose**, of an input image (§13) and of a last camera (§14). `sigma_pos_m` and
-  `sigma_rot_deg`, and from `T_map_cam`, with f, r and d the camera's z, x and y axes in the map
-  frame:
+* **Camera pose**, of an input image (§13) and of an image of the last update (§14). `sigma_pos_m`
+  and `sigma_rot_deg`, and from `T_map_cam`, with f, r and d the camera's z, x and y axes in the
+  map frame:
   * position x, y, z, and height above the floor, z − the summary's `floor_z_m`;
   * heading: atan2(f_y, f_x), counter-clockwise from +x; not given when f is within 5° of
     vertical;
@@ -227,7 +228,7 @@ The map in three dimensions, z up.
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
   `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
   it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
-  images' (§13): the last cameras' poses are in their own panel (§14).
+  images' (§13): those of the last update are in the last cameras' panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
@@ -392,15 +393,18 @@ They are tested in three ways.
     each stale, one that the job did not place beside others that it did included; the form emptied
     by the job's commit whatever is drawn by then, and kept when changed since;
   * of §14: the job chosen from a job list, with rejected, failed, cancelled and active jobs, a
-    newest job that placed no image, and a job of a deleted map of the same name; its cameras, one
-    for each image not `rejected`, in request order, also when a rejected image has the name of
-    another; all of them replaced by a newer job's; the panel's list, its choice of a placed and of
-    a rejected image, and what it shows after a newer update; the names written for one camera and
-    for several; the line beside the switch, with and without rejected images; each reason there is
-    none, with the list or the chosen job's read pending and failed, an empty list, and only jobs
-    that did not commit; when they are stale and when one is `kept_at_prior`; the poses in the raw
-    body of their panel and of the jobs view; with the switch off no request for them, with it on
-    one read of each job and one job list polled at a time.
+    newest job that placed no image, and a job of a deleted map of the same name; the image drawn
+    for each camera, with one camera and with several whose images alternate, a camera's newest
+    image rejected, all of a camera's rejected, inputs without `camera_id`, and a rejected image
+    with the name of another; all of them replaced by a newer job's; the panel's list with the
+    images it says are drawn, its choice of a drawn one, with and without newer rejected images of
+    its camera, of a placed one that is not drawn, the newer one named and no frustum selected, and
+    of a rejected one, and what it shows after a newer update; the names written for one camera and
+    for several; the line beside the switch, with as many images as cameras and with more; each
+    reason there is none, with the list or the chosen job's read pending and failed, an empty list,
+    and only jobs that did not commit; when they are stale and when one is `kept_at_prior`; the
+    poses in the raw body of their panel and of the jobs view; with the switch off no request for
+    them, with it on one read of each job and one job list polled at a time.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
@@ -410,13 +414,16 @@ They are tested in three ways.
   * a map with neither an input image nor a last camera shows no camera in the plan, in 3-D or in
     a list; two images located together without the option show both cameras in both views and
     leave the map's `updated_at` as it was; with the option their job is in the jobs view, and
-    after the commit both poses drawn are the job's, with a last camera at the place of each and the
-    panels of all within reach; a rejected image shows its reason and no camera;
-  * after an update of six images sent by another client six last cameras are drawn in both views,
-    with their legend entry and panel, each selectable in both, and the views show the new state; a
-    second update, with one of its images rejected, replaces them all by those of its other images,
-    with no action of the operator. Switched off in one view, the cameras are gone from both, also
-    after a reload, until they are switched on;
+    after the commit both poses drawn are the job's, with a last camera at the place of each
+    camera's newest one and the panels of all within reach; a rejected image shows its reason and no
+    camera;
+  * after an update of twelve images, six of each of two cameras, sent by another client, two last
+    cameras are drawn in both views, each at its camera's last image, with their legend entry and
+    panel, each selectable in both, and the views show the new state; the panel lists the twelve,
+    and choosing one that is not drawn draws nothing more; a second update, with the newest image of
+    one camera rejected, replaces both, that camera at its newest placed image, with no action of
+    the operator. Switched off in one view, the cameras are gone from both, also after a reload,
+    until they are switched on;
   * panning and zooming the plan, and orbiting, panning and zooming in 3-D, leave every frustum on
     the map points it had, those points projected as any other of the map;
   * in 3-D a camera behind a wall is seen through it, fainter;
@@ -542,8 +549,8 @@ locate of api.md §6.
 
 ## 14. Last cameras
 
-The console shows where the cameras of the selected map's last update stood (U10), one for each of
-its images, whoever sent the update; normally it is the robot's.
+The console shows where each camera of the selected map's last update stood at its newest placed
+image (U10), whoever sent the update; normally it is the robot's.
 
 * **Switch.** One control for all of them, in the plan and in 3-D, on by default, for every map. It
   is kept in the URL's fragment (§3), so it survives a reload and goes with a shared link. Off, the
@@ -554,30 +561,38 @@ its images, whoever sent the update; normally it is the robot's.
   * placed an image: `statuses` counts at least one that is not `rejected`;
   * are of this map, not of a deleted one of the same name: their `updated_at` is not before the
     map's `created_at`.
-* **The images.** Every one of that job's `inputs` (`GET /api/jobs/{id}`) that is not `rejected`,
-  each with a frustum of its own (§15): an update that placed six images shows six.
+* **One frustum per camera** (§15), that of its newest placed image: among that job's `inputs`
+  (`GET /api/jobs/{id}`), the last one of the camera, in request order (api.md §3), that is not
+  `rejected`. The camera is the input's `camera_id`; inputs without one (a job before oms/3.2) count
+  as one camera. An update of six images of each of two cameras thus shows two frustums, and none
+  shows more than it had cameras. A camera whose images were all rejected has none.
 * **Replaced together.** The cameras of a newer update replace all those drawn, at once, with no
   action of the operator. None of an earlier update stays among them, and there is no trail or
   list of earlier ones.
-* **Names.** One camera alone has its name written. Of several, only the selected one and the one
-  under the pointer have, so that many images do not cover the other labels.
+* **Names.** A last camera's name in a view is that of the image drawn. One camera alone has it
+  written. Of several, only the selected one and the one under the pointer have, so that they do not
+  cover the other labels.
 * **At an input image's place.** This is the normal result of adding located images to the map
-  (§13): their job is then the last update. Both cameras are drawn, each with its legend entry.
+  (§13): their job is then the last update. At each camera's newest placed image both are drawn, the
+  input image's camera and the last one, each with its legend entry.
 * **Panel.** Opened by selecting a camera in either view, or by the line beside the switch; the
   selection is not part of the URL's fragment.
   * It gives the update's age since `updated_at` and a link to the job.
   * When the update had several images, it lists them all in request order, each with its `status`,
-    a rejected one with its `reason` too. Choosing one shows its part and selects its frustum, if it
-    has one; until one is chosen, no part is shown. An image alone is shown without a list.
+    a rejected one with its `reason` too, and says in words which are drawn. Choosing one shows its
+    part and selects its frustum; when it is not drawn, no frustum is selected and none is added.
+    Until one is chosen, no part is shown. An image alone is shown without a list.
   * An image's part gives its name; its `status`, `reason` and `detail` in plain words, and for
     `kept_at_prior` that the images did not confirm the pose; and, unless it is `rejected`, the
-    camera pose with its sigmas (§6) and, where it applies, that the lens is not known (§15).
+    camera pose with its sigmas (§6) and, where it applies, that the lens is not known (§15). The
+    part of a placed image that is not drawn says that a newer image of its camera is, and names it;
+    that of a drawn one says when newer images of its camera were rejected.
   * When a newer update replaces the cameras, an open panel moves on to it, with no image chosen.
 * **Stale.** The cameras are marked stale while the map's current `updated_at` (§3) is later than
   that of every job in the list theirs was chosen from, or while the newly chosen job is still being
   read.
-* **Beside the switch**, while it is on, one line gives the number of cameras shown, the number of
-  images the update had when some were rejected, and the update's age, and opens the panel. When
+* **Beside the switch**, while it is on, one line gives the number of cameras drawn, the number of
+  images the update had when it is larger, and the update's age, and opens the panel. When
   there is no last camera it says why, in plain words, by the first that holds:
   * the map has no committed update yet (the map list does not name it);
   * the job list, or the chosen job, is not read yet or could not be;

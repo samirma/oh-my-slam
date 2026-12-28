@@ -1,5 +1,5 @@
-// ui.md §14, the last cameras: the job chosen and its images, each reason there is none, when they
-// are stale and one uncertain, the lens of each, the names written, their panel, their frustums
+// ui.md §14, the last cameras: the job chosen, the image drawn of each camera, each reason there is
+// none, when they are stale and one uncertain, the lens of each, the names written, their panel, their frustums
 // beside the input image's in both views, their switch, and the requests they take (§9).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,6 +24,7 @@ const lens = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
 const entry = (id, n, more = {}) => ({ job_id: id, map: 'm', state: 'committed', updated_at: n === null ? null : AT(n), statuses: { registered: 2, rejected: 1 }, ...more });
 const input = (name, status, x = 1, more = {}) => ({ name, status, reason: null, detail: null, T_map_cam: status === 'rejected' ? null : pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ...more });
+const by = (camera_id, more = {}) => ({ camera_id, ...more }); // the camera that took it
 const jobOf = (id, n, inputs) => ({ job_id: id, map: 'm', state: 'committed', updated_at: AT(n), inputs });
 const list = (jobs, truncated = false) => ({ jobs, truncated });
 function reads(n) {
@@ -58,16 +59,28 @@ test('the update: the latest committed job that placed an image, of this map and
   assert.equal(id([]), null);
 });
 
-test('one camera for each image that is not rejected and has a pose, in request order', () => {
+test('one camera for each camera of the update, at the last of its images that is not rejected and has a pose', () => {
   const names = (...inputs) => chosen(inputs).marks(reads(2)).map((m) => m.name);
-  const six = ['f', 'b', 'd', 'a', 'e', 'c'].map((n, i) => input(n, 'registered', i));
-  assert.deepEqual(names(...six), ['f', 'b', 'd', 'a', 'e', 'c']);
-  assert.deepEqual(names(input('a', 'registered'), input('b', 'rejected'), input('c', 'provisional'), input('d', 'kept_at_prior')), ['a', 'c', 'd']);
-  assert.deepEqual(names(input('a', 'registered', 1, { T_map_cam: null }), input('b', 'registered')), ['b']);
-  assert.deepEqual(names(input('a', 'rejected')), []);
+  const of = (camera, names_, status = 'registered') => names_.map((n, i) => input(n, status, i, by(camera)));
+  // one camera, whatever the names; several, their images alternating or one after the other
+  assert.deepEqual(names(...of('head', ['f', 'b', 'd', 'a', 'e', 'c'])), ['c']);
+  const [h, l, r] = [of('head', ['h0', 'h1', 'h2']), of('left', ['l0', 'l1', 'l2']), of('right', ['r0'])];
+  assert.deepEqual(names(h[0], l[0], h[1], l[1], r[0], h[2], l[2]), ['h2', 'l2', 'r0']);
+  assert.deepEqual(names(...h, ...l), ['h2', 'l2']);
+  // the newest of a camera rejected, once or twice: the one before; all of them: none
+  const bad = (camera, ...ns) => of(camera, ns, 'rejected');
+  assert.deepEqual(names(h[0], l[0], h[1], l[1], ...bad('head', 'x')), ['h1', 'l1']);
+  assert.deepEqual(names(h[0], l[0], ...bad('head', 'x', 'y'), l[1]), ['h0', 'l1']);
+  assert.deepEqual(names(...bad('head', 'x', 'y'), l[0]), ['l0']);
+  assert.deepEqual(names(...bad('head', 'x')), []);
+  // `rejected` alone is not placed; a body without the pose is not drawn
+  for (const status of ['provisional', 'kept_at_prior']) assert.deepEqual(names(h[0], ...of('head', ['p'], status)), ['p'], status);
+  assert.deepEqual(names(h[0], input('b', 'registered', 1, by('head', { T_map_cam: null }))), ['h0']);
+  // a job before oms/3.2 names no camera: one for all its images
+  assert.deepEqual(names(input('a', 'registered'), input('b', 'registered'), input('c', 'rejected')), ['b']);
   assert.deepEqual(chosen(null).marks(reads(2)), []);
   // a rejected image may have the name of another (`duplicate`): each has an id of its own
-  const last = chosen([input('a', 'registered', 1), input('a', 'rejected', 0, { reason: 'duplicate' }), input('b', 'registered', 2)]);
+  const last = chosen([input('a', 'registered', 1, by('head')), input('a', 'rejected', 0, by('head', { reason: 'duplicate' })), input('b', 'registered', 2, by('arm'))]);
   assert.equal(new Set(last.items.map((i) => i.id)).size, 3);
   assert.deepEqual(last.marks(reads(2)).map((m) => [m.id, m.pose.T[0][3]]), [[last.items[0].id, 1], [last.items[2].id, 2]]);
   assert.equal(last.item(last.items[1].id).input.status, 'rejected');
@@ -80,7 +93,7 @@ test('the pose drawn is that of the job, as of its updated_at, with its sigmas',
   assert.deepEqual([mark.kind, mark.name, mark.alone, more], [LAST, 'a.jpg', true, []]);
   assert.deepEqual(mark.pose, { T: pose(3), sigmaPos: 0.02, sigmaRot: 0.5, at: AT(2) });
   assert.deepEqual([mark.stale, mark.uncertain], [false, false]);
-  const of = (...statuses) => chosen(statuses.map((s, i) => input(`${i}`, s))).marks(reads(2)).map((m) => [m.uncertain, m.alone]);
+  const of = (...statuses) => chosen(statuses.map((s, i) => input(`${i}`, s, 1, by(`${i}`)))).marks(reads(2)).map((m) => [m.uncertain, m.alone]);
   assert.deepEqual(of('provisional', 'kept_at_prior'), [[false, false], [true, false]]);
 });
 
@@ -94,21 +107,25 @@ test('the lens: the camera the input names, else the only one of the map, else a
   assert.equal(lensOf({ camera_id: 'toString' }, { head: lens }), null);
   for (const none of [null, undefined, {}]) assert.equal(lensOf({}, none), null);
   assert.equal(lensOf({ camera_id: 'arm' }, { arm: { fx: 1 } }), null); // fields a later minor removed
-  const marks = (cameras) => chosen([input('a', 'registered', 1, { camera_id: 'head' }), input('b', 'registered', 1, { camera_id: 'arm' }), input('c', 'registered')]).marks(reads(2), cameras);
+  const three = chosen([input('a', 'registered', 1, by('head')), input('b', 'registered', 1, by('arm')), input('c0', 'registered', 1, by('gone')), input('c', 'registered', 1, by('gone'))]);
+  const marks = (cameras) => three.marks(reads(2), cameras);
   assert.deepEqual(marks({ head: lens, arm }).map((m) => [m.camera.fx, m.lensKnown]), [[500, true], [250, true], [g.NOMINAL_LENS.fx, false]]);
   assert.equal(g.NOMINAL_LENS.width / g.NOMINAL_LENS.height, 4 / 3);
   assert.ok(Math.abs(2 * Math.atan(g.NOMINAL_LENS.width / 2 / g.NOMINAL_LENS.fx) * 180 / Math.PI - 60) < 1e-9);
   const [known, , not] = marks({ head: lens, arm });
   assert.match(cameraWords(not), /lens is not known/);
   assert.doesNotMatch(cameraWords(known), /lens/);
-  assert.match(lastPartLines(texts, input('c', 'registered'), not).at(-1).text, /lens of this camera is not known/);
-  assert.equal(lastPartLines(texts, input('a', 'registered'), known).length, 1);
+  const part = (i) => lastPartLines(texts, three, three.items[i], marks({ head: lens, arm })).map((l) => l.text).join(' | ');
+  for (const i of [2, 3]) assert.match(part(i), /lens of this camera is not known/); // drawn or not
+  assert.doesNotMatch(part(0), /lens/);
 });
 
 test('the names written: one camera alone has its own; of several, the selected one and the one under the pointer', () => {
   const [alone] = chosen().marks(reads(2));
   assert.ok(cameraRank(alone) > 0);
-  const [a, b] = chosen([input('a', 'registered'), input('b', 'registered')]).marks(reads(2));
+  const [one] = chosen([input('a', 'registered', 1, by('head')), input('b', 'registered', 1, by('head'))]).marks(reads(2));
+  assert.deepEqual([one.name, cameraRank(one)], ['b', cameraRank(alone)]); // of the camera, not of the images
+  const [a, b] = chosen([input('a', 'registered', 1, by('head')), input('b', 'registered', 1, by('arm'))]).marks(reads(2));
   const at = ({ kind, id }) => ({ kind, id });
   assert.deepEqual([cameraRank(a, null, null), cameraRank(a, at(b)), cameraRank(a, at(a), null), cameraRank(a, null, at(a))], [null, null, 0, 0]);
   const image = { kind: 'image', id: 'a' };
@@ -146,23 +163,24 @@ test('each reason there is none, the first that holds, and the line beside the s
   assert.equal(why(), 'last_unread');
   last.onJob(jobOf('a', 1, [input('a.jpg', 'registered')]));
   assert.deepEqual([last.wanted, last.jobError], [null, null]);
-  // how many, of how many images when some were rejected, and the update's age
+  // how many cameras, how many images when they are more, and the update's age
   const told = (...inputs) => { const l = chosen(inputs, 1); return lastLine(texts, l, l.marks(reads(1)), Date.parse(AT(1)) + 180000); };
   assert.equal(told(input('a.jpg', 'registered')), '1 camera, 3 min ago');
-  assert.equal(told(...'abcdef'.split('').map((n) => input(n, 'registered'))), '6 cameras, 3 min ago');
-  assert.equal(told(input('a', 'registered'), input('b', 'rejected'), input('c', 'kept_at_prior')), '2 cameras of 3 images, 3 min ago');
-  assert.equal(told(input('a', 'registered'), input('b', 'rejected')), '1 camera of 2 images, 3 min ago');
+  assert.equal(told(input('a', 'registered', 1, by('head')), input('b', 'kept_at_prior', 1, by('arm'))), '2 cameras, 3 min ago');
+  assert.equal(told(...'abcdefghijkl'.split('').map((n, i) => input(n, 'registered', i, by(i % 2 ? 'arm' : 'head')))), '2 cameras, 12 images, 3 min ago');
+  assert.equal(told(...'abcdef'.split('').map((n) => input(n, 'registered'))), '1 camera, 6 images, 3 min ago');
+  assert.equal(told(input('a', 'registered', 1, by('head')), input('b', 'rejected', 1, by('arm'))), '1 camera, 2 images, 3 min ago');
   assert.match(lastLine(texts, last, last.marks(reads(2))), /^1 camera, .* ago \(stale\)$/);
 });
 
 test('a newer update replaces all the cameras at once: the earlier ones stay, stale, until the new job is read; those whose job left the list go', () => {
-  const last = chosen([input('a.jpg', 'registered', 3), input('b.jpg', 'registered', 4)]);
+  const last = chosen([input('a.jpg', 'registered', 3, by('head')), input('b.jpg', 'registered', 4, by('arm'))]);
   const told = (n) => last.marks(reads(n)).map((m) => [m.name, m.stale]);
   assert.deepEqual(told(3), [['a.jpg', true], ['b.jpg', true]]); // the map is newer than every job listed
   const before = last.items[0].id;
   last.onList(list([entry('k', 3), entry('j', 2)]), MADE);
   assert.deepEqual([last.wanted, told(3)], ['k', [['a.jpg', true], ['b.jpg', true]]]);
-  last.onJob(jobOf('k', 3, [input('c.jpg', 'registered'), input('d.jpg', 'rejected'), input('e.jpg', 'registered')]));
+  last.onJob(jobOf('k', 3, [input('c.jpg', 'registered', 1, by('head')), input('d.jpg', 'rejected', 1, by('head')), input('e.jpg', 'registered', 1, by('arm'))]));
   assert.deepEqual([last.wanted, told(3)], [null, [['c.jpg', false], ['e.jpg', false]]]);
   assert.equal(last.item(before), null); // the image chosen of the earlier one is none of these
   // a later update that placed no image: the cameras are still the last ones, and current
@@ -183,13 +201,24 @@ test('a newer update replaces all the cameras at once: the earlier ones stay, st
 
 test('the panel tells the age, what is stale, and what became of an image', () => {
   const told = (last, n = 2) => lastLines(texts, last, last.marks(reads(n))).map((l) => l.text).join(' | ');
-  assert.match(told(chosen()), /^The images of the map's last update, of .* ago\)/);
+  assert.match(told(chosen()), /^The images of the map's last update, of .* ago\)\. Each of its cameras is drawn at its newest placed image; one whose images were all rejected is not drawn\.$/);
   assert.doesNotMatch(told(chosen()), /Stale/);
   assert.match(told(chosen(), 3), /Stale: the map has changed since/);
-  const part = (...of) => lastPartLines(texts, input('a', ...of), null).map((l) => l.text).join(' | ');
+  const parts = (...inputs) => { const l = chosen(inputs); return l.items.map((i) => lastPartLines(texts, l, i, l.marks(reads(2), { head: lens, arm: lens })).map((x) => x.text).join(' | ')); };
+  const part = (...of) => parts(input('a', ...of))[0];
   assert.match(part('registered'), /^Registered: /);
   const kept = part('kept_at_prior', 1, { reason: 'no_overlap' });
   assert.ok(kept.startsWith("Kept at its prior: the images did not confirm the pose sent, because it shares too little with the map's images."), kept);
+  // the image its camera is drawn at, when it is not the last one sent of that camera
+  const newer = (name) => new RegExp(`This image is not drawn: ${name}, a newer image of its camera, is\\.`);
+  const rejected = /Newer images of this camera were rejected: it is drawn at this one/;
+  const [h0, a0, h1, h2, a1] = parts(input('h0', 'registered', 1, by('head')), input('a0', 'registered', 1, by('arm')), input('h1', 'registered', 1, by('head')),
+    input('h2', 'rejected', 1, by('head', { reason: 'blur' })), input('a1', 'registered', 1, by('arm')));
+  assert.match(h0, newer('h1'));
+  assert.match(a0, newer('a1'));
+  assert.match(h1, rejected);
+  assert.match(h2, /^Rejected: /);
+  for (const [text, not] of [[h0, rejected], [h1, /not drawn/], [h2, /not drawn|Newer/], [a1, /not drawn|Newer/]]) assert.doesNotMatch(text, not);
 });
 
 // -- in the page -----------------------------------------------------------------------------------
@@ -246,19 +275,20 @@ const locate = (app, x, name = 'mine.png') => app.showLocated(new LocatedImages(
 
 const panelOf = (app) => { const side = new FakeElement('aside'); renderSide(app, side); return side; };
 
-test('the panel: every image in request order with its status; the part of the one chosen, a rejected one without a pose; every pose of the update in the raw body', () => withDom(() => {
+test('the panel: every image in request order with its status, the drawn ones told; the part of the one chosen, one that is not drawn with its pose and no frustum, a rejected one without a pose; every pose of the update in the raw body', () => withDom(() => {
   const app = page();
-  shown(app, [input('other.jpg', 'registered', 7.125), input('bad.jpg', 'rejected', 0, { reason: 'blur' }), input('a.jpg', 'kept_at_prior', 8.375, { reason: 'no_overlap' })]);
+  app.summary.cameras.arm = lens;
+  shown(app, [input('other.jpg', 'registered', 7.125, by('head')), input('bad.jpg', 'rejected', 0, by('head', { reason: 'blur' })), input('a.jpg', 'kept_at_prior', 8.375, by('head', { reason: 'no_overlap' })), input('arm.jpg', 'registered', 2, by('arm'))]);
   app.openLast(); // the line beside the switch
   assert.deepEqual(app.state.select, { kind: LAST, id: NONE_CHOSEN });
   let side = panelOf(app);
   const rows = () => side.walk().filter((e) => String(e.attrs['data-key']).startsWith('item-last-'));
-  assert.deepEqual(rows().map((e) => e.textContent), ['other.jpg · registered', 'bad.jpg · rejected, because the image is blurred.', 'a.jpg · kept_at_prior']);
+  assert.deepEqual(rows().map((e) => e.textContent), ['other.jpg · registered', 'bad.jpg · rejected, because the image is blurred.', 'a.jpg · kept_at_prior · drawn', 'arm.jpg · registered · drawn']);
   for (const want of [texts.write.last_title, 'updated_at 2026-12-', 'job j']) assert.ok(side.textContent.includes(want), want);
   assert.doesNotMatch(side.textContent, /position x, y, z/); // no part before one is chosen
   rows()[2].on.click({});
   side = panelOf(app);
-  assert.equal(app.state.select.id, app.lastCameras[1].id); // its frustum is the one selected
+  assert.equal(app.state.select.id, app.lastCameras[0].id); // its frustum is the one selected
   for (const want of ['Kept at its prior', '8.38 m', '± 0.020 m', '1.00 m ± 0.020 m', '90.0° ± 0.5°']) assert.ok(side.textContent.includes(want), want);
   assert.equal(rows()[2].attrs['aria-pressed'], 'true');
   const raw = side.walk().find((e) => e.tag === 'details' && e.children[0].attrs['data-key'] === 'raw-last-job');
@@ -266,6 +296,14 @@ test('the panel: every image in request order with its status; the part of the o
   raw.on.toggle();
   assert.ok(raw.textContent.includes('8.375') && raw.textContent.includes('7.125'));
   assert.ok(!side.textContent.includes('leaves out T_map_cam'));
+  // one that is not drawn: its pose, the newer image that is, and no frustum selected or added
+  const drawn = app.lastCameras.map((c) => c.id);
+  rows()[0].on.click({});
+  side = panelOf(app);
+  for (const want of ['This image is not drawn: a.jpg, a newer image of its camera, is.', 'position x, y, z', '7.13 m']) assert.ok(side.textContent.includes(want), want);
+  assert.equal(rows()[0].attrs['aria-pressed'], 'true');
+  assert.deepEqual(app.lastCameras.map((c) => c.id), drawn);
+  assert.ok(!drawn.includes(app.state.select.id));
   rows()[1].on.click({});
   side = panelOf(app);
   assert.match(side.textContent, /Rejected: .*because the image is blurred/);
@@ -276,22 +314,22 @@ test('the panel: every image in request order with its status; the part of the o
   // a newer update: the open panel moves on to it, no image chosen
   app.select(LAST, app.lastCameras[0].id);
   app.onJobs(list([entry('k', 3), entry('j', 2)]), 'm');
-  app.onJob(jobOf('k', 3, [input('new1.jpg', 'registered'), input('new2.jpg', 'registered')]));
+  app.onJob(jobOf('k', 3, [input('new1.jpg', 'registered', 1, by('head')), input('new2.jpg', 'registered', 1, by('arm'))]));
   side = panelOf(app);
-  assert.deepEqual(rows().map((e) => [e.textContent, e.attrs['aria-pressed']]), [['new1.jpg · registered', 'false'], ['new2.jpg · registered', 'false']]);
+  assert.deepEqual(rows().map((e) => [e.textContent, e.attrs['aria-pressed']]), [['new1.jpg · registered · drawn', 'false'], ['new2.jpg · registered · drawn', 'false']]);
   assert.doesNotMatch(side.textContent, /position x, y, z/);
   // one of an image alone: its part is open, and its frustum the selected one
   app.select(LAST, app.lastCameras[1].id);
   app.onJobs(list([entry('l', 4), entry('k', 3)]), 'm');
-  app.onJob(jobOf('l', 4, [input('new3.jpg', 'registered', 6.125)]));
+  app.onJob(jobOf('l', 4, [input('new3.jpg', 'registered', 6.125, by('head'))]));
   assert.deepEqual(app.state.select, { kind: LAST, id: app.lastCameras[0].id });
   assert.match(panelOf(app).textContent, /new3\.jpg.*6\.13 m/);
-  app.onJob(jobOf('l', 4, [input('new3.jpg', 'registered', 6.125)])); // read again: nothing moves
+  app.onJob(jobOf('l', 4, [input('new3.jpg', 'registered', 6.125, by('head'))])); // read again: nothing moves
   assert.equal(app.state.select.id, app.lastCameras[0].id);
   // another selection is left alone
   app.select('object', '1');
   app.onJobs(list([entry('k', 5)]), 'm');
-  app.onJob(jobOf('k', 5, [input('new1.jpg', 'registered')]));
+  app.onJob(jobOf('k', 5, [input('new1.jpg', 'registered', 1, by('head'))]));
   assert.deepEqual(app.state.select, { kind: 'object', id: '1' });
   app.openLast();
   side = panelOf(app);
@@ -368,7 +406,7 @@ test('both cameras at one place in the plan: each with its frustum and legend en
   assert.ok(fills.includes(`${PALETTE.last}40`) && !fills.some((f) => String(f).startsWith(PALETTE.image))); // told apart by fill
   const names = () => plan.canvas.drawn.filter(([k]) => k === 'text').map(([, t]) => t).filter((t) => /jpg|png/.test(t));
   assert.deepEqual(names(), ['mine.png']);
-  assert.match(plan.legend.textContent, /last camera, of an image of the map's last update: its frustum, filled/);
+  assert.match(plan.legend.textContent, /last camera, at its newest placed image of the map's last update: its frustum, filled/);
   assert.match(plan.legend.textContent, /input image: the frustum of its camera, edges only/);
   const [x, y] = plan.S(1, 2.2); // inside it, away from its apex
   assert.deepEqual(plan.pick(x, y), ['image', 'mine.png']);
@@ -383,24 +421,25 @@ test('both cameras at one place in the plan: each with its frustum and legend en
   assert.deepEqual([names(), plan.pick(x, y)], [['a.jpg'], [LAST, app.lastCameras[0].id]]);
 }));
 
-test('six images: six frustums in the plan, each picked by itself, none for a rejected one; names only of the selected and the pointed one', () => withDom(() => {
+test('three cameras: three frustums in the plan, each picked by itself, none for an older or a rejected image; names only of the selected and the pointed one', () => withDom(() => {
   const app = page();
-  const inputs = [0, 1, 2, 3, 4, 5].map((i) => input(`f${i}.jpg`, 'registered', 0.4 + 0.6 * i));
-  shown(app, [...inputs.slice(0, 3), input('bad.jpg', 'rejected', 0, { reason: 'blur' }), ...inputs.slice(3)]);
+  const inputs = [0, 1, 2, 3, 4, 5].map((i) => input(`f${i}.jpg`, 'registered', 0.4 + 0.6 * i, by(`c${i % 3}`)));
+  shown(app, [...inputs, input('bad.jpg', 'rejected', 0, by('c0', { reason: 'blur' }))]);
   const plan = (app.plan = new PlanView(app));
   plan.update();
   const drawn = () => plan.canvas.paths.filter(([colour]) => colour === PALETTE.last);
   const names = () => plan.canvas.drawn.filter(([k]) => k === 'text').map(([, t]) => t).filter((t) => /jpg/.test(t));
-  assert.equal(drawn().length, 6);
+  assert.equal(drawn().length, 3);
   assert.deepEqual(names(), []);
   const picks = app.lastCameras.map((c) => plan.pick(...plan.S(c.pose.T[0][3], 2.2)));
   assert.deepEqual(picks, app.lastCameras.map((c) => [LAST, c.id]));
-  assert.equal(new Set(picks.map(([, id]) => id)).size, 6);
+  assert.equal(new Set(picks.map(([, id]) => id)).size, 3);
+  assert.equal(plan.pick(...plan.S(0.4, 2.2)), null); // an older image's place
   plan.setHover(picks[1]);
-  assert.deepEqual(names(), ['f1.jpg']);
-  app.select(...picks[4]);
+  assert.deepEqual(names(), ['f4.jpg']);
+  app.select(...picks[2]);
   plan.draw();
-  assert.deepEqual(names().sort(), ['f1.jpg', 'f4.jpg']);
+  assert.deepEqual(names().sort(), ['f4.jpg', 'f5.jpg']);
   assert.match(plan.legend.textContent, /camera frustum: 0\.25 m deep.*selected camera: a second image rectangle/);
   // told once in the legend
   assert.equal(plan.legend.textContent.match(/last camera,/g).length, 1);
@@ -523,6 +562,7 @@ const LIST = '/api/jobs?map=m&limit=50';
 test('its requests: one job list polled at a time and each job read once; none while the switch is off', () => withDom(async () => {
   const answers = { [LIST]: list([entry('j', 2)]), '/api/jobs/j': jobOf('j', 2, [input('a.jpg', 'registered')]), '/api/jobs?limit=50': list([entry('j', 2)]) };
   const { app, clock, sent, of } = polled(answers);
+  app.summary.cameras.arm = lens;
   const jobs = () => sent.filter(([p]) => p.startsWith('/api/jobs')).length;
   app.last.on = false;
   app.syncPollers();
@@ -536,7 +576,7 @@ test('its requests: one job list polled at a time and each job read once; none w
   assert.ok(sent.every(([p]) => !p.includes('wait_s')));
   // a commit of another client: the cameras move on by themselves, its job read once
   answers[LIST] = list([entry('k', 3), entry('j', 2)]);
-  answers['/api/jobs/k'] = jobOf('k', 3, [input('b.jpg', 'registered', 4), input('c.jpg', 'registered', 5)]);
+  answers['/api/jobs/k'] = jobOf('k', 3, [input('a2.jpg', 'registered', 3, by('head')), input('b.jpg', 'registered', 4, by('head')), input('c.jpg', 'registered', 5, by('arm'))]);
   await clock.advance(10000);
   assert.deepEqual([app.lastCameras.map((c) => [c.name, c.stale]), app.reads.current], [[['b.jpg', false], ['c.jpg', false]], AT(3)]);
   assert.deepEqual([of('/api/jobs/j').length, of('/api/jobs/k').length], [1, 1]);

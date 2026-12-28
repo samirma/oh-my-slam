@@ -1,7 +1,8 @@
 // The last cameras (ui.md §14), with no page element: which job of the selected map is its last
-// update, from the map's job list and that one job; its images and their cameras, whether they are
-// stale; the plain words of the line beside their switch and of their panel. And what both views
-// share of every camera they draw (ui.md §15): its name, whether it is written, what a click selects.
+// update, from the map's job list and that one job; its images, the newest placed one of each
+// camera, which is drawn, and whether they are stale; the plain words of the line beside their
+// switch and of their panel. And what both views share of every camera they draw (ui.md §15): its
+// name, whether it is written, what a click selects.
 
 import { age, instant, metres } from './format.mjs';
 import { has, later, listOf, words } from './fields.mjs';
@@ -35,6 +36,9 @@ export function lensOf(input, cameras) {
   return lens && ['fx', 'fy', 'cx', 'cy', 'width', 'height'].every((k) => Number.isFinite(lens[k])) ? lens : null;
 }
 
+// The camera that took an image of a job; those of a job without camera_id count as one's (null).
+const cameraOf = (input) => input.camera_id ?? null;
+
 export class LastCameras {
   constructor() {
     this.on = true; // the operator's switch, for every map and both views
@@ -47,7 +51,7 @@ export class LastCameras {
     this.created = null; // the map's created_at when the list was read
     this.listError = null; // the last failed read of it, until one answers
     this.chosen = null; // the entry of the job whose images are the last
-    this.job = null; // the job read, whose images are shown
+    this.job = null; // the job read, whose images are the last
     this.jobError = null;
   }
 
@@ -72,10 +76,16 @@ export class LastCameras {
     this.jobError = null;
   }
 
-  // The images of the update in request order, as {id, input}. The id, that of the selection, holds
-  // the job's: the image chosen of one update is none of the next one's.
+  // The images of the update in request order, as {id, input, pose}, `pose` null for one that was
+  // not placed. The id, that of the selection, holds the job's: the image chosen of one update is
+  // none of the next one's.
   get items() {
-    return listOf(this.job, 'inputs').map((input, i) => ({ id: `${this.job.job_id}/${i}`, input }));
+    return listOf(this.job, 'inputs').map((input, i) => ({ id: `${this.job.job_id}/${i}`, input, pose: placed(input) ? poseOf(input, this.job.updated_at) : null }));
+  }
+
+  // The image drawn of each camera, by cameraOf: its newest placed one, the last in request order.
+  get newest() {
+    return new Map(this.items.filter((i) => i.pose).map((i) => [cameraOf(i.input), i]));
   }
 
   // The image whose part the panel shows for the selection `id`: the only one, or the one chosen.
@@ -89,16 +99,16 @@ export class LastCameras {
     return listOf(job, 'inputs').some((input) => placed(input) && lensOf(input, cameras) === null);
   }
 
-  // The cameras as the views draw them (as LocatedImage.mark), one for each image that is not
-  // rejected, with the lenses of the summary's `cameras`. They are stale while the map is newer
-  // than every job of the list theirs was chosen from, or its newer update is still being read.
+  // The cameras as the views draw them (as LocatedImage.mark), each at its newest placed image,
+  // with the lenses of the summary's `cameras`. They are stale while the map is newer than every
+  // job of the list theirs was chosen from, or its newer update is still being read.
   marks(reads, cameras = null) {
     if (!this.on || !this.job) return [];
     const stale = this.wanted !== null || listOf(this.list, 'jobs').every((j) => reads.stale(j.updated_at));
-    const shown = this.items.filter(({ input }) => placed(input));
-    return shown.map(({ id, input }) => {
+    const shown = [...this.newest.values()];
+    return shown.map(({ id, input, pose }) => {
       const lens = lensOf(input, cameras);
-      return { kind: LAST, id, name: input.name, pose: poseOf(input, this.job.updated_at), camera: lens ?? NOMINAL_LENS, lensKnown: lens !== null,
+      return { kind: LAST, id, name: input.name, pose, camera: lens ?? NOMINAL_LENS, lensKnown: lens !== null,
         stale, uncertain: input.status === 'kept_at_prior', alone: shown.length === 1 };
     });
   }
@@ -113,13 +123,13 @@ export class LastCameras {
   }
 }
 
-// The line beside the switch: how many cameras are shown, of how many images when some have none,
-// and the update's age; or why there is none.
+// The line beside the switch: how many cameras are drawn, how many images the update had when they
+// are more, and the update's age; or why there is none.
 export function lastLine(texts, last, marks, now = Date.now()) {
   if (!marks.length) return say(texts, last.none.key, last.none.vars);
-  const n = marks.length, of = last.items.length;
+  const n = marks.length, images = last.items.length;
   const count = say(texts, n === 1 ? 'last_count_one' : 'last_count', { n });
-  const cameras = n < of ? say(texts, 'last_count_of', { cameras: count, of }) : count;
+  const cameras = n < images ? say(texts, 'last_count_of', { cameras: count, images }) : count;
   return say(texts, marks[0].stale ? 'last_line_stale' : 'last_line', { cameras, age: age((now - Date.parse(last.job.updated_at)) / 1000) });
 }
 
@@ -129,15 +139,24 @@ export function lastLines(texts, last, marks, now = Date.now()) {
     marks.some((m) => m.stale) ? { tone: 'warn', text: say(texts, 'last_stale') } : null].filter(Boolean);
 }
 
-// An image in the panel's list: its name and status, a rejected one's reason too.
-export function lastRow(texts, input) {
-  return `${input.name} · ${input.status}${input.status === 'rejected' && input.reason ? `, ${words(texts, 'reason', input.reason)}` : ''}`;
+// An image in the panel's list: its name and status, a rejected one's reason too, and whether its
+// camera is `drawn` at it.
+export function lastRow(texts, input, drawn) {
+  const why = input.status === 'rejected' && input.reason ? `, ${words(texts, 'reason', input.reason)}` : '';
+  return `${input.name} · ${input.status}${why}${drawn ? ` · ${say(texts, 'last_drawn')}` : ''}`;
 }
 
-// The lines of an image's part of the panel, as {tone, text}; `mark` its camera, or null.
-export function lastPartLines(texts, input, mark) {
-  return [{ tone: input.status === 'registered' ? 'info' : 'warn', text: statusWords(texts, input) },
-    mark && !mark.lensKnown ? { tone: 'warn', text: say(texts, 'lens_unknown') } : null].filter(Boolean);
+// The lines of the part of the panel of `item`, one of the images of `last`, as {tone, text}. Of a
+// placed one also which image its camera is drawn at, when that is not the camera's last one sent.
+export function lastPartLines(texts, last, { id, input, pose }, marks) {
+  const lines = [{ tone: input.status === 'registered' ? 'info' : 'warn', text: statusWords(texts, input) }];
+  if (!pose) return lines;
+  const add = (tone, key, vars) => lines.push({ tone, text: say(texts, key, vars) });
+  const drawn = last.newest.get(cameraOf(input));
+  if (drawn.id !== id) add('info', 'last_newer', { name: drawn.input.name });
+  else if (last.items.filter((i) => cameraOf(i.input) === cameraOf(input)).at(-1).id !== id) add('warn', 'last_newer_rejected');
+  if (marks.some((m) => m.id === drawn.id && !m.lensKnown)) add('warn', 'lens_unknown');
+  return lines;
 }
 
 // -- every camera of a view, either one ------------------------------------------------------------
@@ -182,6 +201,6 @@ export function drawnAlike(cameras) {
 export function cameraWords({ kind, stale, uncertain, lensKnown }) {
   const dash = stale && uncertain ? 'dash-dotted' : stale ? 'dashed' : uncertain ? 'dotted' : null;
   const why = [uncertain ? 'its pose not confirmed by the images' : null, stale ? 'stale: the map has changed since' : null].filter(Boolean).join('; ');
-  return [kind === LAST ? "last camera, of an image of the map's last update: its frustum, filled" : 'input image: the frustum of its camera, edges only',
+  return [kind === LAST ? "last camera, at its newest placed image of the map's last update: its frustum, filled" : 'input image: the frustum of its camera, edges only',
     dash ? `${dash}: ${why}` : null, lensKnown ? null : 'its lens is not known, a nominal one is drawn'].filter(Boolean).join('; ');
 }

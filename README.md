@@ -3898,11 +3898,11 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   several faces lie behind each other, 10 % a face in 3-D; what something hides in 3-D is drawn at
   40 % of its opacity. A click selects a frustum inside its outline or up to 3 px beside it.
 * **Last cameras** (ui.md §14). `last_camera.mjs` holds the logic: the images of the map's last
-  update are found in the map's job list and that one job, whose `updated_at` is its commit's; the
-  service has no read for them, and one field, the input's `camera_id`. An update by a camera new
-  to the map is drawn once a summary as new as its commit gives the lens (or cannot be read); until
-  then it counts as being read. `last_switch.mjs` is the
-  switch of both views, on by default; off, neither read is sent for them.
+  update, of which each camera's newest placed one is drawn, are found in the map's job list and
+  that one job, whose `updated_at` is its commit's; the service has no read for them, and one field,
+  the input's `camera_id`. An update by a camera new to the map is drawn once a summary as new as
+  its commit gives the lens (or cannot be read); until then it counts as being read.
+  `last_switch.mjs` is the switch of both views, on by default; off, neither read is sent for them.
 * **Changing maps and locating images** (ui.md §12, §13). `images.mjs` (headers, cameras),
   `compose.mjs` (checks, request, split, following) and `located.mjs` (the located cameras, then
   their job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
@@ -3933,7 +3933,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
   their random textures share no feature. Last run on 2026-12-28 on the serving machine, on the
-  console and tests of oms/3.2 (with Playwright in an environment of its own, the project's venv
+  console and tests of oms/3.4, each camera of the last update drawn at its newest placed image only (with Playwright in an environment of its own, the project's venv
   untouched): all 18 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
   on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
@@ -3945,7 +3945,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and object ids, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
   | D4 | A job list. | A rejected job commits nothing, so no other read tells of it; it is the first thing an operator looks for. |
-  | D5 | The only cameras shown are those of the images the operator gives and those of the images of the map's last update. | The operator asks where those images stand, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second are read from that update's own job, and go away with it: no read is added for them. One field is, the input's `camera_id`: a map can hold several cameras, and the job did not say which took an image. |
+  | D5 | The only camera poses shown are those of the images the operator gives and of the images of the map's last update; of the latter, one frustum per camera is drawn, at its newest placed image. | The operator asks where those images stand, and where the cameras are now. A robot that turns on the spot sends several images of each camera in one update: a frustum for each shows every view of the turn, not where its cameras are. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second are read from that update's own job, and go away with it: no read is added for them. One field is, the input's `camera_id`: a map can hold several cameras, and the job did not say which took an image; the console needs that to find each camera's newest image and its lens. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |

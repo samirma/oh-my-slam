@@ -90,7 +90,9 @@ def render() -> str:
         "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, "
         "and `scale_check`, the sent camera heights against the frames' own floor heights "
         "(ratio near 1: they agree). Every image sent has its own entry, in the order sent, and "
-        "its camera's pose unless it is `rejected`.",
+        "its camera's pose unless it is `rejected`. Send the images of one camera in the order they "
+        "were taken: in the map a later one wins, and the operator's console draws each camera at "
+        "the last of its placed images.",
         "",
         "The latest images win. An object they show gone from its place (two of them, or one with "
         "a depth image, in one update or several) is `struck` in "

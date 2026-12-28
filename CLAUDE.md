@@ -59,8 +59,9 @@ torch lives only in the inference server process: never import it in the service
   no map versions, no revert and no read of a past state (map.md §2). Every metric
   output carries `scale_source` and `scale_sigma_rel`.
 - **Camera poses.** A request carries and an answer gives a camera pose only for an image of the
-  request itself (high_level_spec.md §5). The console reads the cameras of the last update's images from that
-  update's own job (`specs/ui.md` §14).
+  request itself (high_level_spec.md §5). The console reads the poses of the last update's
+  images from that update's own job, and draws one frustum per camera, that of its newest placed
+  image (`specs/ui.md` §14).
 - **Places** (O12, api.md §12). What clients write on a map for each other: stored, moved with the
   keyframes near them, and used for nothing else. They are no part of the map's state (map.md §2):
   a write is no commit and no job and leaves `updated_at`; a place's `stand` is no camera pose.
