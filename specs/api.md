@@ -464,7 +464,7 @@ error code `invalid_request` (§9).
   | `map_replaced` | 409 | no | Write of a place meant for another map than the one that has the name now (§12 only); `details.created_at` is the present map's |
   | `map_unreadable` | 410 | no | The map is stored in a format the service no longer reads (map.md §1): delete it and send its images again |
   | `map_busy` | 409 | yes | Delete during a queued or running job (§5) |
-  | `inference_unavailable` | 503 | yes | Inference server down or restarting |
+  | `inference_unavailable` | 503 | yes | Inference server down or starting |
   | `out_of_memory` | 503 | yes | Device memory exhausted; the server recovers |
   | `payload_too_large` | 413 | no | Upload over the cap or the free disk |
   | `internal` | 500 | no | A bug; `details` names the failing stage |
