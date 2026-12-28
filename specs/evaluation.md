@@ -50,8 +50,8 @@ and run through the same replay evaluator.
 
 The replay sends the episode's frames to the API in the order the agent sent them, with the
 camera from its calibration.
-* An episode that records its jobs (`oms/jobs.json`: each job with its frames, priors and
-  `accept_if`) is replayed job by job, in submission order.
+* An episode that records its jobs (`oms/jobs.json`: each job with its frames and `accept_if`) is
+  replayed job by job, in submission order.
 * An episode without recorded jobs is replayed set by set, in capture-time order, each frame
   set one update. `oms/agent_requests.jsonl` logs the agent's commands, not every request it
   sent, so it decides neither the order nor which sets are sent. In such an episode the sets
@@ -59,16 +59,15 @@ camera from its calibration.
   mapped set is held out of its update and located right after it: the locate metrics need
   frames the map does not hold.
 
-It runs it twice:
-* once with the `views.json` poses as `metric` priors, for the base and the arm;
-* once with `trust: none`, as for camera-only robots.
+Each episode is replayed once, as a fresh map. The recorded poses (`views.json`, `oms/jobs.json`)
+are never sent.
 
-Each episode is replayed as a fresh map. `views.json` poses are in the robot's start frame *of
-that run*, and for a warm run that is not the map frame of an earlier run.
-
-It then compares the API's answers with the truth, after the single similarity transform from
-the map frame to the simulator world that the map's first update fixed. Scale is judged on that
-transform, not re-fitted per read.
+It then compares the API's answers with the truth, after one similarity transform from the map
+frame to the simulator world. The transform is fitted once, on the poses answered up to the first
+commit after which the truth positions of the registered cameras span at least 0.5 m (the diagonal
+of their bounding box), and holds for every answer about the map, whose frame never changes. Scale
+is judged on that transform, not re-fitted per read. When no commit reaches that span (one image, or
+only turns on the spot), the metrics that need the transform are not measured.
 
 ## Metrics
 
@@ -88,37 +87,35 @@ up to 500 keyframes.
 | `update.sigma_tightness` | C1, C4 | Information, no target: median over registered update frames only of error / sigma (position and rotation separately) |
 | `update.sigma_tightness_bound` | C1, C4 | Median over registered update frames only of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_containment` | C1, C4 | Share of registered update frames whose committed-pose position error ≤ 3 × its position sigma and rotation error ≤ 3 × its rotation sigma |
-| `update.sigma_containment_kept` | C1, C4 | Information, no target: the same share over `kept_at_prior` frames, against their reported sigmas |
-| `scale.error_metric` | C2 | Scale error with `metric` priors |
+| `scale.error_depth` | C2 | Scale error with depth images |
 | `scale.error_camera_height` | C2 | Scale error with camera height only |
-| `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, without priors and with a camera height (`height_above_floor_m`), \|`floor_z_m`\| ≤ 0.02 m |
+| `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, when a camera height fixed z = 0 (map.md §1), \|`floor_z_m`\| ≤ 0.02 m |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
 | `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the registration's commit with `O3`, the only one with `O3-jobs`) |
 | `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads sent during an update that answer from one state (Atomic reads, below) |
-| `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time; camera-only dry runs (no priors) included |
+| `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time |
 | `fusion.intermediate_interval` | C3 | Only when `O3` itself is claimed: longest interval between commits while fusion lasts longer than it |
 | `inputs.reason_agreement` | C4 | Share of rejected inputs whose `reason` agrees with the truth (bare wall, too close, no overlap) |
-| `gate.warping_rejected` | C6 | Share of the warping updates rejected by the gate parameters below |
-| `gate.others_accepted` | C6 | Share of the other updates of the passing episodes accepted at those thresholds |
+| `gate.warping_rejected` | C6 | Share of the warping updates whose job ends `rejected` (Gate parameters, below) |
+| `gate.others_accepted` | C6 | Share of the other updates of the passing episodes whose job does not end `rejected` |
 | `grid.floor_plan_agreement` | C9 | Share of observed cells agreeing with the floor plan (free inside rooms, occupied at walls) |
 | `passages.door_recall` | C9 | Share of the floor plan's doors found as passages within 0.3 m |
 | `passages.geometry` | C9 | Share of found doors whose `centre_m` is within the tolerance of the floor plan's door-gap centre and whose `width_m` is within the tolerance of its free width |
 | `grid.floor_observed` | C9 | Share of free cells with `floor_observed` where the floor plan has floor |
 | `grid.camera_cells_free` | C9 | Share of keyframe camera cells, and their near blind ring, that are `free`, cells over a truth drop excluded |
 | `grid.floor_false_obstacles` | C9 | Service-occupied cells and floor-standing objects lower than 0.06 m on open floor: cells that are free floor in the truth floor plan with no object or fixture, restricted to cells inside some keyframe camera's view frustum within the height band (unseen floor counts neither way) (map.md §5–§6) |
-| `grid.unconfirmed_occupancy` | C9, C10 | Computed with truth: occupied cells and floor-standing objects on truth open floor that lie inside the view of `kept_at_prior` frames only, and of no confirmed frame (a frame kept only for `too_close` with a `metric` prior counts as confirmed here, map.md §2); a frame's view is bounded by the floor-plan walls |
 | `grid.drops` | C9 | Cells over a truth drop (a surface below the floor band, such as the room floor past a raised top) observed by some keyframe: share marked `occupied` with `floor_observed` 3; and, with `blind_disc` `footprint`, the number of free-by-rule cells over any truth drop |
 | `grid.id_stability` | C9 | Share of regions and passages whose id is unchanged over an update where their geometry did not change |
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
 | `grid.band_occupied` | C9 | Share of cells holding an obstacle between the band's `z_min` and the requested `z_max` marked `occupied` |
-| `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): the large horizontal plane nearest the priors' origin height, else the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
+| `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): when a camera height fixed z = 0 (map.md §1), the floor below the camera that fixed it; otherwise the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
 | `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. Precomputing the locate index and read answers at commit counts toward `update.readable_latency`, not this metric |
 | `objects.support_height` | C10 | Support height error of objects on a surface (`supported_by` surface `height_m`) |
 | `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |
-| `analysis.range_scan_error` | C11 | Range-scan error against the floor-plan walls within the band, relative to range |
-| `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object for which `centre_m` and `centre_cam_m` transformed through the frame's pose are each within 0.10 m of the same visible truth object's centre for that label |
+| `analysis.range_scan_error` | C11 | Range-scan error against the floor-plan walls within the band, the scan placed through `T_level_cam` and the frame's truth pose, relative to range |
+| `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object for which `centre_m` through `T_level_cam` and the frame's truth pose, and `centre_cam_m` through that truth pose, are each within 0.10 m of the same visible truth object's centre for that label |
 | `interactive.latency_under_load` | C12 | Locate, analyse and (when `O10` is in `capabilities`) one-frame dry-run latency while an update runs: ratio to idle latency, and absolute |
 | `locate.latency_idle` | C12 | Locate while idle, per frame of the request |
 | `update.later_wins` | C13 | `office_sequence/`, on the split runs that send the photos in name order, with an objects and a points read after each update. A read after an earlier update holds the cup, not `struck` (a run where none does fails). After the last update no object of the map is the cup (its record is `struck`, or already dropped); the other objects of the last read that held the cup keep their ids and boxes; and the points inside the cup's box of that read, its bottom quarter (the sill) left out, whatever their `object_id`, are at most a small share of those that carried the cup's id there then |
@@ -130,14 +127,9 @@ up to 500 keyframes.
 image the evaluator sent:
 * **In the map frame**, where a metric needs an image's pose (the alignment to the truth, the
   sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` the
-  update answered for that image in its `inputs[]`. When a metric measures the map after a later
-  job, and a job in between lists the image in `quality.reregistered` or `quality.replaced`, or reports
-  `quality.rebuilt` true, the evaluator sends the image again, to locate in the map as it then
-  is, and uses that answer.
-  * When the image is not located, it is left out only where its pose in the map is itself
-    measured. It still counts as held by the map and, where a grid metric asks what the map's
-    images see, it sees from its truth pose.
-* **`frame.shift`** locates images of earlier updates, without a prior, before each update and
+  update answered for that image in its `inputs[]`. It holds for every later state of the map
+  (map.md §1, What is placed stays).
+* **`frame.shift`** locates images of earlier updates before each update and
   after its commit: at least 5 per update, spread over the updates the map then holds, or all when
   it holds fewer. An image not located both times is left out, and the result states how many were.
 
@@ -168,12 +160,12 @@ timings, which would be flaky.
 
 **Gate parameters.** The C6 metrics send `accept_if {max_residual_m: 0.10, max_gauge_shift_m:
 0.05, max_displacement_m: 0.10, max_displacement_deg: 3, max_rejected_share: 0.5}`, the
-thresholds the client sends. The displacement gates catch a warping update whose stored
-keyframes do not move. They are parameters of the
-measurement, not targets, so `targets.json` does not hold them: it holds metric thresholds only.
-A warping update is a test update whose priors, or whose images' geometry, slip by at least
-0.3 m against the truth after its first frame; a clean update is one whose priors stay within
-3 × their sigmas of the truth.
+thresholds the client sends. They are parameters of the measurement, not targets, so
+`targets.json` does not hold them: it holds metric thresholds only.
+* An update is rejected when its job ends `rejected`, whether by `accept_if` or by a hard limit
+  (map.md §4).
+* A warping update is a test update whose poses, as its job answers them in `inputs[]` (also when it
+  ends `rejected`, api.md §4), slip by at least 0.3 m against the truth after its first frame.
 
 **Truth drops.** `grid.drops`, and the cells `grid.camera_cells_free` leaves out, are measured
 on episodes whose robot stands on a raised top whose extent the truth gives, more than 0.06 m
@@ -215,8 +207,8 @@ sessions are a parameter of the measurement, like the gate parameters.
 
 ## Reference captures
 
-The reference captures in `examples/` measure the camera-only path: no priors, one camera with
-EXIF or the calibration in `README.md`.
+The reference captures in `examples/` are of one camera without depth, with EXIF or the
+calibration in `README.md`.
 * `office_sequence/`: map update semantics: a cup of the first photos is gone in the last ones. One
   of its split runs is that of api.md §11: photos 1–9, a locate of photos 12 and 13 without
   `update_map`, then photos 10–13.

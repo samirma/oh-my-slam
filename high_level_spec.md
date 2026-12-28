@@ -21,10 +21,10 @@ job list) and one field, `camera_id` of a job's input (api.md §4). Locate's `up
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
 particular robot, scene or task:
-* robot knowledge reaches it only as camera pose priors and camera parameters (§4), with one
-  exception: **places**, what clients write on a map for each other (C15; api.md §12).
-  The service stores them, moves them with the map, and uses them for nothing: no registration,
-  locate, fusion, object, grid or frame analysis depends on one;
+* robot knowledge reaches it only as camera parameters, the camera's height above the floor
+  included (§4), with one exception: **places**, what clients write on a map for each other (C15;
+  api.md §12). The service stores them and uses them for nothing: no registration, locate, fusion,
+  object, grid or frame analysis depends on one;
 * footprints and height bands are parameters of the requests that need them.
 
 The skill's scripts do all numeric work against this API, so every number the skill needs is in
@@ -72,7 +72,7 @@ used.
 | C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_source`, `scale_sigma_rel` on every metric output |
 | C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state; two-phase update jobs once `O3` is claimed (map.md §2–§3) |
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
-| C6 | To reject an update automatically when it would damage the map. | Quality report and `accept_if` gate (map.md §4) |
+| C6 | To reject an update automatically when it would damage the map. | Quality report, `accept_if` gate and hard limits (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
 | C8 | Where the camera of each image it sends is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
 | C9 | Where the robot can go: free, occupied and unknown floor, the frontiers, rooms and doorways. | Navigation grid (map.md §6) |
@@ -108,20 +108,18 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 * **Poses.** `T_a_b` is the 4×4 homogeneous pose of frame b in frame a, written as nested
   row-major arrays `M[row][col]`. `T_map_cam` is the pose of the camera's *optical* frame in the
   map frame, so it maps optical-frame points to map-frame points.
-* **Body frame.** Fixed to the robot's body: z up (along gravity when the body stands
-  level), x forward, y left. `T_body_cam` is the pose of the camera's optical frame in it.
+* **Heading of a camera.** Its viewing direction on the horizontal plane. For a camera that looks
+  straight down or up, within a limit in `README.md`, it is the horizontal direction of the
+  image's top edge (down) or bottom edge (up).
 * **Scale.** Every response that carries map-frame metres, the answer to a place's write apart
   (api.md §12), also carries:
-  * `scale_source`: one of `priors`, `depth`, `camera_height`, `monocular`, and `baseline`
-    (frame analysis with motion stereo);
+  * `scale_source`: one of `depth`, `camera_height` and `monocular`;
   * `scale_sigma_rel`: the relative one-sigma uncertainty of the map's scale.
 
 ## 4. Inputs
 
-* **Frames.** Colour images: JPEG or PNG, 8-bit RGB. Each frame names its camera and may carry:
-  * a pose prior;
-  * a depth image: 16-bit PNG, depth along the optical axis, scale given per camera, 0 = no
-    value.
+* **Frames.** Colour images: JPEG or PNG, 8-bit RGB. Each frame names its camera and may carry a
+  depth image: 16-bit PNG, depth along the optical axis, scale given per camera, 0 = no value.
 * **Cameras.** Each camera is described once per map and can be referenced by id afterwards:
   * intrinsics `fx, fy, cx, cy` in pixels, and image size;
   * distortion: the OpenCV model, or none;
@@ -129,22 +127,14 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
     for example the arms in a head camera or a held object in a wrist camera. The two masks are
     combined, and a pixel in their union contributes nothing anywhere, on every engine, in every
     use (map.md §2, Ignored pixels);
-  * optional height of the optical centre above the floor, with a sigma: the scale anchor for
-    robots without metric priors. A frame may carry its own height, with a sigma, which
-    overrides the camera's: a camera on a pan-tilt head or a wrist moves with the robot's joints.
-* **Pose priors.** `T_map_cam` with a trust level:
-  * `metric` — an absolute pose in the map frame, with position and rotation sigmas. For
-    example, odometry with a known start, or kinematics of a fixed arm.
-  * `drifting` — reliable relative motion between frames of one request, with drift over time.
-  * `none` — no prior. This is the case for camera-only robots.
-
-* **Body links.** A frame may carry its camera's mount on the robot's body
-  (`T_body_cam`, per frame or fixed per camera) and the body's motion since an earlier named
-  frame. Composed, they are a metric relative camera prior (api.md §4, Body links; map.md §1).
-
-  Odometry, depth and joint kinematics reach oh-my-slam only through priors, body links and
-  depth: an IMU's yaw, odometry and scan matching enter only as a body motion between frames.
-  There is no raw IMU, stereo or LiDAR input.
+  * optional height of the optical centre above the floor, the surface the robot stands on
+    (map.md §6), with a sigma: an anchor of the scale and the floor. A frame may carry its own
+    height, with a sigma, which overrides the camera's: a camera on a pan-tilt head or a wrist
+    moves with the robot's joints.
+* **No poses.** No input says where a camera or the robot is or how it moved, or how a camera sits
+  on the robot, its height above the floor apart. The service finds the cameras from the images,
+  their depth and the camera heights alone, and an image that they do not place is not in the map
+  (map.md §2). There is no IMU, odometry, stereo or LiDAR input.
 * There is no video input. The client samples its own frames.
 
 ## 5. Map model and lifecycle
@@ -161,13 +151,12 @@ commit replaces as a whole. No request can ask for an earlier state, compare wit
   Each phase that succeeds commits.
 * An update can be checked first (dry run) and gated (`accept_if`). A dry run, and a job that ends
   without a commit, leave the map exactly as it was.
-* **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
-  of the request itself (for a job, of the update that made it). The camera poses of earlier
+* **Camera poses.** The only camera pose an answer gives is that of an image of the request itself
+  (for a job, of the update that made it); no request carries one (§4). The camera poses of earlier
   requests are the mapper's internal working data: no request asks for them, and no answer, image
   or list gives them. The console shows only the camera poses of the images the operator gives
   (ui.md §13) and of those of the map's last update, read from that update's own job, and of the
-  latter draws each camera at its newest placed image only (ui.md §14). A camera's mount on the
-  robot's body (`T_body_cam`) is no such pose: it does not say where the camera stood.
+  latter draws each camera at its newest placed image only (ui.md §14).
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -228,6 +217,10 @@ Every estimate the skill acts on carries its uncertainty in the same response:
 * support surfaces, on every new estimate: a height sigma and a horizontal
   polygon-boundary sigma (map.md §5); a stored estimate without them has unknown uncertainty;
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
+
+The one exception is the up direction, of the map frame (map.md §1) and of the level camera frame
+of a frame analysis (api.md §7): it has no sigma, and no other sigma includes its error. `README.md`
+records how large that error is.
 
 An estimate the console shows has its uncertainty beside it, never the estimate alone
 (ui.md §3–§6, §13, §14).
