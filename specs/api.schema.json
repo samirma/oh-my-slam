@@ -1482,7 +1482,7 @@
             "door",
             "opening"
           ],
-          "description": "door when a leaf (door object) is found, so leaves is not empty; else opening."
+          "description": "door when leaves is not empty; else opening."
         },
         "jambs_m": {
           "type": "array",
@@ -1555,11 +1555,11 @@
               "object_id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "The leaf's object id (label door) in the objects read."
+                "description": "The leaf's object id in the objects read."
               }
             }
           },
-          "description": "Door leaves found at the passage; empty when none."
+          "description": "The door leaves of the passage: the objects labelled door whose centre_m is, seen from above, within 0.6 m of the segment between the jambs; empty when none."
         },
         "narrow": {
           "type": [

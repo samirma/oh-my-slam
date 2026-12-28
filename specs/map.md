@@ -229,17 +229,11 @@ these heights.
     map's vocabulary.
   * The map summary reports the map's vocabulary read-only, and a dry run the vocabulary it would
     use.
-* **Label choice.** `label` is one of the labels in the record's `detection_votes`; it need not be the
-  one with the highest share.
+* **Label choice.** `label` is one of the labels in the record's `detection_votes`, if it has any; it
+  need not be the one with the highest share.
   * A **client label** is one equal to a label of the map's vocabulary. A default label is not chosen
     while a client label's share is within a margin (`README.md`, an absolute difference of shares) of
     the highest share.
-  * A label the record cannot carry by Doorways (below) takes no part in this choice. A record
-    without any vote it can carry still has a label.
-* **Doorways.** A door opening is a passage of the grid (§6), not an object. A detected door
-  leaf is an object: label `door`, with its `state` and `region`. The passage names it in
-  `leaves[].object_id`. A door object is a leaf: thin (< 0.20 m), vertical and at least 0.6 m
-  tall. A doorway, a gate or an opening is never an object.
 * **Floor.** Objects and grid share one floor estimate, `floor_z_m` with `floor_sigma_m`, and one
   floor band (§6): what lies within the band never makes a floor-standing object. An object resting
   on any other support surface is kept whatever its height (a 16 mm plate or an egg on a worktop is
@@ -355,8 +349,9 @@ is. What counts is the height of the surface itself, not that of the cell that h
   one with free space connecting its two sides beside it, such as beside an isolated obstacle, nor
   one that only cuts off a pocket too small to be a place of its own (`README.md`), which stays part
   of its neighbour. A gap whose two sides are connected only through another passage counts too, such
-  as each of the two doors of one room. The gap at a door object is reported once: a door object
-  brings its own gap, where it separates the free space, only when no passage is within 0.6 m of it.
+  as each of the two doors of one room. The gap at an object labelled `door` is reported once: such
+  an object brings its own gap, where it separates the free space, only when it is a leaf of no
+  other passage (`leaves[]` below).
   Each has:
   * `jambs_m`, the two end points of the free gap at floor level;
   * `centre_m`, the midpoint of the free gap between the jambs. It is not the midpoint of the
@@ -369,12 +364,12 @@ is. What counts is the height of the surface itself, not that of the cell that h
   * `regions [a, b]`, or `[a, null]` for a doorway whose far side was never observed;
   * `frontier`: when `regions[1]` is null, the id of the frontier (below) on the unobserved
     side; otherwise null;
-  * `leaves[]`: the door leaves found at the passage, each `{polygon_m, intrudes, object_id}`:
-    the leaf's footprint, whether it intrudes into the gap, and its object id (§5). Empty when
-    none;
+  * `leaves[]`: the door leaves of the passage, which are the objects labelled `door` whose
+    `centre_m` is, seen from above, within 0.6 m of the segment between the jambs. Each is
+    `{polygon_m, intrudes, object_id}`: the leaf's footprint, whether it intrudes into the gap, and
+    its object id (§5). Empty when none;
   * `leaf`: `leaves[0]`, or null when there is none;
-  * `kind`: `door` when a leaf (a door object) is found, so `leaves` is not empty; else
-    `opening`;
+  * `kind`: `door` when `leaves` is not empty; else `opening`;
   * `narrow`: true when `width_m` is below 2 × `footprint_radius_m`, false when not, null when
     that parameter is not given;
   * `sigma_centre_m`, `sigma_jambs_m` and `sigma_width_m`, the one-sigma uncertainties of the
