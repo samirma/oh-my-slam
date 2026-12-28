@@ -5,6 +5,8 @@
   that made the last one and the counts of the map list. Replacing this file is the commit;
 * ``<data>/oms/maps/<name>/ids.json`` — the ids the grid gave regions, passages and frontiers
   (``nav.Ids``);
+* ``<data>/oms/maps/<name>/places.txt`` — what clients wrote on it, no part of its state
+  (``places``);
 * ``<data>/oms/states/<id>/`` — a state, whole and never changed once its map names it:
   ``state.json`` (its frames with their map-frame poses and sigmas, the similarity from the
   mapper's internal frame (``anchor.Sim3``), the scale and its source, the cameras (``Camera``
@@ -278,13 +280,16 @@ class Store:
     # -- states --------------------------------------------------------------------------------
 
     @contextlib.contextmanager
-    def reading(self, name: str) -> Iterator[State]:
+    def reading(self, name: str, take: Callable[[Path], None] | None = None) -> Iterator[State]:
         """The map's current state, kept until the caller ends, whatever is committed or deleted
-        meanwhile (map.md §2 Reads): reading which one it is and taking it are one step.
+        meanwhile (map.md §2 Reads): reading which one it is and taking it are one step, with
+        ``take``, when given, called on the map's folder (it opens a file there: ``places``).
         ``map_not_found``, or ``map_unreadable`` for a map in a format the service no longer
         reads."""
         with self._lock:
             sid = str(self.require(name).get("state"))
+            if take is not None:
+                take(self.dir(name))
             self._holds[sid] = self._holds.get(sid, 0) + 1
         try:
             yield self._load(name, sid)
@@ -387,6 +392,22 @@ class Store:
         if sid is not None:
             self._retire(sid)
         return True
+
+    def put(self, name: str, created_at: str, file: str, data: bytes) -> str | None:
+        """Replace a file in the folder of the map made at ``created_at``, whole; None once
+        done. A deletion comes wholly before or after it: when another map has the name now,
+        that one's ``created_at``, and nothing is written; ``map_not_found`` without one."""
+        new = self.work / f"{file}-{uuid.uuid4().hex}"
+        atomic_write_bytes(new, data)
+        try:
+            with self._lock:
+                present = str(self.require(name)["created_at"])
+                if present != created_at:
+                    return present
+                new.replace(self.dir(name) / file)
+                return None
+        finally:
+            new.unlink(missing_ok=True)
 
     def _retire(self, sid: str) -> None:
         """A state no map names any more: deleted now, or once its last use ends."""

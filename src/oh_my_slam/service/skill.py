@@ -24,7 +24,8 @@ def render() -> str:
     for e in ENDPOINTS:
         if e.operator:  # the console's reads (api.md §10): the skill reads none of them
             continue
-        body = f"[`{e.request}`] (multipart: part `request` + file parts)" if e.request else ""
+        how = "JSON" if e.json_body else "multipart: part `request` + file parts"
+        body = f"[`{e.request}`] ({how})" if e.request else ""
         ok = ", ".join(f"{s} [`{n}`]" if n else f"{s} `{e.media}`" if e.media else str(s)
                        for s, n in e.responses.items())
         params = ", ".join(f"`{p.name}`" for p in e.params if p.where == "query")
@@ -42,7 +43,8 @@ def render() -> str:
         "summary, objects and support surfaces, navigation grid, points near a place "
         "and bird's-eye image, each from the map's current state; locating frames with uncertainty and "
         "ambiguity, and adding them to the map when asked; analysing one frame without changing "
-        "a map (objects, the best match per label, image masks, points, a range scan); health "
+        "a map (objects, the best match per label, image masks, points, a range scan); "
+        "the places robots leave on a map for each other by name (things, rooms); health "
         'and timings."',
         "---",
         "",
@@ -155,6 +157,23 @@ def render() -> str:
         "\"outputs\":[\"objects\",\"range_scan\"],\"labels\":[\"red mug\"]};"
         "type=application/json' \\",
         "  -F f0=@f0.jpg",
+        "```",
+        "",
+        "`GET /api/maps/{name}/places` lists what robots left on the map for each other: things "
+        "they confirmed and rooms, by name, each with its position and, when given, where the "
+        "robot stood (`stand`) and how it got there (`route_m`). Read it before you search for a "
+        "thing. `PUT /api/maps/{name}/places/{id}` writes one, replacing the whole place of that "
+        "id; `map_created_at` is the map's `created_at` your positions belong to, and "
+        "`map_replaced` tells that the map was made again since: they are void. The service moves "
+        "places with the map and judges none: whether a thing is still there is yours to check, and "
+        "yours to delete.",
+        "",
+        "```sh",
+        "curl -s -X PUT http://HOST:9091/api/maps/home/places/freezer \\",
+        "  -H 'content-type: application/json' \\",
+        "  -d '{\"map_created_at\":\"2026-12-28T10:00:00.000Z\",\"name\":\"freezer\","
+        "\"kind\":\"thing\",\"position_m\":[2.1,0.4,0.9],"
+        "\"stand\":{\"position_m\":[1.2,0.4],\"yaw_deg\":0}}'",
         "```",
         "",
         "## Errors",

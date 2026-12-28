@@ -28,7 +28,8 @@ class Endpoint:
     summary: str
     responses: dict[int, str | None]  # status -> $defs name (None: no body)
     errors: tuple[str, ...] = ()
-    request: str | None = None  # $defs name of the body
+    request: str | None = None  # $defs name of the body, a multipart upload's ``request`` part
+    json_body: bool = False  # the body is that JSON alone, without files
     params: tuple[Param, ...] = field(default_factory=tuple)
     media: str | None = None  # the media type of a body that is not JSON
     # an operator read (O11, api.md §10): in /api/openapi.json, not among SKILL.md's endpoints
@@ -41,6 +42,8 @@ class Endpoint:
 MAP_NAME = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAP = Param("name", "path", "string", "Map name: 1-64 of letters, digits, '.', '_', '-'.",
             required=True, pattern=MAP_NAME)
+PLACE = Param("id", "path", "string", "Place id, chosen by the client that writes it: of the "
+              "form of a map name.", required=True, pattern=MAP_NAME)
 
 ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("GET", "/api/health", "health", "Service, inference server and lane states",
@@ -143,6 +146,18 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "map_busy while a job of the map is queued or running (never cancels a job)",
              {204: None}, ("map_not_found", "map_busy", "invalid_request"), params=(MAP,),
              groups=("O2",)),
+    Endpoint("GET", "/api/maps/{name}/places", "get_places", "The map's places: the things and "
+             "rooms clients wrote on it for each other, moved with the map",
+             {200: "Places"}, ("map_not_found", "map_unreadable", "invalid_request"),
+             params=(MAP,), groups=("O12",)),
+    Endpoint("PUT", "/api/maps/{name}/places/{id}", "put_place", "Write a place, or replace it "
+             "whole (a field left out is empty afterwards); no job, and updated_at stays",
+             {200: "Place"}, ("invalid_request", "map_not_found", "map_replaced",
+                              "map_unreadable", "payload_too_large"),
+             request="PlaceWrite", json_body=True, params=(MAP, PLACE), groups=("O12",)),
+    Endpoint("DELETE", "/api/maps/{name}/places/{id}", "delete_place", "Delete a place",
+             {204: None}, ("map_not_found", "place_not_found", "map_unreadable",
+                           "invalid_request"), params=(MAP, PLACE), groups=("O12",)),
     Endpoint("POST", "/api/frames/analyse", "post_analyse",
              "Analyse one frame, no map change (O7): objects (with labels, the best match per "
              "client label), image masks, points, a range scan, depth and its sigma, in the map "

@@ -33,6 +33,7 @@ from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, sa
 from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
+from oh_my_slam.service.places import BODY_CAP_BYTES, Places, check_id
 from oh_my_slam.service.prior_first import camera_only, classes
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
@@ -43,7 +44,8 @@ from oh_my_slam.service.update import FrameWork, UpdateWork
 log = get_logger("oh_my_slam.service.app")
 
 # the groups this service implements (high_level_spec.md §12)
-CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11"]
+CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11",
+                "O12"]
 JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md §10)
 UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
@@ -120,18 +122,19 @@ def _stage(request: Request, name: str, t0: float) -> None:
 # -- request bodies ------------------------------------------------------------------------------
 
 
-async def read_body(request: Request, cap: int) -> bytes:
-    """The body, ``payload_too_large`` beyond ``cap`` bytes."""
+async def read_body(request: Request, cap: int, hint: str = "send fewer frames per update"
+                    ) -> bytes:
+    """The body, ``payload_too_large`` beyond ``cap`` bytes, its message ending in ``hint``."""
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > cap:
         raise ApiError("payload_too_large", f"the request is {int(declared)} bytes; the cap is "
-                       f"{cap} bytes — send fewer frames per update", {"cap_bytes": cap})
+                       f"{cap} bytes — {hint}", {"cap_bytes": cap})
     chunks, total = [], 0
     async for chunk in request.stream():
         total += len(chunk)
         if total > cap:
             raise ApiError("payload_too_large", f"the request exceeds the cap of {cap} bytes — "
-                           "send fewer frames per update", {"cap_bytes": cap})
+                           f"{hint}", {"cap_bytes": cap})
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -402,6 +405,7 @@ class Api:
         # most recent last, computed again right after each commit (map.md §6 "Prepared
         # answers"); in memory only
         self.grid_asked: dict[str, tuple[nav.GridParams, ...]] = {}
+        self.places = Places(service.store)
 
     async def health(self, request: Request) -> Response:
         inference = await run_in_threadpool(self.s.inference.state)
@@ -739,6 +743,39 @@ class Api:
         if not await run_in_threadpool(self.s.store.delete, name):
             raise ApiError("map_not_found", f"no map named {name!r}", {"map": name})
         self.grid_asked.pop(name, None)
+        return Response(status_code=204)
+
+    async def get_places(self, request: Request) -> Response:
+        """The map's places (O12, api.md §12): these three wait for no job, and use neither a
+        model nor the mapper's map."""
+        name = check_name(request.path_params["name"])
+        t0 = time.perf_counter()
+        # the answer is serialised there too: it may be long
+        out = await run_in_threadpool(lambda: body(self.places.read(name)))
+        _stage(request, "places", t0)
+        return out
+
+    async def put_place(self, request: Request) -> Response:
+        name = check_name(request.path_params["name"])
+        place_id = check_id(request.path_params["id"])
+        t0 = time.perf_counter()
+        data = await read_body(request, BODY_CAP_BYTES, "send a shorter place")
+
+        def write() -> Response:
+            req = schema.parse(data, "the body", "body")
+            schema.validate("PlaceWrite", req)
+            return body(self.places.write(name, place_id, req))
+
+        out = await run_in_threadpool(write)
+        _stage(request, "places", t0)
+        return out
+
+    async def delete_place(self, request: Request) -> Response:
+        name = check_name(request.path_params["name"])
+        place_id = check_id(request.path_params["id"])
+        t0 = time.perf_counter()
+        await run_in_threadpool(self.places.delete, name, place_id)
+        _stage(request, "places", t0)
         return Response(status_code=204)
 
 

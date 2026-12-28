@@ -39,7 +39,7 @@ def test_every_endpoint_carries_the_groups_api_md_names() -> None:
     text = (Path(__file__).resolve().parents[2] / "specs" / "api.md").read_text("utf-8")
     section = text.split("\n## 2. Endpoints\n", 1)[1].split("\n## 3.", 1)[0]
     named: dict[tuple[str, str], set[str]] = {}
-    for m in re.finditer(r"^\| `(GET|POST|DELETE) ([^`?]+)(?:\?[^`]*)?` \| ([^|]+) \|", section,
+    for m in re.finditer(r"^\| `(GET|POST|PUT|DELETE) ([^`?]+)(?:\?[^`]*)?` \| ([^|]+) \|", section,
                          re.MULTILINE):
         groups = set(re.findall(r"\bO\d+(?:-jobs)?\b", m.group(3)))
         named.setdefault((m.group(1), m.group(2)), set()).update(groups)

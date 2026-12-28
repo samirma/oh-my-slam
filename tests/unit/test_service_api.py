@@ -160,7 +160,8 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
                                  "/api/maps/{name}/grid", "/api/maps/{name}/points",
                                  "/api/maps/{name}/locate",
                                  "/api/maps/{name}/objects", "/api/maps/{name}/birdseye.png",
-                                 "/api/maps/{name}/birdseye", "/api/frames/analyse"}
+                                 "/api/maps/{name}/birdseye", "/api/maps/{name}/places",
+                                 "/api/maps/{name}/places/{id}", "/api/frames/analyse"}
     # no request asks for a state but the current one (api.md §2)
     assert not any("version" in p["name"] for ops in doc["paths"].values()
                    for op in ops.values() for p in op.get("parameters", []))
@@ -175,6 +176,9 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     body = post["requestBody"]["content"]["multipart/form-data"]["schema"]
     assert body["properties"]["request"] == {"$ref": "#/components/schemas/UpdateRequest"}
     assert "409" in post["responses"] and "503" in post["responses"]
+    put = doc["paths"]["/api/maps/{name}/places/{id}"]["put"]  # a JSON body, no upload
+    assert put["requestBody"]["content"] == {"application/json": {"schema": {
+        "$ref": "#/components/schemas/PlaceWrite"}}} and "description" not in put
     assert doc["paths"]["/api/maps/{name}"]["delete"]["responses"]["204"] == {
         "description": "Delete the map; map_busy while a job of the map is queued "
         "or running (never cancels a job)"}
@@ -586,7 +590,8 @@ def test_delete_removes_a_map(client: Client) -> None:
 
 def test_health_lists_capabilities_and_default_then_measured_timings(client: Client) -> None:
     h = client.get("/api/health", "Health")
-    assert h["capabilities"] == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11"]
+    assert h["capabilities"] == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11",
+                                 "O12"]
     reg = h["timings"]["registration_per_frame"]
     assert reg["source"] == "default" and reg["count"] == 0 and reg["median_s"] > 0
     frames, files, _ = frames_of(client, 3)

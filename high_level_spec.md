@@ -21,7 +21,10 @@ it, and need not.
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
 particular robot, scene or task:
-* robot knowledge reaches it only as camera pose priors and camera parameters (§4);
+* robot knowledge reaches it only as camera pose priors and camera parameters (§4), with one
+  exception (oms/3.3): **places**, what clients write on a map for each other (C15; api.md §12).
+  The service stores them, moves them with the map, and uses them for nothing: no registration,
+  locate, fusion, object, grid or frame analysis depends on one;
 * footprints and height bands are parameters of the requests that need them.
 
 The skill's scripts do all numeric work against this API, so every number the skill needs is in
@@ -74,6 +77,7 @@ used.
 | C12 | Locate, frame analysis and dry runs answered within seconds even while an update runs. | Inference priority; lanes required once `O3` is claimed (inference.md) |
 | C13 | A map that shows what is there now: a later observation wins over an earlier one, and what it shows to be gone is no longer in the map. | Update semantics (map.md §3, §5); example in api.md §11 |
 | C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
+| C15 | To leave on the map, for other robots and later sessions, the things it confirmed and the rooms it knows, by name, with where it stood and how it got there; and to read them from the map with no memory of its own. | Places (api.md §12) |
 
 **Operator contract** (oms/2.20). Each row is something the operator needs in order to check
 or tend the map. Each row's test is in ui.md §11 or in §11 below.
@@ -102,7 +106,8 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   map frame, so it maps optical-frame points to map-frame points.
 * **Body frame** (oms/2.15). Fixed to the robot's body: z up (along gravity when the body stands
   level), x forward, y left. `T_body_cam` is the pose of the camera's optical frame in it.
-* **Scale.** Every response that carries map-frame metres also carries:
+* **Scale.** Every response that carries map-frame metres, the answer to a place's write apart
+  (api.md §12), also carries:
   * `scale_source`: one of `priors`, `depth`, `camera_height`, `monocular`, and `baseline`
     (frame analysis with motion stereo, oms/2.11);
   * `scale_sigma_rel`: the relative one-sigma uncertainty of the map's scale.
@@ -220,11 +225,13 @@ own time, and a later one may have removed what it added.
 | oms/2.27 | Meaning change accepted within a minor because the single client is updated in step: on a map with neither priors nor a camera height, `floor_z_m` is the lowest large plane within a step of the nearest one below the cameras, no longer the lowest of all. No new shape | map.md §6 |
 | oms/3.0 | Map versions are removed: a map has one current state, named by `updated_at` where an answer named a version, and in a job. Removed: `GET /api/maps/{name}/versions`, `POST /api/maps/{name}/revert`, `?version`, locate's `version`, every map version number in an answer (those of a job, an object and its relations included), `kept_versions`, `--keep-versions`. `map_unreadable` replaces `version_gone` | map.md §1, §2, §5; api.md §2, §4–§6, §9, §10; ui.md §3 |
 | oms/3.1 | Meaning change accepted within a minor because the single client is updated in step: `objects` in the map summary and the map list no longer counts `struck` records. An object is seen gone by images of several updates together, no longer of one only, and its place is cleared from the grid as from the cloud. No new shape: the console locates several images at once | map.md §5; api.md §10; ui.md §13 |
+| oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
 
 ## 8. Concurrency and latency
 
 * **Reads.** Reads never wait for an update. These are map summary, objects, grid, points,
-  bird's-eye image and jobs, and the operator reads (O11): map list and job list.
+  bird's-eye image and jobs, the places (O12), whose writes do not wait either (api.md §12), and
+  the operator reads (O11): map list and job list.
 * **Interactive and bulk work.** Once `O3` is claimed, locate, frame analysis, dry runs and
   job registration run in the interactive lane, with priority over fusion in the bulk lane.
   Before `O3`, including `O3-jobs`, a single worker may instead give locate, frame analysis
@@ -265,7 +272,7 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
   * segmentation, box fitting and colour;
   * mapping (registration, fusion, objects, grid, the mapper's own map);
   * the service layer: HTTP, jobs and the map store (commits, reads of the current state,
-    deletion). It also owns the console's files and serves them.
+    deletion, places). It also owns the console's files and serves them.
 
   The ownership is enforced by import contracts.
 * **Code.** Shared logic lives in one package. Any language or runtime that serves the
@@ -306,8 +313,10 @@ the arm, against the simulator's ground truth.
   * `ainex-captures/`;
   * `camera/`, the only one through a distorting lens: it covers the camera model's distortion
     (§4) for C1 and C8.
-* It measures each client-contract row (§2), and the operator-contract rows a client can
+* It measures each client-contract row (§2) but C15, and the operator-contract rows a client can
   measure: U1, U4 and U6. The other operator rows are tested with the console (ui.md §11).
+* C15 is tested by the offline unit tests (§10), the time limits of api.md §12 included: a place
+  holds nothing the service estimates.
 * Its targets are data in `examples/targets.json`, the single source of targets.
 
 The details, with the metrics and the outputs, are in
@@ -323,12 +332,13 @@ claimed when it is served and passes its tests, whatever the order:
 4. O2 + O3;
 5. O8–O10;
 6. O11, the operator console and its reads. It shows only what the running service's
-   `capabilities` serve, so it can be claimed before every other group is.
+   `capabilities` serve, so it can be claimed before every other group is;
+7. O12, the places (api.md §12).
 
 Until `O3` lands, an update commits once and fusion blocks it. `O2` is the map's state (map.md §2)
 and its deletion (api.md §5).
 `GET /api/health` lists the groups the running service implements in `capabilities` (`O1` …
-`O11`), so the client can refuse what is missing instead of failing. A partly served group is
+`O12`), so the client can refuse what is missing instead of failing. A partly served group is
 named by its part: `O3-jobs` means asynchronous jobs (202, then poll) and their cancel
 (api.md §4), without the provisional phase, the commits during fusion or lanes: the rules of
 map.md §3 that describe those bind once `O3` itself is claimed. O10 may be claimed without lanes,

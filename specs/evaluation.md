@@ -4,9 +4,10 @@ Part of the [high-level specification](../high_level_spec.md) (§11).
 
 ## Command and outputs
 
-Two evaluators measure the client contract, and the rows of the operator contract that a
-client can measure (high_level_spec.md §2). Both are client-side tools under `tools/` that use
-only the public API; they are outside the service's scope (high_level_spec.md §11).
+Two evaluators measure the client contract, C15 apart (high_level_spec.md §11), and the rows of
+the operator contract that a client can measure (high_level_spec.md §2). Both are client-side
+tools under `tools/` that use only the public API; they are outside the service's scope
+(high_level_spec.md §11).
 * **Replay evaluator.** `tools/replay_eval/` is a standalone client of the public API: stdlib,
   numpy and requests only, no import from the service's code. It runs on the machine that holds
   the episodes and the simulator truth:

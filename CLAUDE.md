@@ -34,10 +34,11 @@ torch lives only in the inference server process: never import it in the service
 
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
-  camera pose priors and camera parameters. A second, human audience — the operator — gets a
-  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U10); it creates, updates and deletes
-  maps and cancels jobs only on an explicit operator action, through the public API. It is no
-  reason to keep a response field (exceptions: high_level_spec.md §1, Pruning).
+  camera pose priors and camera parameters, but for places (below). A second, human audience —
+  the operator — gets a console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U10); it
+  creates, updates and deletes maps and cancels jobs only on an explicit operator action, through
+  the public API. It is no reason to keep a response field (exceptions: high_level_spec.md §1,
+  Pruning).
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
 - **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/3.x; minors are
@@ -60,6 +61,9 @@ torch lives only in the inference server process: never import it in the service
 - **Camera poses.** A request carries and an answer gives a camera pose only for an image of the
   request itself (high_level_spec.md §5). The console reads the last update's camera from that
   update's own job (`specs/ui.md` §14).
+- **Places** (O12, api.md §12). What clients write on a map for each other: stored, moved with the
+  keyframes near them, and used for nothing else. They are no part of the map's state (map.md §2):
+  a write is no commit and no job and leaves `updated_at`; a place's `stand` is no camera pose.
 - **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O3
   a job commits once, after fusion, and fusion blocks it.
 - **Ownership** (import-linter in `pyproject.toml`, `tests/unit/test_ownership.py`): `service`

@@ -208,6 +208,13 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
                         "T_map_cam": T.tolist(), "outputs": ALL}, {"i": img, "d": dep})
     assert seen["frame"] == "map" and leaks(seen, cameras()) == []
 
+    # a place, tied to the keyframes near it, answers its own numbers only (api.md §12)
+    r = app.http.put("/api/maps/t/places/mug", json={
+        "map_created_at": app.get("/api/maps/t")["created_at"], "name": "mug", "kind": "thing",
+        "position_m": [0.1, 0.2, 0.3], "stand": {"position_m": [0.4, 0.5], "yaw_deg": 10},
+        "route_m": [[0.6, 0.7]]})
+    assert r.status_code == 200 and leaks(r.json(), cameras()) == []
+
     # every read there is: a new one has to be added here
     box = "min=-9,-9,-9&max=9,9,9&voxel_m=0.02"
     reads: dict[str, list[str]] = {
@@ -216,7 +223,8 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
         "/api/maps/{name}/objects": [""],
         "/api/maps/{name}/grid": ["", "?cell_m=0.02&footprint_radius_m=0.2"],
         "/api/maps/{name}/points": [f"?{box}"],
-        "/api/maps/{name}/birdseye": [""], "/api/maps/{name}/birdseye.png": [""]}
+        "/api/maps/{name}/birdseye": [""], "/api/maps/{name}/birdseye.png": [""],
+        "/api/maps/{name}/places": [""]}
     gets = {e.path: e for e in ENDPOINTS if e.method == "GET"}
     assert set(reads) == set(gets)
     for path, queries in reads.items():

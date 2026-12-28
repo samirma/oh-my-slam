@@ -45,13 +45,13 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/3.1) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/3.3) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (the map's
 state, replaced whole by each commit: *Map state*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
 status), **O5** (locate with uncertainty), **O6** (navigation grid, points near a place),
 **O7** (frame analysis: *Frame analysis*, below),
-**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run) and **O11** (the operator console at `/ui/` and its reads: *Operator console*, below), with the service plumbing
+**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run), **O11** (the operator console at `/ui/` and its reads: *Operator console*, below) and **O12** (*Places*, below), with the service plumbing
 they need. New maps take the *prior-first registration* (below).
 
 ```sh
@@ -79,7 +79,7 @@ they need. New maps take the *prior-first registration* (below).
   residual against the prior sent. A client joins these with its own truth on job id and input
   name (locate: map, `updated_at` and frame name) to measure sigma containment; no image is logged.
 * **Data.** Everything lives under `<data>/oms/`, beside what the older tools keep in the same
-  folder: `maps/<name>/` (`map.json`, which names the map's state, and `ids.json`), `states/<id>/`
+  folder: `maps/<name>/` (`map.json`, which names the map's state, `ids.json` and `places.txt`), `states/<id>/`
   (*Map state*, below), `jobs/<id>.json` and the scratch folder `work/`.
 * **Endpoints.** Base (every implementation, in no group): `GET /api/health` and
   `GET /api/openapi.json`. `POST /api/maps/{name}/updates` (O1, with O4 statuses in `inputs[]`;
@@ -89,6 +89,7 @@ they need. New maps take the *prior-first registration* (below).
   `/birdseye.png` and `/birdseye` (O1), `GET /api/maps/{name}/grid` and `/points` (O6),
   `/objects` (O8), `POST /api/maps/{name}/locate` (O5; with `update_map` also the update's groups),
   `DELETE /api/maps/{name}` (O2, *Map state*),
+  `GET /api/maps/{name}/places` with `PUT` and `DELETE /api/maps/{name}/places/{id}` (O12, *Places*),
   `POST /api/frames/analyse` (O7, *Frame analysis*), and the operator reads `GET /api/maps`
   and `GET /api/jobs` (O11, *Operator console*): every
   endpoint of api.md §2, with the groups it names there.
@@ -97,13 +98,13 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.1; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.3; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/3.1), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
+  (oms/3.3), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
   renaming of a field raises the major version. oms/3.0 removed the versions of a map.
   Since oms/3.1 the object counts leave `struck` records out; a map's count is written by its commit, so
@@ -173,6 +174,39 @@ whole. Nothing numbers it, and no earlier state can be read or brought back.
   dry run, locate and frame analysis. Its photos, sent again after its deletion, make a new map.
   Each start tries such a map again and the service log names the failure
   (`map <name> was not read`), so after a full disk, free some space and restart: do not delete it.
+
+### Places (O12)
+
+`service/places.py` (api.md §12; map.md §2, Places). A map's places are one file beside its
+`map.json`, `maps/<name>/places.txt`, a line per place (its id, a tab, its record as JSON), absent
+until the first write: commits and the conversion of a map with versions leave it, and a deletion
+removes it with the map's folder.
+
+* **Constants.** `MAX_PLACES` 1 000 places a map; 1 000 points a route (`maxItems` of the schema's
+  `PlaceWrite.route_m`); `BODY_CAP_BYTES` 256 KiB, the body of a write; `KEYFRAMES` 5, the
+  keyframes a point is tied to at most; `NEAR_M` 5 m, the farthest one, horizontally: a room's
+  centre, or a thing seen across a room, has a keyframe that near. A re-placement shifts
+  neighbouring keyframes much alike and a re-registration one alone: the median of five follows
+  the first and not the second.
+* **Ties.** A record holds the points as written, the keyframes near them with their camera
+  centres at that time, and which of those each point is tied to. The centres, then and at a read,
+  come from the state's own record (`state.json`, `frames[]`): no mapper file, model or job is
+  involved. A point that has not moved is answered with the numbers sent, a moved one to 1e-6 m.
+* **Reads** take the state and open the file in one step under the store's lock
+  (`Store.reading`, `take`): the places are of that state's map, whatever happens to it next.
+* **Writes** take turns, and hold no lock of a job. A write reads the line of its own place only
+  and copies the others. The new file is made in `work/` and renamed into the map's folder under
+  the store's lock (`Store.put`), once the map's `created_at` is seen to be still the one meant: a
+  deletion, which renames that folder under the same lock, comes wholly before or wholly after.
+* **Times** (this Mac, 2026-12-28; 300 keyframes, 1 000 places; the median of 5, of 3 with
+  routes of 1 000 points). While another thread of the process finds SIFT features, as a job's
+  registration does (alone the requests take at most 4 % or 0.01 s less): with routes of 10
+  points write 0.01 s, delete 0.01 s and read 0.08 s, 0.11 s once every keyframe has moved; with
+  routes of 1 000 points write 0.09 s and delete 0.05 s, but read 1.7 s, and 3.6 s once every
+  keyframe has moved: nothing keeps an answer of a million points within 0.2 s. The timing test
+  runs beside the same thread. A thread that never leaves Python code holds the interpreter, and
+  the limit then fails: write 0.28 s, delete 0.25 s, read 0.25 s, 0.56 s once moved (a map
+  summary, 0.001 s alone, takes 0.11 s).
 
 ### Update jobs (minimal until O3)
 

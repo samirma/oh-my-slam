@@ -1,6 +1,6 @@
 ---
 name: oh-my-slam
-description: "Short reference of the oh-my-slam HTTP API (schema oms/3.1) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, objects and support surfaces, navigation grid, points near a place and bird's-eye image, each from the map's current state; locating frames with uncertainty and ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); health and timings."
+description: "Short reference of the oh-my-slam HTTP API (schema oms/3.3) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, objects and support surfaces, navigation grid, points near a place and bird's-eye image, each from the map's current state; locating frames with uncertainty and ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); the places robots leave on a map for each other by name (things, rooms); health and timings."
 ---
 
 # oh-my-slam API
@@ -8,8 +8,8 @@ description: "Short reference of the oh-my-slam HTTP API (schema oms/3.1) for th
 Generated from the API definitions (`python -m oh_my_slam.service.skill`); never edit it by hand. The full contract is `GET /api/openapi.json` (OpenAPI 3.1, its schemas those of `specs/api.schema.json`) and `specs/api.md`.
 
 * Service: `server.sh` on port 9091, every route under `/api/`, reachable from the LAN.
-* Every JSON body carries `schema` (`oms/3.1`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
-* Implemented groups (`GET /api/health` → `capabilities`): O1, O2, O3-jobs, O4, O5, O6, O7, O8, O9, O10, O11. Refuse what is missing instead of calling it.
+* Every JSON body carries `schema` (`oms/3.3`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
+* Implemented groups (`GET /api/health` → `capabilities`): O1, O2, O3-jobs, O4, O5, O6, O7, O8, O9, O10, O11, O12. Refuse what is missing instead of calling it.
 * Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that cannot be used is an input status, never an error; but locate and frame analysis answer `invalid_request` for an image that does not decode or is not its camera's size, and locate for a repeated frame name.
 * A map has one current state, which each committed update replaces as a whole; every read answers from the state current as it arrives. `updated_at` names it: two answers with the same one come from the same state, another one tells that the map changed (a committed job gives the one it made). Another `created_at` tells that the map was deleted and made again: positions and ids kept from the old one are void.
 * Operator console (O11): a person can look at a map at `http://HOST:9091/ui/#map=<name>`; give your user that link to show what the robot acts on. The operator can also create, update and delete maps and cancel jobs there, so a map or a job of yours may be gone (`map_not_found`, `cancelled`).
@@ -31,6 +31,9 @@ Generated from the API definitions (`python -m oh_my_slam.service.skill`); never
 | `GET /api/maps/{name}/birdseye` | O1 | The bird's-eye image's metadata: size, pixel_to_map and the map's scale_source and scale_sigma_rel |  | 200 [`Birdseye`] |  |
 | `POST /api/maps/{name}/locate` | O5 | Locate frames in the map; the map does not change, unless update_map is true: then an ordinary update with the same frames is queued too, and the answer carries its job | [`LocateRequest`] (multipart: part `request` + file parts) | 200 [`Locate`] |  |
 | `DELETE /api/maps/{name}` | O2 | Delete the map; map_busy while a job of the map is queued or running (never cancels a job) |  | 204 |  |
+| `GET /api/maps/{name}/places` | O12 | The map's places: the things and rooms clients wrote on it for each other, moved with the map |  | 200 [`Places`] |  |
+| `PUT /api/maps/{name}/places/{id}` | O12 | Write a place, or replace it whole (a field left out is empty afterwards); no job, and updated_at stays | [`PlaceWrite`] (JSON) | 200 [`Place`] |  |
+| `DELETE /api/maps/{name}/places/{id}` | O12 | Delete a place |  | 204 |  |
 | `POST /api/frames/analyse` | O7 | Analyse one frame, no map change (O7): objects (with labels, the best match per client label), image masks, points, a range scan, depth and its sigma, in the map frame (map and T_map_cam), the pose's own frame (T_map_cam alone) or a gravity-aligned camera frame; frames[] adds motion stereo (baseline scale) | [`AnalyseRequest`] (multipart: part `request` + file parts) | 200 [`Analysis`] |  |
 
 Groups are those of `capabilities` (base: always served). A non-dry update is O1 and answers O4 statuses in `inputs[]`; its job, polled and cancelled through `/api/jobs/{id}`, is O3, which O3-jobs serves in full; `accept_if` is O9 and `?dry_run=1` O10. Locate's `update_map` needs the update's groups too.
@@ -65,6 +68,14 @@ curl -s http://HOST:9091/api/frames/analyse \
   -F f0=@f0.jpg
 ```
 
+`GET /api/maps/{name}/places` lists what robots left on the map for each other: things they confirmed and rooms, by name, each with its position and, when given, where the robot stood (`stand`) and how it got there (`route_m`). Read it before you search for a thing. `PUT /api/maps/{name}/places/{id}` writes one, replacing the whole place of that id; `map_created_at` is the map's `created_at` your positions belong to, and `map_replaced` tells that the map was made again since: they are void. The service moves places with the map and judges none: whether a thing is still there is yours to check, and yours to delete.
+
+```sh
+curl -s -X PUT http://HOST:9091/api/maps/home/places/freezer \
+  -H 'content-type: application/json' \
+  -d '{"map_created_at":"2026-12-28T10:00:00.000Z","name":"freezer","kind":"thing","position_m":[2.1,0.4,0.9],"stand":{"position_m":[1.2,0.4],"yaw_deg":0}}'
+```
+
 ## Errors
 
 | `code` | HTTP | Retryable |
@@ -73,6 +84,8 @@ curl -s http://HOST:9091/api/frames/analyse \
 | `camera_conflict` | 409 | no |
 | `map_not_found` | 404 | no |
 | `job_not_found` | 404 | no |
+| `place_not_found` | 404 | no |
+| `map_replaced` | 409 | no |
 | `map_unreadable` | 410 | no |
 | `map_busy` | 409 | yes |
 | `inference_unavailable` | 503 | yes |

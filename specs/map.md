@@ -1073,6 +1073,11 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   the state exactly as it was.
 * **Storage.** The store keeps the current state only. A state that a commit replaced stays while a
   running read or job uses it, and is then deleted, at the latest when the service next starts.
+* **Places** (O12, oms/3.3). What clients write on the map for each other (api.md §12) is stored
+  with the map and is no part of its state. Writing or deleting a place is no commit, and no commit
+  changes or drops one: places last, over restarts too, until a client deletes them or the map is
+  deleted; a map made again under the name begins with none. A service stopped or killed at any
+  point of a write restarts with the places as before it or as after it.
 * **Ids.** Object ids and surface ids are unique over the map's life and never reused. A camera id,
   once defined by a commit, stays known with its values and is never freed.
 

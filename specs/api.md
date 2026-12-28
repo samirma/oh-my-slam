@@ -33,7 +33,7 @@ server.sh --status | --stop
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
-  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.1"`), except
+  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.3"`), except
     `/api/openapi.json`, which is an OpenAPI document.
   * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
     diagnostic request telemetry for operators and profilers, and is the stated exception to
@@ -76,6 +76,9 @@ serves them, in no group. Each other endpoint's group or groups are named below 
 | `GET /api/maps/{name}/birdseye` | Its metadata (O1) | → [`Birdseye`] |
 | `POST /api/maps/{name}/locate` | Locate frames in the map (O5); with `update_map`, also start an update with them (§6; the update's groups too) | [`LocateRequest`] → [`Locate`] |
 | `DELETE /api/maps/{name}` | Delete the map (O2, §5) | → 204 |
+| `GET /api/maps/{name}/places` | The map's places (O12, §12) | → [`Places`] |
+| `PUT /api/maps/{name}/places/{id}` | Write a place, or replace it (O12) | [`PlaceWrite`] → [`Place`] |
+| `DELETE /api/maps/{name}/places/{id}` | Delete a place (O12) | → 204 |
 | `POST /api/frames/analyse` | Analyse one frame, no map change (O7) | [`AnalyseRequest`] → [`Analysis`] |
 
 Groups of §4's endpoints: non-dry-run `POST /api/maps/{name}/updates` is the `O1` update of the
@@ -83,9 +86,10 @@ anchored map and returns `O4` per-input statuses in `inputs[]`. When it runs an 
 that behaviour belongs to `O3`, or to its part `O3-jobs` (high_level_spec.md §12); `capabilities`
 lists `O3-jobs` instead of `O3` for that subset, and either entry serves `GET /api/jobs/{id}`,
 `DELETE /api/jobs/{id}` and polling the update. With neither `O3` nor `O3-jobs` an update commits
-once, after a fusion that blocks, before answering `202` with that job (§12), so its `inputs[]` are in
-the `202` body. `accept_if` is `O9` (map.md §4), and `?dry_run=1` is `O10`. `O4` is per-input
-status in update and dry-run results; map deletion is `O2` (§5).
+once, after a fusion that blocks, before answering `202` with that job
+(high_level_spec.md §12), so its `inputs[]` are in the `202` body. `accept_if` is `O9` (map.md §4),
+and `?dry_run=1` is `O10`. `O4` is per-input status in update and dry-run results; map deletion is
+`O2` (§5).
 
 Every `GET` under `/api/maps/{name}`, a locate and a dry run answer from the map's current state and
 name it in `updated_at` (map.md §2, `updated_at` and Reads). No parameter or field asks for an
@@ -932,6 +936,8 @@ With `O3-jobs` a job commits once, after fusion.
   | `invalid_request` | 405 | no | Method not allowed on a known route |
   | `camera_conflict` | 409 | no | Camera redefined with other values |
   | `map_not_found`, `job_not_found` | 404 | no | Unknown name or id |
+  | `place_not_found` | 404 | no | Delete of a place the map does not hold (§12 only) |
+  | `map_replaced` | 409 | no | Write of a place meant for another map than the one that has the name now (§12 only); `details.created_at` is the present map's |
   | `map_unreadable` | 410 | no | The map is stored in a format the service no longer reads (map.md §1): delete it and send its images again |
   | `map_busy` | 409 | yes | Delete during a queued or running job (§5) |
   | `inference_unavailable` | 503 | yes | Inference server down or restarting |
@@ -1017,3 +1023,73 @@ it, and no other object was moved.
    sent, each `located` with its `T_map_cam` and sigmas. No job is made; `updated_at`, the
    keyframes and the objects stay as they were, so the cup is still in the map. With
    `update_map: true` the answer is the same plus `job`, an update as in 1 and 2.
+
+## 12. Places (O12)
+
+A **place** (oms/3.3) is a named spot that a client writes on a map for other clients to read: a
+thing it confirmed, or a room. The service stores it and moves it with the map; it never makes,
+judges, changes or removes one by itself.
+
+* **Read.** `GET /api/maps/{name}/places` answers [`Places`]: the map's `created_at`,
+  `updated_at` and scale, and `places`, the map's [`Place`] records ascending by `id`.
+  The places are those of the map its `created_at` names, also when that map is deleted or made
+  again meanwhile.
+* **Write.** `PUT /api/maps/{name}/places/{id}` with a [`PlaceWrite`] makes the place of that id,
+  or replaces it whole: a field left out is empty afterwards, whatever it was. It answers `200` with
+  the [`Place`] as written.
+  * The client chooses the `id`; it has the form of a map name (1–64 letters, digits, `.`, `_`,
+    `-`, starting with a letter or digit) and is matched exactly.
+  * Of two writes of one id the later one wins. Writes of different ids never undo each other.
+* **Delete.** `DELETE /api/maps/{name}/places/{id}` answers `204`, or `place_not_found` when the
+  map holds no place of that id. It acts on the map that has the name when it arrives.
+* **Fields.**
+
+  | Field | In a write | Meaning |
+  | --- | --- | --- |
+  | `map_created_at` | required | The `created_at` of the map the place is meant for, as the service gave it (map summary, map list or `Places`). Only in a write. |
+  | `name` | required | The place's name, 1–200 characters. |
+  | `kind` | required | `thing` or `room`. |
+  | `position_m` | required | `[x, y, z]`, map frame. |
+  | `other_names` | optional, else `[]` | Other names for it, a list of texts. |
+  | `size_m` | optional, else null | `[x, y, z]`, each above 0; refused for a `room`. |
+  | `stand` | optional, else null | `{position_m: [x, y], yaw_deg}`: where a robot stood when it confirmed the place, and its heading, counter-clockwise from +x. It says where the robot was, not a camera: it is no camera pose (high_level_spec.md §5). |
+  | `route_m` | optional, else null | `[[x, y], ...]`: the way it was reached, in order. |
+  | `confirmed_by`, `robot` | optional, else null | Texts of the client's own. |
+  | `id`, `created_at`, `updated_at` | refused | Only in a [`Place`]: its id, and the instants of its first and its last write, UTC to the millisecond. A replacement keeps `created_at`; only a write changes `updated_at`. |
+
+  A [`Place`] has every field of the table but `map_created_at`. Its values are the client's own,
+  as sent but for the movement below: the service gives them no uncertainty, and the answer to a
+  write carries no scale.
+* **The map must be the one meant.** A place never creates a map (`map_not_found`). When
+  `map_created_at` is not the present map's `created_at`, the write is refused with `map_replaced`,
+  whose `details.created_at` is the present one. This holds up to the instant the place is stored:
+  a write that meets a deletion of the map never lands on a map made again under the name. On a map
+  in an earlier format the three requests answer `map_unreadable` (map.md §1).
+* **Refused writes.** Any other fault of a write is `invalid_request`, its `details.field` the
+  field at fault (e.g. `stand.yaw_deg`): an unknown field, a value outside the table, more route
+  points than the limit (`route_m`), or a new place on a map that holds the most it may (`id`).
+  The limits are constants in `README.md`, 1 000 route points a place and 1 000 places a map; so is
+  the cap on the body of a write (`payload_too_large`). A refused write changes nothing.
+* **Which error.** The first that applies, on a write and a delete alike: the form of the map name
+  and then of the `id` (`invalid_request`, `details.field` `name` or `id`); the body
+  (`payload_too_large`, `invalid_request`); the map (`map_not_found`, `map_unreadable`);
+  `map_replaced`; then the limit of places, or `place_not_found`.
+* **Moving with the map.** A job may move stored keyframes (map.md §1, Re-placement; §2,
+  Re-registration), and a place must then stay with what it marks.
+  * A write ties `position_m`, `stand.position_m` and each point of `route_m`, each by itself, to
+    the keyframes of the current state nearest to it, frames kept at their prior included: at most
+    a number of them, and none farther than a bound, both horizontal and in `README.md`. A write
+    during an update takes the state before that update's commit.
+  * A read gives each point moved by the median, axis by axis, of how far the cameras of those of
+    its keyframes still in the map have moved since the write. A point `[x, y]` moves
+    horizontally. The points of one route may therefore move differently from one another.
+  * A point with no keyframe near at the write, or with none of them left in the map, stays where
+    it was written. `stand.yaw_deg` and `size_m` never change.
+  * No answer names the keyframes or gives their positions (high_level_spec.md §5, Camera poses).
+* **No job.** A write or a delete is no update (map.md §2, Places): it changes no frame, object or
+  grid and not the map's `updated_at`, so two `Places` with the same `updated_at` may differ in
+  their places. None of the three requests waits for a job, is refused because of one, or needs the
+  inference server.
+* **Time.** On the serving machine, on a map of 300 keyframes and 1 000 places, also while an update
+  runs, a write, a delete or a read answers within 0.2 s (median) with routes of 10 points on average.
+  Longer routes take longer to read.
