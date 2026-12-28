@@ -66,8 +66,6 @@ class Job:
     ended: float | None = None
     frames: int = 0  # frames sent
     focal_warnings: list[dict[str, Any]] = field(default_factory=list)  # ``focal_check``
-    monocular: int = 0  # ... of them for the multi-view engine (``prior_first.monocular``)
-    classes: dict[str, int] = field(default_factory=dict)  # ... by fusion class (``timings``)
     keyframes: int = 0  # the map's keyframes when it was queued
     started: float | None = None
     # the request, kept while the job runs (not part of the body)
@@ -150,7 +148,7 @@ class Jobs:
                  predict: Callable[..., float] = lambda *a: 0.0) -> None:
         self.folder = folder
         self.runner = runner
-        self.predict = predict  # seconds an update of so many frames (monocular ones) takes
+        self.predict = predict  # seconds an update of so many frames takes
         self._jobs: dict[str, Job] = {}
         self._lock = threading.RLock()
         # the long polls waiting now (``wait``): each one's event loop and wake-up
@@ -205,10 +203,9 @@ class Jobs:
 
     # -- jobs ------------------------------------------------------------------------------------
 
-    def submit(self, map_name: str, work: Any, frames: int = 0, monocular: int = 0,
-               classes: dict[str, int] | None = None, keyframes: int = 0) -> Job:
+    def submit(self, map_name: str, work: Any, frames: int = 0, keyframes: int = 0) -> Job:
         job = Job(uuid.uuid4().hex[:16], map_name, time.time(), work=work, frames=frames,
-                  monocular=monocular, classes=dict(classes or {}), keyframes=keyframes)
+                  keyframes=keyframes)
         with self._lock:
             self._expire()
             self._jobs[job.id] = job
@@ -227,7 +224,7 @@ class Jobs:
         return job
 
     def _remaining(self, job: Job, now: float) -> float:
-        own = self.predict(job.frames, job.monocular, job.classes, job.keyframes)
+        own = self.predict(job.frames, job.keyframes)
         return max(0.0, own - (now - job.started)) if job.started is not None else own
 
     def _eta(self, job: Job) -> float:
@@ -380,6 +377,7 @@ class Jobs:
     def _run(self, job: Job) -> None:
         """One job on the worker (``_work``), then its summary line (``job_summary``)."""
         jid = job.id
+        log.info("job %s started on map %s", jid, job.map)  # the work in hand, should it crash
         try:
             try:
                 self.runner(job, lambda j=job: self.changed(j))  # type: ignore[misc]

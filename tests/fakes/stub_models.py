@@ -118,12 +118,11 @@ class StubMultiview(_Base):
         for i, _p in enumerate(req.image_paths):
             T = np.eye(4)
             T[0, 3] = 0.1 * i
-            if req.poses is not None and req.poses[i] is not None:
-                T = np.asarray(req.poses[i], dtype=np.float64)
-            views.append({"pose": T.tolist(), "intrinsics": [[500, 0, 259], [0, 500, 194],
-                                                             [0, 0, 1]],
-                          "width": 518, "height": 388})
-        return {"views": views, "metric_scale": 1.0, "timings": {}}
+            path = Path(req.out_dir) / f"depth_{i:04d}.npy"
+            atomic_save_npy(path, np.full((288, 384), 2.0, np.float32))
+            views.append({"pose_before": T.tolist(), "pose": T.tolist(), "fx_px": 370.0,
+                          "depth_path": str(path)})
+        return {"width": 384, "height": 288, "views": views, "timings": {}}
 
 
 def stub_adapters() -> list[Any]:

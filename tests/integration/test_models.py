@@ -81,6 +81,9 @@ def test_multiview(client: InferenceClient, folder: Path, pattern: str, tmp_path
         pytest.skip(f"{folder.name} frames missing")
     mv = client.multiview(p.MultiviewRequest(image_paths=[str(f) for f in frames],
                                              out_dir=str(tmp_path)))
-    assert len(mv.views) == len(frames)
-    T0 = np.asarray(mv.views[0].pose)
-    assert np.allclose(T0[3], [0, 0, 0, 1])
+    assert len(mv.views) == len(frames) and max(mv.width, mv.height) == 384
+    for v in mv.views:
+        d = np.load(v.depth_path)
+        assert d.shape == (mv.height, mv.width) and (d > 0).all() and v.fx_px > 0
+    for T0 in (mv.views[0].pose_before, mv.views[0].pose):  # relative to the first image
+        assert np.allclose(T0, np.eye(4), atol=1e-4)

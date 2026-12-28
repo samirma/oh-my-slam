@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import faulthandler
 import json
 import logging
 import os
@@ -33,6 +34,8 @@ from oh_my_slam.core.constants import SERVICE_PORT
 from oh_my_slam.server.lifecycle import AlreadyRunningError, ServerLock, pid_alive
 from oh_my_slam.service.store import Store
 from oh_my_slam.version import __version__
+
+log = logging.getLogger(__name__)
 
 PROG = "server.sh"
 DEFAULT_DATA = Path("~/oh-my-slam-data")
@@ -143,6 +146,8 @@ def _log_to(path: Path) -> None:
     from oh_my_slam.core.log import ContextFilter
 
     handler = logging.FileHandler(path, encoding="utf-8")
+    assert handler.stream is not None  # opened at once
+    faulthandler.enable(handler.stream)  # the stacks of a crash in native code
     # each line with the job (or locate) it belongs to (``log_context``)
     handler.addFilter(ContextFilter())
     handler.setFormatter(logging.Formatter(
@@ -179,6 +184,8 @@ def serve(store: Store, host: str, port: int) -> int:
     try:
         sock = _bind(host, port)
         _log_to(store.root / LOG)
+        if (store.root / STATE).exists():  # a normal end removes it
+            log.error("the service before this one crashed or was killed: see the lines above")
         store.clean()
         backend = InferenceBackend()
         timings = Timings(store.root / "timings.json")
@@ -191,7 +198,7 @@ def serve(store: Store, host: str, port: int) -> int:
         derived.start()
         service = Service(store, jobs, inference, backend.require_inference, timings=timings,
                           version=git_version(), dry_run=updater.dry_run, derived=derived,
-                          analyser=Analyser(store, backend))
+                          analyser=Analyser(store, backend), backend=backend)
         app = create_app(service)
         bound = sock.getsockname()[1]
         url = f"http://{host}:{bound}/"
@@ -227,6 +234,9 @@ def serve(store: Store, host: str, port: int) -> int:
             jobs.stop(timeout=STOP_TIMEOUT_S)
             derived.stop()
             sock.close()
+    except Exception:
+        log.exception("the service crashed")
+        raise
     finally:
         with contextlib.suppress(OSError):
             (store.root / STATE).unlink()

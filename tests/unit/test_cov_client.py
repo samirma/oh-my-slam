@@ -6,7 +6,6 @@ connection (no process, no socket)."""
 
 from __future__ import annotations
 
-import json
 import logging
 import socket
 import time
@@ -264,18 +263,6 @@ def test_a_connection_lost_mid_request_means_not_running(sock: Path, image: Path
 
     with pytest.raises(ServerUnavailableError, match="RemoteProtocolError"):
         served(sock, handler).gravity(p.GravityRequest(image_path=str(image)))
-
-
-def test_multiview_without_known_intrinsics_sends_none(sock: Path, image: Path) -> None:
-    seen: list[dict[str, Any]] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(req.content))
-        return httpx.Response(200, json={"views": []})
-
-    served(sock, handler).multiview(p.MultiviewRequest(image_paths=[str(image)] * 2,
-                                                       out_dir="/tmp/x"))
-    assert seen[0]["intrinsics"] is None and seen[0]["image_paths"] == [str(image)] * 2
 
 
 def test_connect_shares_one_client_and_checks_the_server_each_time(

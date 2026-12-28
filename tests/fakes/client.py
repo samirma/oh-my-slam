@@ -42,8 +42,7 @@ class FakeFrame:
 class FakeClient:
     def __init__(self, depth_scale: float = 1.0, down: bool = False,
                  mv_noise: tuple[float, float] = (0.0, 0.0)) -> None:
-        """``mv_noise``: (degrees, metres) of random error on each multi-view pose that is not
-        given as an anchor (MapAnything's rotations and centres are not exact)."""
+        """``mv_noise``: (degrees, metres) of random error on each multi-view pose."""
         self.frames: dict[str, FakeFrame] = {}
         self._alias: dict[str, str] = {}
         self._thumbs: dict[str, NDArray[np.float32]] = {}
@@ -156,16 +155,21 @@ class FakeClient:
 
     def multiview(self, req: p.MultiviewRequest) -> p.MultiviewResponse:
         self.calls["multiview"] += 1
-        views = []
-        for i, path in enumerate(req.image_paths):
-            f = self._get(path)
+        out = Path(req.out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        frames = [self._get(path) for path in req.image_paths]
+        views, origin = [], None
+        for i, f in enumerate(frames):
             pose = f.pose or Pose(np.eye(3), np.zeros(3))
-            anchor = req.poses is not None and req.poses[i] is not None
-            if any(self.mv_noise) and not anchor:
+            if any(self.mv_noise):
                 pose = _perturbed(pose, *self.mv_noise, seed=self.calls["multiview"] * 1000 + i)
-            views.append(p.MultiviewView(pose=pose.matrix().tolist(), intrinsics=f.K.K().tolist(),
-                                         width=f.K.width, height=f.K.height))
-        return p.MultiviewResponse(views=views)
+            origin = origin or pose
+            T = (np.linalg.inv(origin.matrix()) @ pose.matrix()).tolist()
+            atomic_save_npy(out / f"depth_{i:04d}.npy", f.depth.astype(np.float32))
+            views.append(p.MultiviewView(pose_before=T, pose=T, fx_px=f.K.fx,
+                                         depth_path=str(out / f"depth_{i:04d}.npy")))
+        return p.MultiviewResponse(width=frames[0].K.width, height=frames[0].K.height,
+                                   views=views)
 
 
 def _perturbed(pose: Pose, deg: float, metres: float, seed: int) -> Pose:

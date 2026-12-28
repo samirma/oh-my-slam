@@ -31,7 +31,7 @@ from oh_my_slam.core.images import open_image, resize_to_max_side, size_at_max_s
 
 KEEP_DECODED = 6  # images kept: the keyframes in flight and their requests
 # The long sides the server reads an image at: gravity; the mapper's keyframe grid and the coarse
-# detection pass; detection, the single-image grid and multi-view poses. An image is decoded once
+# detection pass; detection and the single-image grid. An image is decoded once
 # and kept at these sides only (a few MB, where a 12 MP photo decoded takes 36 MB).
 READ_SIDES = (640, 768, 1024)
 

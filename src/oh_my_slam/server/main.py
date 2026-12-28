@@ -6,6 +6,7 @@ Takes the single-instance lock, binds the 0600 Unix socket, starts the HTTP serv
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import os
 import signal
@@ -24,6 +25,7 @@ from oh_my_slam.server.lifecycle import (
     bind_socket,
     cleanup_stale_socket,
     clear_state,
+    read_state,
     write_state,
 )
 from oh_my_slam.server.models import Registry, build_registry, select_device
@@ -31,10 +33,8 @@ from oh_my_slam.version import __version__
 
 log = logging.getLogger("oh_my_slam.server")
 
-_VERSION_PACKAGES = ("torch", "ultralytics", "moge", "geocalib", "mapanything")
-# The per-process MPS cap, as a fraction of Metal's recommended working set (13.3 GiB on the M4 Max
-# under macOS 27): the models' weights alone take 6.6 GiB of it, so 0.7 (9.3 GiB) left a
-# multi-view chunk too little and failed with "MPS backend out of memory".
+_VERSION_PACKAGES = ("torch", "ultralytics", "moge", "geocalib")
+# The per-process MPS cap, as a fraction of Metal's recommended working set
 MEMORY_FRACTION = 1.0
 QUEUE_LIMIT = 8  # jobs waiting for the GPU thread; beyond that the server answers 503
 
@@ -75,12 +75,16 @@ def serve(make_registry: Callable[[], Registry], device: str | None = None) -> i
     logging.basicConfig(
         stream=sys.stderr, level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s"
     )
+    faulthandler.enable()  # the stacks of a crash in native code (Metal), to stderr: the log
     lock = ServerLock()
     try:
         lock.acquire()
     except AlreadyRunningError as exc:
         log.error("%s", exc)
         return 1
+    if (before := read_state()) is not None:  # a normal end removes it
+        log.error("the server before this one (pid %s) crashed or was killed: see the lines above",
+                  before.get("pid"))
     sock_path = paths.socket_path()
     try:
         cleanup_stale_socket(sock_path)
@@ -105,8 +109,8 @@ def serve(make_registry: Callable[[], Registry], device: str | None = None) -> i
         handle_exit = server.handle_exit
 
         def stop(signum: int, frame: FrameType | None) -> None:
-            """uvicorn's handler waits for the open requests: an external engine's process ends
-            first, or its call would hold the stop for minutes."""
+            """uvicorn's handler waits for the open requests: LoopMap's process ends first, or
+            its call would hold the stop."""
             state.stopping = True
             registry.close()
             handle_exit(signum, frame)
@@ -125,6 +129,9 @@ def serve(make_registry: Callable[[], Registry], device: str | None = None) -> i
         worker.stop(timeout=10.0)
         state.cpu_pool.shutdown(wait=False, cancel_futures=True)
         return 0
+    except Exception:
+        log.exception("the server crashed")
+        raise
     finally:
         clear_state(sock_path)
         lock.release()

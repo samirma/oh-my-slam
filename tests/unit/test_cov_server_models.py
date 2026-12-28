@@ -5,7 +5,6 @@ priors, devices) and how its output becomes the protocol response (units, masks,
 
 from __future__ import annotations
 
-import json
 import math
 import types
 from collections.abc import Iterator
@@ -23,8 +22,7 @@ from oh_my_slam.server import models
 from oh_my_slam.server.gpu_worker import CpuFinish
 from oh_my_slam.server.models import geometry_moge as gm
 from oh_my_slam.server.models import gravity_geocalib as gg
-from oh_my_slam.server.models import multiview_external as mx
-from oh_my_slam.server.models import multiview_mapanything as mv
+from oh_my_slam.server.models import multiview_loopmap as lm
 from oh_my_slam.server.models import seg_yoloe as sy
 from tests.fakes.fake_torch import Device, Tensor, installed, libraries, make_torch
 
@@ -53,13 +51,11 @@ def test_mps_is_preferred_when_available(available: bool, cuda: bool, device: st
         assert models.select_device() == device
 
 
-def test_the_registry_holds_one_adapter_per_server_route(monkeypatch: pytest.MonkeyPatch
-                                                         ) -> None:
-    monkeypatch.setenv("OH_MY_SLAM_NONE_ENGINE", "mapanything")
+def test_the_registry_holds_one_adapter_per_server_route() -> None:
     reg = models.build_registry()
     assert list(reg.adapters) == ["geometry", "gravity", "segment_yoloe", "multiview"]
     assert [type(a) for a in reg.adapters.values()] == [
-        gm.MoGeGeometry, gg.GeoCalibGravity, sy.YoloeSegmenter, mx.ExternalMultiview]
+        gm.MoGeGeometry, gg.GeoCalibGravity, sy.YoloeSegmenter, lm.LoopMapMultiview]
     # nothing is loaded until the GPU thread loads it: the server is not ready yet
     assert reg.status() == "error" and all(reg.get(k) is None for k in reg.adapters)
 
@@ -225,287 +221,6 @@ def test_geocalib_without_prior_single_focal_and_missing_uncertainties(
     assert res["vfov_deg"] == pytest.approx(math.degrees(2 * math.atan(240 / 500.0)))
     model.result = _calibration([0.0], [0.0, -1.0, 0.0])
     assert geocalib.run(p.GravityRequest(image_path=str(path))).finish()["vfov_deg"] == 0.0
-
-
-# ------------------------------------------------------------------------------------------------
-# MapAnything
-
-
-class _MapAnything:
-    last: _MapAnything
-
-    def __init__(self) -> None:
-        self.repo, self.device, self.evaluated = "", None, False
-        self.calls: list[tuple[Any, dict[str, Any], bool]] = []
-        self.preds: list[dict[str, Tensor]] = []
-
-    @classmethod
-    def from_pretrained(cls, repo: str, revision: str | None = None) -> _MapAnything:
-        cls.last = cls()
-        cls.last.repo, cls.last.revision = repo, revision
-        return cls.last
-
-    def to(self, device: Device) -> _MapAnything:
-        self.device = device
-        return self
-
-    def eval(self) -> _MapAnything:
-        self.evaluated = True
-        return self
-
-    def infer(self, processed: Any, **kwargs: Any) -> list[dict[str, Tensor]]:
-        self.calls.append((processed, kwargs, _MapAnything.torch.state["inference_mode"]))
-        return self.preds
-
-    torch: types.ModuleType
-
-
-def _preprocess(views: list[dict[str, Any]], resize_mode: str, size: int) -> dict[str, Any]:
-    return {"views": views, "resize_mode": resize_mode, "size": size}
-
-
-def _prediction(i: int, scale: bool = True) -> dict[str, Tensor]:
-    h, w = 4, 6
-    pose = np.eye(4)
-    pose[0, 3] = float(i)
-    depth = np.full((1, h, w, 1), 2.0 + i, np.float32)
-    depth[0, 0, 0, 0] = np.nan  # not finite
-    mask = np.ones((1, h, w, 1), bool)
-    mask[0, 1, 1, 0] = False  # masked out
-    pred = {"camera_poses": Tensor(pose[None], "mps"),
-            "intrinsics": Tensor(np.array([[[90.0, 0, 3], [0, 90.0, 2], [0, 0, 1]]]), "mps"),
-            "depth_z": Tensor(depth, "mps"), "mask": Tensor(mask, "mps"),
-            "conf": Tensor(np.full((1, h, w), 1.5 + i, np.float32), "mps")}
-    if scale:
-        pred["metric_scaling_factor"] = Tensor([[1.25]], "mps")
-    return pred
-
-
-@pytest.fixture
-def mapanything(torch: types.ModuleType, monkeypatch: pytest.MonkeyPatch
-                ) -> Iterator[mv.MapAnythingMultiview]:
-    _MapAnything.torch = torch
-    monkeypatch.setattr(mv, "cached_file", lambda *a: None)  # not cached
-    with installed(libraries({"mapanything.models": {"MapAnything": _MapAnything},
-                              "mapanything.utils.image": {"preprocess_inputs": _preprocess}})):
-        yield mv.MapAnythingMultiview()
-
-
-def test_mapanything_loads_the_apache_checkpoint_on_the_device(
-        mapanything: mv.MapAnythingMultiview) -> None:
-    mapanything.load("mps")  # not cached: downloaded, at the pinned revision
-    model = _MapAnything.last
-    assert mapanything.model is model and mapanything.device == "mps"
-    assert model.repo == "facebook/map-anything-apache" == mv.REPO_ID
-    assert model.revision == mv.REVISION
-    assert model.device == "mps" and model.evaluated
-    mapanything.warmup()  # nothing to run without a real view
-    assert model.calls == []
-
-
-def test_mapanything_views_carry_the_known_intrinsics_and_poses(
-        mapanything: mv.MapAnythingMultiview, torch: types.ModuleType, tmp_path: Path) -> None:
-    a = _image(tmp_path / "a.png", 2048, 1536, seed=1)
-    b = _image(tmp_path / "b.png", 640, 480, seed=2)
-    mapanything.load("mps")
-    model = _MapAnything.last
-    model.preds = [_prediction(0), _prediction(1)]
-    K = [[1500.0, 0.0, 1024.0], [0.0, 1490.0, 768.0], [0.0, 0.0, 1.0]]
-    T = np.eye(4)
-    T[:3, 3] = [0.5, -1.0, 2.0]
-    req = p.MultiviewRequest(image_paths=[str(a), str(b)], out_dir=str(tmp_path / "out"),
-                             intrinsics=[K, None], poses=[T.tolist(), None], poses_metric=False,
-                             resolution=518)
-    res = p.MultiviewResponse.model_validate(mapanything.run(req))
-    (processed, kwargs, in_inference_mode), = model.calls
-    assert processed["resize_mode"] == "longest_side" and processed["size"] == 518
-    va, vb = processed["views"]
-    # each view: the image read at a long side of 1024 (never enlarged) ...
-    np.testing.assert_array_equal(va["img"].a, load_rgb(a, max_side=1024))
-    np.testing.assert_array_equal(vb["img"].a, load_rgb(b, max_side=1024))
-    # ... with its intrinsics scaled to the image read (float32) and its anchor pose
-    Kn = np.asarray(K, np.float32)
-    Kn[:2] *= 0.5
-    assert va["intrinsics"].dtype == np.float32
-    np.testing.assert_array_equal(va["intrinsics"].a, Kn)
-    np.testing.assert_array_equal(va["camera_poses"].a, T.astype(np.float32))
-    assert va["is_metric_scale"].a.tolist() == [False]
-    assert set(vb) == {"img"}  # nothing known about the second view
-    assert in_inference_mode and kwargs == {
-        "memory_efficient_inference": False, "use_amp": True, "amp_dtype": "fp16",
-        "apply_mask": True, "mask_edges": True, "apply_confidence_mask": False}
-    # the answer: poses, intrinsics on the processed grid, depth zeroed where invalid, files
-    assert res.metric_scale == 1.25 and len(res.views) == 2
-    for i, view in enumerate(res.views):
-        assert (view.width, view.height) == (6, 4)
-        assert view.pose[0][3] == float(i) and len(view.intrinsics) == 3
-        # the known camera on the grid, never the model's own focal length (90)
-        np.testing.assert_allclose(np.diag(view.intrinsics), [
-            1500 * 6 / 2048, 1490 * 4 / 1536, 1.0] if i == 0 else [90.0, 90.0, 1.0])
-        depth = np.load(view.depth_path or "")
-        assert depth.dtype == np.float32 and view.depth_path.endswith(f"mv_depth_{i:04d}.npy")
-        assert depth[0, 0] == 0.0 and depth[1, 1] == 0.0 and np.all(depth[2:] == 2.0 + i)
-        conf = np.load(view.conf_path or "")
-        assert conf.dtype == np.float16 and np.all(conf == 1.5 + i)
-    assert torch.calls == [("empty_cache",)]  # the MPS cache is released after each request
-
-
-def test_mapanything_on_the_cpu_without_depth_or_scale(mapanything: mv.MapAnythingMultiview,
-                                                       torch: types.ModuleType,
-                                                       tmp_path: Path) -> None:
-    img = _image(tmp_path / "c.png", 320, 240)
-    mapanything.load("cpu")
-    model = _MapAnything.last
-    model.preds = [_prediction(i, scale=False) for i in range(9)]
-    req = p.MultiviewRequest(image_paths=[str(img)] * 9, out_dir=str(tmp_path / "o"),
-                             want_depth=False)
-    res = mapanything.run(req)
-    _, kwargs, _ = model.calls[0]
-    assert kwargs["memory_efficient_inference"] and not kwargs["use_amp"]  # 9 views, CPU
-    assert res["metric_scale"] == 1.0 and len(res["views"]) == 9
-    assert all("depth_path" not in v and "conf_path" not in v for v in res["views"])
-    assert not list((tmp_path / "o").iterdir()) and torch.calls == []
-
-
-def test_every_reader_of_mapanything_s_depth_finds_the_pixel_it_asks_for(
-        mapanything: mv.MapAnythingMultiview, tmp_path: Path) -> None:
-    """A depth grid whose focal length is the model's (0.54 of the camera's, as on
-    examples/camera) and whose margins are cropped: once out of the adapter, projecting a
-    camera's pixel onto it (``sample_depth``, ``motion.pair_scale``'s reading) gives the depth
-    the model saw at that pixel, and lifting it, a point on that pixel's ray."""
-    from oh_my_slam.core.types import Intrinsics
-    from oh_my_slam.mapping.anchored import project, rays, sample_depth
-
-    W, H, w, h = 640, 360, 56, 28  # covered at 0.0875: 31.5 rows, 1.75 cut on each side
-    img = _image(tmp_path / "wide.png", W, H)
-    s = w / W
-    # a smooth surface whose depth tells the pixel: 2 m at the left to 4 m at the right
-    cols = (np.arange(w) + 0.5) / s
-    seen = np.tile(2.0 + 2.0 * cols / W, (h, 1)).astype(np.float32)
-    pred = _prediction(0)
-    pred["depth_z"] = Tensor(seen[None, ..., None], "mps")
-    pred["mask"] = Tensor(np.ones((1, h, w, 1), bool), "mps")
-    pred["conf"] = Tensor(np.ones((1, h, w), np.float32), "mps")
-    cam = Intrinsics(464.0, 464.0, W / 2, H / 2, W, H)
-    model_K = Intrinsics(0.54 * 464.0 * s, 0.54 * 464.0 * s, w / 2, h / 2, w, h)
-    pred["intrinsics"] = Tensor(model_K.K()[None], "mps")
-    mapanything.load("mps")
-    _MapAnything.last.preds = [pred]
-    v = mapanything.run(p.MultiviewRequest(image_paths=[str(img)], out_dir=str(tmp_path / "o"),
-                                           intrinsics=[cam.K().tolist()]))["views"][0]
-    depth, K = np.load(v["depth_path"]), np.array(v["intrinsics"])
-    G = Intrinsics(K[0, 0], K[1, 1], K[0, 2], K[1, 2], v["width"], v["height"])
-    uv = np.array([[80.0, 180.0], [200.0, 60.0], [320.0, 180.0], [560.0, 300.0]])
-    want = 2.0 + 2.0 * uv[:, 0] / W
-    z = sample_depth(depth, G, cam, uv)
-    np.testing.assert_allclose(z, want, atol=0.04)  # a cell is 0.036 m
-    back, _ = project(rays(cam, uv) * z[:, None], cam.K())
-    np.testing.assert_allclose(back, uv, atol=1e-6)
-    assert (depth[0] == 0).all() and (depth[-1] == 0).all() and (depth[2:-2] > 0).all()
-    # with the model's focal length the same readers take another pixel's depth
-    wrong = sample_depth(seen, model_K, cam, uv)
-    assert abs(wrong[0] - want[0]) > 0.3
-
-
-class _Weight:
-    """A tensor as ``build_on_meta`` sees it: its dtype, and whether it is on ``meta``."""
-
-    def __init__(self, dtype: str, meta: bool = False) -> None:
-        self.dtype, self.is_meta = dtype, meta
-
-    def to(self, dtype: str) -> _Weight:
-        return _Weight(dtype)
-
-
-class _Built:
-    """A model ``build_on_meta`` builds: its tensors start on the device it was built on."""
-
-    last: _Built
-
-    def __init__(self, name: str, encoder_config: dict[str, Any], keep: bool = False) -> None:
-        meta = Device.active[-1:] == ["meta"]
-        self.kwargs = {"name": name, "encoder_config": encoder_config, "keep": keep}
-        self.built_on_meta = meta
-        self.tensors = {"w": _Weight("float32", meta), "b": _Weight("float32", meta)}
-        self.device, self.evaluated, self.loaded = "", False, {}
-        _Built.last = self
-
-    def state_dict(self) -> dict[str, _Weight]:
-        return dict(self.tensors)
-
-    def load_state_dict(self, state: dict[str, _Weight], strict: bool, assign: bool) -> None:
-        assert not strict and assign
-        self.loaded = state
-        self.tensors |= {k: v for k, v in state.items() if k in self.tensors}
-
-    def parameters(self) -> list[_Weight]:
-        return [self.tensors["w"]]
-
-    def buffers(self) -> list[_Weight]:
-        return [self.tensors["b"]]
-
-    def to(self, device: Device) -> _Built:
-        self.device = str(device)
-        return self
-
-    def eval(self) -> _Built:
-        self.evaluated = True
-        return self
-
-    @classmethod
-    def from_pretrained(cls, repo: str, revision: str | None = None) -> Any:
-        return _MapAnything.from_pretrained(repo, revision)
-
-
-def test_mapanything_builds_a_cached_checkpoint_on_meta_and_assigns_its_weights(
-        torch: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"name": "m", "encoder_config": {"encoder_str": "dinov2"},
-                                  "uses_torch_hub": True}))  # not an argument: left out
-    asked: list[tuple[str, str, str | None]] = []
-
-    def cached(repo: str, filename: str, revision: str | None = None) -> str:
-        asked.append((repo, filename, revision))
-        return str(config if filename == "config.json" else tmp_path / "model.safetensors")
-
-    read: list[tuple[str, str]] = []
-
-    def load_file(path: str, device: str) -> dict[str, _Weight]:
-        read.append((path, device))
-        # a half-precision weight is given the model's dtype, as load_state_dict copies it
-        return {"w": _Weight("float16"), "b": _Weight("float32"), "extra": _Weight("float32")}
-
-    monkeypatch.setattr(mv, "cached_file", cached)
-    with installed(libraries({"mapanything.models": {"MapAnything": _Built},
-                              "safetensors.torch": {"load_file": load_file}})):
-        a = mv.MapAnythingMultiview()
-        a.load("mps")
-    model = _Built.last
-    assert asked == [(mv.REPO_ID, "config.json", mv.REVISION),
-                     (mv.REPO_ID, "model.safetensors", mv.REVISION)]
-    assert read == [(str(tmp_path / "model.safetensors"), "cpu")]
-    assert a.model is model and model.built_on_meta and Device.active == []
-    assert model.kwargs == {"name": "m", "keep": False,
-                            "encoder_config": {"encoder_str": "dinov2",
-                                               "torch_hub_pretrained": False}}
-    assert model.tensors["w"].dtype == "float32" and "extra" in model.loaded
-    assert model.device == "mps" and model.evaluated
-
-
-def test_mapanything_built_on_meta_with_a_tensor_the_checkpoint_lacks_is_built_again(
-        torch: types.ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config = tmp_path / "config.json"
-    config.write_text(json.dumps({"name": "m", "encoder_config": {"encoder_str": "radio"}}))
-    monkeypatch.setattr(mv, "cached_file", lambda repo, filename, revision=None: str(config))
-    with installed(libraries({"mapanything.models": {"MapAnything": _Built},
-                              "safetensors.torch": {"load_file": lambda p, device: {
-                                  "w": _Weight("float32")}}})):
-        a = mv.MapAnythingMultiview()
-        a.load("cpu")
-    # the encoder's config as it is (not DINOv2); the buffer stayed on meta: from_pretrained
-    assert _Built.last.kwargs["encoder_config"] == {"encoder_str": "radio"}
-    assert a.model is _MapAnything.last and _MapAnything.last.revision == mv.REVISION
-    assert a.model.device == "cpu"
 
 
 # ------------------------------------------------------------------------------------------------

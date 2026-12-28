@@ -19,7 +19,6 @@ from oh_my_slam.core.images import load_rgb
 from oh_my_slam.server.gpu_worker import CpuFinish
 from oh_my_slam.server.models.geometry_moge import MoGeGeometry
 from oh_my_slam.server.models.gravity_geocalib import _INPUT_SIDE, GeoCalibGravity
-from oh_my_slam.server.models.multiview_mapanything import _LOAD_SIDE
 from oh_my_slam.server.models.seg_yoloe import YoloeSegmenter
 
 
@@ -118,6 +117,10 @@ def test_responses_are_those_of_the_original(photo: Path, tmp_path: Path,
         assert server.seen[-1].endswith(".bmp")
         assert got == ref
         np.testing.assert_array_equal(np.load(got.depth_path), ref_depth)
+    small = _photo(tmp_path / "small.jpg", 640, 480)  # sent as it is
+    got = client.geometry(p.GeometryRequest(image_path=str(small), out_dir=str(tmp_path / "a"),
+                                            max_side=768, want_descriptor=False))
+    assert server.seen[-1] == str(small) and (got.orig_width, got.orig_height) == (640, 480)
     for focal in (None, 1234.5678):
         greq = p.GravityRequest(image_path=str(photo), focal_px=focal)
         assert client.gravity(greq) == server.post(p.ROUTE_GRAVITY, greq, p.GravityResponse)
@@ -129,39 +132,8 @@ def test_responses_are_those_of_the_original(photo: Path, tmp_path: Path,
             768 * 3 // 4 if side == 768 else 768, side)
 
 
-def test_multiview_intrinsics_reach_the_model_unchanged(photo: Path, tmp_path: Path,
-                                                        monkeypatch: pytest.MonkeyPatch) -> None:
-    """The multi-view adapter scales a view's intrinsics to the image it read (float32): what it
-    computes from the downscaled file and the client's intrinsics is what it computed before."""
-
-    def server_K(path: str, K: list[list[float]]) -> np.ndarray:  # the adapter's arithmetic
-        rgb = load_rgb(Path(path), max_side=_LOAD_SIDE)
-        w, h = Image.open(path).size
-        Kn = np.asarray(K, dtype=np.float32).copy()
-        Kn[0] *= rgb.shape[1] / w
-        Kn[1] *= rgb.shape[0] / h
-        return Kn
-
-    K = [[1401.37, 0.0, 799.5], [0.0, 1399.91, 600.25], [0.0, 0.0, 1.0]]
-    seen: list[tuple[list[str], list[np.ndarray | None]]] = []
-
-    def post(route: str, req: Any, model: type, *rest: Any) -> Any:  # while the files exist
-        assert req.intrinsics is not None
-        seen.append((req.image_paths, [None if k is None else server_K(i, k)
-                                       for i, k in zip(req.image_paths, req.intrinsics, strict=True)]))
-        return p.MultiviewResponse(views=[])
-
-    client = InferenceClient(tmp_path / "none.sock")
-    monkeypatch.setattr(client, "_post", post)
-    client.multiview(p.MultiviewRequest(image_paths=[str(photo), str(photo)], out_dir=str(tmp_path),
-                                        intrinsics=[K, None]))
-    paths, Ks = seen[0]
-    assert all(i.endswith(".bmp") for i in paths) and Ks[1] is None
-    np.testing.assert_array_equal(Ks[0], server_K(str(photo), K))
-
-
-def test_protocol_sides_are_the_server_sides() -> None:
-    assert p.GRAVITY_SIDE == _INPUT_SIDE and p.MULTIVIEW_SIDE == _LOAD_SIDE
+def test_the_protocol_s_side_is_the_server_s() -> None:
+    assert p.GRAVITY_SIDE == _INPUT_SIDE
 
 
 def test_the_header_of_an_unreadable_file_is_an_input_error(tmp_path: Path) -> None:
