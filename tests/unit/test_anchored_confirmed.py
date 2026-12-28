@@ -13,6 +13,7 @@ import pytest
 
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping.anchored import AnchoredMap, ScaleState
+from oh_my_slam.mapping.anchored_objects import Box, Clearing, ObjectMap, Struck
 from tests.synth.room import base_pose
 from tests.unit.test_anchored import K, err, frame, new_map, prior
 
@@ -339,3 +340,138 @@ def test_the_final_save_keeps_no_file_of_a_keyframe_the_job_dropped(tmp_path: Pa
     m._added = [kept]
     m.save()
     assert not (kf_dir / f"{kept.id}.ignore.png").exists() and m.ignore_of(kept.id) is None
+
+
+# -- what an update saw gone stays out (map.md §5 "Movement and removal") --------------------------
+
+THING = 0.6  # of the way to the wall: something in the middle of the view at yaw 0
+
+
+def _with_thing(f: an.FrameIn) -> an.FrameIn:
+    """``f`` with the thing in its depth, its depth image or else its monocular depth."""
+    z = f.depth if f.mono is None else f.mono()[0]
+    assert z is not None
+    h, w = z.shape
+    z = z.copy()
+    z[h // 2 - 12:h // 2 + 12, w // 2 - 12:w // 2 + 12] *= THING
+    if f.depth is not None:
+        f.depth = z
+    else:
+        f.mono = lambda: (z, K, None, np.array([0.0, -1.0, 0.0]))
+    return f
+
+
+def _thing_box() -> Box:
+    T, z = base_pose(0), frame("t", base_pose(0)).depth
+    assert z is not None
+    at = T[:3, 3] + T[:3, 2] * THING * float(z[z.shape[0] // 2, z.shape[1] // 2])
+    return Box(at, np.array([0.3, 0.3, 0.3]), 0.0)
+
+
+def _there(m: AnchoredMap, box: Box) -> int:
+    return int(box.contains(m.cloud.points()).sum())
+
+
+def _seen_gone(m: AnchoredMap, old: str, by: str) -> None:
+    """The map keeps the place of the thing that keyframe ``old`` detected as ``by`` cleared it
+    (with one that is no longer in the map)."""
+    ids = {k.name: k for k in m.keyframes}
+    om = ObjectMap(m.root)
+    om.cleared = [Clearing(_thing_box(), [ids[by].id, "gone"],
+                           {ids[old].id: ids[old].centre.tolist()})]
+    om.save()
+
+
+@pytest.mark.parametrize("kind", ["blur", "too_close"])
+def test_a_re_registered_frame_brings_back_nothing_seen_gone_since(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """A stored frame shows a thing that a later one sees gone. Confirmed after that, its depth
+    joins the cloud but for the thing, also a monocular frame's under the too-close exception,
+    whose detections were in already; what a frame since shows in that place stays."""
+    m = new_map(tmp_path)
+    m.update([frame("a", base_pose(5))])
+    monkeypatch.setattr(AnchoredMap, "overlaps", lambda *a: False)  # not confirmed yet
+    old = _with_thing(frame("k", base_pose(0), depth=kind == "blur", mono=1.0))
+    old.unconfirmed, old.check_close = "blur" if kind == "blur" else None, True
+    with monkeypatch.context() as limits:
+        if kind == "too_close":
+            limits.setattr(an, "TOO_CLOSE_M", 100.0)
+            limits.setattr(an, "TOO_CLOSE_INLIERS", 10 ** 6)
+        m.update([old])
+    kept = m.keyframes[-1]
+    assert kept.reason == kind and not kept.usable() and not kept.contributes()
+    assert kept.detects() == (kind == "too_close")
+    m.update([frame("c", base_pose(3))])
+    m.save()
+    box, n = _thing_box(), len(m.cloud.keys)
+    assert _there(m, box) == 0
+
+    def confirmed(cleared: bool, *more: an.FrameIn) -> tuple[int, AnchoredMap]:
+        got = AnchoredMap.load(m.root)
+        if cleared:
+            _seen_gone(got, "k", "c")
+        else:
+            ObjectMap(m.root).save()
+        with monkeypatch.context() as later:
+            for f in more:
+                got.update([f])
+            before = _there(got, box)
+            later.setattr(AnchoredMap, "overlaps", lambda *a: True)
+            got.update([frame("z", base_pose(45))])
+        assert [e["name"] for e in got.reregistered] == ["k"]
+        return before, got
+
+    before, got = confirmed(False)
+    assert before == 0 and _there(got, box) > 5  # without the kept place it comes back
+    before, got = confirmed(True)
+    assert before == _there(got, box) == 0 and len(got.cloud.keys) > n  # the rest is fused
+    before, got = confirmed(True, _with_thing(frame("e", base_pose(-3))))
+    assert before > 5 and _there(got, box) >= before
+
+
+def test_a_place_is_carved_but_for_what_later_keyframes_show_there(tmp_path: Path) -> None:
+    """map.md §3, §5: the thing is back in ``e``, after ``c`` saw its place empty, and gone again
+    in ``g``: ``c`` clears nothing of it, ``g`` all, whatever update each came in."""
+    m = new_map(tmp_path)
+    m.update([_with_thing(frame("k", base_pose(0)))])
+    m.update([frame("c", base_pose(3))])
+    m.update([_with_thing(frame("e", base_pose(-3))), frame("away", base_pose(180))])
+    box, xyz = _thing_box(), m.cloud.points()
+    ids = {k.name: k.id for k in m.keyframes}
+    m.save()
+
+    def carved(m: AnchoredMap, by: str, shown: bool = True) -> int:
+        w = m.witness(ids[by])
+        assert w is not None
+        return int(ObjectMap(m.root).carve([Struck(box, [w])] * 2, xyz,
+                                           m.shown_after() if shown else None).sum())
+
+    there = _there(m, box)
+    assert there > 5 and carved(m, "c", shown=False) > 0.8 * there
+    assert carved(m, "c") == carved(AnchoredMap.load(m.root), "c") == 0
+    m.update([frame("g", base_pose(6))])
+    ids = {k.name: k.id for k in m.keyframes}
+    assert carved(m, "g") > 0.8 * there
+
+
+@pytest.mark.parametrize("d", [0.0, 0.03, 0.15])
+def test_a_cloud_fused_again_after_a_move_leaves_out_what_was_seen_gone(tmp_path: Path, d: float
+                                                                        ) -> None:
+    """map.md §1 Re-placement, §5: the cleared place moves with the keyframes that saw it."""
+    m = new_map(tmp_path)
+    m.update([_with_thing(frame("k", base_pose(0)))])
+    m.update([frame("c", base_pose(3))])
+    m.save()
+    box = _thing_box()
+    _seen_gone(m, "k", "c")
+    move = np.array([0.0, d, 0.0])
+    for k in m.keyframes:
+        k.T = k.T.copy()
+        k.T[:3, 3] += move
+        k.sigma_pos_m = 0.5  # fusion's own tolerance clears nothing
+    moved = Box(box.centre + move, box.size, box.yaw_deg)
+    m._refuse(set())
+    assert _there(m, moved) == 0 and len(m.cloud.keys) > 100
+    ObjectMap(m.root).save()
+    m._refuse(set())
+    assert _there(m, moved) > 5

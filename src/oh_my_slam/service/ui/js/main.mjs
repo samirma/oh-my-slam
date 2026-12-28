@@ -19,7 +19,7 @@ import { UpdateRun, runLine, say, writeOff } from './compose.mjs';
 import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
 import { UpdateForm } from './update_form.mjs';
 import { LocateForm } from './locate_form.mjs';
-import { locatedOutcome } from './located.mjs';
+import { imagesOutcome } from './located.mjs';
 import { LAST, LastCamera } from './last_camera.mjs';
 
 const LIGHT_POLLS = 5; // the polls kept at once: the reference session's light reads (ui.md §9)
@@ -55,9 +55,9 @@ export class App {
     // the writes (ui.md §12)
     this.send = send;
     this.form = null; // the update form, its content kept while the page is open
-    this.locateForm = null; // the form that locates an image, its content kept too
-    this.located = null; // the input image (ui.md §13, located.mjs LocatedImage), or null
-    this.adds = new Set(); // the images located whose job, which adds them to the map, has not ended
+    this.locateForm = null; // the form that locates images, its content kept too
+    this.located = null; // the input images (ui.md §13, located.mjs LocatedImages), or null
+    this.adds = new Set(); // the LocatedImages whose job, which adds them to the map, has not ended
     this.modal = null; // the open dialog, or null
     this.activeBody = null; // every map's jobs, read while a dialog is open
     this.run = null; // the update this page sent last (compose.mjs UpdateRun), until dismissed
@@ -136,9 +136,9 @@ export class App {
     this.changed();
   }
 
-  // The cameras a view draws, in drawing order: the input image's (`withImage`) over the last one.
-  cameras(withImage) {
-    return [this.lastCamera, withImage && this.located ? this.located.mark(this.reads) : null].filter(Boolean);
+  // The cameras a view draws, in drawing order: the input images' (`withImages`) over the last one.
+  cameras(withImages) {
+    return [this.lastCamera, ...(withImages && this.located ? this.located.marks(this.reads) : [])].filter(Boolean);
   }
 
   // -- selection ---------------------------------------------------------------------------
@@ -221,7 +221,7 @@ export class App {
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
     if (view === 'jobs' && this.state.job) watch.add(this.state.job);
     if (this.run && this.run.phase === 'waiting') watch.add(this.run.job.job_id);
-    for (const image of this.adds) watch.add(image.waiting);
+    for (const images of this.adds) watch.add(images.waiting);
     if (this.lastOpen && this.last.wanted) watch.add(this.last.wanted); // it has ended: read once
     this.jobIds = [...watch].filter((id) => !jobEnded(this.watched.get(id), this.jobErrors.get(id)));
     const jobs = this.jobIds.length;
@@ -322,7 +322,7 @@ export class App {
   onJob(b) {
     this.last.onJob(b);
     if (this.run) this.run.onJob(b);
-    this.followLocated((image) => image.onJob(b));
+    this.followLocated((images) => images.onJob(b));
     // a watched job that committed: the views move on (ui.md §7 "Active jobs")
     if (b.map === this.state.map && this.reads.current !== null) this.reads.saw(b.map, b.updated_at);
     if (!JOB_ACTIVE.includes(b.state)) this.syncPollers();
@@ -339,7 +339,7 @@ export class App {
     if (!got || typeof got.state !== 'string') this.watched.set(id, { error: e, job_id: id });
     if (jobEnded(this.watched.get(id), e)) {
       if (this.run) this.run.onGone(id, e);
-      this.followLocated((image) => image.onGone(id, e));
+      this.followLocated((images) => images.onGone(id, e));
       this.syncPollers();
     }
     this.changed();
@@ -401,28 +401,28 @@ export class App {
     return this.send(...writes.check(map), { body, ...options }).then((r) => r.body);
   }
 
-  // -- the input image (ui.md §13) --------------------------------------------------------------
+  // -- the input images (ui.md §13) -------------------------------------------------------------
 
   sendLocate(map, body, options) {
     return this.send(...writes.locate(map), { body, ...options }).then((r) => r.body);
   }
 
-  // A locate answered: its image takes the place of the one before, and its panel is in the plan
-  // and 3-D views. An image located in a map no longer chosen is told, not drawn.
-  showLocated(image) {
+  // A locate answered: its images take the place of those before, and their panel is in the plan
+  // and 3-D views. Images located in a map no longer chosen are told, not drawn.
+  showLocated(images) {
     this.clearLocated();
-    this.note = { ...locatedOutcome(this.texts, image), image: true };
-    if (image.waiting) this.adds.add(image);
-    if (image.job) {
-      this.watched.set(image.job.job_id, image.job);
-      this.state.job = image.job.job_id; // the one the jobs view opens
+    this.note = { ...imagesOutcome(this.texts, images), image: true };
+    if (images.waiting) this.adds.add(images);
+    if (images.job) {
+      this.watched.set(images.job.job_id, images.job);
+      this.state.job = images.job.job_id; // the one the jobs view opens
     }
-    if (image.map === this.state.map) {
-      this.reads.saw(image.map, image.body.updated_at);
-      this.located = image;
+    if (images.map === this.state.map) {
+      this.reads.saw(images.map, images.body.updated_at);
+      this.located = images;
       if (!MAP_VIEWS.includes(this.state.view)) this.setView('plan');
     }
-    if (image.job) this.onJob(image.job); // it may have ended already
+    if (images.job) this.onJob(images.job); // it may have ended already
     this.syncPollers();
     this.changed();
   }
@@ -433,14 +433,14 @@ export class App {
     if (this.state.select && this.state.select.kind === 'image') this.state.select = null;
   }
 
-  // What a poll read of a job that adds an image, until the job ends: also of an image no longer
-  // drawn, whose form a commit empties. The notice tells only what became of the one drawn.
+  // What a poll read of a job that adds images, until the job ends: also of images no longer
+  // drawn, whose form a commit empties. The notice tells only what became of those drawn.
   followLocated(tell) {
-    for (const image of this.adds) {
-      tell(image);
-      if (image.waiting) continue;
-      this.adds.delete(image);
-      if (image === this.located) this.note = { ...locatedOutcome(this.texts, image), image: true };
+    for (const images of this.adds) {
+      tell(images);
+      if (images.waiting) continue;
+      this.adds.delete(images);
+      if (images === this.located) this.note = { ...imagesOutcome(this.texts, images), image: true };
     }
   }
 
@@ -689,7 +689,7 @@ export class App {
   }
 
   // What became of the operator's last request: the update being sent or followed, a deletion, or
-  // an image located.
+  // images located.
   renderNotice() {
     const el = document.getElementById('notice');
     const { note } = this; // told first: it is the newer, an update being followed comes back after

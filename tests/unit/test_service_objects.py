@@ -6,6 +6,7 @@ the grid."""
 
 from __future__ import annotations
 
+import copy
 import functools
 import hashlib
 from collections.abc import Iterator
@@ -19,12 +20,12 @@ from starlette.testclient import TestClient
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.jobs import Jobs
-from oh_my_slam.service.store import Store
+from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
 from tests.fakes.service import FakeBackend, FakeInference, record, state
 from tests.synth.room import jpeg, png_depth
-from tests.synth.table import K_TABLE, TOP, TableScene, default_items, look_at
+from tests.synth.table import K_TABLE, TOP, Item, TableScene, default_items, look_at
 from tests.unit.test_anchored_objects import EYES, TARGET, detections
 from tests.unit.test_service_api import Client
 
@@ -56,7 +57,11 @@ def _shot(scene_key: str, eye: tuple[float, float, float]) -> tuple[bytes, bytes
     scene = SCENES[scene_key]()
     T = look_at(eye, TARGET)
     rgb, z, idx = scene.render(T)
-    return jpeg(rgb, 95), png_depth(z), T, detections(scene, idx)
+    dets = [d for d in detections(scene, idx) if d.label != UNDETECTED]
+    return jpeg(rgb, 95), png_depth(z), T, dets
+
+
+UNDETECTED = "undetected"
 
 
 def _without_apple() -> TableScene:
@@ -65,7 +70,24 @@ def _without_apple() -> TableScene:
     return TableScene(items=items)
 
 
-SCENES = {"full": TableScene, "taken": _without_apple}
+def _without_box() -> TableScene:
+    items = default_items()
+    items[1].boxes = []
+    return TableScene(items=items)
+
+
+THING = (np.array([0.2, 0.18, TOP]), np.array([0.3, 0.27, TOP + 0.07]))
+
+
+def _replaced(label: str) -> TableScene:
+    """A lower thing in the box's place."""
+    items = default_items()
+    items[1] = Item(label, [(tuple(THING[0]), tuple(THING[1]))], (240, 220, 60))
+    return TableScene(items=items)
+
+
+SCENES = {"full": TableScene, "taken": _without_apple, "no box": _without_box,
+          "vase": lambda: _replaced("vase"), "unknown": lambda: _replaced(UNDETECTED)}
 
 
 def frames(c: Client, scene: str, eyes: list[tuple[float, float, float]], tag: str
@@ -133,12 +155,164 @@ def test_objects_of_an_anchored_map(client: Client) -> None:
     o2 = labels(client.get("/api/maps/t/objects", "Objects"))
     assert o2["apple"]["state"] == "struck" and o2["apple"]["id"] == o["apple"]["id"]
     assert {k: v["id"] for k, v in o2.items()} == {k: v["id"] for k, v in o.items()}
-    assert client.get("/api/maps/t", "MapSummary")["objects"] == 4
+    # a struck record is the notice of a removal, no object of the map (map.md §5)
+    assert client.get("/api/maps/t", "MapSummary")["objects"] == 3
+    assert [m["objects"] for m in client.get("/api/maps", "Maps")["maps"]] == [3]
     # and gone the update after
     fr, files = frames(client, "taken", moved(EYES[3:4]), "c")
     assert client.update("t", fr, files)["state"] == "committed"
     assert "apple" not in labels(client.get("/api/maps/t/objects", "Objects"))
     assert client.get("/api/maps/t", "MapSummary")["objects"] == 3
+
+
+def _left_of(client: Client, box: dict[str, Any], kept: Path | None = None) -> tuple[int, int]:
+    """What the state holds in the box's place, its foot left out (what it lies on): cloud
+    points, and voxels of the grid's volume with hits (derived into ``kept``)."""
+    from oh_my_slam.mapping import navgrid
+
+    c, h = np.array(box["centre_m"]), np.array(box["size_m"]) / 2
+    lo, hi = c - h * [1, 1, 0.3], c + h
+    kept = kept or state(client.service.store, "t").derived
+    xyz = np.load(kept / "cloud.npz")["xyz"]
+    _, P = navgrid.Volume.from_bytes((kept / "volume.npz").read_bytes()).hits()
+    half = np.array([navgrid.VOXEL_M / 2, navgrid.VOXEL_M / 2, 0.0])  # a hit is known by its voxel
+    return (int(((xyz >= lo) & (xyz <= hi)).all(axis=1).sum()),
+            int(((lo - half <= P) & (hi + half >= P)).all(axis=1).sum()))
+
+
+def _volume(s: State) -> Any:
+    from oh_my_slam.mapping import navgrid
+
+    return navgrid.Volume.from_bytes((s.derived / "volume.npz").read_bytes())
+
+
+def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, tmp_path: Path
+                                                                ) -> None:
+    """map.md §5: the update that sees the box gone clears its place, one image per update
+    too, and what is fused again from the stored images (a re-placement, a rebuilt grid)
+    leaves it cleared, but for what a later image shows there."""
+    import shutil
+
+    from oh_my_slam.mapping.anchored import AnchoredMap
+
+    fr, files = frames(client, "full", EYES[:4], "a")
+    assert client.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
+    box = labels(client.get("/api/maps/t/objects", "Objects"))["box"]
+    points, voxels = _left_of(client, box)
+    assert points > 5 and voxels > 0
+    for k in range(3):
+        fr, files = frames(client, "no box", moved(EYES[k:k + 1]), f"b{k}")
+        assert client.update("t", fr, files)["state"] == "committed"
+    assert "box" not in labels(client.get("/api/maps/t/objects", "Objects"))
+    assert _left_of(client, box) == (0, 0)
+    now = state(client.service.store, "t")
+    assert len(now.record["cleared"]) == 1
+
+    # the cloud fused again from the stored images, and the grid's volume from all its frames
+    m = AnchoredMap.load(now.mapper)
+    m._refuse(set())
+    shutil.rmtree(now.derived)
+    client.service.derived._derive(now, None)
+    assert _left_of(client, box) == (0, 0)
+    xyz = m.cloud.points()
+    place = np.abs(xyz - box["centre_m"]) <= np.array(box["size_m"]) * [0.5, 0.5, 0.15]
+    assert not place.all(axis=1).any()
+    # without the kept place both would bring it back
+    kept_places = now.record["cleared"]
+    (raw := now.record).update(cleared=[{**c, "frames": ["gone"]} for c in raw["cleared"]])
+    shutil.rmtree(now.derived)
+    client.service.derived._derive(now, None)
+    assert _left_of(client, box)[1] > 0
+
+    # an old image confirmed since then, and every image re-placed: neither brings it back
+    def derive(name: str, change: Any, base: State | None = None) -> State:
+        got = State("t", tmp_path / name, copy.deepcopy(raw))
+        got.record["cleared"] = kept_places
+        shutil.copytree(now.dir, got.dir, ignore=shutil.ignore_patterns("derived"))
+        for f in got.record["frames"]:
+            change(f)
+        client.service.derived._derive(got, base)
+        return got
+
+    def unconfirmed(f: dict[str, Any]) -> None:
+        if f["name"] == "a0":
+            f.update(pose_state="kept_at_prior", content=False)
+
+    before = derive("before", unconfirmed)
+    assert "a0" not in _volume(before).frames and _volume(before).cleared == 1
+    after = derive("after", lambda f: None, before)
+    scratch = derive("scratch", lambda f: None)
+    assert "a0" in _volume(after).frames and _left_of(client, box, after.derived)[1] == 0
+    assert np.array_equal(_volume(after).hit, _volume(scratch).hit)
+    again = derive("again", lambda f: None, scratch)  # nothing to add: extended as it is
+    assert np.array_equal(_volume(again).hit, _volume(scratch).hit)
+
+    def moved_on(f: dict[str, Any]) -> None:
+        f["T_map_cam"][1][3] += 0.2
+
+    x, y, z = box["centre_m"]
+    there = {**box, "centre_m": [x, y + 0.2, z]}
+    assert _left_of(client, there, derive("moved", moved_on, scratch).derived)[1] == 0
+
+    # put back: seen there again, it stays
+    fr, files = frames(client, "full", [(x + 0.12, y, z) for x, y, z in EYES[:3]], "c")
+    assert client.update("t", fr, files)["state"] == "committed"
+    assert labels(client.get("/api/maps/t/objects", "Objects"))["box"]["state"] == "confirmed"
+    assert min(_left_of(client, box)) > 0
+
+
+@pytest.mark.parametrize("thing", ["vase", "unknown"])
+def test_what_a_later_image_shows_in_a_cleared_place_stays(client: Client, tmp_path: Path,
+                                                           thing: str) -> None:
+    """map.md §3, §5: one image sees the box gone, the next ones show a lower thing in its
+    place. It stays in the cloud and in the grid, whatever updates the images come in, and in
+    what is built again."""
+    import shutil
+
+    from oh_my_slam.mapping.anchored import AnchoredMap
+
+    place = {"centre_m": (THING[0] + THING[1]) / 2, "size_m": THING[1] - THING[0]}
+    held = {}
+    for name, parts in {"one": [(0, 1, 2)], "two": [(0,), (1, 2)]}.items():
+        fr, files = frames(client, "full", EYES[:4], "a")
+        assert client.update(name, fr, files, cameras={"cam": CAM})["state"] == "committed"
+        box = labels(client.get(f"/api/maps/{name}/objects", "Objects"))["box"]
+        for part in parts:
+            sent = [frames(client, thing if k else "no box", moved(EYES[k:k + 1]), f"b{k}")
+                    for k in part]
+            assert client.update(name, [f for fr, _ in sent for f in fr], {
+                k: v for _, files in sent for k, v in files.items()})["state"] == "committed"
+        s = state(client.service.store, name)
+        assert len(s.record["cleared"]) == 1
+        doc = labels(client.get(f"/api/maps/{name}/objects", "Objects"))
+        assert ("vase" in doc) == (thing == "vase")
+        held[name] = _left_of(client, place, s.derived)
+        assert min(held[name]) > 5
+    assert held["one"][1] == held["two"][1] and held["one"][0] > 0.8 * held["two"][0]
+
+    # built again: the cloud from the stored images, the grid's volume from all its frames
+    s = state(client.service.store, "one")
+    m = AnchoredMap.load(s.mapper)
+    m._refuse(set())
+    lo, hi = THING[0] + [0, 0, 0.02], THING[1] + 0.01
+    xyz = m.cloud.points()
+    assert ((xyz >= lo) & (xyz <= hi)).all(axis=1).sum() > 0.8 * held["one"][0]
+
+    def derive(to: str, cleared: list[dict[str, Any]], base: State | None = None) -> State:
+        got = State("one", tmp_path / to, copy.deepcopy(s.record))
+        got.record["cleared"] = cleared
+        shutil.copytree(s.dir, got.dir, ignore=shutil.ignore_patterns("derived"))
+        client.service.derived._derive(got, base)
+        return got
+
+    # nor does it go from a volume that holds it already when an earlier image is found, only
+    # then, to have seen the box gone; the box does
+    before = derive("before", [])
+    after = derive("after", s.record["cleared"], before)
+    assert _volume(before).cleared == 0 and _volume(after).cleared == 1
+    assert (_left_of(client, box, before.derived)[1] > _left_of(client, box, after.derived)[1]
+            == _left_of(client, box, s.derived)[1] > 0)
+    assert np.array_equal(_volume(after).hit > 0, _volume(s).hit > 0)
 
 
 def test_detection_failure_fails_the_job(client: Client) -> None:

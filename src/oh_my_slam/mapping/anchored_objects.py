@@ -41,11 +41,15 @@ this module, keyframe by keyframe in request order, after the keyframes are plac
   unhidden and large enough, and does not detect it counts against it, and one such keyframe
   never strikes it. Nor does a keyframe judge an object on depth where one of its detections of
   a comparable size covers the object's place (``_detected_there``: a glass detected under
-  another label). After an object's last sighting in the update, it is ``struck``
+  another label). After an object's last sighting, in the order the images were added and
+  whatever updates they came in (``MapObject.since`` keeps the verdicts), it is ``struck``
   when the keyframes that saw it gone outnumber those that saw it in place (a single one must see
   ``GONE_ALONE`` of it through, with a depth image: one monocular view is not enough). A struck
-  object keeps its record until the next update, which removes it; the cloud voxels inside its box that its witnesses see through are carved
-  (``carve``), so the surface behind it shows the latest view.
+  object keeps its record until the next update, which removes it; the cloud voxels inside its box
+  that its witnesses see through are carved (``carve``), and the grid's hits with them
+  (``Clearing``, ``service.derived``), so the surface behind it shows the latest view. The place a
+  moved object left is cleared the same way. What only a re-registered stored keyframe shows is
+  judged by the stored ones added after it too (``ObjectMap._judge_later``).
 * **Moved.** A new object of a compatible label, similar size (``MOVE_SIZE``) and colour
   (``MOVE_RGB``) that appears in the update in which an object is struck takes that object's id:
   ``state: moved`` with ``moved_from_m`` its old centre.
@@ -103,11 +107,11 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import cv2
 import numpy as np
@@ -407,6 +411,16 @@ def fitted_box(points: Array, label: str, floor_z: float | None) -> Box:
     return Box.of(fit_object_obb(points, label, UP, floor_z))
 
 
+class Verdict(NamedTuple):
+    """What a keyframe says of an object (``judge``): ``seen`` (detected), ``gone`` or
+    ``in_place``, the share seen through, and whether its depth is a depth image's."""
+
+    what: str
+    share: float
+    kid: str
+    sensor: bool
+
+
 @dataclass
 class MapObject:
     id: int
@@ -419,10 +433,10 @@ class MapObject:
     moved_from: list[float] | None = None
     published: bool = False
     misses: int = 0  # keyframes that saw its place in place without detecting it
-    # keyframes that detected it after a keyframe's depth saw it gone (``see_through``), and
-    # the latest verdict on it ("seen", "gone", "in_place")
+    # keyframes that detected it after a keyframe's depth saw it gone (``see_through``)
     contradicted: int = 0
-    last_verdict: str | None = None
+    # the verdicts of the keyframes added after the last one that detected it, in that order
+    since: list[Verdict] = field(default_factory=list)
     supported_by: dict[str, Any] | None = None
     inside_of: dict[str, Any] | None = None
     # the scores the detector gave its sightings under the labels they were not detected as
@@ -504,7 +518,7 @@ class MapObject:
                 "moved_from": self.moved_from, "published": self.published,
                 "misses": self.misses, "supported_by": self.supported_by,
                 "inside_of": self.inside_of,
-                "contradicted": self.contradicted, "last_verdict": self.last_verdict,
+                "contradicted": self.contradicted, "since": [list(v) for v in self.since],
                 "others": self.others, "masked": sorted(self.masked)}
 
     @staticmethod
@@ -516,7 +530,7 @@ class MapObject:
                          published=bool(d["published"]), misses=int(d["misses"]),
                          supported_by=d["supported_by"], inside_of=d["inside_of"],
                          contradicted=int(d.get("contradicted", 0)),
-                         last_verdict=d.get("last_verdict"),
+                         since=[Verdict(*v) for v in d.get("since", [])],
                          others={k: float(v) for k, v in d.get("others", {}).items()},
                          masked=set(d.get("masked", [])))
 
@@ -1140,10 +1154,63 @@ def assign_surface_ids(surfaces: list[Surface], known: list[dict[str, Any]], nex
 
 @dataclass
 class Struck:
-    """An object struck by an update and the keyframes that saw it gone (cloud carving)."""
+    """The place of an object an update saw gone, struck or moved, and the keyframes that saw it
+    gone (cloud carving)."""
 
     box: Box
     witnesses: list[View]
+
+
+@dataclass
+class Clearing:
+    """A ``Struck`` place as the map keeps it, for what is built again from its keyframes (the
+    cloud, ``AnchoredMap._refuse``; the grid's volume, ``service.derived``): the place's box and
+    its witnesses' keyframe ids. What a witness sees through goes when a keyframe added before
+    that witness put it there; what later ones put there stays. ``seen``: the keyframes that
+    detected the thing, each with its camera's centre as the box was measured."""
+
+    box: Box
+    frames: list[str]
+    seen: dict[str, list[float]] = field(default_factory=dict)
+
+    def place(self, centres: Mapping[str, Array]) -> Box:
+        """The box where it lies with the keyframes' cameras at ``centres``: a re-placement
+        (map.md §1) moves what the keyframes that detected the thing put there with them."""
+        moves = [centres[k] - np.asarray(c) for k, c in self.seen.items() if k in centres]
+        if not moves:
+            return self.box
+        return replace(self.box, centre=self.box.centre + np.median(moves, axis=0))
+
+    def to_json(self) -> dict[str, Any]:
+        return {"box": self.box.to_json(), "frames": self.frames, "seen": self.seen}
+
+    @staticmethod
+    def from_json(d: dict[str, Any]) -> Clearing:
+        return Clearing(Box.from_json(d["box"]), list(d["frames"]), dict(d.get("seen", {})))
+
+
+def witness(kid: str, T: Array, K: Intrinsics, depth: NDArray[np.float32]) -> View:
+    """A stored keyframe as a witness (``seen_through``): its pose and its depth alone."""
+    return View(kid, T, 0.0, K, depth, np.zeros((0, 0, 3), np.uint8), [])
+
+
+def seen_through(box: Box, witnesses: list[View], xyz: Array, grow: float) -> NDArray[np.bool_]:
+    """Which points ``xyz`` (map frame) lie in ``box`` grown by ``grow`` and are seen through by
+    one of ``witnesses``, by the tolerance that judged the object gone (``judge``)."""
+    out = np.zeros(len(xyz), bool)
+    inside = np.flatnonzero(box.contains(xyz, grow))
+    if not len(inside):
+        return out
+    for view in witnesses:
+        uf, vf, z = view.pixels(xyz[inside])
+        h, w = view.depth.shape
+        u, v = np.round(uf).astype(np.intp), np.round(vf).astype(np.intp)
+        ok = (uf >= 0) & (u >= 0) & (u < w) & (vf >= 0) & (v >= 0) & (v < h)
+        d = np.zeros(len(z))
+        d[ok] = view.depth[v[ok], u[ok]]
+        tau = np.maximum(SEEN_TAU_M, SEEN_TAU_REL * z)
+        out[inside[ok & (d > z + tau)]] = True
+    return out
 
 
 class ObjectMap:
@@ -1157,6 +1224,7 @@ class ObjectMap:
         self.next_surface_id = 1
         self.surfaces: list[Surface] = []
         self.created: set[int] = set()  # the ids the latest update gave (``update``)
+        self.cleared: list[Clearing] = []  # the places every update cleared, in their order
         self.floor_z: float | None = None  # the floor of the latest update (box grounding)
         self.floor_sigma = FLOOR_SIGMA_DEFAULT_M  # its height sigma (the floor band)
         # the image-confirmed keyframes (id, T_map_cam, intrinsics) the votes count views over
@@ -1176,6 +1244,7 @@ class ObjectMap:
         m.next_id = int(d["next_id"])
         m.surface_ids = list(d["surface_ids"])
         m.next_surface_id = int(d["next_surface_id"])
+        m.cleared = [Clearing.from_json(c) for c in d.get("cleared", [])]
         m.surfaces = [Surface(s["height_m"], s["polygon_m"], s["area_m2"], s["centre"],
                               s["bbox"], s["id"], float(s.get("height_se", 0.0)),
                               s.get("sigma_height_m"), s.get("sigma_polygon_m"))
@@ -1198,6 +1267,7 @@ class ObjectMap:
         tmp.replace(self.root / OBJECTS_NPZ)
         atomic_write_json(self.root / OBJECTS_JSON, {
             "objects": [o.to_json() for o in self.objects], "next_id": self.next_id,
+            "cleared": [c.to_json() for c in self.cleared],
             "surface_ids": self.surface_ids, "next_surface_id": self.next_surface_id,
             "surfaces": [{**s.body(), "centre": s.centre, "bbox": s.bbox,
                           "height_se": s.height_se} for s in self.surfaces]})
@@ -1215,20 +1285,52 @@ class ObjectMap:
                floor_sigma: float = FLOOR_SIGMA_DEFAULT_M,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
                = None, turned: Turned | None = None, scale_sigma_rel: float = 0.0,
-               asked: Sequence[str] = ()) -> list[Struck]:
-        """Fold the new keyframes ``views`` (request order) into the objects, on the
+               asked: Sequence[str] = (), order: dict[str, int] | None = None,
+               recall: Callable[[str], View | None] | None = None) -> list[Struck]:
+        """Fold the new keyframes ``views`` into the objects, on the
         map's floor estimate (``floor_z``, ``floor_sigma``: map.md §5); returns the
-        objects struck, for carving. ``cameras``: the map's keyframes that detect (as
+        places of the objects seen gone, for carving. ``order``: each keyframe's place in the
+        order of addition, a re-registered stored one's among them (else the order of
+        ``views``, after every earlier update's); ``recall``: a stored keyframe as a witness,
+        which also judges what only a re-registered keyframe added before it shows
+        (``_judge_later``). ``cameras``: the map's keyframes that detect (as
         ``finish`` takes them), against which each object's box as the update leaves it is
         masked (map.md §5 "Ignored pixels"); without them, the masking ``finish`` stored and
         the new views'. ``turned``: the keyframe pairs' measured rotations (``one_sight``).
         ``scale_sigma_rel`` and ``asked``, the client's labels: ``MapObject.trust``'s."""
         self.floor_z, self.floor_sigma = floor_z, floor_sigma
         self.objects = [o for o in self.objects if o.state != "struck"]
+        created: set[int] = set()
+        self.created = created
+        if not views:
+            return []
         wanted = frozenset(normalize_label(lab) for lab in asked)
-        events: dict[int, list[tuple[str, float, View]]] = {}
-        self.created = created = set()
+        events: dict[int, list[Verdict]] = {}
+        at = order or {}
+        by_kid = {v.kid: v for v in views}
+        new = [(v.kid, v.T, v.K, v.ignore) for v in views]
+        every = None if cameras is None else list({c[0]: c for c in [*cameras, *new]}.values())
+        centres = {kid: T[:3, 3] for kid, T, _, _ in every or new}
+
+        def rank(kid: str) -> int:
+            return at.get(kid, len(at) if kid in by_kid else -1)
+
+        def after_last(sightings: list[Sighting], verdicts: list[Verdict]) -> list[Verdict]:
+            """The ``verdicts`` on an object of the keyframes added after the last of its
+            ``sightings``, in the order of addition, whatever update brought each (map.md §5
+            "Movement and removal")."""
+            ev = sorted(verdicts, key=lambda e: rank(e.kid))
+            last = max((i for i, e in enumerate(ev) if e.what == "seen"), default=-1)
+            seen = max((rank(s.kid) for s in sightings), default=-1)
+            return [e for e in ev[last + 1:] if rank(e.kid) >= seen]
+
+        def stored(o: MapObject) -> list[Verdict]:
+            return [e for e in o.since if e.kid not in by_kid]
+
+        views = sorted(views, key=lambda v: rank(v.kid))
+
         for view in views:
+            sensor = view.depth_rel <= SENSOR_DEPTH_REL
             obs = observe(view, floor_z, floor_sigma)
             cands = [o for o in self.objects if o.box is not None]
             ids = match([(ob.label, ob.points, ob.centre) for ob in obs], cands,
@@ -1243,23 +1345,24 @@ class ObjectMap:
                     created.add(o.id)
                 else:
                     o = by_id[oid]
-                self._add(o, ob, floor_z)
-                if o.last_verdict == "gone":
+                now = rank(view.kid)
+                said = after_last([s for s in o.sightings if rank(s.kid) <= now], [
+                    e for e in stored(o) if rank(e.kid) < now] + events.get(o.id, []))
+                if said and said[-1].what == "gone":
                     o.contradicted += 1  # its depth said gone, the detector sees it
-                o.last_verdict = "seen"
-                events.setdefault(o.id, []).append(("seen", 1.0, view))
+                self._add(o, ob, floor_z)
+                events.setdefault(o.id, []).append(Verdict("seen", 1.0, view.kid, sensor))
                 seen.add(o.id)
             for o in cands:
                 if o.id not in seen:
                     verdict = judge(o, view)
                     if verdict is not None:
-                        o.last_verdict = verdict[0]
-                        events.setdefault(o.id, []).append((*verdict, view))
+                        events.setdefault(o.id, []).append(Verdict(*verdict, view.kid, sensor))
         self._merge(created, events, views, floor_z, turned)
-        struck: list[tuple[MapObject, list[View]]] = []
+        late = self._judge_later(events, by_kid, at, every, recall) if recall else set()
+        struck: list[MapObject] = []
+        places: list[Struck] = []
         dropped: set[int] = set()
-        new = [(v.kid, v.T, v.K, v.ignore) for v in views]
-        every = None if cameras is None else list({c[0]: c for c in [*cameras, *new]}.values())
         for o in self.objects:
             # its sightings and verdicts from the views that are views of it (map.md §5
             # "Ignored pixels": a view where it lies mostly in ignored pixels enters no view
@@ -1267,44 +1370,75 @@ class ObjectMap:
             hidden = masked_by(o, every) if every is not None \
                 else set(o.masked) | masked_by(o, new)
             viewed = [x for x in o.sightings if x.kid not in hidden]
-            ev = [e for e in events.get(o.id, []) if e[2].kid not in hidden]
+            new_ev = [e for e in events.get(o.id, []) if e.kid not in hidden]
+            seen_now = any(e.what == "seen" for e in new_ev)
+            o.since = ev = after_last(viewed, [e for e in stored(o) if e.kid not in hidden]
+                                      + new_ev)
             log.debug("object %d %s: %s", o.id, o.label,
-                      [(e[0], round(e[1], 2), e[2].kid) for e in ev])
-            last = max((i for i, e in enumerate(ev) if e[0] == "seen"), default=-1)
-            gone = [e for e in ev[last + 1:] if e[0] == "gone"]
-            place = sum(e[0] == "in_place" for e in ev[last + 1:])
-            o.misses += place
+                      [(e.what, round(e.share, 2), e.kid) for e in ev])
+            gone = [e for e in ev if e.what == "gone"]
+            place = sum(e.what == "in_place" for e in ev)
+            o.misses += sum(e.what == "in_place" and e in new_ev for e in ev)
             # one keyframe alone strikes only with a depth image: monocular depth sees past
             # glass and foliage (a tree behind a window, a window pane) from one view or another
-            alone = len(gone) == 1 and gone[0][1] >= GONE_ALONE and \
-                gone[0][2].depth_rel <= SENSOR_DEPTH_REL
+            alone = len(gone) == 1 and gone[0].share >= GONE_ALONE and gone[0].sensor
             sure = o.published or o.named(viewed, scale_sigma_rel, wanted)
             if gone and len(gone) > place and (len(gone) >= 2 or alone):
-                if not o.published and (len(viewed) < 2 or not sure):
-                    dropped.add(o.id)  # a single or doubtful detection seen gone was never there
+                if o.id in late or (not o.published and (len(viewed) < 2 or not sure)):
+                    # a single or doubtful detection seen gone was never there; what only old
+                    # images show, gone in the stored later ones, was never in the map
+                    dropped.add(o.id)
                 else:
                     o.published = True  # seen twice, then gone: listed once, as struck
-                    struck.append((o, [e[2] for e in gone]))
+                    struck.append(o)
+                if o.id in late or o.id not in dropped:
+                    assert o.box is not None
+                    found = [by_kid.get(e.kid) or (recall(e.kid) if recall else None)
+                             for e in gone]
+                    saw = [v for v in found if v is not None]
+                    c = Clearing(o.box, [v.kid for v in saw], {s.kid: s.cam for s in o.sightings})
+                    self.cleared.append(c)
+                    places.append(Struck(c.place(centres), saw))
                 continue
-            if last >= 0 and o.id not in created:
+            if seen_now and o.id not in created:
                 o.state, o.moved_from = "confirmed", None  # seen again where it is
             # an object is listed under a name one view is sure of (``MapObject.trust``), from two
             # keyframes, or from one that saw it whole (no fragment at the image's border) within
             # the range its depth is fused to, and scored it so (a label the client asked for
             # needs two views below that), and that no later one contradicts
-            if not o.published and last >= 0 and (len(viewed) >= 2 or (
+            if not o.published and seen_now and (len(viewed) >= 2 or (
                     o.misses == 0 and not gone and len(viewed) == 1
                     and not viewed[0].truncated and not viewed[0].beyond
                     and viewed[0].score >= TRUSTED_SCORE)) and sure:
                 o.published = True
         self.objects = [o for o in self.objects if o.id not in dropped]
-        self._moves([o for o, _ in struck], created)
-        out = []
-        for o, witnesses in struck:
+        self._moves(struck, created)
+        for o in struck:
             if o.state != "moved":
-                assert o.box is not None
                 o.state = "struck"
-                out.append(Struck(o.box, witnesses))
+        return places
+
+    def _judge_later(self, events: dict[int, list[Verdict]], by_kid: dict[str, View],
+                     at: dict[str, int],
+                     every: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None,
+                     recall: Callable[[str], View | None]) -> set[int]:
+        """The verdicts (into ``events``) of the stored keyframes (those of ``every`` that have
+        its place in view) on each object this update gave that only re-registered keyframes
+        added before them show: they were folded in without it. Returns these objects' ids."""
+        out: set[int] = set()
+        cams = None if every is None else {kid: Observer(T, K, 0.0, 0.0) for kid, T, K, _ in every}
+        for o in self.objects:
+            if o.id not in self.created or o.box is None:
+                continue
+            last = max(at.get(s.kid, len(at)) for s in o.sightings)
+            later = [kid for kid, k in at.items() if k > last and kid not in by_kid and (
+                cams is None or (kid in cams and cams[kid].sees(o.box.centre[None])))]
+            for view in map(recall, later):
+                verdict = None if view is None else judge(o, view)
+                if view is not None and verdict is not None:
+                    out.add(o.id)
+                    events[o.id].append(
+                        Verdict(*verdict, view.kid, view.depth_rel <= SENSOR_DEPTH_REL))
         return out
 
     def _add(self, o: MapObject, ob: Observation, floor_z: float | None) -> None:
@@ -1329,14 +1463,14 @@ class ObjectMap:
         o.points, o.source = o.points[sel], o.source[sel]
         self._fit(o, floor_z)
 
-    def _merge(self, created: set[int], events: dict[int, list[tuple[str, float, View]]],
+    def _merge(self, created: set[int], events: dict[int, list[Verdict]],
                views: list[View], floor_z: float | None, turned: Turned | None = None
                ) -> None:
         """Join each object this update ``created`` to the lower id it is one thing with
         (``one_thing``; with ``turned``, else ``one_sight``), the strongest pair first: a
         published id never goes. A keyframe that saw either has seen it (``events``); one that
         judged either judges the whole again."""
-        order = {id(v): i for i, v in enumerate(views)}
+        order = {v.kid: i for i, v in enumerate(views)}
         known: dict[tuple[int, int, int, int], float] = {}  # by ids and sightings
 
         def strength(a: MapObject, b: MapObject) -> float:
@@ -1357,13 +1491,13 @@ class ObjectMap:
             log.debug("object %d %s is %d %s", b.id, b.label, a.id, a.label)
             self._join(a, b, floor_z)
             ev = [*events.get(a.id, []), *events.pop(b.id, [])]
-            at = {order[id(e[2])]: e for e in ev if e[0] == "seen"}
-            for i in {order[id(e[2])] for e in ev} - set(at):
+            at = {order[e.kid]: e for e in ev if e.what == "seen"}
+            for i in {order[e.kid] for e in ev} - set(at):
                 verdict = judge(a, views[i])  # it judged one side of it: now the whole, once
                 if verdict is not None:
-                    at[i] = (*verdict, views[i])
+                    at[i] = Verdict(*verdict, views[i].kid,
+                                    views[i].depth_rel <= SENSOR_DEPTH_REL)
             events[a.id] = [at[i] for i in sorted(at)]
-            a.last_verdict = events[a.id][-1][0]
 
     def _join(self, a: MapObject, b: MapObject, floor_z: float | None) -> None:
         """Object ``b`` is ``a``: its sightings, points and votes are ``a``'s, its id goes."""
@@ -1397,9 +1531,11 @@ class ObjectMap:
 
     def _moves(self, struck: list[MapObject], created: set[int]) -> None:
         """A new object like one struck in this update (label, size, colour) is that object,
-        moved: it takes its id. Not one seen once beyond its keyframe's fused range, which is not
-        listed either: a passing car would go on as the next one far down the road."""
-        fresh = [o for o in self.objects if o.id in created and o.box is not None
+        moved: it takes its id. Not one seen gone too, which is not in the map either; nor one
+        seen once beyond its keyframe's fused range, which is not listed: a passing car would go
+        on as the next one far down the road."""
+        gone = {o.id for o in struck}
+        fresh = [o for o in self.objects if o.id in created - gone and o.box is not None
                  and (o.published or not all(s.beyond for s in o.sightings))]
         used: set[int] = set()
         for old in sorted(struck, key=lambda o: o.id):
@@ -1430,7 +1566,7 @@ class ObjectMap:
             old.votes = {k: old.votes.get(k, 0.0) + v for k, v in n.votes.items()}
             old.others = {k: old.others.get(k, 0.0) + n.others.get(k, 0.0)
                           for k in sorted(set(old.others) | set(n.others))}
-            old.misses = 0
+            old.misses, old.since = 0, n.since
             self.objects.remove(n)
 
     def _fit(self, o: MapObject, floor_z: float | None) -> None:
@@ -1454,23 +1590,19 @@ class ObjectMap:
             if 2 * len(leaves) >= len(seen):
                 o.box = max(leaves, key=lambda e: e[0])[1]
 
-    def carve(self, struck: list[Struck], xyz: Array) -> NDArray[np.bool_]:
+    def carve(self, struck: list[Struck], xyz: Array,
+              shown: Callable[[list[str], Array], NDArray[np.bool_]] | None = None
+              ) -> NDArray[np.bool_]:
         """The cloud points (``xyz``, map frame) to drop: inside a struck object's box (grown by
-        ``CARVE_GROW_M``) and seen through by one of its witnesses."""
+        ``CARVE_GROW_M``) and seen through by one of its witnesses, but for those that a keyframe
+        added after that witness shows there (``shown``: ``AnchoredMap.shown_after``)."""
         drop = np.zeros(len(xyz), bool)
         for s in struck:
-            inside = np.flatnonzero(s.box.contains(xyz, CARVE_GROW_M))
-            if not len(inside):
-                continue
-            for view in s.witnesses:
-                uf, vf, z = view.pixels(xyz[inside])
-                h, w = view.depth.shape
-                u, v = np.round(uf).astype(np.intp), np.round(vf).astype(np.intp)
-                ok = (uf >= 0) & (u >= 0) & (u < w) & (vf >= 0) & (v >= 0) & (v < h)
-                d = np.zeros(len(z))
-                d[ok] = view.depth[v[ok], u[ok]]
-                tau = np.maximum(SEEN_TAU_M, SEEN_TAU_REL * z)
-                drop[inside[ok & (d > z + tau)]] = True
+            at = np.flatnonzero(seen_through(s.box, s.witnesses, xyz, CARVE_GROW_M))
+            kids = [w.kid for w in s.witnesses]
+            stays = np.zeros((len(kids), len(at)), bool) if shown is None else shown(kids, xyz[at])
+            for w, there in zip(s.witnesses, stays, strict=True):
+                drop[at[seen_through(s.box, [w], xyz[at], CARVE_GROW_M) & ~there]] = True
         return drop
 
     # -- what the cloud says ------------------------------------------------------------------
@@ -1821,8 +1953,8 @@ def fuse_objects(am: AnchoredMap,
                  turned: Turned | None = None, asked: Sequence[str] = ()
                  ) -> tuple[ObjectMap, int]:
     """The objects of the new image-confirmed keyframes (``frames``: each placement, its ignore
-    mask, its image and its detections), fused in request order into the map's, then those of the stored keyframes this update re-registered
-    (``again``, their stored image's detections): struck objects carved from the cloud, then
+    mask, its image and its detections) and of the stored keyframes this update re-registered
+    (``again``, their stored image's detections), fused into the map's in the order of addition: struck objects carved from the cloud, then
     the surfaces, the relations and each object's votes over the confirmed keyframes that see
     it. A frame kept at its prior gives no object (map.md §2), but for the too-close exception
     (``Keyframe.detects``: kept only for too_close, with a metric prior; api.md §4), whose
@@ -1878,9 +2010,10 @@ def fuse_objects(am: AnchoredMap,
     floor, floor_sigma = am.floor()
     cameras = [(k.id, k.T, k.K, am.ignore_of(k.id)) for k in am.keyframes if k.detects()]
     struck = om.update(views, floor, floor_sigma, cameras=cameras, turned=turned,
-                       scale_sigma_rel=am.scale_summary()[1], asked=asked)
+                       scale_sigma_rel=am.scale_summary()[1], asked=asked,
+                       order=am._addition(), recall=am.witness)
     if struck:
-        am.cloud.drop(om.carve(struck, am.cloud.points()))
+        am.cloud.drop(om.carve(struck, am.cloud.points(), am.shown_after()))
     confirmed = am.confirmed()
     top = max((float(k.centre[2]) for k in confirmed), default=None)
     om.finish(am.cloud.points(), top,
@@ -1890,4 +2023,4 @@ def fuse_objects(am: AnchoredMap,
                for k in confirmed], am.scale_summary()[1],
               [(k.id, k.T, k.K_grid, k.withheld((k.K_grid.height, k.K_grid.width)))
                for k in am.keyframes if k.content_out is not None and k.K_grid is not None])
-    return om, len(om.records()["objects"])
+    return om, len(om.live())  # a struck one is no longer in the map (map.md §5)

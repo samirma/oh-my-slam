@@ -53,6 +53,13 @@ from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import navgrid, relocalize
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import AnchoredMap, recorded_scale_sigma, valid_depth
+from oh_my_slam.mapping.anchored_objects import (
+    CARVE_GROW_M,
+    Clearing,
+    seen_through,
+    witness,
+)
+from oh_my_slam.reconstruction.pointcloud import pixel_points
 from oh_my_slam.segmentation.api import DOOR_LABEL, door_leaf
 from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.cameras import Camera
@@ -340,8 +347,6 @@ class Derived:
                  if k not in by_name or not _occupies(by_name[k])
                  or navgrid.pose_moved(T, np.asarray(
                      by_name[k]["T_map_cam"]).reshape(-1).tolist())]
-        if stale:
-            vol = navgrid.Volume()
         depth_of: dict[str, NDArray[np.float32] | None] = {}
 
         def depth(f: dict[str, Any]) -> NDArray[np.float32] | None:
@@ -365,6 +370,18 @@ class Derived:
             ok: NDArray[np.bool_] = valid_depth(d) if f.get("content") else d > 0
             return ok if ok.any() else None
 
+        # the places the updates cleared (map.md §5 "Movement and removal"), those the volume
+        # has not cleared yet: what each witness sees through, once its own frame is in, but for
+        # what later frames show there. A frame to add from before a witness it has cleared by
+        # (re-registered since) would bring back what stood there: the volume is rebuilt
+        cleared = [Clearing.from_json(c) for c in record.get("cleared", [])]
+        centres = {f["internal"]: np.asarray(f["T_map_cam"], np.float64)[:3, 3]
+                   for f in frames if f.get("internal")}
+        done = {k for c in cleared[:vol.cleared] for k in c.frames}
+        upto = max((i for i, f in enumerate(frames) if f.get("internal") in done), default=0)
+        if stale or any(f["name"] not in vol.frames and usable(f) is not None
+                        for f in frames[:upto]):
+            vol = navgrid.Volume()
         # where the cameras that give it evidence stood (map.md §3 "contributing"), whatever
         # disc a request asks for; without a floor, their own cells (and the disc of a camera
         # whose height was sent)
@@ -373,17 +390,40 @@ class Derived:
             state.cameras)
         floor_z = record.get("floor_z_m")
         stood = navgrid.stood_places(stands, math.inf if floor_z is None else float(floor_z))
-        for f in frames:
+
+        def surface(f: dict[str, Any]) -> NDArray[np.int64]:
+            """The volume's voxels (flat index) that a frame's depth has a surface in."""
+            d, ok = depth(f), usable(f)
+            assert d is not None and ok is not None  # it is in the volume
+            K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
+            pts, _ = pixel_points(d, K, ok)
+            T = np.asarray(f["T_map_cam"], np.float64)
+            at, inside = vol._index(pts @ T[:3, :3].T + T[:3, 3])
+            return at[inside]
+
+        for i, f in enumerate(frames):
             ok = None if f["name"] in vol.frames else usable(f)
             d = depth_of.get(f["name"])
-            if ok is None or d is None:
-                continue
-            K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
-            assert internal is not None  # its depth came from it
-            rel = internal.depth_rel(f["internal"]) or navgrid.MONO_DEPTH_REL
-            # in the order of addition: what a later frame contradicts is removed (map.md §3)
-            vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok, rel,
-                          float(f.get("sigma_pos_m") or 0.0), stood)
+            if ok is not None and d is not None:
+                K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
+                assert internal is not None  # its depth came from it
+                rel = internal.depth_rel(f["internal"]) or navgrid.MONO_DEPTH_REL
+                # in the order of addition: what a later frame contradicts is removed (map.md §3)
+                vol.integrate(f["name"], d, K.K(), np.asarray(f["T_map_cam"], np.float64), ok, rel,
+                              float(f.get("sigma_pos_m") or 0.0), stood)
+            for c in cleared[vol.cleared:]:
+                if f.get("internal") in c.frames and (d := depth(f)) is not None \
+                        and not vol.empty:
+                    K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
+                    saw = witness(f["internal"], np.asarray(f["T_map_cam"], np.float64), K, d)
+                    at, P = vol.hits()
+                    at = at[seen_through(c.place(centres), [saw], P,
+                                         max(CARVE_GROW_M, vol.voxel / math.sqrt(2)))]
+                    for later in frames[i + 1:]:
+                        if len(at) and later["name"] in vol.frames:
+                            at = at[~np.isin(at, surface(later))]
+                    vol.unhit(at)
+        vol.cleared = len(cleared)
         # every camera stands inside the grid, even one whose depth gave nothing (all unknown)
         # (a frame kept at a prior its images contradict stands nowhere: map.md §6, P30b)
         placed = [f for f in frames if not f.get(NO_STAND)]

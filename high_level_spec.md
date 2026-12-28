@@ -67,12 +67,12 @@ used.
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
 | C6 | To reject an update automatically when it would damage the map. | Quality report and `accept_if` gate (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
-| C8 | Where the camera is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
+| C8 | Where the camera of each image it sends is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
 | C9 | Where the robot can go: free, occupied and unknown floor, the frontiers, rooms and doorways. | Navigation grid (map.md §6) |
 | C10 | The objects of the scene: what, where, how big, their real colour, whether they moved. | Object records (map.md §5) |
 | C11 | What the camera sees now, without changing the map: objects, points, and a range scan. | Frame analysis (api.md §7) |
 | C12 | Locate, frame analysis and dry runs answered within seconds even while an update runs. | Inference priority; lanes required once `O3` is claimed (inference.md) |
-| C13 | A map that shows what is there now: a later observation wins over an earlier one. | Update semantics (map.md §3) |
+| C13 | A map that shows what is there now: a later observation wins over an earlier one, and what it shows to be gone is no longer in the map. | Update semantics (map.md §3, §5); example in api.md §11 |
 | C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
 
 **Operator contract** (oms/2.20). Each row is something the operator needs in order to check
@@ -88,7 +88,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
 | U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
 | U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
-| U9 | To see where the camera of an image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate an image (ui.md §13), locate (api.md §6) |
+| U9 | To see where the camera of each image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate images (ui.md §13), locate (api.md §6) |
 | U10 | To follow the map as updates arrive, and to see where the camera of the last one stood. | Current state (ui.md §3); last camera (ui.md §14), over the jobs of api.md §4, §10 |
 
 ## 3. Frames and units
@@ -155,8 +155,8 @@ commit replaces as a whole. No request can ask for an earlier state, compare wit
 * **Camera poses.** The only camera pose a request carries or an answer gives is that of an image
   of the request itself (for a job, of the update that made it). The camera poses of earlier
   requests are the mapper's internal working data: no request asks for them, and no answer, image
-  or list gives them. The console shows two cameras at most: that of an image the operator gives
-  (ui.md §13), and that of the map's last update, read from that update's own job (ui.md §14). A
+  or list gives them. The console shows only the cameras of the images the operator gives
+  (ui.md §13) and that of the map's last update, read from that update's own job (ui.md §14). A
   camera's mount on the robot's body (`T_body_cam`) is no such pose: it does not say where the
   camera stood.
 * A map is deleted only by its delete request.
@@ -219,6 +219,7 @@ own time, and a later one may have removed what it added.
 | oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the summary's `bounds_m` covers the cloud alone, and the bird's-eye image the cloud and the object footprints; neither covers a camera | api.md §4; map.md §1, §6, §8 |
 | oms/2.27 | Meaning change accepted within a minor because the single client is updated in step: on a map with neither priors nor a camera height, `floor_z_m` is the lowest large plane within a step of the nearest one below the cameras, no longer the lowest of all. No new shape | map.md §6 |
 | oms/3.0 | Map versions are removed: a map has one current state, named by `updated_at` where an answer named a version, and in a job. Removed: `GET /api/maps/{name}/versions`, `POST /api/maps/{name}/revert`, `?version`, locate's `version`, every map version number in an answer (those of a job, an object and its relations included), `kept_versions`, `--keep-versions`. `map_unreadable` replaces `version_gone` | map.md §1, §2, §5; api.md §2, §4–§6, §9, §10; ui.md §3 |
+| oms/3.1 | Meaning change accepted within a minor because the single client is updated in step: `objects` in the map summary and the map list no longer counts `struck` records. An object is seen gone by images of several updates together, no longer of one only, and its place is cleared from the grid as from the cloud. No new shape: the console locates several images at once | map.md §5; api.md §10; ui.md §13 |
 
 ## 8. Concurrency and latency
 

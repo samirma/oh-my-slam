@@ -87,7 +87,14 @@ def render() -> str:
         "`?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. "
         "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, "
         "and `scale_check`, the sent camera heights against the frames' own floor heights "
-        "(ratio near 1: they agree).",
+        "(ratio near 1: they agree). Every image sent has its own entry, in the order sent, and "
+        "its camera's pose unless it is `rejected`.",
+        "",
+        "The latest images win. An object they show gone from its place (two of them, or one with "
+        "a depth image, in one update or several) is `struck` in "
+        "`GET /api/maps/{name}/objects`: it is no longer in the map, its points and its obstacle "
+        "are gone, `objects` in the map's summary does not count it, and the next update drops "
+        "the record. Do not act on a `struck` object.",
         "",
         "The priors of a map's first update must be level (z up, against gravity). When the photos "
         "show otherwise the job is `rejected` with `priors_not_level` and no map is made: "
@@ -106,11 +113,20 @@ def render() -> str:
         "```",
         "",
         "`POST /api/maps/{name}/locate` gives each frame's pose in the map (`frames[]`, with its "
-        "sigmas and `ambiguity`) and leaves the map as it is. `update_map` is for you and for the "
+        "sigmas and `ambiguity`), one entry per image in the order sent, and leaves the map as it "
+        "is: use it to ask where one or several images were taken. `update_map` is for you and for the "
         "operator's console alike; you need not use it. With `update_map: true` "
         "locate also queues an ordinary update with the same frames, those it rejected "
         "included: the answer's `job` is that update, to poll as any other; its `inputs[]` give "
         "each frame's status and committed pose.",
+        "",
+        "```sh",
+        "# where two images were taken, the map unchanged (cameras the map knows need not be sent)",
+        "curl -s http://HOST:9091/api/maps/home/locate \\",
+        "  -F 'request={\"frames\":[{\"name\":\"q1\",\"image\":\"q1\",\"camera_id\":\"head\"},"
+        "{\"name\":\"q2\",\"image\":\"q2\",\"camera_id\":\"head\"}]};type=application/json' \\",
+        "  -F q1=@q1.jpg -F q2=@q2.jpg",
+        "```",
         "",
         "`POST /api/frames/analyse` analyses one frame and changes nothing: `outputs` chooses "
         "`objects`, `masks`, `points`, `range_scan`, `depth` and `depth_sigma`; `labels` are "

@@ -268,8 +268,8 @@ def test_a_judged_job_keyframe_fuses_its_content_at_its_floor_scale(
     monkeypatch.setattr(AnchoredMap, "floor_check", check)
     fused: list[np.ndarray] = []
     real_fuse = AnchoredMap._fuse
-    monkeypatch.setattr(AnchoredMap, "_fuse", lambda self, img, ig, kf, depth, Kg: (
-        fused.append(depth), real_fuse(self, img, ig, kf, depth, Kg)))
+    monkeypatch.setattr(AnchoredMap, "_fuse", lambda self, img, ig, kf, depth, Kg, *gone: (
+        fused.append(depth), real_fuse(self, img, ig, kf, depth, Kg, *gone)))
     m.update([frame("f1", walk[1])], lambda _: None)
     k1 = next(k for k in m.confirmed() if k.name == "f1")
     assert k1.stereo_judged and k1.floor_factor is not None

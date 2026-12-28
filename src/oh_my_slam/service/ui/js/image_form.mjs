@@ -78,6 +78,19 @@ export class ImageForm {
     this.changedContent();
   }
 
+  // The images as they are sent (blobOf), in order: the upright copies are made first, since the
+  // request limit is judged on the sizes sent.
+  async blobs(g, signal) {
+    const out = [];
+    const { items } = this;
+    for (const [k, item] of items.entries()) {
+      if (g.turned[k] && !item.turned) this.tell(this.t('step_turning', { n: k + 1, of: items.length }));
+      out.push(await this.blobOf(item, g.turned[k]));
+      if (signal.aborted) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
+    }
+    return out;
+  }
+
   // The images as they would be sent, and what keeps them from being sent: {frames, items, groups,
   // cameras, height, sigma, problems (texts), ...}.
   gather() {

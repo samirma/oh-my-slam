@@ -8,8 +8,8 @@ console and the two reads it needs (api.md §10) are group **O11**, added in oms
 The console is a web page, served by `server.sh`, on which the **operator** (the person who runs
 the robot) checks the map the robot acts on: what it holds, how far its numbers can be
 trusted, what each update did to it and where the last one was seen from (§14), and what the
-service is doing. The operator also makes, extends and deletes maps on it (§12), and locates an
-image in one (§13).
+service is doing. The operator also makes, extends and deletes maps on it (§12), and locates
+images in one (§13).
 
 * **Not a second client.** The console adds no map feature. Everything it shows comes from the
   public API of api.md: the reads the skill's scripts use, the two operator reads (api.md §10)
@@ -18,7 +18,7 @@ image in one (§13).
 * **Changes only on request.** The console changes a map only by the actions of §12 and by
   the update option of §13, each started by the operator; viewing changes nothing. It sends no
   frame analysis.
-* **Two cameras.** The only cameras a view, list or panel shows are that of an image the operator
+* **Cameras.** The only cameras a view, list or panel shows are those of the images the operator
   gives (§13) and that of the map's last update (§14; high_level_spec.md §5, Camera poses). The
   map's keyframes appear only as counts and by name.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
@@ -51,7 +51,7 @@ image in one (§13).
   still works: reads of a map never need it (inference.md).
 * **Capability.** `GET /api/health` lists `O11` when `/ui/` and the operator reads are served.
   The console reads `capabilities` and disables, with the reason, a part whose group is
-  missing: the last camera (O3 or O3-jobs), locating an image (O5), grid and points (O6), objects
+  missing: the last camera (O3 or O3-jobs), locating images (O5), grid and points (O6), objects
   (O8), the actions of §12 and the update option of §13.
 * **Access.** As the API: the LAN is trusted, there is no authentication (api.md §1). The
   console gives no right the API does not: whoever can open it can already change a map through
@@ -94,7 +94,7 @@ image in one (§13).
 * **Raw body.** Every panel can show the JSON body it was drawn from, `schema` included. The
   base64 text of a binary array (`data`, api.schema.json `Binary`) may be cut to its first
   characters, with its full length stated beside it. The `T_map_cam` of a job's `inputs[]` is left
-  out, and the panel says so, but for the input image's own (§7, §13) and, in the last camera's
+  out, and the panel says so, but for the input images' own (§7, §13) and, in the last camera's
   panel, that camera's own (§14). No other value is shortened or left out.
 * **Later minors.** A field the console does not know is shown in its panel by name with its
   raw value, and an enum value it does not know as that value; neither is dropped. Removing a
@@ -130,14 +130,15 @@ The map seen from above: map +x to the right, +y up, as the bird's-eye image.
     passage to an unobserved side is marked, and each leaf's `polygon_m` is drawn, an intruding
     one highlighted;
   * **frontiers**: `centre_m` with `length_m`;
-  * **input image**: the camera of the image located (§13), a mark with a tick along its heading
+  * **input images**: the camera of each image located (§13), a mark with a tick along its heading
     (§6), its name, and an optional circle of radius `sigma_pos_m`;
   * **last camera**: the camera of the map's last update (§14), with the same parts in a mark of
     its own; its switch is that of §14;
   * the map origin with its axes, a scale bar, and optional 1 m lines.
-* **Labels.** A label that would overlap another is left out, and the legend says so. Passages
-  keep theirs first, then regions, objects, surfaces and frontiers. The label of the selected
-  item and of the one under the pointer is always drawn.
+* **Labels.** A label that would overlap another is left out, and the legend says so. The input
+  images' cameras keep theirs first, in the order sent, then the last camera, passages, regions,
+  objects, surfaces and frontiers. The label of the selected item and of the one under the pointer
+  is always drawn.
 * **Accuracy.** An overlay is drawn within one screen pixel of its map position at every zoom. On
   the `image` base layer the overlays therefore lie on the footprints the bird's-eye image
   already draws.
@@ -167,7 +168,7 @@ The map in three dimensions, z up.
 * **Closer look.** On request, one more read at `voxel_m` 0.01 inside a 1 m cube centred on the
   selected object, or on the view's centre, drawn with the overview. One such box at a time. This
   is how an object to be grasped is checked.
-* **Input image.** The camera of the image located (§13) as a frustum from its `T_map_cam` and
+* **Input images.** The camera of each image located (§13) as a frustum from its `T_map_cam` and
   the `fx`, `fy`, `cx`, `cy`, `width` and `height` it was sent with (distortion is not drawn), in
   the colour of the plan view.
 * **Last camera.** The camera of the map's last update (§14) from its `T_map_cam`, in the colour
@@ -176,7 +177,7 @@ The map in three dimensions, z up.
   no frustum.
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
-* **Layers.** The input image's camera, the object boxes and the object labels are each switched
+* **Layers.** The input images' cameras, the object boxes and the object labels are each switched
   on or off (on by default), and the last camera by the switch of §14; what is hidden cannot be
   picked and has no legend entry. The size of the points on the screen can be set, from 1 to 8 px.
 * **References.** The floor at `floor_z_m` as 1 m squares, and the map axes at the origin:
@@ -185,14 +186,14 @@ The map in three dimensions, z up.
   default, and with the slider fully raised, no point is hidden: the view shows the map's full
   height, also after it has grown taller.
 * **Moving about.** Orbit with z kept up, pan, zoom, a top view and a fit to the bounds. A
-  click selects an object or either camera (§14 when both are at one place).
+  click selects an object or a camera (§14 when the last one is at an input image's place).
 * **Another map.** Selecting another map clears everything of the previous one at once, in this
-  view and in the plan, both cameras included, and fits the view to the new map's bounds when
+  view and in the plan, the cameras included, and fits the view to the new map's bounds when
   they are read. A commit of the same map leaves pan, zoom and orbit as they are, in both views.
 
 ## 6. Detail panels
 
-* **Camera pose**, of the input image (§13) and of the last camera (§14). `sigma_pos_m` and
+* **Camera pose**, of an input image (§13) and of the last camera (§14). `sigma_pos_m` and
   `sigma_rot_deg`, and from `T_map_cam`, with f, r and d the camera's z, x and y axes in the map
   frame:
   * position x, y, z, and height above the floor, z − the summary's `floor_z_m`;
@@ -230,7 +231,7 @@ The map in three dimensions, z up.
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
   `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
   it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
-  image's (§13): the last camera's pose is in its own panel (§14).
+  images' (§13): the last camera's pose is in its own panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
@@ -283,7 +284,7 @@ The console must never slow the robot's client. These limits hold per open page.
   * An answer is kept in the page, and the same read is not sent again while its `updated_at` is
     the map's current one (§3).
   * A map whose `created_at` changed was deleted and made again by another client. Nothing read
-    from the earlier one is kept, its input image (§13) and last camera (§14) included: the
+    from the earlier one is kept, its input images (§13) and last camera (§14) included: the
     console says so and shows the new one.
   * After a commit the open part's heavy reads are sent again no more often than once every 5 s,
     and the points read no more often than once every 30 s. Until then the part is stale (§3).
@@ -306,14 +307,14 @@ The console must never slow the robot's client. These limits hold per open page.
 * **Theme.** A dark page on the background `#1d2027`, the one the objects' display colours are
   defined against (`README.md`, Display colours). The page's text has a contrast of at least
   4.5:1 with its background, and its controls and legend marks at least 3:1. The console's own
-  palette (grid states, the two cameras, the two colour scales) is recorded in
-  `README.md`.
+  palette (grid states, the input images' cameras, the last camera, the two colour scales) is
+  recorded in `README.md`.
 * **Grid states.** The colours of unknown, free and occupied cells differ pairwise by a
   contrast of at least 3:1.
 * **Over a base layer.** A base layer has light and dark places. Every mark, line and label
   drawn over one has an edge of the opposite lightness, so it reads on both.
 * **Never by hue alone.** In every view that draws them, states that matter are also told
-  apart by shape, fill or dash: the input image's camera and the last camera, whether each is
+  apart by shape, fill or dash: an input image's camera and the last camera, whether each is
   stale, whether the last camera's pose is `kept_at_prior`, partial extents, `struck` and `moved`
   objects, drops, free cells whose floor was not observed, narrow passages.
 * **Legends.** Every layer and overlay that is on has its legend on the screen, with units.
@@ -361,7 +362,7 @@ They are tested in three ways.
   * the bird's-eye image's place and `updated_at` read from the PNG's own text metadata, also when
     a commit between the two reads gave the metadata read another `pixel_to_map` and `updated_at`;
   * heading, pitch, roll and height of §6, the near-vertical case included;
-  * an object's footprint and box corners, and the input image's frustum corners;
+  * an object's footprint and box corners, and an input image's frustum corners;
   * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
     stays when another is selected, their `updated_at` and object counts equal, or when it is made
     again under its name (§9);
@@ -381,10 +382,13 @@ They are tested in three ways.
     a map name, a priors file, labels and a height; the request built, valid against the
     schema; the split, its order and its stop at a failure; what disables each write; the
     dialogs' confirmations, a single submission, and the content kept after an error;
-  * of §13: the request built with the option off and on, valid against the schema; the pose
-    drawn after each outcome of the locate and of the job, a job the gate rejected with a pose in its input included; an error
-    and a missing answer, which draw nothing new; what clears it and what marks it stale; the
-    form emptied by the job's commit whatever is drawn by then, and kept when changed since;
+  * of §13: the request built for one image and for several, with the option off and on, valid
+    against the schema; images over the request limit; for one image and for several with
+    different outcomes, the list, the part shown and the pose drawn after each outcome of the
+    locate and of the job, a job the gate rejected with a pose in its input included; an error
+    and a missing answer, which draw nothing new; what clears them, all together, and what marks
+    each stale, one that the job did not place beside others that it did included; the form emptied
+    by the job's commit whatever is drawn by then, and kept when changed since;
   * of §14: the job and the image chosen from a job list and a job, with rejected, failed,
     cancelled and active jobs, a newest job that placed no image, a last input that was rejected,
     and a job of a deleted map of the same name; each reason there is none, with the list or the
@@ -399,10 +403,10 @@ They are tested in three ways.
     draws, within 2 pixels of the image (measured with one image pixel drawn as one screen
     pixel: the image's own outline is no finer than its pixels);
   * a map with neither an input image nor a last camera shows no camera in the plan, in 3-D or in
-    a list; an image located without the option shows its camera in both views and leaves the
-    map's `updated_at` as it was; with the option its job is in the jobs view, and after the
-    commit the pose drawn is the job's, with the last camera at the same place and the panel of
-    each within reach; a rejected image shows its reason and no camera;
+    a list; two images located together without the option show both cameras in both views and
+    leave the map's `updated_at` as it was; with the option their job is in the jobs view, and
+    after the commit both poses drawn are the job's, with the last camera at the place of the last
+    image sent and the panel of each within reach; a rejected image shows its reason and no camera;
   * after an update sent by another client the last camera is drawn in both views, with its legend
     entry and panel, and the views show the new state; a second update moves both on, with no
     action of the operator. Switched off in one view, the camera is gone from both, also after a
@@ -482,41 +486,50 @@ is selected and nothing read from the deleted one is kept.
 **Dialogs.** Modal: the focus stays inside, Escape closes, and the focus returns to the control
 that opened the dialog.
 
-## 13. Locating an image
+## 13. Locating images
 
-"Locate an image" shows where the camera of one image stands in the chosen map (U9), by the locate
-of api.md §6.
+"Locate images" shows where the camera of each image given stands in the chosen map (U9), by the
+locate of api.md §6.
 
-* **Input.** One JPEG or PNG, with its camera and an optional prior, all as in the update form
-  (§12: Images, Orientation, Cameras, Priors).
-* **Add this image to the map.** A control, off by default: it is the request's `update_map`.
-  * Off, the image is only located, and the map does not change.
-  * On, it is located and also sent as an update. The rules of §12 for an
-    update then apply: the active jobs and their confirmation, and an unavailable action.
+* **Input.** One or more JPEG or PNG files, with their cameras and optional priors, all as in the
+  update form (§12: Images, Orientation, Cameras, Priors), without its warning about a camera
+  turning on the spot. They go in one request: when they exceed the service's request limit nothing
+  is sent, and the form says so.
+* **Add these images to the map.** A control, off by default: it is the request's `update_map`.
+  * Off, the images are only located, and the map does not change.
+  * On, they are located and also sent as one update. The rules of §12 for an update then apply: the
+    active jobs and their confirmation, and an unavailable action.
 * **Sending.** Only when the operator presses the control, once.
 * **Errors.** The Errors rule of §12 applies to every locate, with the option on or off, and
   nothing new is drawn. With the option on, a request that got no answer is told as one that may
   have started a job.
-* **Located.** The camera is drawn in the plan (§4) and in 3-D (§5), in a colour no other mark
-  has. Its panel gives the image's name, the `updated_at` it was located at, the camera pose with its
-  sigmas (§6) and `ambiguity`. A non-null `ambiguity` is a warning in plain words, with the
-  distance and angle to the other place that fits.
-* **Rejected.** The `reason` is told in plain words and nothing is drawn.
+* **Located.** The camera of every located image is drawn in the plan (§4) and in 3-D (§5), all in
+  one colour that no other mark has, each with its name (§4, Labels).
+* **Rejected.** The `reason` is told in plain words and nothing is drawn for that image.
+* **Panel.** With several images, a list gives every image of the request, in the order sent, with
+  what came of it, and says how many were located. Choosing one in the list, or its camera in a
+  view, shows that image's part. Until one is chosen, the part shown is that of the first located
+  image, or of the first image when none was located. An image alone is shown without a list. An
+  image's part gives its name, the `updated_at` it was located at, the camera pose with its sigmas
+  (§6) and `ambiguity`. A non-null `ambiguity` is a warning in plain words, with the distance and
+  angle to the other place that fits.
 * **With the update.** The job is shown in the jobs view (§7).
-  * Once it commits with a pose for the image, the pose drawn is the job's: its `T_map_cam` and
-    sigmas, as of the job's `updated_at`, with the input's `status` in plain words. This holds for an
-    image that locate rejected too. The job gives no `ambiguity`: the locate's stays, marked as
-    the locate's.
-  * When the job ends without committing a pose for the image (the job rejected, failed or
+  * Once it commits with a pose for an image, the pose drawn for it is the job's: its `T_map_cam`
+    and sigmas, as of the job's `updated_at`, with the input's `status` in plain words. This holds
+    for an image that locate rejected too. The job gives no `ambiguity`: the locate's stays, marked
+    as the locate's.
+  * When the job ends without committing a pose for an image (the job rejected, failed or
     cancelled, or the image rejected), the panel says why, and that the image was not added. The
     pose a rejected job would have committed (api.md §4) is not drawn. A located pose stays drawn.
-  * The job is followed to its end, also once the image is cleared or replaced or another map is
+  * The job is followed to its end, also once the images are cleared or replaced or another map is
     chosen: its commit empties the form (§12, Errors), unless the operator has changed the form
-    since. The notice and the panel tell only of the image still drawn.
-* **Stale.** The camera is marked stale once the map's `updated_at` is later than that of its pose:
+    since. Outside the jobs view, the console tells what the job did only for images not yet
+    cleared, the rejected ones included.
+* **Stale.** A camera is marked stale once the map's `updated_at` is later than that of its pose:
   the image is not located again by itself.
-* **Cleared** by the operator, by another image, or by choosing another map. It is not part of the
-  URL's fragment (§3).
+* **Cleared**, all of them together, by the operator, by the answer to the next locate, whatever
+  its images' status, or by choosing another map. An error or a missing answer clears nothing.
+  They are not part of the URL's fragment (§3).
 
 ## 14. Last camera
 
@@ -538,12 +551,11 @@ update; normally it is the robot's.
   operator. No earlier camera, trail or list of them is shown.
 * **Drawing.** In the plan (§4) and in 3-D (§5), in a colour and a shape that no other mark has. A
   `kept_at_prior` pose is drawn as less certain, in a way that differs from stale.
-* **Both cameras at one place.** This is the normal result of adding the located image to the map
-  (§13): its job is then the last update. Both cameras are drawn, each with its legend entry. The
+* **At an input image's place.** This is the normal result of adding located images to the map
+  (§13): their job is then the last update. Both cameras are drawn, each with its legend entry. The
   last camera's mark is the larger in the plan and lies under the input image's there; in 3-D it
-  covers only the centre of the input image's frustum; so both are seen. If their labels overlap,
-  the input image's is kept (§4, Labels). A click where both lie selects the input image's camera;
-  the line beside the switch opens the last camera's panel.
+  covers only the centre of the input image's frustum; so both are seen. A click where both
+  lie selects the input image's camera; the line beside the switch opens the last camera's panel.
 * **Panel.** Opened by selecting the camera in either view, or by the line beside the switch; the
   selection is not part of the URL's fragment. It gives the image's name; its `status`, `reason`
   and `detail` in plain words, and for `kept_at_prior` that the images did not confirm the pose;

@@ -1,26 +1,24 @@
-// The form that locates one image in the chosen map (ui.md §13), made of the update form's images,
-// cameras, height and priors (image_form.mjs). Its one option also sends the image as an update.
+// The form that locates images in the chosen map (ui.md §13), made of the update form's images,
+// cameras, height and priors (image_form.mjs). Its one option also sends them as an update.
 
 import { append, button, fill, h } from './dom.mjs';
 import { redraw } from './dialogs.mjs';
 import { ImageForm } from './image_form.mjs';
-import { locateRequest, multipart, writeOff } from './compose.mjs';
-import { LocatedImage } from './located.mjs';
+import { byFileName } from './images.mjs';
+import { fitsOne, locateRequest, multipart, writeOff } from './compose.mjs';
+import { LocatedImages } from './located.mjs';
 
 export class LocateForm extends ImageForm {
   clear() {
     super.clear();
-    this.adding = false; // "Add this image to the map": the request's update_map
+    this.adding = false; // "Add these images to the map": the request's update_map
     this.error = null; // the last request's failure, in words
   }
 
-  // One image: another takes its place (one that is refused does not).
-  async add(files) {
-    await super.add(files.slice(0, 1));
-    if (this.items.length > 1) this.remove(this.items.slice(0, -1));
-    if (files.length < 2) return;
-    this.refused.push(this.t('locate_one_image'));
-    this.refresh();
+  // In the natural order of the file names, as an update's: with the option on a later one wins.
+  sort() {
+    this.items.sort((a, b) => byFileName(a.file.name, b.file.name));
+    this.changedContent();
   }
 
   edited() {
@@ -45,19 +43,15 @@ export class LocateForm extends ImageForm {
     if (this.busy || this.reason()) return;
     const g = this.gather();
     const { app, map, adding, edits } = this;
-    const [item] = this.items;
-    const [frame] = g.frames;
-    const request = locateRequest(frame, { ...g, update: adding });
     this.busy = new AbortController();
     this.error = null;
     let sent = false; // the whole request left the page: it may have been received
     try {
-      if (g.turned[0] && !item.turned) this.tell(this.t('step_turning', { n: 1, of: 1 }));
-      const blob = await this.blobOf(item, g.turned[0]);
       const { signal } = this.busy;
-      if (signal.aborted) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
+      const blobs = await this.blobs(g, signal);
+      if (!fitsOne(blobs.map((b) => b.size))) throw Object.assign(new Error(this.t('locate_too_large')), { tooLarge: true });
       this.tell(this.t('step_sending', { percent: 0 }));
-      const body = await app.sendLocate(map, multipart(request, [blob]), { signal, onProgress: (n, total) => {
+      const body = await app.sendLocate(map, multipart(locateRequest(g.frames, { ...g, update: adding }), blobs), { signal, onProgress: (n, total) => {
         const percent = total ? Math.floor((n / total) * 10) * 10 : 0;
         sent = percent >= 100;
         const step = sent ? this.t('step_locating') : this.t('step_sending', { percent });
@@ -65,8 +59,8 @@ export class LocateForm extends ImageForm {
       } });
       this.busy = null;
       this.step = '';
-      const camera = g.cameras[frame.cameraId] ?? g.known[frame.cameraId];
-      app.showLocated(new LocatedImage({ map, name: frame.name, camera, body, added: () => this.committed(edits) }));
+      const images = g.frames.map(({ name, cameraId }) => ({ name, camera: g.cameras[cameraId] ?? g.known[cameraId] }));
+      app.showLocated(new LocatedImages({ map, images, body, added: () => this.committed(edits) }));
       if (this.done === this.edits) this.committed(edits); // by an earlier job, meanwhile
       if (this.modal) this.modal.close();
     } catch (exc) {
@@ -78,6 +72,7 @@ export class LocateForm extends ImageForm {
 
   // A failure in words. One that left the page without an answer may have started a job.
   failure(exc, sent) {
+    if (exc.tooLarge) return exc.message;
     const stopped = Boolean(exc) && exc.name === 'AbortError';
     if (stopped && !(sent && this.adding)) return null;
     if (stopped || exc.code === 'unreachable') return this.t(this.adding ? 'locate_unanswered_update' : 'locate_unanswered', { error: exc.message });
@@ -115,7 +110,7 @@ export class LocateForm extends ImageForm {
     fill(this.modal.title, t('locate_title', { map: this.map }));
     fill(this.modal.foot, this.el.status, this.el.actions);
     fill(this.modal.body,
-      h('section', {}, h('p', { class: 'muted' }, t('locate_help')), h('label', { class: 'drop' }, t('locate_image_label'), ' ', this.imagePicker()), this.el.note, this.el.list),
+      h('section', {}, h('p', { class: 'muted' }, t('locate_help')), h('label', { class: 'drop' }, t('locate_image_label'), ' ', this.imagePicker({ multiple: true })), this.el.note, this.el.list),
       h('section', {}, this.el.option, this.el.jobs),
       h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('locate_camera_help')), this.el.cameras, this.heightPart(t('locate_height_title'), t('locate_height_help'))),
       h('section', {}, h('h3', {}, t('locate_prior_title')), h('p', { class: 'muted' }, t('priors_help')), this.priorsPicker(), this.el.priors),

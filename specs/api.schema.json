@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/3.0. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/3.1. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
@@ -1791,7 +1791,8 @@
           "type": "integer"
         },
         "objects": {
-          "type": "integer"
+          "type": "integer",
+          "description": "The number of the map's objects, struck records left out (map.md section 5)."
         },
         "cameras": {
           "type": "object",
@@ -3915,7 +3916,7 @@
         "objects": {
           "type": "integer",
           "minimum": 0,
-          "description": "The map's object records, as the map summary's objects."
+          "description": "The number of the map's objects, struck records left out (map.md section 5), as the map summary's objects."
         },
         "running_job": {
           "type": [

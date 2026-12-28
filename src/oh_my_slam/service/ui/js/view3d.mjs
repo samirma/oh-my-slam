@@ -1,5 +1,5 @@
 // The 3-D view (ui.md §5): the fused points of one points read over the summary's bounds, the
-// input image's camera as a frustum, the last camera as its position and direction, the objects as
+// input images' cameras as frustums, the last camera as its position and direction, the objects as
 // boxes, the floor and the map axes, in hand-written WebGL 2 (README "Operator console"). z is kept up.
 
 import * as g from './geom.mjs';
@@ -7,7 +7,7 @@ import * as fmt from './format.mjs';
 import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, orbitKey, perspective, project } from './mat.mjs';
 import { button, fill, h } from './dom.mjs';
 import { boundsOf, colourOf, listOf, textColour } from './fields.mjs';
-import { LAST, cameraLabel, cameraWords } from './last_camera.mjs';
+import { LAST, cameraLabel, cameraWords, drawnAlike, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
 import { PALETTE } from './plan.mjs';
 
@@ -35,7 +35,7 @@ void main() {
   colour = vec4(vColour, 1.0);
 }`;
 const GREY = [0.55, 0.55, 0.55];
-const FRUSTUM_M = 0.25; // the depth of the input image's frustum
+const FRUSTUM_M = 0.25; // the depth of an input image's frustum
 // The last camera's mark (ui.md §5), in pixels: its triangle's radius, where the tick along its
 // direction ends, and the ring of a selected one. The direction is seen from AHEAD_M along it.
 const MARK_PX = { r: 11, tick: 30, ring: 16 };
@@ -95,7 +95,7 @@ export class View3d {
         h('label', {}, 'Points colour ', this.colourSelect),
         h('label', {}, 'Point size ', this.sizeInput, this.sizeText),
         h('label', {}, 'Clip above ', this.clipInput),
-        layer('image', 'input image'), layer('boxes', 'object boxes'), layer('labels', 'object labels'), this.last.root,
+        layer('image', 'input images'), layer('boxes', 'object boxes'), layer('labels', 'object labels'), this.last.root,
         h('label', {}, h('input', { type: 'checkbox', 'data-key': '3d-struck', onchange: (e) => { this.showStruck = e.target.checked; this.uploadLines(); this.refresh(); } }), ' struck objects'),
         button('Top view', () => { if (this.orbit) { this.orbit.pitch = 89.9; this.orbit.yaw = -90; this.draw(); } }, { 'data-key': '3d-top' }),
         button('Fit', () => { this.orbit = null; this.draw(); }, { 'data-key': '3d-fit' }),
@@ -228,7 +228,7 @@ export class View3d {
     this.app.reads.close(['closer'], { forget: true });
   }
 
-  // The cameras to draw (ui.md §13, §14), the last one under the input image's.
+  // The cameras to draw (ui.md §13, §14), the last one under the input images'.
   cameras() {
     return this.app.cameras(this.show.image);
   }
@@ -279,7 +279,7 @@ export class View3d {
     const fillLines = (mesh, [xyz, rgb]) => this.fillMesh(mesh, new Float32Array(xyz), new Float32Array(rgb));
     const { select } = this.app.state;
     fillLines(this.buffers.lines, lineArrays(this.summary(), this.objects(), {
-      select, showStruck: this.showStruck, closer: this.closer, image: this.cameras().find((c) => c.kind !== LAST), boxes: this.show.boxes }));
+      select, showStruck: this.showStruck, closer: this.closer, images: this.cameras().filter((c) => c.kind !== LAST), boxes: this.show.boxes }));
   }
 
   // -- drawing ------------------------------------------------------------------------------
@@ -344,9 +344,12 @@ export class View3d {
     this.drawCameraLabels(ctx, w, hgt);
   }
 
-  // The cameras' names; where they would overlap, the input image's is the one kept (ui.md §14).
+  // The cameras' names; where they would overlap, the selected one's is kept, then the input
+  // images' in the order sent, then the last camera's (ui.md §4).
   drawCameraLabels(ctx, w, hgt) {
-    const labels = this.cameras().reverse().map((c, i) => ({ text: cameraLabel(c), at: g.position(c.pose.T), colour: PALETTE[c.kind === LAST ? 'last' : 'image'], rank: i, by: c.kind === LAST ? MARK_PX.r : 0 }))
+    const { select } = this.app.state;
+    const rank = (c) => (select && select.kind === c.kind && select.id === c.id ? 0 : c.kind === LAST ? 2 : 1);
+    const labels = this.cameras().map((c) => ({ text: cameraLabel(c), at: g.position(c.pose.T), colour: PALETTE[c.kind === LAST ? 'last' : 'image'], rank: rank(c), by: c.kind === LAST ? MARK_PX.r : 0 }))
       .map((l) => ({ ...l, p: project(this.vp, l.at, w, hgt) })).filter((l) => l.p && l.p[2] <= 1);
     const boxes = labels.map((l) => ({ x: l.p[0] + l.by, y: l.p[1] - l.by, w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
     for (const i of g.placeLabels(boxes)) this.drawLabel(ctx, w, hgt, labels[i].at, labels[i].text, labels[i].colour, labels[i].by);
@@ -422,11 +425,11 @@ export class View3d {
     const w = this.canvas.clientWidth, hgt = this.canvas.clientHeight;
     let best = null, bestD = 12;
     // what is hidden is not picked
-    // where both cameras are, the input image's is the one selected (ui.md §14)
-    for (const c of this.cameras().reverse()) {
+    const camera = pickCamera(this.cameras(), (c) => {
       const p = project(this.vp, g.position(c.pose.T), w, hgt);
-      if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) return [c.kind, c.id];
-    }
+      return p ? Math.hypot(p[0] - sx, p[1] - sy) : Infinity;
+    }, () => bestD);
+    if (camera) return camera;
     for (const o of this.show.boxes || this.show.labels ? this.objects() : []) {
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
       const p = project(this.vp, o.centre_m, w, hgt);
@@ -503,7 +506,7 @@ function lineList() {
   return { lines: [xyz, rgb], record };
 }
 
-// The input image's camera (LocatedImage.mark) as a frustum; dashed when stale, dotted when
+// An input image's camera (LocatedImage.mark) as a frustum; dashed when stale, dotted when
 // `kept_at_prior`. A selected one has a second rectangle beyond.
 function drawFrustum(record, image, select) {
   record((seg) => {
@@ -514,7 +517,7 @@ function drawFrustum(record, image, select) {
     const { centre, corners } = g.frustum(image.camera, image.pose.T, FRUSTUM_M);
     for (const k of corners) line(centre, k);
     rectangle(corners);
-    if (select && select.kind === image.kind) rectangle(g.frustum(image.camera, image.pose.T, FRUSTUM_M * 1.3).corners);
+    if (select && select.kind === image.kind && select.id === image.id) rectangle(g.frustum(image.camera, image.pose.T, FRUSTUM_M * 1.3).corners);
   });
 }
 
@@ -553,9 +556,9 @@ export function drawLastCamera(ctx, vp, w, hgt, camera, selected = false) {
 }
 
 // The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the input
-// image's camera, object boxes and the closer-look cube; a summary without bounds_m has no floor
+// images' cameras, object boxes and the closer-look cube; a summary without bounds_m has no floor
 // squares.
-export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, image = null, boxes = true } = {}) {
+export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, images = [], boxes = true } = {}) {
   const { lines, record } = lineList();
   const floor = s && typeof s.floor_z_m === 'number' ? s.floor_z_m : 0;
   // the floor at floor_z_m as 1 m squares, and the axes at the origin
@@ -572,7 +575,7 @@ export function lineArrays(s, objects, { select = null, showStruck = false, clos
     seg([0, 0, 0], [0, 1, 0], [0.3, 0.85, 0.4]);
     seg([0, 0, 0], [0, 0, 1], [0.35, 0.55, 1]);
   });
-  if (image) drawFrustum(record, image, select);
+  for (const image of images) drawFrustum(record, image, select);
   for (const o of boxes ? objects : []) record((seg) => {
     if (o.state === 'struck' && !showStruck) return;
     const selected = select && select.kind === 'object' && select.id === String(o.id);
@@ -616,11 +619,12 @@ function clipText(clip) {
 // its units).
 export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck = false, closer = false, cameras = [], boxes = true, labels = true } = {}) {
   const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; ${clipText(clip)}`]];
-  for (const c of cameras) {
+  for (const c of drawnAlike(cameras)) {
     const { what, dash, why } = cameraWords(c);
     const drawn = c.kind === LAST ? 'a triangle and a tick along its viewing direction, of one size at any distance, over what hides it' : `a frustum ${fmt.metres(FRUSTUM_M)} deep`;
     out.push([PALETTE[c.kind === LAST ? 'last' : 'image'], `${what}, ${drawn}${dash ? `, ${dash}: ${why}` : ''}`]);
   }
+  if (cameras.length > 1) out.push([null, 'a camera name that would overlap another is left out: zoom in or select the camera']);
   if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's second rectangle beyond, or its ring)`]);
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],

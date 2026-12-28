@@ -126,7 +126,7 @@ import weakref
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -148,6 +148,9 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import body as bl
 from oh_my_slam.mapping import sigmas
 from oh_my_slam.mapping.anchor import prior_sigmas
+
+if TYPE_CHECKING:
+    from oh_my_slam.mapping.anchored_objects import Struck, View
 
 log = get_logger("oh_my_slam.mapping.anchored")
 
@@ -3321,6 +3324,13 @@ def job_features(frames: list[FrameIn]) -> list[Features]:
     return [p.feats for p in prep]
 
 
+def _seen_later(cleared: Sequence[Struck], at: dict[str, int], kid: str) -> list[Struck]:
+    """The ``cleared`` places (``AnchoredMap._cleared``) as the keyframes added after ``kid`` saw
+    them, by each one's place in the order of addition (``at``)."""
+    return [replace(s, witnesses=[w for w in s.witnesses if at[w.kid] > at[kid]])
+            for s in cleared]
+
+
 class AnchoredMap:
     """An anchored map in its mapper folder (see the module docstring)."""
 
@@ -5460,14 +5470,14 @@ class AnchoredMap:
             self._fuse(image, ignore, kf, depth, K_grid)
 
     def _fuse(self, image: NDArray[np.uint8], ignore: NDArray[np.bool_] | None, kf: Keyframe,
-              depth: NDArray[np.float32], K_grid: Intrinsics) -> None:
+              depth: NDArray[np.float32], K_grid: Intrinsics, gone: Sequence[Struck] = ()
+              ) -> None:
+        """A keyframe's depth into the cloud, but for its samples of what later keyframes saw
+        ``gone`` (``_cleared``)."""
+        from oh_my_slam.mapping.anchored_objects import CARVE_GROW_M, seen_through
         from oh_my_slam.reconstruction.pointcloud import pixel_points
 
-        ok = edge_free(depth) & valid_depth(
-            depth, fusion_range_m(depth) if kf.multi_view else FUSE_MAX_DEPTH_M)
-        if ignore is not None and ignore.any():
-            ok &= cv2.resize(ignore.astype(np.uint8), (depth.shape[1], depth.shape[0]),
-                             interpolation=cv2.INTER_NEAREST) == 0
+        ok = self._fusible(kf, depth, ignore)
         # the later observation wins where it shows a change (map.md §3): what it sees through
         rgb = cv2.resize(image, (depth.shape[1], depth.shape[0]), interpolation=cv2.INTER_AREA)
         ok &= ~self._carve(kf, depth, K_grid, ok, rgb)
@@ -5477,9 +5487,24 @@ class AnchoredMap:
         if not mask.any():
             return
         pts, idx = pixel_points(depth, K_grid, mask)
+        for s in gone:
+            stays = ~seen_through(s.box, s.witnesses, pts @ kf.T[:3, :3].T + kf.centre,
+                                  CARVE_GROW_M)
+            pts, idx = pts[stays], idx[stays]
         col = rgb.reshape(-1, 3)[idx].astype(np.float64)
         self.cloud.add(pts @ kf.T[:3, :3].T + kf.centre, col,
                        np.stack([pts[:, 2], surface_reach(depth, K_grid).reshape(-1)[idx]], 1))
+
+    @staticmethod
+    def _fusible(kf: Keyframe, depth: NDArray[np.float32], ignore: NDArray[np.bool_] | None
+                 ) -> NDArray[np.bool_]:
+        """The pixels of a keyframe's depth that may be fused: no edge, in range, not ignored."""
+        ok = edge_free(depth) & valid_depth(
+            depth, fusion_range_m(depth) if kf.multi_view else FUSE_MAX_DEPTH_M)
+        if ignore is not None and ignore.any():
+            ok &= cv2.resize(ignore.astype(np.uint8), (depth.shape[1], depth.shape[0]),
+                             interpolation=cv2.INTER_NEAREST) == 0
+        return ok
 
     def _held_surface(self, kf: Keyframe, depth: NDArray[np.float32], K_grid: Intrinsics,
                       ok: NDArray[np.bool_]) -> NDArray[np.bool_]:
@@ -5771,6 +5796,8 @@ class AnchoredMap:
                             for k in self.confirmed() if k.depth_kind == "mono"
                             and k.link_measured() and k.stereo_scale and k.stereo_sigma]
         at = self._addition()
+        # a stored keyframe re-registered brings back nothing the updates since saw gone
+        cleared = self._cleared() if any(e[0].id in self._stored_ids for e in pending) else []
         for kf, image, ignore, depth, K_grid in sorted(
                 pending if fuse else [], key=lambda e: at.get(e[0].id, -1)):
             if self.stop():
@@ -5778,7 +5805,7 @@ class AnchoredMap:
             if kf.id not in gone and kf.contributes():
                 got = self.content_grid(kf) if kf.id in scaled else depth
                 assert got is not None
-                self._fuse(image, ignore, kf, got, K_grid)
+                self._fuse(image, ignore, kf, got, K_grid, _seen_later(cleared, at, kf.id))
         self._estimate()
         if fuse and new and self.levels() and self.keyframes:
             self._level([pl for pl in pls if pl.name not in dups])
@@ -5885,8 +5912,10 @@ class AnchoredMap:
     def _refuse(self, pending: set[str]) -> None:
         """The cloud fused again from the stored keyframes that give content, at their poses
         now, from their stored images and depth grids as fused (a re-placement, map.md §1
-        "Prior scale"); the job's own (``pending``) are fused by ``end_job``."""
+        "Prior scale"); the job's own (``pending``) are fused by ``end_job``. What the updates
+        saw gone stays out (``_cleared``)."""
         self.cloud = Cloud()
+        cleared = self._cleared()
         at = self._addition()  # as they were first fused: the later observation wins (C13)
         for k in sorted(self.keyframes, key=lambda k: at[k.id]):
             if self.stop():
@@ -5897,7 +5926,55 @@ class AnchoredMap:
                     or k.K_grid is None:
                 continue
             rgb = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-            self._fuse(rgb, self.ignore_of(k.id), k, k.content_of(np.load(grid)), k.K_grid)
+            self._fuse(rgb, self.ignore_of(k.id), k, k.content_of(np.load(grid)), k.K_grid,
+                       _seen_later(cleared, at, k.id))
+
+    def _cleared(self) -> list[Struck]:
+        """The places the updates cleared (map.md §5 "Movement and removal",
+        ``anchored_objects.Clearing``), at the keyframes' poses now: what a keyframe shows there
+        that a witness added after it sees through is not in the map (``_seen_later``)."""
+        from oh_my_slam.mapping.anchored_objects import ObjectMap, Struck
+
+        centres = {k.id: k.centre for k in self.keyframes}
+        return [Struck(c.place(centres), [
+            w for w in map(self.witness, c.frames) if w is not None])
+            for c in ObjectMap.load(self.root).cleared]
+
+    def shown_after(self) -> Callable[[list[str], Array], NDArray[np.bool_]]:
+        """What ``ObjectMap.carve`` asks: for each keyframe (its id), which cloud points one added
+        after it shows too, by a sample of its depth within a voxel of them. They stay whatever
+        the earlier one saw there: the later observation wins (map.md §3, C13)."""
+        from scipy.spatial import cKDTree
+
+        from oh_my_slam.mapping.anchored_objects import Observer
+        from oh_my_slam.reconstruction.pointcloud import pixel_points
+
+        at = self._addition()
+        samples: dict[str, NDArray[np.float32]] = {}  # by keyframe, map frame
+
+        def shown(kids: list[str], xyz: Array) -> NDArray[np.bool_]:
+            last = np.full(len(xyz), -1)  # the place of the last keyframe that shows each point
+            first = min((at[kid] for kid in kids), default=0)
+            for k in self.keyframes if len(xyz) else ():
+                if at[k.id] <= first or not k.contributes() or k.K_grid is None \
+                        or not Observer(k.T, k.K, 0.0, 0.0).sees(xyz):
+                    continue
+                if k.id not in samples:
+                    self._load_grid(k)
+                    assert k.grid is not None  # it gives content
+                    depth = k.content_of(k.grid)  # as fused
+                    ok = self._fusible(k, depth, self.ignore_of(k.id))
+                    pts, _ = pixel_points(depth, k.K_grid,
+                                          ok & _lattice(depth, k.K_grid, k.multi_view))
+                    samples[k.id] = (pts @ k.T[:3, :3].T + k.centre).astype(np.float32)
+                near = samples[k.id]
+                near = near[((near >= xyz.min(0) - VOXEL_M)
+                             & (near <= xyz.max(0) + VOXEL_M)).all(axis=1)]
+                there = np.isfinite(cKDTree(near).query(xyz, distance_upper_bound=VOXEL_M)[0])
+                last[there] = np.maximum(last[there], at[k.id])
+            return np.array([last > at[kid] for kid in kids]).reshape(len(kids), len(xyz))
+
+        return shown
 
     def _measure_scales(self) -> set[str]:
         """Each image-confirmed monocular keyframe's own depth scale by motion stereo (map.md §1
@@ -7324,6 +7401,22 @@ class AnchoredMap:
         if k.grid is None or k.K_grid is None:
             return None
         return DepthRef(k.T, self._scaled(k, k.grid, content), k.K_grid.K())
+
+    def witness(self, kid: str) -> View | None:
+        """A stored keyframe with its depth, to see through a place with
+        (``anchored_objects.seen_through``) or to judge an object on (``judge``); None when the
+        map no longer has it."""
+        from oh_my_slam.mapping.anchored_objects import JUDGE_MAX_DEPTH_M, witness
+
+        k = self.keyframe(kid)
+        ref = None if k is None else self._grid(k, content=True)
+        if k is None or ref is None or k.K_grid is None:
+            return None
+        shape = (ref.depth.shape[0], ref.depth.shape[1])
+        return replace(witness(kid, k.T, k.K_grid, ref.depth),
+                       ignore=on_grid(self.ignore_of(kid), shape), withheld=k.withheld(shape),
+                       depth_rel=k.content_rel,
+                       range_m=fusion_range_m(ref.depth) if k.multi_view else JUDGE_MAX_DEPTH_M)
 
     def floor(self) -> tuple[float | None, float]:
         """The map's one floor estimate (map.md §5-§6): its height and the spread of the

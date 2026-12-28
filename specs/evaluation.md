@@ -120,7 +120,7 @@ up to 500 keyframes.
 | `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object for which `centre_m` and `centre_cam_m` transformed through the frame's pose are each within 0.10 m of the same visible truth object's centre for that label |
 | `interactive.latency_under_load` | C12 | Locate, analyse and (when `O10` is in `capabilities`) one-frame dry-run latency while an update runs: ratio to idle latency, and absolute |
 | `locate.latency_idle` | C12 | Locate while idle, per frame of the request |
-| `update.later_wins` | C13 | `office_sequence/`: the cup is `struck`, and the other objects keep their ids and boxes |
+| `update.later_wins` | C13 | `office_sequence/`, on the split runs that send the photos in name order, with an objects and a points read after each update. A read after an earlier update holds the cup, not `struck` (a run where none does fails). After the last update no object of the map is the cup (its record is `struck`, or already dropped); the other objects of the last read that held the cup keep their ids and boxes; and the points inside the cup's box of that read, its bottom quarter (the sill) left out, whatever their `object_id`, are at most a small share of those that carried the cup's id there then |
 | `operator.lists_latency` | U1, U4 | `GET /api/maps` on a data folder of 50 maps, one of them house-sized, and `GET /api/jobs` with 100 kept jobs, each |
 | `operator.console_load` | U6, C12 | Locate latency (as `locate.latency_idle`) and read latency (as `reads.latency`) while two console sessions run against the same house-sized map: ratio to the same measurement without them, and absolute. Measured again while an update runs, where `interactive.latency_under_load` must still hold |
 
@@ -141,9 +141,9 @@ image the evaluator sent:
   it holds fewer. An image not located both times is left out, and the result states how many were.
 
 **Before and after an update.** Only the map's current state can be read. What a metric compares
-over an update (`frame.shift`, `grid.id_stability`, `objects.id_stability`, `update.later_wins`)
-is therefore read or located before the update is sent and again after its commit, and the
-evaluator sends no other update of that map in between.
+over an update (`frame.shift`, `grid.id_stability`, `objects.id_stability`) is therefore
+read or located before the update is sent and again after its commit, and the evaluator sends no
+other update of that map in between.
 
 **Atomic reads.** For `reads.atomic` the evaluator repeats each kind of read of a map from the
 sending of an update that is not its first until after its commit. A read counts as answered from one state when its
@@ -216,7 +216,9 @@ sessions are a parameter of the measurement, like the gate parameters.
 
 The reference captures in `examples/` measure the camera-only path: no priors, one camera with
 EXIF or the calibration in `README.md`.
-* `office_sequence/`: map update semantics.
+* `office_sequence/`: map update semantics: a cup of the first photos is gone in the last ones. One
+  of its split runs is that of api.md §11: photos 1–9, a locate of photos 12 and 13 without
+  `update_map`, then photos 10–13.
 * `ainex-captures/`: turning in place, headings from file names (README "The ainex-captures file
   names").
 * `camera/`: wide-angle lens, turning in place. Its camera is sent with an OpenCV distortion,
@@ -233,8 +235,10 @@ interleaved split.
 The evaluator checks these too; the target for each is zero violations:
 * schema validity of every response against `api.schema.json`;
 * atomic reads (as `reads.atomic`), and an `updated_at` that increases with every commit;
-* a dry run, and a job that ends without a commit, leaving the map's `updated_at` and objects read
-  as they were;
+* a dry run, a locate without `update_map`, and a job that ends without a commit, leaving the map's
+  `updated_at` and objects read as they were;
+* one entry for each image sent, in request order, in the `inputs` of a job whose registration has
+  run and in a locate's `frames`, with a pose when, and only when, it is not `rejected`;
 * a job continuing after its client disconnects;
 * `Server-Timing` present;
 * bird's-eye `pixel_to_map` agreeing with the objects' footprints;

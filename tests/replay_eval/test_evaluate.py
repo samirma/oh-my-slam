@@ -133,6 +133,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert c["contract.birdseye_footprints"]["violations"] == 0
     assert c["contract.reads_atomic"]["violations"] == 0
     for k in ("contract.updated_at_increases", "contract.unchanged_without_commit",
+              "contract.one_entry_per_image",
               "contract.o11_console_page", "contract.o11_maps_listed",
               "contract.o11_jobs_answered"):
         assert c[k]["checked"] and c[k]["violations"] == 0, (k, c[k])
@@ -215,6 +216,35 @@ def test_reference_run_without_capabilities(examples: Path, tmp_path: Path) -> N
     assert m["locate.recall"]["status"] == "not_measured"
     assert "no samples" in m["locate.recall"]["reason"]
     assert m["update.readable_latency"]["status"] != "not_measured"
+
+
+def test_a_run_whose_last_job_is_rejected_and_a_commit_without_inputs_fail(
+        examples: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """evaluation.md: update.later_wins fails when the update that shows the cup gone does not
+    commit; a committed job without its images' entries breaks its contract."""
+    out, job, body = tmp_path / "out", ev.Runner.job, Fake.job_body
+
+    def rejected(self: Any, paths: list[Path], **kw: Any) -> dict[str, Any]:
+        got = job(self, paths, **kw)
+        return {**got, "state": "rejected"} if paths[-1].name == NAMES[-1] else got
+
+    def run() -> dict[str, Any]:
+        with Fake(config()) as fake:
+            ev.main(["--url", fake.url, "--out", str(out), "--examples", str(examples),
+                     "--captures", "office_sequence", "--splits", "halves", "--wait-s", "0.01",
+                     "--console-warmup-s", "0", "--lists-maps", "0", "--lists-jobs", "0"])
+        got: dict[str, Any] = json.loads((out / "result.json").read_text())
+        return got
+
+    with monkeypatch.context() as m:
+        m.setattr(ev.Runner, "job", rejected)
+        res = run()
+    assert res["metrics"]["update.later_wins"]["value"]["cup_struck"] == 0.0
+    assert res["metrics"]["update.later_wins"]["status"] == "fail"
+    assert res["contracts"]["contract.one_entry_per_image"]["violations"] == 0
+    monkeypatch.setattr(Fake, "job_body", lambda self, j: {
+        **(b := body(self, j)), "inputs": [] if b["state"] == "committed" else b["inputs"]})
+    assert run()["contracts"]["contract.one_entry_per_image"]["violations"] == 2
 
 
 def test_operator_lists_short_and_failing(examples: Path, tmp_path: Path,
@@ -453,12 +483,30 @@ def test_measures() -> None:
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "id": 2}]}, s)
     ev.object_ids({"objects": [obj]}, {"objects": [{**obj, "centre_m": [5, 0, 0]}]}, s)
     assert s.values["objects.id_stability"] == [0.0]
-    ev.later_wins([{"objects": [obj]}], ["cup"], s)  # one update: nothing to compare
+    # update.later_wins: the cup's box holds 4 of its points and one of the sill, then one of any
+    obj = {**obj, "size_m": [0.1, 0.1, 0.2], "yaw_deg": 90.0}
     other = {**obj, "id": 3, "label": "book"}
-    ev.later_wins([{"objects": [obj, other]}, {"objects": [{**other, "centre_m": [0.1, 0, 0]}]}],
-                  ["cup"], s)
+    moved = {"objects": [{**other, "centre_m": [0.1, 0, 0]}]}
+    xyz = np.array([[0, 0, z] for z in (0.0, 0.03, 0.06, 0.09, -0.09, 0.3)])
+    ids = np.array([1, 1, 1, 1, 1, 0])
+    clouds = [{}, {1: (xyz, ids)}, {1: (xyz[3:], np.zeros(3))}]
+    ev.later_wins([{"objects": [other]}, {"objects": [obj, other]}, moved], clouds, ["cup"], s)
     assert s.values["update.later_wins#cup_struck"] == [1.0]
+    assert s.values["update.later_wins#cup_points_left"] == [0.25]
     assert s.values["update.later_wins#box_centre_delta_m"] == [pytest.approx(0.1)]
+    ev.later_wins([moved, moved], [{}, {}], ["cup"], s)  # the cup was never listed: failed
+    # nor does a run pass whose last update did not commit, or that has one read
+    ev.later_wins([{"objects": [obj]}, moved], clouds[1:], ["cup"], s, ended=False)
+    ev.later_wins([{"objects": [obj]}], [{}], ["cup"], s)
+    assert s.values["update.later_wins#cup_struck"] == [1.0, 0.0, 0.0, 0.0]
+    renamed = {"objects": [{**obj, "label": "mug"}]}
+    ev.later_wins([{"objects": [obj]}, renamed], [clouds[1], clouds[1]], ["cup"], s)
+    assert s.values["update.later_wins#cup_struck"][-1] == 0.0
+    placed = {"name": "a", "status": "located", "T_map_cam": []}
+    out = {"name": "b", "status": "rejected", "T_map_cam": None}
+    assert ev.one_entry_each(["a", "b"], [placed, out])
+    assert not ev.one_entry_each(["b", "a"], [placed, out])
+    assert not ev.one_entry_each(["a"], [{**placed, "T_map_cam": None}])
     few = {"frames": [{"name": n, "T_map_cam": np.eye(4).tolist()} for n in "ab"]}
     assert ev.align(few, few) is None
     line = {"frames": [{"name": str(i), "T_map_cam": np.eye(4).tolist()} for i in range(3)]}

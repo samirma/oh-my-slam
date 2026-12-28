@@ -10,6 +10,7 @@ import { JOB_ACTIVE, has, levelWarning, listOf, words } from './fields.mjs';
 // of it for the multipart headers.
 export const UPLOAD_CAP_BYTES = 512 * 1024 * 1024;
 const HEADERS_BYTES = 1024 * 1024;
+const FRAME_BYTES = 2048; // a frame's JSON with a prior, and its part's headers
 
 // The text `key` of the texts file's `write`, its {names} replaced by `vars`.
 export function say(texts, key, vars = {}) {
@@ -169,10 +170,10 @@ export function updateRequest(frames, { cameras = {}, labels = [], height = null
   };
 }
 
-// The LocateRequest (api.md §6) of one frame, made as an update's; with `update` it is also added to
-// the map (ui.md §13).
-export function locateRequest(frame, { cameras, height, sigma, update }) {
-  return { ...updateRequest([frame], { cameras, height, sigma }), ...(update ? { update_map: true } : {}) };
+// The LocateRequest (api.md §6) of `frames`, made as an update's; with `update` they are also added
+// to the map (ui.md §13).
+export function locateRequest(frames, { cameras, height, sigma, update }) {
+  return { ...updateRequest(frames, { cameras, height, sigma }), ...(update ? { update_map: true } : {}) };
 }
 
 // The multipart body (api.md §1) of a request and its images' Blobs, in frame order.
@@ -190,7 +191,7 @@ export function splitParts(sizes, cap = UPLOAD_CAP_BYTES) {
   const parts = [];
   let total = Infinity;
   sizes.forEach((size, i) => {
-    const bytes = size + 2048; // its frame's JSON with a prior, and its part's headers
+    const bytes = size + FRAME_BYTES;
     if (total + bytes > room) {
       parts.push([]);
       total = 0;
@@ -199,6 +200,11 @@ export function splitParts(sizes, cap = UPLOAD_CAP_BYTES) {
     total += bytes;
   });
   return parts;
+}
+
+// Whether the images of `sizes` bytes go in one request under the service's cap.
+export function fitsOne(sizes, cap = UPLOAD_CAP_BYTES) {
+  return sizes.reduce((total, size) => total + size + FRAME_BYTES, 0) <= cap - HEADERS_BYTES;
 }
 
 // -- a run: one update sent in one or several requests -------------------------------------------

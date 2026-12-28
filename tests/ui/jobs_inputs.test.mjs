@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { renderJobs, renderSide } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { withoutPoses } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
-import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
+import { LocatedImages } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
@@ -125,7 +125,7 @@ test('the raw body of a job, whoever sent it, holds no camera pose, and the pane
 test("the input image's panel shows, of its job's poses, that of its own image alone (ui.md §13)", () => withDom(() => {
   const inputs = [{ name: 'a.png', status: 'registered', T_map_cam: at(7.125) }, { name: 'b.png', status: 'registered', T_map_cam: at(8.375) }];
   const job = { schema: 'oms/3.0', job_id: 'j3', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:04.000Z', inputs };
-  const located = new LocatedImage({ map: 'm', name: 'a.png', camera: {}, body: { map: 'm', updated_at: '2026-12-27T10:00:03.000Z', frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
+  const located = new LocatedImages({ map: 'm', images: [{ name: 'a.png', camera: {} }], body: { map: 'm', updated_at: '2026-12-27T10:00:03.000Z', frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
   const app = { ...jobsApp(job), located, planOptions: {}, summary: null, read: () => ({ state: 'none' }) };
   Object.assign(app.state, { view: 'plan', select: { kind: 'image', id: 'a.png' } });
   const side = new FakeElement('aside');

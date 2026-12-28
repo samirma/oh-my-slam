@@ -1282,6 +1282,8 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
               # analysis bounds a frame's own sent-height scale by it (api.md §7)
               "mono_depth_scale": round(float(am.scale.k), 6),
               "frames": rows, "objects": n_objects,
+              # the places cleared of what is gone (map.md §5), for the grid (``derived``)
+              "cleared": [c.to_json() for c in om.cleared],
               "floor_z_m": None if floor is None else round(floor, 4),
               "floor_sigma_m": round(floor_sigma, 4),
               "bounds_m": cloud_box(am.bounds()), "bounds_of": BOUNDS_OF_CLOUD,

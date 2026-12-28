@@ -6,7 +6,7 @@ import * as fmt from './format.mjs';
 import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, withoutPoses, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
-import { locatedLines, poseRows } from './located.mjs';
+import { listLines, locatedLines, poseRows, rowOutcome } from './located.mjs';
 import { LAST, lastLines } from './last_camera.mjs';
 import { button, fieldList, fill, h, keptDetails, rawBody, recordTable, table } from './dom.mjs';
 
@@ -82,7 +82,7 @@ export function renderSide(app, side) {
   const listOf = (r, name) => (r && r.body && Array.isArray(r.body[name]) ? r.body[name] : []);
   const showStruck = app.plan ? app.plan.overlays.struck : false;
   fill(side,
-    app.located ? imagePanel(app, app.located) : null,
+    app.located ? imagesPanel(app, app.located, item) : null,
     detail(app, objects, grid),
     list('Objects', objects, 'objects', listOf(objects, 'objects').filter((o) => showStruck || o.state !== 'struck')
       .map((o) => item('object', o.id, joinPresent(`#${o.id}${o.label !== undefined ? ` ${o.label}` : ''}`, o.state))), OBJECTS_KNOWN),
@@ -128,26 +128,40 @@ function sources(app) {
     source('Closer look points read', 'closer', d.closer, POINTS_KNOWN, POINTS_SKIP));
 }
 
-// The input image's own panel (ui.md §13): what came of it, its pose with sigmas, the locate's
-// other fields, and its job; it stays until the operator clears it.
+// The input images' own panel (ui.md §13): of several, the list of them all with what came of each;
+// then the part of one, what came of it, its pose with sigmas, the locate's other fields and its
+// job. It stays until the operator clears it.
 const RESULT_KNOWN = ['inlier_ratio', 'inlier_floor_share', 'consistent_with_prior', 'height_consistent', 'prior_residual_m', 'prior_residual_deg',
   'prior_residual_placed_m', 'prior_residual_placed_deg', 'depth_check', 'rivals'];
 const RESULT_ABOVE = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
 
-function imagePanel(app, image) {
+function imagesPanel(app, images, item) {
+  const { items } = images;
+  const t = (key) => say(app.texts, key);
+  const outcome = (i) => {
+    const { tone, text } = rowOutcome(app.texts, i);
+    return h('span', { class: tone }, text);
+  };
+  return h('section', { class: 'panel image-panel', 'aria-label': t('located_title') },
+    items.length > 1 ? [h('h2', {}, t('located_title_many')), told(listLines(app.texts, images)),
+      h('ul', { class: 'list' }, items.map((i) => item('image', i.name, outcome(i))))] : null,
+    imagePart(app, images.shown(app.state.select)),
+    h('p', {}, button(t(items.length > 1 ? 'located_clear_many' : 'located_clear'), () => { app.clearLocated(); app.syncPollers(); app.changed(); }, { 'data-key': 'image-clear' })));
+}
+
+function imagePart(app, image) {
   const { pose, job, result, body } = image;
   const t = (key, vars) => say(app.texts, key, vars);
   const rivals = (v) => (v.length ? v.map((r) => joinPresent(fmt.metres(r.pos_m), fmt.degrees(r.rot_deg), `support ${fmt.percent(r.support)}`, r.outside_prior ? 'outside the prior' : null)).join('; ') : 'none');
   const mark = image.mark(app.reads);
-  return h('section', { class: 'panel image-panel', 'aria-label': t('located_title') },
+  return [
     heading(`${t('located_title')}: ${image.name}`, pose ? pose.at : body.updated_at),
     told(locatedLines(app.texts, image, Boolean(mark && mark.stale))),
     pose ? [h('h3', {}, t(pose.from === 'job' ? 'located_pose_job' : 'located_pose_locate', { at: fmt.instant(pose.at) })), poseFields(app, pose)] : null,
     job ? h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'image-job')) : null,
     result ? keptDetails('image-result', false, {}, t('located_answer'), fieldList(rows(result, RESULT_KNOWN, RESULT_ABOVE, { rivals }))) : null,
-    h('p', {}, button(t('located_clear'), () => { app.clearLocated(); app.syncPollers(); app.changed(); }, { 'data-key': 'image-clear' })),
     rawBody(body, { key: 'image', ...(result ? { record: result } : {}) }),
-    job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, image.name) : null);
+    job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, image.name) : null];
 }
 
 // Lines {tone, text} told by a camera's panel, and its pose with the summary's floor (ui.md §6).

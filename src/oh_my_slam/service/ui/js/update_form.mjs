@@ -48,16 +48,10 @@ export class UpdateForm extends ImageForm {
 
   // -- sending -----------------------------------------------------------------------------------
 
-  // The requests of what `gather` gave, in order: {items, body()}; the upright copies are made
-  // first, since the split goes by the sizes sent.
+  // The requests of what `gather` gave, in order: {items, body()}.
   async parts(g, signal) {
-    const blobs = [];
-    const items = this.items;
-    for (const [k, item] of items.entries()) {
-      if (g.turned[k] && !item.turned) this.tell(this.t('step_turning', { n: k + 1, of: items.length }));
-      blobs.push(await this.blobOf(item, g.turned[k]));
-      if (signal.aborted) throw Object.assign(new Error('stopped'), { name: 'AbortError' });
-    }
+    const { items } = this;
+    const blobs = await this.blobs(g, signal);
     return splitParts(blobs.map((b) => b.size)).map((index) => ({
       items: index.map((k) => items[k]),
       body: async () => multipart(updateRequest(index.map((k) => g.frames[k]), g), index.map((k) => blobs[k])),

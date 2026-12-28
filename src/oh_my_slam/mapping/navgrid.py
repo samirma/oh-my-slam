@@ -240,6 +240,7 @@ class Volume:
     # None for a volume of a state derived before it (its voxel centres stand in)
     hit_dz: NDArray[np.float32] | None = field(
         default_factory=lambda: np.zeros((0, 0, 0), np.float32))
+    cleared: int = 0  # how many of the map's cleared places it has cleared (``service.derived``)
 
     @property
     def bins_per_voxel(self) -> int:
@@ -442,6 +443,24 @@ class Volume:
         self.frames[key] = T.reshape(-1).tolist()
         return True
 
+    def hits(self) -> tuple[NDArray[np.int64], Array]:
+        """The voxels with hits (flat index) and their surface points (map frame): the voxel's
+        centre at its hits' mean height."""
+        hit = self.hit.reshape(-1)
+        at = np.flatnonzero(hit)
+        k, j, i = np.unravel_index(at, self.shape)
+        P = self.origin + (np.stack([i, j, k], 1) + 0.5) * [self.voxel, self.voxel, self.vz]
+        if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape:
+            P[:, 2] += self.hit_dz.reshape(-1)[at] / hit[at]
+        return at, P
+
+    def unhit(self, at: NDArray[np.int64]) -> None:
+        """Remove the hits of the voxels ``at`` (flat index)."""
+        self.hit.reshape(-1)[at] = 0
+        self.flat.reshape(-1)[at] = 0
+        if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape:
+            self.hit_dz.reshape(-1)[at] = 0.0
+
     def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array, rel: float,
                 sigma_pos_m: float, stood: Array | None = None) -> None:
         """Remove the earlier evidence a later frame contradicts (map.md §3 "What a later
@@ -456,28 +475,17 @@ class Volume:
         is free"): the robot was there, so one frame's surface never clears what was seen free
         there, only outvotes it by count (``OCC_RATIO``). Evidence that agrees within the
         tolerance stays and accumulates."""
-        Z, Y, X = self.shape
         step = np.array([self.voxel, self.voxel, self.vz])
         least = float(np.linalg.norm(step))
         hit = self.hit.reshape(-1)
-        at = np.flatnonzero(hit)
+        at, P = self.hits()
         if at.size:
-            k, j, i = np.unravel_index(at, (Z, Y, X))
-            P = self.origin + (np.stack([i, j, k], 1) + 0.5) * step
-            dz = self.hit_dz if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape \
-                else None
-            if dz is not None:
-                P[:, 2] += dz.reshape(-1)[at] / hit[at]
             surf = ndimage.minimum_filter(depth, size=3, mode="constant", cval=0.0)
             left = np.flatnonzero(np.linalg.norm(P - T[:3, 3], axis=1) <= MAX_RANGE_M)
             for c in itertools.product((0.0, -0.5, 0.5), repeat=3):  # its centre first
                 left = left[self._through(surf, K, T, P[left] + c * step, rel, sigma_pos_m,
                                           least)]
-            gone = at[left]
-            hit[gone] = 0
-            self.flat.reshape(-1)[gone] = 0
-            if dz is not None:
-                dz.reshape(-1)[gone] = 0.0
+            self.unhit(at[left])
         # one of its surface points per voxel
         fi, inside = self._index(ends)
         vox, first = np.unique(fi[inside], return_index=True)
@@ -524,7 +532,7 @@ class Volume:
         extra = {} if self.hit_dz is None else {"hit_dz": self.hit_dz}
         np.savez_compressed(buf, origin=self.origin, voxel=np.array([self.voxel, self.vz]),
                             free=self.free, hit=self.hit, flat=self.flat, obs=self.obs,
-                            flat_z=self.flat_z, **extra,
+                            flat_z=self.flat_z, cleared=np.int64(self.cleared), **extra,
                             frames=np.frombuffer(json.dumps(self.frames).encode(), np.uint8))
         return buf.getvalue()
 
@@ -540,6 +548,7 @@ class Volume:
         v.flat_z = np.asarray(z["flat_z"], np.float64) if "flat_z" in z.files else \
             np.zeros(v.shape[0] * v.bins_per_voxel, np.float64)  # a volume of an older format
         v.hit_dz = np.asarray(z["hit_dz"], np.float32) if "hit_dz" in z.files else None
+        v.cleared = int(z["cleared"]) if "cleared" in z.files else 0
         return v
 
     def surface_z(self, rows: slice = slice(None)) -> Array:

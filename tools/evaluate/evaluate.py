@@ -14,6 +14,7 @@ evaluator: the metrics the captures cannot measure are reported ``not_measured``
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime as dt
 import itertools
@@ -74,7 +75,7 @@ PARTS = {
     "frame.shift": {"pos_m": "median", "rot_deg": "median"},
     "interactive.latency_under_load": {"ratio": "max", "abs_s": "p90"},
     "update.later_wins": {"cup_struck": "share", "ids_kept": "share",
-                          "box_centre_delta_m": "median"},
+                          "box_centre_delta_m": "median", "cup_points_left": "max"},
     "operator.console_load": {"ratio": "max", "locate_s": "p90", "reads_s": "max"},
 }
 # Parts reduced per group (evaluation.md "While an update runs"): the part's own samples are the
@@ -534,21 +535,56 @@ def compare_runs(one: dict[str, Any], other: dict[str, Any], s: Samples) -> None
             s.add("objects.centre_error", dist)
 
 
-def later_wins(reads: list[dict[str, Any]], absent: list[str], s: Samples) -> None:
-    """update.later_wins on a split run's objects reads, one per update: the absent objects present after the first job are
-    struck or gone at the end; the other objects present then keep their ids and boxes."""
-    if len(reads) < 2:
+Cloud = tuple[Any, Any]  # points (N, 3) in the map frame, and the object id of each
+
+
+def in_upper_box(o: dict[str, Any], xyz: Any) -> Any:
+    """Which points lie in an object's box, its bottom quarter (what it stands on) left out."""
+    a = math.radians(float(o["yaw_deg"]))
+    d = np.asarray(xyz, float).reshape(-1, 3) - np.asarray(o["centre_m"], float)
+    local = np.stack([math.cos(a) * d[:, 0] + math.sin(a) * d[:, 1],
+                      math.cos(a) * d[:, 1] - math.sin(a) * d[:, 0], d[:, 2]], 1)
+    h = np.asarray(o["size_m"], float) / 2
+    return (np.abs(local) <= h).all(axis=1) & (local[:, 2] > -h[2] / 2)
+
+
+def later_wins(reads: list[dict[str, Any]], clouds: list[dict[int, Cloud]], absent: list[str],
+               s: Samples, ended: bool = True) -> None:
+    """update.later_wins on a split run in name order: its objects reads, one per committed
+    update, and with each the points about every absent object the reads so far held, by its id.
+    The last read before the final one that holds an absent object is the reference (none:
+    failed, as is a run whose last update did not commit: not ``ended``). At the
+    end no object is it, the others keep their ids and boxes, and its place holds a small share
+    of the points that carried its id."""
+    ref = max((k for k, r in enumerate(reads[:-1])
+               if any(o["label"] in absent for o in present(r))), default=None)
+    if ref is None or not ended:
+        s.add("update.later_wins#cup_struck", False)
         return
-    first, last = reads[0], reads[-1]
-    final = {o["id"]: o for o in present(last)}
-    for o in present(first):
+    final = {o["id"]: o for o in present(reads[-1])}
+    # neither under its name nor, renamed, under its id
+    was = {o["id"] for r in reads[:-1] for o in present(r) if o["label"] in absent}
+    s.add("update.later_wins#cup_struck",
+          all(o["label"] not in absent and i not in was for i, o in final.items()))
+    for o in present(reads[ref]):
         if o["label"] in absent:
-            s.add("update.later_wins#cup_struck", o["id"] not in final)
+            xyz, ids = clouds[ref][o["id"]]
+            had = int(np.sum(in_upper_box(o, xyz) & (ids == o["id"])))
+            if had:
+                s.add("update.later_wins#cup_points_left",
+                      float(np.sum(in_upper_box(o, clouds[-1][o["id"]][0]))) / had)
             continue
         s.add("update.later_wins#ids_kept", o["id"] in final)
         if o["id"] in final:
             s.add("update.later_wins#box_centre_delta_m", float(np.linalg.norm(
                 np.asarray(final[o["id"]]["centre_m"]) - np.asarray(o["centre_m"]))))
+
+
+def one_entry_each(names: list[str], entries: list[dict[str, Any]]) -> bool:
+    """evaluation.md "Contracts": one entry per image sent, in request order, with a pose when,
+    and only when, it is not rejected."""
+    return [e["name"] for e in entries] == names and all(
+        (e["T_map_cam"] is None) == (e["status"] == "rejected") for e in entries)
 
 
 # ---- the runs ---------------------------------------------------------------------------------
@@ -582,6 +618,7 @@ class Runner:
         self.frames: list[dict[str, Any]] = []
         self.objects: list[dict[str, Any]] = []
         self.grids: list[dict[str, Any]] = []
+        self.clouds: list[dict[int, Cloud]] = []  # the points about the absent objects, likewise
         self.idle_locate: list[float] = []
         self.busy_locate: list[float] = []  # locates during updates without console sessions
         # locates during the update that ran beside the two console sessions (evaluation.md
@@ -609,7 +646,16 @@ class Runner:
         body, parts = self.body(paths)
         res, sec = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
                                  body=body, parts=parts)
+        self.s.check("contract.one_entry_per_image",
+                     one_entry_each([p.name for p in paths], res["frames"]))
         return dict(res), sec / len(paths)
+
+    def locate_only(self, paths: list[Path]) -> None:
+        """Locate ``paths`` without ``update_map``: the map stays as it is (api.md §11)."""
+        before = content(self.api, self.path, self.caps)
+        self.locate(paths)
+        self.s.check("contract.unchanged_without_commit",
+                     content(self.api, self.path, self.caps) == before)
 
     def locate_again(self, names: list[str]) -> list[dict[str, Any]]:
         """Images of earlier updates located (evaluation.md "Camera poses")."""
@@ -693,6 +739,9 @@ class Runner:
                 self.s.check("contract.reads_atomic", ok)
         for name, ok in commits(job, before, content(self.api, self.path, self.caps)).items():
             self.s.check(name, ok)
+        if job["state"] == "committed" or job.get("inputs") is not None:  # registration has run
+            self.s.check("contract.one_entry_per_image",
+                         one_entry_each([p.name for p in paths], job.get("inputs") or []))
         if t_readable is not None:
             self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
@@ -794,6 +843,8 @@ class Runner:
             objs, sec = self.api.call("GET", self.path + "/objects", "GET objects", "Objects")
             self.s.add("reads.latency", sec)
             self.objects.append(objs)
+            if self.later_wins:
+                self.clouds.append(self.about_absent())
         if "O6" in self.caps:
             lo, hi = self.opt.z_band_m
             grid, sec = self.api.call("GET", self.path + "/grid", "GET grid", "Grid", params={
@@ -807,6 +858,27 @@ class Runner:
             meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye")
             png, _ = self.api.call("GET", self.path + "/birdseye.png", "GET birdseye.png")
             self.s.check("contract.birdseye_footprints", birdseye_agrees(meta, objs, png))
+
+    @property
+    def later_wins(self) -> bool:
+        """Whether the run gives update.later_wins: several updates in name order of a capture
+        with an object its last images show gone."""
+        return bool(self.c.absent) and self.how not in ("single", "interleaved") \
+            and {"O6", "O8"} <= self.caps
+
+    def about_absent(self) -> dict[int, Cloud]:
+        """The map's points now about each absent object the reads so far held, by its id."""
+        out = {}
+        for o in {o["id"]: o for r in self.objects for o in present(r)
+                  if o["label"] in self.c.absent}.values():
+            half = float(np.linalg.norm(o["size_m"])) / 2
+            pts, _ = self.api.call("GET", self.path + "/points", "GET points", "Points", params={
+                "min": ",".join(str(float(c) - half) for c in o["centre_m"]),
+                "max": ",".join(str(float(c) + half) for c in o["centre_m"])})
+            out[int(o["id"])] = (
+                np.frombuffer(base64.b64decode(pts["xyz"]["data"]), "<f4").reshape(-1, 3),
+                np.frombuffer(base64.b64decode(pts["object_id"]["data"]), "<u4"))
+        return out
 
     def frame_shift(self) -> None:
         """frame.shift of the job just committed; its images stated in the result."""
@@ -852,6 +924,8 @@ class Runner:
             # the last update of a split run runs beside two console sessions (evaluation.md
             # operator.console_load): interactive.latency_under_load must still hold
             beside = 0 < k == len(chunks) - 1
+            if self.how == "truth" and k == 1 and "O5" in self.caps and self.frames:
+                self.locate_only([paths[i] for i in idx[-2:]])
             with self.consoles(beside):
                 job = self.job([paths[i] for i in idx], disconnect=k == 0,
                                sessions=beside and "O11" in self.caps)
@@ -880,8 +954,9 @@ class Runner:
             if self.how != "single":  # on the maps of several updates
                 kf = set(held(last))
                 self.console_load([p for p in paths if p.name in kf][:LOCATE_BATCH], len(kf))
-        if self.how != "single" and self.c.absent:
-            later_wins(self.objects, self.c.absent, self.s)
+        if self.later_wins and len(chunks) > 1:
+            later_wins(self.objects, self.clouds, self.c.absent, self.s,
+                       job["state"] == "committed")
         turned = None
         if last is not None and self.c.heading is not None:
             turned = headings(last, self.c.heading, self.c.same_heading)
@@ -1181,7 +1256,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    help="comma-separated captures of examples/ to run ('' for none)")
     p.add_argument("--splits", default=",".join((*SPLITS, "truth")),
                    help="single, halves, interleaved, per_frame, truth (office_sequence's "
-                   "ground-truth splits)")
+                   "first ground-truth split: photos 1-9, then 10-13)")
     p.add_argument("--cameras", type=Path, help="JSON {capture: Camera} overriding intrinsics")
     p.add_argument("--examples", type=Path, default=EXAMPLES)
     p.add_argument("--targets", type=Path, default=DEFAULT_TARGETS)

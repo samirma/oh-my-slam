@@ -45,7 +45,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/3.0) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/3.1) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (the map's
 state, replaced whole by each commit: *Map state*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -97,15 +97,17 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.0; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.1; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/3.0), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
+  (oms/3.1), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
   renaming of a field raises the major version. oms/3.0 removed the versions of a map.
+  Since oms/3.1 the object counts leave `struck` records out; a map's count is written by its commit, so
+  that of a map last updated by an earlier service still counts them until its next update.
 * **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
 * **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit. Names are
@@ -2344,11 +2346,30 @@ called by `service.prior_first` after the engine placed and fused the update's k
   (`View.range_m`: 6 m, or a multi-view depth's `anchored.fusion_range_m`, up to 30 m), and does
   not detect it judges it on its depth: samples seen through by more than max(4 cm, 4 % of the depth) against samples in place
   (hidden ones and the bottom quarter, the support, tell nothing). After the object's last
-  sighting, more keyframes seeing it gone than in place strike it (one alone must see 70 %
+  sighting, in the order the images were added and whatever updates they came in (an image added
+  before that sighting says nothing, though registered again since; each object keeps
+  these verdicts, `MapObject.since`; an object stored before oms/3.1 starts with none), more keyframes seeing it gone than in place strike it (one alone must see 70 %
   through, from a depth image; monocular views need two): `state: struck` until the next update removes it, and the cloud voxels
-  in its box that the witnesses see through are carved. A new object of a compatible label,
-  similar size (×1.6) and colour (60 sRGB) appearing in the same update is that object moved:
-  `moved`, `moved_from_m`. An object is listed from two detections, or one within that range
+  in its box that the witnesses see through are carved, as are the grid's hits there (a voxel's
+  horizontal half diagonal beside the box: `service.derived`). The place a moved object left is
+  cleared the same way. Each cleared place is kept with the map (`Clearing`: its box, its
+  witnesses, the cameras that detected the thing; the record's
+  `cleared`), and moves with those cameras when a re-placement moves them (their median
+  displacement). A witness clears only what keyframes added before it put there: what one added
+  after it shows stays, also when both came in one update (in the cloud, the voxels within 2 cm of
+  a sample of the later keyframe's depth, `AnchoredMap.shown_after`; in the grid's volume, those
+  its depth has a surface in). So no earlier keyframe adds a
+  point there again, not when the cloud is
+  fused again (`_refuse`), nor when a stored image is registered again later (`end_job`). The
+  grid's volume is cleared by each witness right after that witness's own frame, and rebuilt from
+  its frames when one registered again comes before a witness it has cleared by. An object that
+  only images registered again show is also judged by the stored images added after them (`ObjectMap._judge_later`): gone in them, it is not in the map, and its place is
+  cleared. *Measured* on `office_sequence`, photos 1-9, then 10-13 one per update (2026-12-27):
+  the cup is `struck` by the update of photo 13 (witnesses 12 and 13), with no cloud point and no
+  occupied voxel left in its box above the sill; before, one photo per update never removed it.
+  A new object of a compatible label,
+  similar size (×1.6) and colour (60 sRGB) appearing in the same update, and not seen gone in it
+  too, is that object moved: `moved`, `moved_from_m`. An object is listed from two detections, or one within that range
   that no later keyframe contradicted by seeing its place, in place or gone, without detecting
   it, and only once its name is trusted. One detection beyond that range has no surface in the
   cloud and no second view: it waits for one (nor is an object seen gone moved to it).
@@ -3727,7 +3748,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   weak-scale bound 0.10, and the file budget 2 MiB.
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
   vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
-  for the console. Points are drawn 3 px wide (1-8 px, a control of the view). The input image's
+  for the console. Points are drawn 3 px wide (1-8 px, a control of the view). An input image's
   camera is a frustum 0.25 m deep, its lines solid, dashed when stale (0.03 m, gap 0.02 m), dotted
   when `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps
   0.012 m; `CAMERA_DASH_3D`). The last camera is only its position and direction, drawn on the
@@ -3790,15 +3811,15 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   update is found in the map's job list and that one job, whose `updated_at` is its commit's; the
   service has no read or field for it. `last_switch.mjs` is the switch of both views, on by
   default; off, neither read is sent for it.
-* **Changing maps and locating an image** (ui.md §12, §13). `images.mjs` (headers, cameras),
-  `compose.mjs` (checks, request, split, following) and `located.mjs` (the located camera, then
-  its job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
+* **Changing maps and locating images** (ui.md §12, §13). `images.mjs` (headers, cameras),
+  `compose.mjs` (checks, request, split, following) and `located.mjs` (the located cameras, then
+  their job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
   `locate_form.mjs` and `dialogs.mjs` the dialogs, native
   `<dialog>` elements; `api.mjs` `send` refuses any request that is not one of `paths.mjs`
   `WRITES`. It uses XMLHttpRequest, the only browser interface that reports upload progress.
   * The service's one limit on an update's size is `app.UPLOAD_CAP_BYTES` (512 MiB a request) and
-    the free disk (3 times the upload); it limits no frame count. The console splits at the cap
-    less 1 MiB, and counts 2 KiB an image for its JSON and headers. Polls stop while the page is hidden, so a split set waits
+    the free disk (3 times the upload); it limits no frame count. The console splits an update, and
+    refuses a locate, at the cap less 1 MiB, and counts 2 KiB an image for its JSON and headers. Polls stop while the page is hidden, so a split set waits
     until the page shows.
   * EXIF focal length: `fx = f35 / 36 × the longer side`, as the evaluator; a guess starts at 60°.
     The camera id is `console-<W>x<H>-<hash of its values>`: the same lens gets the same id, another
@@ -3819,9 +3840,9 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   apart and turning, committed in one update through the backend double (at least 500 kept), with
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
-  their random textures share no feature. Last run on 2026-12-27 on the serving machine, on the
-  console and tests of oms/3.0 (with Playwright in an environment of its own, the project's venv
-  untouched): all 15 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
+  their random textures share no feature. Last run on 2026-12-28 on the serving machine, on the
+  console and tests of oms/3.1 (with Playwright in an environment of its own, the project's venv
+  untouched): all 16 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
   on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
@@ -3832,7 +3853,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and object ids, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
   | D4 | A job list. | A rejected job commits nothing, so no other read tells of it; it is the first thing an operator looks for. |
-  | D5 | Two cameras are shown at most: that of an image the operator gives, and that of the map's last update. | The operator asks where one image stands, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second is read from that update's own job: no read or field is added for it, and it goes away with the job. |
+  | D5 | The only cameras shown are those of the images the operator gives and that of the map's last update. | The operator asks where those images stand, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second is read from that update's own job: no read or field is added for it, and it goes away with the job. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |
@@ -4259,7 +4280,8 @@ else.
   episodes keep the camera they state.
 * `tools/evaluate/evaluate.py` runs the reference captures camera-only, each in one job and split
   (`halves`, `interleaved`: three jobs dealt round-robin, `per_frame`, and `truth`:
-  office_sequence's ground-truth splits). Cameras: office_sequence from its EXIF 35 mm focal
+  the first split of office_sequence's ground truth, photos 1-9, then 10-13, with a locate of
+  photos 12 and 13 between them; the other splits listed there are not run). Cameras: office_sequence from its EXIF 35 mm focal
   length; ainex-captures 640×480, fx 430 (*Reference captures' cameras*, below); camera 1920×1080 through its wide-angle lens, the one
   capture that sends a `distortion` (high_level_spec.md §11: it covers the camera model's
   distortion for C1 and C8): fx 1392 px and OpenCV's rational model fitted to a

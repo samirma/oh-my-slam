@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { UPLOAD_CAP_BYTES, UpdateRun, activeJobs, adviceKeys, checkSummary, chooseCameras, frameNames, jobOutcome, multipart, nameProblem, parseHeight, parseLabels,
-  parsePriors, priorProblem, runLine, say, splitParts, updateRequest, writeOff } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
+  fitsOne, parsePriors, priorProblem, runLine, say, splitParts, updateRequest, writeOff } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
 import { levelWarning } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { send } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { isWrite, writes } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
@@ -90,6 +90,8 @@ test('a large set is split in order, under the service\'s cap', () => {
   assert.deepEqual(parts.flat(), sizes.map((_, i) => i));
   for (const p of parts) assert.ok(p.length * 2 * mb < UPLOAD_CAP_BYTES);
   assert.deepEqual(splitParts([UPLOAD_CAP_BYTES, 1]), [[0], [1]]); // alone: the service refuses it
+  // in one request or none (locate)
+  assert.deepEqual([[mb, mb], sizes, [UPLOAD_CAP_BYTES], parts[0].map((i) => sizes[i])].map((s) => fitsOne(s)), [true, false, false, true]);
 });
 
 function run(parts, over = {}) {

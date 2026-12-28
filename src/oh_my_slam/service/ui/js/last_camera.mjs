@@ -104,6 +104,22 @@ export function cameraLabel({ name, stale, uncertain }) {
   return more ? `${name} (${more})` : name;
 }
 
+// The camera a click selects, as [kind, id], or null: of the input images' nearer than `near(camera)`
+// the nearest by `distance(camera)`, in pixels (of two as near, the one drawn on top); the last
+// camera only where no input image's is (ui.md §14).
+export function pickCamera(cameras, distance, near) {
+  const best = (some) => some.map((c) => [distance(c), c]).filter(([d, c]) => d < near(c))
+    .reduce((a, b) => (a && a[0] < b[0] ? a : b), null);
+  const hit = best(cameras.filter((c) => c.kind !== LAST)) ?? best(cameras.filter((c) => c.kind === LAST));
+  return hit && [hit[1].kind, hit[1].id];
+}
+
+// One camera of each look, for a legend: input images drawn alike share an entry.
+export function drawnAlike(cameras) {
+  const look = (c) => [c.kind, c.stale, c.uncertain].join();
+  return cameras.filter((c, i) => cameras.findIndex((d) => look(d) === look(c)) === i);
+}
+
 // A camera in a legend: what it is, how its mark is drawn (null: solid) and why.
 export function cameraWords({ kind, stale, uncertain }) {
   return {

@@ -1,4 +1,4 @@
-// ui.md §13 with no page element: the request that locates an image with the option off and on,
+// ui.md §13 with no page element: the request that locates images with the option off and on,
 // the pose drawn after each outcome of the locate and of the job, the words told, and when it is
 // stale.
 import test from 'node:test';
@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { instant } from '../../src/oh_my_slam/service/ui/js/format.mjs';
 import { MapReads } from '../../src/oh_my_slam/service/ui/js/reads.mjs';
 import { locateRequest } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
-import { LocatedImage, locatedLines, locatedOutcome, poseRows } from '../../src/oh_my_slam/service/ui/js/located.mjs';
+import { LocatedImage, LocatedImages, imagesOutcome, listLines, locatedLines, locatedOutcome, poseRows, rowOutcome } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url), 'utf8'));
 const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api.schema.json', import.meta.url), 'utf8'));
@@ -27,8 +27,8 @@ function seen(n) {
   reads.saw('room', AT(n));
   return reads;
 }
-function image(result, job = null, added = undefined) {
-  return new LocatedImage({ map: 'room', name: 'a.jpg', camera, added, body: { map: 'room', updated_at: AT(3), frames: [result], ...(job ? { job } : {}) } });
+function image(result, job = null) {
+  return new LocatedImage({ map: 'room', name: 'a.jpg', camera, body: { map: 'room', updated_at: AT(3), frames: [result], ...(job ? { job } : {}) } });
 }
 const drawn = (i) => i.pose && [i.pose.T[0][3], i.pose.at, i.pose.from];
 const staleAt = (i, n) => i.mark(seen(n)).stale;
@@ -38,16 +38,17 @@ test('the request: the map alone with the option off, update_map with it on; no 
   const frame = { name: 'a.jpg', cameraId: 'c1', prior: { trust: 'none' } };
   const given = { cameras: { c1: camera }, height: 1.2, sigma: 0.05 };
   const sent = { cameras: { c1: camera }, frames: [{ name: 'a.jpg', image: 'image0', camera_id: 'c1', prior: { trust: 'none' }, height_above_floor_m: 1.2, height_sigma_m: 0.05 }] };
-  assert.deepEqual(locateRequest(frame, { ...given, update: false }), sent);
-  assert.deepEqual(locateRequest(frame, { ...given, update: true }), { ...sent, update_map: true });
+  assert.deepEqual(locateRequest([frame], { ...given, update: false }), sent);
+  assert.deepEqual(locateRequest([frame], { ...given, update: true }), { ...sent, update_map: true });
   // a camera the map holds is named, not sent
-  assert.deepEqual(locateRequest({ name: 'a', cameraId: 'robot', prior: null }, {}), { frames: [{ name: 'a', image: 'image0', camera_id: 'robot' }] });
+  assert.deepEqual(locateRequest([{ name: 'a', cameraId: 'robot', prior: null }], {}), { frames: [{ name: 'a', image: 'image0', camera_id: 'robot' }] });
   // every field is one the schema knows
   const known = (def, doc) => Object.keys(doc).forEach((k) => assert.ok(schema.$defs[def].properties[k], `${def}.${k}`));
   for (const update of [false, true]) {
-    const doc = locateRequest(frame, { ...given, update });
+    const doc = locateRequest([frame, { ...frame, name: 'b.jpg' }], { ...given, update });
     known('LocateRequest', doc);
-    known('LocateFrame', doc.frames[0]);
+    doc.frames.forEach((f) => known('LocateFrame', f));
+    assert.deepEqual(doc.frames.map((f) => [f.name, f.image]), [['a.jpg', 'image0'], ['b.jpg', 'image1']]);
   }
 });
 
@@ -94,18 +95,17 @@ test('the pose is stale once the map has changed since it was located', () => {
 
 test('the job commits: its pose is drawn, of the instant of its commit, also for an image the locate rejected; the ambiguity stays the locate\'s', () => {
   for (const result of [{ ...located, ambiguity: { pos_m: 2, rot_deg: 1 } }, rejected]) {
-    let added = 0;
-    const i = image(result, queued, () => { added += 1; });
+    const i = image(result, queued);
     assert.equal(i.waiting, 'j1');
     assert.match(told(i), /also being added to the map: Queued/);
     i.onJob({ ...queued, job_id: 'other', state: 'committed', updated_at: AT(9), inputs: [input] }); // not its job
     assert.equal(i.waiting, 'j1');
     i.onJob({ ...queued, state: 'registering' });
-    assert.deepEqual([drawn(i), added], [result === rejected ? null : [1, AT(3), 'locate'], 0]);
+    assert.deepEqual(drawn(i), result === rejected ? null : [1, AT(3), 'locate']);
     const done = { ...queued, state: 'committed', updated_at: AT(4), inputs: [{ ...input, name: 'b' }, input] };
     i.onJob(done);
     i.onJob(done);
-    assert.deepEqual([drawn(i), i.waiting, added], [[5, AT(4), 'job'], null, 1]);
+    assert.deepEqual([drawn(i), i.waiting], [[5, AT(4), 'job'], null]);
     assert.deepEqual([staleAt(i, 4), staleAt(i, 5)], [false, true]);
     assert.match(told(i), /a\.jpg was added to the map\..*Registered: /);
     assert.equal(/This is what the location said, before/.test(told(i)), result !== rejected);
@@ -145,4 +145,58 @@ test('a job no longer kept: what became of the image is not known, and the pose 
   assert.deepEqual([i.waiting, drawn(i)], [null, [1, AT(3), 'locate']]);
   assert.equal(locatedOutcome(texts, i).tone, 'bad');
   assert.match(told(i), /is not known.*job_not_found: gone/);
+});
+
+test('several images: each has its own pose and words, drawn when located; one line tells how many were', () => {
+  const names = ['a.jpg', 'b.jpg', 'c.jpg'];
+  let added = 0;
+  // the answer's order is not relied on: each image finds its own entry
+  const several = (job = null, frames = [{ ...rejected, name: 'a.jpg' }, { ...located, name: 'c.jpg', T_map_cam: at(3) }, { ...located, name: 'b.jpg', T_map_cam: at(2) }]) => new LocatedImages({ map: 'room',
+    images: names.map((name) => ({ name, camera })), added: () => { added += 1; }, body: { map: 'room', updated_at: AT(3), frames, ...(job ? { job } : {}) } });
+  const outcome = (s) => { const { tone, text } = imagesOutcome(texts, s); return [tone, text]; };
+  const s = several();
+  assert.deepEqual([s.job, s.waiting], [null, null]);
+  assert.deepEqual(s.marks(seen(3)).map((m) => [m.id, m.pose.T[0][3], m.stale]), [['b.jpg', 2, false], ['c.jpg', 3, false]]);
+  assert.deepEqual(outcome(s), ['warn', '2 of 3 images were located in the map.']);
+  assert.deepEqual(s.items.map((i) => locatedOutcome(texts, i).tone), ['bad', 'good', 'good']);
+  assert.equal(outcome(several(null, names.map((name) => ({ ...located, name }))))[0], 'good');
+  assert.deepEqual(outcome(several(null, names.map((name) => ({ ...rejected, name })))), ['bad', '0 of 3 images were located in the map.']);
+  // the part shown: the first image located, then the one last chosen
+  assert.equal(s.shown(null).name, 'b.jpg');
+  assert.equal(s.shown({ kind: 'image', id: 'a.jpg' }).name, 'a.jpg');
+  assert.equal(s.shown({ kind: 'object', id: '3' }).name, 'a.jpg');
+  assert.equal(several(null, []).shown(null).name, 'a.jpg');
+  // their one job gives each its own pose, once; an image it rejected keeps the located one
+  const j = several(queued);
+  assert.deepEqual([j.waiting, outcome(j)[1], added], ['j1', '2 of 3 images were located in the map.', 0]);
+  const done = { ...queued, state: 'committed', updated_at: AT(4), inputs: [{ ...input, name: 'a.jpg' }, { ...input, name: 'b.jpg', status: 'rejected', reason: 'blur', T_map_cam: null }, { ...input, name: 'c.jpg', T_map_cam: at(7) }] };
+  j.onJob(done);
+  j.onJob(done);
+  assert.deepEqual(j.items.map(drawn), [[5, AT(4), 'job'], [2, AT(3), 'locate'], [7, AT(4), 'job']]);
+  assert.deepEqual([j.waiting, outcome(j), added], [null, ['warn', '2 of 3 images were added to the map.'], 1]);
+  assert.deepEqual(j.marks(seen(4)).map((m) => m.stale), [false, true, false]);
+  // a job that ends without a commit, or can no longer be read
+  const r = several(queued);
+  r.onJob({ ...queued, state: 'rejected', inputs: done.inputs, quality: { accepted: false, failed_checks: ['max_residual_m'] } });
+  assert.equal(outcome(r)[0], 'bad');
+  assert.match(outcome(r)[1], /^The images were not added to the map\. Rejected: .*accept_if limit/);
+  assert.deepEqual(r.items.map(drawn), [null, [2, AT(3), 'locate'], [3, AT(3), 'locate']]);
+  const g = several(queued);
+  g.onGone('j1', { code: 'job_not_found', message: 'gone' });
+  assert.match(outcome(g)[1], /is not known.*job_not_found: gone/);
+  assert.equal(added, 1);
+  // the panel's list always says how many were located, and each row whether its image was
+  const list = (i) => [listLines(texts, i).map((l) => l.text), i.items.map((x) => rowOutcome(texts, x).text)].flat();
+  const said = (i, ...expected) => { const lines = list(i); assert.equal(lines.length, expected.length); expected.forEach((e, k) => assert.match(lines[k], e)); };
+  const count = /^2 of 3 images were located in the map\.$/;
+  const [out, inn, inc] = [/^a\.jpg could not be located in the map\./, /^b\.jpg was located in the map\.$/, /^c\.jpg was located in the map\.$/];
+  said(s, count, out, inn, inc);
+  said(several(queued), count, out, inn, inc);
+  said(r, count, /^The images were not added to the map\. Rejected: /, /^a\.jpg was neither located in the map nor added to it\. Rejected: /, /^b\.jpg was located in the map, but not added to it\. Rejected: /, /^c\.jpg was located in the map, but not added/);
+  said(g, count, /is not known/, out, inn, inc);
+  const some = several(queued);
+  some.onJob({ ...done, inputs: [{ ...done.inputs[1], name: 'a.jpg' }, done.inputs[1], done.inputs[2]] });
+  said(some, count, /^1 of 3 images were added to the map\.$/, /^a\.jpg was neither located.*blurred/, /^b\.jpg was located in the map, but not added.*blurred/, /^c\.jpg was added to the map\.$/);
+  // an image alone is told by its own line
+  assert.equal(imagesOutcome(texts, new LocatedImages({ map: 'room', images: [{ name: 'a.jpg', camera }], body: { updated_at: AT(3), frames: [located] } })).text, 'a.jpg was located in the map.');
 });

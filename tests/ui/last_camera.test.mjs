@@ -8,7 +8,7 @@ import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
 import { LAST, LastCamera, cameraLabel, cameraWords, lastInput, lastLine, lastLines, lastUpdate } from '../../src/oh_my_slam/service/ui/js/last_camera.mjs';
 import { LastSwitch } from '../../src/oh_my_slam/service/ui/js/last_switch.mjs';
 import { PollSet } from '../../src/oh_my_slam/service/ui/js/load.mjs';
-import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
+import { LocatedImages } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
 import { renderSide } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { PALETTE, PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
@@ -197,7 +197,7 @@ function shown(app, inputs = [input('a.jpg', 'registered', 1)], n = 2) {
   app.onJobs(list([entry('j', n)]), 'm');
   app.onJob(jobOf('j', n, inputs));
 }
-const locate = (app, x, name = 'mine.png') => app.showLocated(new LocatedImage({ map: 'm', name, camera: lens, body: { map: 'm', updated_at: AT(2), frames: [{ name, status: 'located', T_map_cam: pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5 }] } }));
+const locate = (app, x, name = 'mine.png') => app.showLocated(new LocatedImages({ map: 'm', images: [{ name, camera: lens }], body: { map: 'm', updated_at: AT(2), frames: [{ name, status: 'located', T_map_cam: pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5 }] } }));
 
 test('its panel in the page: name, update, job link, pose with sigmas above the summary\'s floor; no other image\'s pose in the raw body', () => withDom(() => {
   const app = page();
@@ -222,7 +222,7 @@ test('its panel in the page: name, update, job link, pose with sigmas above the 
   assert.ok(side.textContent.includes(texts.write.last_none_recent));
 }));
 
-test('both cameras at one place in the plan: each with its mark and legend entry; a click selects the input image\'s, whose label is kept', () => withDom(() => {
+test('both cameras at one place in the plan: each with its mark and legend entry; a click selects the input image\'s, whose label is kept but where the other is selected', () => withDom(() => {
   const app = page();
   shown(app);
   locate(app, 1);
@@ -238,11 +238,11 @@ test('both cameras at one place in the plan: each with its mark and legend entry
   const [x, y] = plan.S(1, 2);
   assert.deepEqual(plan.pick(x, y), ['image', 'mine.png']);
   assert.deepEqual(plan.pick(x + 13, y), [LAST, LAST]); // beside the smaller mark, on the larger
-  // the last camera selected by the line beside the switch: the input image's label is still kept
+  // the last camera selected by the line beside the switch: the selected one's label is drawn (§4)
   plan.root.key('plan-last-open').on.click({});
   assert.deepEqual(app.state.select, { kind: LAST, id: LAST });
   plan.update();
-  assert.deepEqual(names(), ['mine.png']);
+  assert.deepEqual(names(), ['a.jpg']);
   // the input image hidden or gone: the last camera is named and picked there
   app.clearLocated();
   plan.update();
@@ -303,6 +303,8 @@ test('in 3-D: the plan\'s triangle and a tick along its direction as seen, of on
   assert.deepEqual(drawn(mark(LAST, { uncertain: true }), [5, 2, 1.5]).map(([colour, dash]) => [colour, dash]), [[PALETTE.last, '2 2'], [PALETTE.last, '2 2'], ['fill', PALETTE.last + g.PALE]]);
   assert.deepEqual(drawn(mark(LAST), [5, 2, 1.5], undefined, true).at(-1).slice(0, 2), [PALETTE.select, '']);
   const legend = legend3d({ cameras: [mark(LAST), mark('image', { camera: lens })] }).map(([, t]) => t).join(' | ');
+  assert.match(legend, /a camera name that would overlap another is left out/);
+  assert.doesNotMatch(legend3d({ cameras: [mark(LAST)] }).map(([, t]) => t).join(' | '), /left out/);
   assert.match(legend, /last camera: .*a triangle and a tick along its viewing direction.* \| input image: .*frustum 0\.25 m deep/);
 });
 
@@ -441,7 +443,7 @@ test('the located image added to the map: its job is the last update, and both c
   const app = page();
   shown(app, [input('before.jpg', 'registered', 9)], 1);
   const job = { job_id: 'k', map: 'm', state: 'queued', inputs: null };
-  app.showLocated(new LocatedImage({ map: 'm', name: 'mine.png', camera: lens, body: { map: 'm', updated_at: AT(2), frames: [{ name: 'mine.png', status: 'located', T_map_cam: pose(1) }], job } }));
+  app.showLocated(new LocatedImages({ map: 'm', images: [{ name: 'mine.png', camera: lens }], body: { map: 'm', updated_at: AT(2), frames: [{ name: 'mine.png', status: 'located', T_map_cam: pose(1) }], job } }));
   const done = jobOf('k', 3, [input('mine.png', 'registered', 1.5)]);
   app.watched.set('k', done);
   app.onJob(done);

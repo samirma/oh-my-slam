@@ -1,6 +1,6 @@
-// The input image (ui.md §13), with no page element: the camera of the one image the operator
-// located, from the locate's answer and then from the job that adds the image to the map, and the
-// plain words of its panel. The pose and the words of an image of a job serve the last camera too
+// The input images (ui.md §13), with no page element: the cameras of the images the operator
+// located together, from the locate's answer and then from the job that adds them to the map, and
+// the plain words of their panel. The pose and the words of an image of a job serve the last camera too
 // (last_camera.mjs).
 
 import { degrees, metres } from './format.mjs';
@@ -19,13 +19,12 @@ export function placed(input) {
 }
 
 export class LocatedImage {
-  // `body` the Locate answer, `camera` the camera the image was sent with; `added` is called once
-  // its job has committed the image.
-  constructor({ map, name, camera, body, added = () => {} }) {
-    const result = listOf(body, 'frames')[0] ?? null;
+  // `body` the Locate answer, `camera` the camera the image was sent with.
+  constructor({ map, name, camera, body }) {
+    const result = listOf(body, 'frames').find((f) => f.name === name) ?? null;
     const located = Boolean(result) && result.status === 'located' && Array.isArray(result.T_map_cam);
     // `pose` is what is drawn: that of poseOf, `from` 'locate' or 'job'; or null
-    Object.assign(this, { map, name, camera, body, result, added, job: null, lost: null,
+    Object.assign(this, { map, name, camera, body, result, located, job: null, lost: null,
       pose: located ? { ...poseOf(result, body.updated_at), from: 'locate' } : null });
     if (body.job) {
       this.job = body.job;
@@ -51,7 +50,6 @@ export class LocatedImage {
     const { input } = this;
     if (job.state !== 'committed' || !input || !placed(input)) return;
     this.pose = { ...poseOf(input, job.updated_at), from: 'job' };
-    this.added();
   }
 
   // The job is no longer kept: what became of it cannot be read.
@@ -66,15 +64,93 @@ export class LocatedImage {
   }
 }
 
-// The one line that tells what came of the locate, or later of its job: {tone, text}.
+// The images of one locate, which share its answer and its job. `images` lists {name, camera} in
+// the order sent; `added` is called once the job has committed any of them.
+export class LocatedImages {
+  constructor({ map, images, body, added = () => {} }) {
+    Object.assign(this, { map, body, added, items: images.map((i) => new LocatedImage({ map, ...i, body })) });
+    this.part = this.items.find((i) => i.pose) ?? this.items[0]; // the image whose part is shown
+    this.tellAdded();
+  }
+
+  get job() {
+    return this.items[0].job;
+  }
+
+  get waiting() {
+    return this.items[0].waiting;
+  }
+
+  onJob(job) {
+    for (const i of this.items) i.onJob(job);
+    this.tellAdded();
+  }
+
+  onGone(id, error) {
+    for (const i of this.items) i.onGone(id, error);
+  }
+
+  tellAdded() {
+    if (!this.items.some((i) => i.pose && i.pose.from === 'job')) return;
+    this.added();
+    this.added = () => {};
+  }
+
+  // The image whose part the panel shows: the one last chosen, by the page's selection `select`.
+  shown(select) {
+    if (select && select.kind === 'image') this.part = this.items.find((i) => i.name === select.id) ?? this.part;
+    return this.part;
+  }
+
+  marks(reads) {
+    return this.items.map((i) => i.mark(reads)).filter(Boolean);
+  }
+}
+
+const countLocated = (images) => images.items.filter((i) => i.located).length;
+const line = (texts, images, n, key, vars = {}) => ({ tone: n === images.items.length ? 'good' : n ? 'warn' : 'bad', text: say(texts, key, { n, of: images.items.length, ...vars }).trim() });
+
+// The one line that tells what came of a locate's images: an image alone by its own line, several
+// by how many were located or, once their job has ended, added.
+export function imagesOutcome(texts, images) {
+  const { items, job, waiting } = images;
+  if (items.length === 1) return locatedOutcome(texts, items[0]);
+  const { lost } = items[0];
+  if (lost) return line(texts, images, 0, 'located_many_job_lost', { error: `${lost.code}: ${lost.message}` });
+  if (job && !waiting && job.state !== 'committed') return line(texts, images, 0, 'located_many_not_added', { why: notAdded(texts, { job, input: null }) });
+  if (job && !waiting) return line(texts, images, items.filter((i) => i.pose && i.pose.from === 'job').length, 'located_many_added');
+  return line(texts, images, countLocated(images), 'located_many_in');
+}
+
+// The lines above the list of several images (ui.md §13): how many were located and, once their
+// job has ended, what it did.
+export function listLines(texts, images) {
+  const n = line(texts, images, countLocated(images), 'located_many_in');
+  return images.job && !images.waiting ? [n, imagesOutcome(texts, images)] : [n];
+}
+
+// The image's own line in that list: whether it was located, also when the job did not add it.
+export function rowOutcome(texts, image) {
+  const { name, job, pose } = image;
+  if (!job || image.waiting || (pose && pose.from === 'job')) return locatedOutcome(texts, image);
+  if (image.lost) return locateOutcome(texts, image); // the line above tells the lost job
+  return { tone: 'bad', text: say(texts, image.located ? 'located_row_in' : 'located_row_rejected', { name, why: notAdded(texts, image) }).trim() };
+}
+
+// What the locate said of an image, whatever its job did: {tone, text}.
+function locateOutcome(texts, { name, result, located: found }) {
+  const reason = result && result.reason ? words(texts, 'locate_reason', result.reason) : '';
+  return { tone: found ? 'good' : 'bad', text: say(texts, found ? 'located_in' : 'located_rejected', { name, reason }).trim() };
+}
+
+// The one line that tells what came of an image's locate, or later of its job: {tone, text}.
 export function locatedOutcome(texts, image) {
-  const { name, job, result, pose } = image;
-  const line = (tone, key, vars = {}) => ({ tone, text: say(texts, key, { name, ...vars }).trim() });
-  if (image.lost) return line('bad', 'located_job_lost', { error: `${image.lost.code}: ${image.lost.message}` });
-  if (pose && pose.from === 'job') return line('good', 'located_added');
-  if (job && !image.waiting) return line('bad', 'located_not_added', { why: notAdded(texts, image) });
-  if (pose) return line('good', 'located_in');
-  return line('bad', 'located_rejected', { reason: result && result.reason ? words(texts, 'locate_reason', result.reason) : '' });
+  const { name, job, pose } = image;
+  const own = (tone, key, vars = {}) => ({ tone, text: say(texts, key, { name, ...vars }).trim() });
+  if (image.lost) return own('bad', 'located_job_lost', { error: `${image.lost.code}: ${image.lost.message}` });
+  if (pose && pose.from === 'job') return own('good', 'located_added');
+  if (job && !image.waiting) return own('bad', 'located_not_added', { why: notAdded(texts, image) });
+  return locateOutcome(texts, image);
 }
 
 // Why the job added no image: its state, its error, the image's own status and the failed checks.

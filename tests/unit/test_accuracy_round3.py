@@ -119,8 +119,8 @@ def test_one_thing_two_depths_put_apart_is_one_object(tmp_path: Path) -> None:
     om.objects = [near, beside, far, *other]
     v = {k: ao.View(k, T, 0.01, K, np.zeros((2, 2), np.float32), np.zeros((2, 2, 3), np.uint8),
                     []) for k, T in POSES.items()}
-    ev = {3: [("seen", 1.0, v["a"])], 5: [("seen", 1.0, v["b"]), ("seen", 1.0, v["c"])],
-          6: [("seen", 1.0, v["b"])], 8: [("seen", 1.0, v["c"])], 9: [("seen", 1.0, v["c"])]}
+    ev = {i: [ao.Verdict("seen", 1.0, k, True) for k in kids]
+          for i, kids in {3: "a", 5: "bc", 6: "b", 8: "c", 9: "c"}.items()}
     before = ao.sigma_centre(near)
     om._merge({3, 5, 6, 8, 9}, ev, list(v.values()), None, _turn)
     assert [o.id for o in om.objects] == [3, 6, 8, 9]

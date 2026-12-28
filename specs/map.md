@@ -1111,9 +1111,10 @@ becomes a job with a `job_id`. A job goes through these states:
   semantics: a later observation wins (C13).
 * **What a later observation does.**
   * A later observation of a surface or object replaces the earlier one where it shows a change:
-    an object seen gone is `struck` (§5), the surface behind it is refilled from the latest view,
-    and samples and occupancy/free-space evidence that the later view contradicts (sees through
-    as free space, or measures a different surface or obstacle position) are removed, carved or
+    an object seen gone is `struck` or `moved`, and its place is cleared by the tolerance of §5,
+    not the one below; the surface behind it is refilled from the latest view, and samples and
+    occupancy/free-space evidence that the later view contradicts (sees through as free space, or
+    measures a different surface or obstacle position) are removed, carved or
     outvoted by the latest view under fusion's rules. A change means disagreement beyond the
     fusion's depth/agreement tolerance: on the prior-first engine it accounts for depth and pose
     sigmas and the effect of `scale_sigma_rel` on the depth difference. A common map scale cancels in a same-scale
@@ -1424,7 +1425,7 @@ where its row allows omission.
 | `extent_seen {x, y, z}` | `full` or `partial` per box axis, from the views that bound it. A view of the object's top seen uncut (an elevation threshold, a constant in `README.md`), together with a support plane measured under its footprint, makes `z` `full`: the support plane bounds the bottom; the support may be measured from other views. The other rules per axis are unchanged. |
 | `mean_rgb` | Observed colour: robust mean of the object's pixels in sRGB 0–255, from the views that saw it best. |
 | `color` | Display colour only: a pure function of `id`. |
-| `state` | `confirmed` (seen again where it was), `moved` (seen elsewhere: `moved_from_m` gives the earlier centre), or `struck` (seen gone; removed by the map's next update). Applies on every engine (Movement and removal below). |
+| `state` | `confirmed` (seen again where it was), `moved` (seen elsewhere: `moved_from_m` gives the earlier centre), or `struck` (seen gone). Applies on every engine (Movement and removal below). |
 | `region` | The grid region (§6) of the object, or null. It is set when its centre or footprint lies in a region or on its boundary; the region chosen is the one its footprint overlaps most. An object on a wall, such as a door or a shelf, belongs to the region it was seen from. Null only when it touches no region. |
 | `supported_by` | `{kind: surface \| object, id}` for the support surface or object it rests on, or null. |
 | `inside_of` | `{id}` when its centre lies within another object's concave interior (a bowl, a drawer, a box), or null. |
@@ -1432,6 +1433,24 @@ where its row allows omission.
 **Movement and removal.** The engine reports the row's three states from its own object-tracking
 evidence, never a hard-coded `confirmed` and never invented geometry. No move leaves
 two records with one id.
+* An object is seen gone when, of the images added after the last one that detected it, more show
+  its place without it than still show it there: at least two, or one with a depth image. These
+  images may belong to different updates. An object that depth sees through (glass, `README.md`) is
+  judged by its detection alone, and always needs two. An object that is only out of view, or
+  hidden, keeps its state.
+* An object seen gone is `moved`, and keeps its id, when a like object (label, size and colour,
+  `README.md`) is first detected in the update that would strike it. A like object that an earlier
+  update detected keeps its own id, and the old record is `struck`.
+* The commit that strikes an object also removes what those images see through inside its box, by
+  the tolerance that judged it gone: the points of the cloud and the obstacle in the grid. The
+  place a `moved` object left (`moved_from_m`) is cleared in the same way. What is removed stays
+  out when a later update fuses the stored images again (§1, Re-placement; a rebuilt grid), until a
+  later image shows something there.
+* A `struck` record says what the last update removed, and nothing else: the object is no longer
+  in the map. No other record refers to it, no point carries its id, and `objects` in the map
+  summary and the map list does not count it. The next update that commits drops the record.
+
+api.md §11 has an example.
 
 `Objects` also lists `surfaces[]`: the horizontal support planes estimated from the fused
 points, such as the floor, table tops, counters and shelves. Each has `id`, `height_m`,

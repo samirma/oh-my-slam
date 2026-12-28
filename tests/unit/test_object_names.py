@@ -80,7 +80,7 @@ def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
     om.objects = [a, b]
     seen = view("r", EYES[0], TableScene(items=[]), detect=False)
-    om._merge({5}, {3: [("seen", 1.0, seen)], 5: [("seen", 1.0, seen)]}, [seen], None)
+    om._merge({5}, {i: [ao.Verdict("seen", 1.0, "r", True)] for i in (3, 5)}, [seen], None)
     assert [o.id for o in om.objects] == [3] and len(a.sightings) == 5
     a = _side(3, "blender", "pqr", 0.0)
     part = _side(5, "box", "rs", 0.01)

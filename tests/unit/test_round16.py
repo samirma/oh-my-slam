@@ -395,9 +395,9 @@ def _half_scale_sweep(tmp_path: Path, fused: list[str] | None = None) -> tuple[A
     if fused is not None:
         fuse = m._fuse
 
-        def spy(image: Any, ignore: Any, kf: Any, depth: Any, K_grid: Any) -> None:
+        def spy(image: Any, ignore: Any, kf: Any, depth: Any, K_grid: Any, *gone: Any) -> None:
             fused.append(kf.name)
-            fuse(image, ignore, kf, depth, K_grid)
+            fuse(image, ignore, kf, depth, K_grid, *gone)
 
         m._fuse = spy  # type: ignore[method-assign]
     m.update([frame("a0", base_pose(0), depth=None, mono=1.3)])

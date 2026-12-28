@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
-import { LocatedImage } from '../../src/oh_my_slam/service/ui/js/located.mjs';
+import { LocatedImages } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { PlanView } from '../../src/oh_my_slam/service/ui/js/plan.mjs';
 import { View3d, legend3d, lineArrays } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
@@ -219,11 +219,13 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, at: AT(1) } };
   const mark = { kind: 'image', id: 'f.jpg', ...image, stale: false, uncertain: false };
-  const segs = (o) => lineArrays({}, [box(1)], { image: mark, ...o })[0].length / 6 - 3;
-  assert.deepEqual([segs({}), segs({ image: null }), segs({ boxes: false }), segs({ image: null, boxes: false })], [20, 12, 8, 0]);
+  const segs = (o) => lineArrays({}, [box(1)], { images: [mark], ...o })[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ images: [] }), segs({ boxes: false }), segs({ images: [], boxes: false })], [20, 12, 8, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
   assert.match(legend({ cameras: [mark] }), /input image: its camera.*objects: box.*object label/);
   assert.match(legend({ cameras: [{ ...mark, stale: true }] }), /input image: .*dashed: stale: the map has changed since/);
+  // images drawn alike share an entry
+  assert.equal(legend({ cameras: [mark, { ...mark, id: 'g.jpg' }, { ...mark, id: 'h.jpg', stale: true }] }).match(/input image/g).length, 2);
   assert.doesNotMatch(legend({}), /input image|last camera|keyframe/);
   assert.doesNotMatch(legend({ boxes: false }), /objects: box|extent partial/);
   assert.doesNotMatch(legend({ labels: false }), /object label/);
@@ -241,7 +243,7 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   assert.deepEqual(view.labels.drawn, []);
   assert.equal(view.pick(...at()), null);
   // the input image where the object was: drawn, named and picked, until its own toggle is off
-  app.located = new LocatedImage({ map: 'a', name: 'f.jpg', camera: image.camera, body: { map: 'a', updated_at: AT(1),
+  app.located = new LocatedImages({ map: 'a', images: [{ name: 'f.jpg', camera: image.camera }], body: { map: 'a', updated_at: AT(1),
     frames: [{ name: 'f.jpg', status: 'located', T_map_cam: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0.5], [0, 0, 0, 1]] }] } });
   view.update();
   assert.deepEqual(view.labels.drawn, ['f.jpg']);
@@ -268,6 +270,14 @@ test('plan labels that would overlap are left out; the selected and the pointed 
   const shown = () => plan.canvas.drawn.filter((t) => t.startsWith('cup'));
   assert.deepEqual(shown(), ['cup #1']);
   assert.match(plan.legend.textContent, /label that would overlap another is left out/);
+  for (const k of ['objects', 'surfaces', 'regions', 'passages', 'frontiers']) plan.overlays[k] = false;
+  plan.renderLegend();
+  assert.doesNotMatch(plan.legend.textContent, /label that would overlap/);
+  plan.cameras = () => [{ kind: 'image', id: 'f.jpg', pose: { T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] }, camera: {} }];
+  plan.renderLegend();
+  assert.match(plan.legend.textContent, /label that would overlap another is left out/);
+  delete plan.cameras;
+  plan.overlays.objects = true;
   app.state.select = { kind: 'object', id: '2' };
   plan.draw();
   assert.deepEqual(shown(), ['cup #2']);

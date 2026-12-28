@@ -1,9 +1,9 @@
 """The operator console in a browser (specs/ui.md §11 "In a browser"), against the service with
 its offline mapper double: every view draws with no script error and no refused load; a map with
-neither an input image nor a last camera shows no camera in the plan, in 3-D or in a list; an image
-located without the option shows its camera in both views and leaves the map's ``updated_at`` as it
-was; with the option its job is in the jobs view and after the commit the pose drawn is the job's,
-with the last camera at the same place; a rejected image shows its reason and no camera; the camera
+neither an input image nor a last camera shows no camera in the plan, in 3-D or in a list; two
+images located without the option show their cameras in both views and leave the map's ``updated_at``
+as it was; with the option their job is in the jobs view and after the commit both poses drawn are
+the job's, with the last camera at the place of the last one sent; a rejected image shows its reason and no camera; the camera
 of another client's update is drawn in both views, a second update moves it and the views on, and
 its switch takes it from both, also after a reload; a frame name that holds markup is shown as
 text; a link restores its selection; on the ``image`` base layer an object's overlay lies on the
@@ -548,23 +548,25 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
 # -- locating an image (ui.md §13) ---------------------------------------------------------------
 
 
-def locate_image(pg: Any, image: bytes, name: str | None = None, prior: Any = None,
-                 add: bool = False) -> None:
-    """Locate ``image`` in the map chosen, through the dialog; the page has answered on return."""
+def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = None,
+                 prior: dict[str, Any] | None = None, add: bool = False) -> None:
+    """Locate ``image`` (query.jpg, else each by its file name) in the map chosen, through the
+    dialog, with ``prior`` by file name; the page has answered on return."""
+    images = image if isinstance(image, dict) else {"query.jpg": image}
     until(pg, "window.omsConsole && omsConsole.health "
               "&& !document.getElementById('locate-image').disabled")
     pg.click("#locate-image")
     option = pg.locator("[data-key='form-adding']")
     assert not option.is_checked()  # off by default
-    pg.set_input_files("[data-key='form-images']",
-                       {"name": "query.jpg", "mimeType": "image/jpeg", "buffer": image})
-    pg.locator("[data-key='form-name-0']").wait_for()
+    pg.set_input_files("[data-key='form-images']", [
+        {"name": n, "mimeType": "image/jpeg", "buffer": b} for n, b in images.items()])
+    pg.locator(f"[data-key='form-name-{len(images) - 1}']").wait_for()
     if name is not None:
         pg.fill("[data-key='form-name-0']", name)
     if prior is not None:
         pg.set_input_files("[data-key='form-priors']", {
             "name": "priors.json", "mimeType": "application/json",
-            "buffer": json.dumps({"query.jpg": prior}).encode()})
+            "buffer": json.dumps(prior).encode()})
         pg.locator("[data-key='form-priors-remove']").wait_for()
     if add:
         option.check()
@@ -582,10 +584,10 @@ def marks(pg: Any, key: str, rgb: tuple[int, int, int] = IMAGE_RGB) -> Any:
     return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), rgb, 40)
 
 
-def camera_drawn(pg: Any, view: str, last: bool = False) -> None:
-    """The input image's camera, or the last one, is drawn in ``view``: in the plan its mark is
+def camera_drawn(pg: Any, view: str, last: bool = False, index: int = 0) -> None:
+    """The camera of the input image ``index``, or the last one, is drawn in ``view``: in the plan its mark is
     where its pose is; in 3-D its lines and its name are."""
-    camera, rgb = ("lastCamera", LAST_RGB) if last else ("located", IMAGE_RGB)
+    camera, rgb = ("lastCamera", LAST_RGB) if last else (f"located.items[{index}]", IMAGE_RGB)
     pg.click(f"#tabs button[data-view='{view}']")
     pg.locator(f"canvas[data-key='{'3d' if view == '3d' else 'plan'}-canvas']").wait_for()
     deadline = time.monotonic() + 15
@@ -621,8 +623,9 @@ def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
         assert not [f for f in frames if f in side]
 
 
-def poses_shown(pg: Any) -> dict[str, Any]:
-    return dict(pg.evaluate("() => omsConsole.located.pose"))
+def poses_shown(pg: Any) -> dict[str, dict[str, Any]]:
+    """The input images' poses as drawn, by name, in the order sent."""
+    return dict(pg.evaluate("() => omsConsole.located.items.map((i) => [i.name, i.pose])"))
 
 
 def writes_of(page: Page) -> list[tuple[str, str]]:
@@ -649,7 +652,7 @@ def test_an_image_located_shows_its_camera_and_leaves_the_map_as_it_was(
     assert "Camera pose, located in the map of " in text
     for row in ("position x, y, z", "heading", "pitch", "roll"):  # each value with its sigma
         assert re.search(rf"{row}\s+[^\n]*±", text), (row, text)
-    shot = poses_shown(pg)
+    shot = poses_shown(pg)["query.jpg"]
     truth = site.backend.truth[hashlib.sha256(site.shots["den", "den-b"]).hexdigest()]
     assert shot["from"] == "locate"
     assert np.allclose(np.array(shot["T"])[:3, 3], truth[:3, 3], atol=0.05)
@@ -667,7 +670,36 @@ def test_an_image_located_shows_its_camera_and_leaves_the_map_as_it_was(
     assert page.errors == []
 
 
-def test_an_image_also_added_shows_its_job_and_then_the_pose_the_job_committed(
+def test_several_images_located_each_show_their_camera_or_their_reason(
+        site: Site, page: Page) -> None:
+    before = site.updated_at("den")
+    pg = page.open(f"{site.url}/ui/" + frag(map="den", view="plan"))
+    locate_image(pg, {"q2.jpg": textured(7001), "q10.jpg": site.shots["den", "den-c"],
+                      "q1.jpg": site.shots["den", "den-a"]})
+    panel = pg.locator("#side .image-panel")
+    panel.get_by_text("2 of 3 images were located in the map.").wait_for()
+    shown = poses_shown(pg)
+    assert list(shown) == ["q1.jpg", "q2.jpg", "q10.jpg"] and shown["q2.jpg"] is None
+    for name, shot in (("q1.jpg", "den-a"), ("q10.jpg", "den-c")):
+        truth = site.backend.truth[hashlib.sha256(site.shots["den", shot]).hexdigest()]
+        assert np.allclose(np.array(shown[name]["T"])[:3, 3], truth[:3, 3], atol=0.05), name
+    for view in ("plan", "3d"):
+        for index in (0, 2):
+            camera_drawn(pg, view, index=index)
+    # the first located one's part, then that of the one chosen in the list
+    assert "q1.jpg was located in the map." in panel.inner_text()
+    panel.locator("[data-key='item-image-q2.jpg']").click()
+    panel.get_by_text("Camera pose, located").wait_for(state="detached")
+    assert "q2.jpg could not be located in the map." in panel.inner_text()
+    assert writes_of(page) == [("POST", "/api/maps/den/locate")]
+    assert site.updated_at("den") == before
+    pg.click("[data-key='image-clear']")  # all of them
+    panel.wait_for(state="detached")
+    no_camera_drawn(site, pg, "den")
+    assert page.errors == []
+
+
+def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         site: Site, page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
     infer = site.backend.infer  # the monocular depth its registration waits for
@@ -679,18 +711,21 @@ def test_an_image_also_added_shows_its_job_and_then_the_pose_the_job_committed(
     monkeypatch.setattr(site.backend, "infer", slow)
     # the mapper double registers a frame at its prior: a prior 4 cm off tells the job's pose
     # from the located one, which is the image's true pose
-    image = site.shots["loft", "loft-b"]
-    prior = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
-    prior[0, 3] += 0.04
+    images = {"first.jpg": site.shots["loft", "loft-c"], "query.jpg": site.shots["loft", "loft-b"]}
+    priors = {}
+    for n, image in images.items():
+        T = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
+        T[0, 3] += 0.04
+        priors[n] = {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05,
+                     "sigma_rot_deg": 2}
     before = site.updated_at("loft")
     pg = page.open(f"{site.url}/ui/" + frag(map="loft", view="plan"))
     try:
-        locate_image(pg, image, add=True, prior={
-            "trust": "metric", "T_map_cam": prior.tolist(), "sigma_pos_m": 0.05, "sigma_rot_deg": 2})
+        locate_image(pg, images, add=True, prior=priors)
         panel = pg.locator("#side .image-panel")
         panel.get_by_text("The image is also being added to the map").wait_for()
         located = poses_shown(pg)
-        assert (located["from"], located["at"]) == ("locate", before)
+        assert [(p["from"], p["at"]) for p in located.values()] == [("locate", before)] * 2
         camera_drawn(pg, "plan")
         job = pg.evaluate("() => omsConsole.located.job.job_id")
         pg.click("[data-key='image-job']")  # its job, in the jobs view
@@ -699,22 +734,26 @@ def test_an_image_also_added_shows_its_job_and_then_the_pose_the_job_committed(
         pg.locator("#side").get_by_text(f"Job {job}").first.wait_for()
     finally:
         release.set()
-    pg.locator("#notice").get_by_text("query.jpg was added to the map.").wait_for()
+    pg.locator("#notice").get_by_text("2 of 2 images were added to the map.").wait_for()
     doc = site.http.get(f"/api/jobs/{job}").json()
     assert doc["state"] == "committed" and doc["updated_at"] == site.updated_at("loft") > before
-    committed = next(i for i in doc["inputs"] if i["name"] == "query.jpg")
+    committed = {i["name"]: i for i in doc["inputs"]}
     pg.click("#tabs button[data-view='plan']")
     until_at(pg, doc["updated_at"])
     for view in ("plan", "3d"):
-        camera_drawn(pg, view)
+        for index in (0, 1):
+            camera_drawn(pg, view, index=index)
     panel.get_by_text("Camera pose, as added to the map of ").wait_for()
     drawn = poses_shown(pg)
-    assert (drawn["from"], drawn["at"]) == ("job", doc["updated_at"])
-    assert drawn["T"] == committed["T_map_cam"] != located["T"]
-    assert drawn["sigmaPos"] == committed["sigma_pos_m"]
-    # its job is the last update: both cameras are at one place, the panel of each within reach
+    assert list(drawn) == list(committed) == list(images)
+    for n, p in drawn.items():
+        assert (p["from"], p["at"]) == ("job", doc["updated_at"])
+        assert p["T"] == committed[n]["T_map_cam"] != located[n]["T"]
+        assert p["sigmaPos"] == committed[n]["sigma_pos_m"]
+    # their job is the last update: its camera is at the last image's place, the panel of each
+    # within reach
     until(pg, "omsConsole.lastCamera && !omsConsole.lastCamera.stale")
-    assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == drawn["T"]
+    assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == drawn["query.jpg"]["T"]
     pg.click("#tabs button[data-view='plan']")
     legend = pg.locator("#view .legend")
     legend.get_by_text("input image: its camera").wait_for()
@@ -735,7 +774,7 @@ def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
     panel.get_by_text("query.jpg could not be located in the map.").wait_for()
     assert "The image shows too little of what the map holds" in panel.inner_text()
     assert "Camera pose" not in panel.inner_text()
-    assert pg.evaluate("() => omsConsole.located.pose") is None
+    assert pg.evaluate("() => omsConsole.located.items[0].pose") is None
     no_camera_drawn(site, pg, "den")
     assert site.updated_at("den") == before
     assert page.errors == []

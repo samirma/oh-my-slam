@@ -4,7 +4,7 @@
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { LAST, cameraLabel, cameraWords } from './last_camera.mjs';
+import { LAST, cameraLabel, cameraWords, drawnAlike, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
 import { boundsOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
 
@@ -17,18 +17,19 @@ export const PALETTE = {
   frontier: '#79c0ff', surface: '#e3b341',
 };
 const BASES = [['image', "bird's-eye image"], ['state', 'grid: state'], ['height', 'grid: height_m'], ['observations', 'grid: observations']];
-const OVERLAYS = [['image', 'input image'], ['sigma', 'camera sigma circles'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
+const OVERLAYS = [['image', 'input images'], ['sigma', 'camera sigma circles'], ['objects', 'objects'], ['struck', 'struck objects'], ['surfaces', 'surfaces'],
   ['regions', 'regions'], ['passages', 'passages'], ['frontiers', 'frontiers'], ['origin', 'origin and axes'],
   ['scalebar', 'scale bar'], ['metre', '1 m lines']];
 // the capability group each overlay needs; without it the overlay is disabled, with the reason
 const OVERLAY_GROUPS = { image: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
-// The two cameras' marks, in pixels from the camera's place on the screen: where the tick along the
+// The cameras' marks, in pixels from the camera's place on the screen: where the tick along the
 // heading starts and ends, the ring of a selected one, how near a click selects it, and its label's
-// rank (the last camera's gives way to the input image's, ui.md §14).
+// rank (the input images' before the last camera's, ui.md §4).
 const CAMERAS = {
-  image: { colour: 'image', tick: [7, 20], ring: 13, near: 10, rank: 0, shape: () => [[7, 0], [0, 7], [-7, 0], [0, -7]] },
+  image: { colour: 'image', tick: [7, 20], ring: 13, near: 10, rank: 0.2, shape: () => [[7, 0], [0, 7], [-7, 0], [0, -7]] },
   [LAST]: { colour: 'last', tick: [15, 30], ring: 20, near: 16, rank: 0.5, shape: (heading) => g.triangle(heading, 15) },
 };
+const FONT = '12px system-ui, sans-serif';
 const GRID_FORM = [['cell_m', 'cell_m (m)'], ['z_min', 'z_min (m)'], ['z_max', 'z_max (m)'],
   ['footprint_radius_m', 'footprint_radius_m (m)'], ['height_cap_m', 'height_cap_m (m)']];
 
@@ -224,7 +225,7 @@ export class PlanView {
       item(rect(PALETTE.bg), `bird's-eye image (as the service draws it)${A ? `, ${fmt.metres(g.pixelSize(A))} per image pixel` : ''}`);
     }
     const cameras = this.cameras();
-    for (const camera of cameras) {
+    for (const camera of drawnAlike(cameras)) {
       const { what, dash, why } = cameraWords(camera);
       const shape = camera.kind === LAST ? 'triangle' : 'diamond';
       item(swatch((ctx) => this.drawSwatch(ctx, camera)), `${what} (${dash ? `pale ${dash} ${shape}: ${why}` : `filled ${shape}`}) and its heading`);
@@ -246,7 +247,7 @@ export class PlanView {
     if (this.overlays.origin) item(swatch((ctx) => { ctx.lineWidth = 2; ctx.strokeStyle = PALETTE.axisX; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(24, 11); ctx.stroke(); ctx.strokeStyle = PALETTE.axisY; ctx.beginPath(); ctx.moveTo(4, 11); ctx.lineTo(4, 1); ctx.stroke(); }), 'map origin: x red, y green, each 1 m long');
     if (this.overlays.scalebar) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.mark; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, 10); ctx.lineTo(25, 10); ctx.moveTo(3, 6); ctx.lineTo(3, 13); ctx.moveTo(25, 6); ctx.lineTo(25, 13); ctx.stroke(); }), 'scale bar, its length in metres');
     if (this.overlays.metre) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.metre; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(14, 14); ctx.moveTo(0, 7); ctx.lineTo(28, 7); ctx.stroke(); }), '1 m lines, 1 m apart (from 8 px per metre)');
-    if (['objects', 'surfaces', 'regions', 'passages', 'frontiers'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
+    if (cameras.length || ['objects', 'surfaces', 'regions', 'passages', 'frontiers'].some((k) => this.overlays[k])) items.push(h('span', { class: 'item' }, 'a label that would overlap another is left out: zoom in, point at the item or select it'));
     if (this.measuring) item(swatch((ctx) => { ctx.strokeStyle = PALETTE.measure; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(4, 7); ctx.lineTo(24, 7); ctx.stroke(); }), 'measured line; the cross at the centre is where Enter or Space places a point');
     fill(this.legend, items);
   }
@@ -402,9 +403,10 @@ export class PlanView {
     ctx.setLineDash([]);
   }
 
-  // A label at (x, y), drawn at the end of the drawing (drawLabels). `rank` 0 is always drawn; of
+  // A label at (x, y), drawn at the end of the drawing (drawLabels). `rank` 0 is always drawn
+  // (`rank()`); by default an axis' or the scale bar's, which gives way to the cameras' alone; of
   // the others that would overlap, the lowest rank wins, then the first.
-  label(text, x, y, colour = PALETTE.mark, rank = 0) {
+  label(text, x, y, colour = PALETTE.mark, rank = 0.7) {
     this.labels.push({ text, x, y, colour, rank });
   }
 
@@ -414,18 +416,23 @@ export class PlanView {
     return hover || this.isSelected(kind, id) ? 0 : rank;
   }
 
-  // The labels, those that would overlap one drawn left out (ui.md §4): text in its colour,
-  // lightened when needed to 4.5:1 on the page (ui.md §10), with a dark edge.
-  drawLabels(ctx) {
-    ctx.font = '12px system-ui, sans-serif';
+  // Text in its colour, lightened when needed to 4.5:1 on the page (ui.md §10), with a dark edge.
+  text(ctx, text, x, y, colour) {
+    ctx.font = FONT;
     ctx.lineWidth = 3;
+    ctx.strokeStyle = PALETTE.bg;
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = textColour(colour);
+    ctx.fillText(text, x, y);
+  }
+
+  // The labels, those that would overlap one drawn left out (ui.md §4).
+  drawLabels(ctx) {
+    ctx.font = FONT;
     const boxes = this.labels.map((l) => ({ x: l.x, y: l.y - 10, w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
     for (const i of g.placeLabels(boxes)) {
       const { text, x, y, colour } = this.labels[i];
-      ctx.strokeStyle = PALETTE.bg;
-      ctx.strokeText(text, x, y);
-      ctx.fillStyle = textColour(colour);
-      ctx.fillText(text, x, y);
+      this.text(ctx, text, x, y, colour);
     }
   }
 
@@ -513,7 +520,8 @@ export class PlanView {
         this.stroke(ctx, this.arrow([cx, cy], [cx + 0.4 * Math.cos(a), cy + 0.4 * Math.sin(a)]), colour, 1.5);
       }
       const unobserved = Array.isArray(p.regions) && p.regions[1] === null;
-      if (unobserved) this.label('?', sx - 12, sy + 4, colour);
+      // part of the mark, not a label: never left out, and in no label's way
+      if (unobserved) this.text(ctx, '?', sx - 12, sy + 4, colour);
       this.label(`${p.kind ?? 'passage'} ${p.id} · ${fmt.metres(p.width_m)}${p.narrow ? ' · narrow' : ''}${unobserved ? ' · to an unobserved side' : ''}`, sx + 6, sy - 6, colour, this.rank('passage', p.id, 1));
     });
   }
@@ -539,7 +547,7 @@ export class PlanView {
     });
   }
 
-  // The cameras to draw (ui.md §13, §14), the last one under the input image's.
+  // The cameras to draw (ui.md §13, §14), the last one under the input images'.
   cameras() {
     return this.app.cameras(this.overlays.image);
   }
@@ -577,9 +585,8 @@ export class PlanView {
       ring.arc(sx, sy, style.ring, 0, 2 * Math.PI);
       this.stroke(ctx, ring, PALETTE.select, 2);
     }
-    // on the side the tick does not point to; selected or pointed at, never over the other camera's
-    const rank = this.cameras().length === 1 ? this.rank(camera.kind, camera.id, style.rank) : style.rank;
-    this.label(cameraLabel(camera), sx + 12, heading > 0 ? sy + 20 : sy - 12, colour, rank);
+    // on the side the tick does not point to
+    this.label(cameraLabel(camera), sx + 12, heading > 0 ? sy + 20 : sy - 12, colour, this.rank(camera.kind, camera.id, style.rank));
   }
 
   // The same mark in the legend's swatch, 28 x 14 pixels, its heading to the right.
@@ -652,8 +659,11 @@ export class PlanView {
       const [px, py] = this.S(...p.centre_m);
       return Math.hypot(px - sx, py - sy) < radius;
     };
-    // where both cameras are, the input image's is the one selected (ui.md §14)
-    for (const c of this.cameras().reverse()) if (near({ centre_m: g.position(c.pose.T).slice(0, 2) }, CAMERAS[c.kind].near)) return [c.kind, c.id];
+    const camera = pickCamera(this.cameras(), (c) => {
+      const [px, py] = this.S(...g.position(c.pose.T).slice(0, 2));
+      return Math.hypot(px - sx, py - sy);
+    }, (c) => CAMERAS[c.kind].near);
+    if (camera) return camera;
     const objects = d.objects && d.objects.body;
     const grid = d.grid && d.grid.body;
     const tests = [

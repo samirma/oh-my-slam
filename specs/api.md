@@ -33,7 +33,7 @@ server.sh --status | --stop
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
-  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.0"`), except
+  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.1"`), except
     `/api/openapi.json`, which is an OpenAPI document.
   * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
     diagnostic request telemetry for operators and profilers, and is the stated exception to
@@ -537,7 +537,7 @@ With `O3-jobs` a job commits once, after fusion.
   (`details.field` `frames[i].image`), and for a `name` repeated in the request
   (`frames[i].name`).
 * **Response.** [`Locate`] gives `updated_at`, `scale_source`, `scale_sigma_rel`, and one entry
-  per frame:
+  per frame, in request order:
 
   | Field | Meaning |
   | --- | --- |
@@ -961,7 +961,7 @@ where to look at the map.
   | --- | --- |
   | `name` | The map's name. |
   | `created_at`, `updated_at` | The instants of its first and last commits (map.md §2). |
-  | `frames`, `objects` | Its keyframes and object records, as the map summary counts them. |
+  | `frames`, `objects` | The numbers of its keyframes and of its objects, `struck` records left out (map.md §5), as in the map summary. |
   | `running_job` | As the map summary's. |
   | `active_jobs` | The map's queued and running jobs. |
 
@@ -989,3 +989,31 @@ where to look at the map.
 
   * The whole job is `GET /api/jobs/{id}`.
   * The jobs of a deleted map stay listed until their time passes.
+
+## 11. Examples
+
+The rules are those of the sections named; the examples add none. They use the 13 photos of
+`examples/office_sequence`, one camera and no priors, here called by their place in name order.
+A white cup stands on the window sill in photos 1–4. Photos 12 and 13 show the same place without
+it, and no other object was moved.
+
+1. **Make a map, then update it** (§4; map.md §3, §5).
+   * `POST /api/maps/office/updates` with photos 1–9 makes the map. Once the job has committed, the
+     objects read holds the cup, `confirmed`.
+   * The same request with photos 10–13 updates it. Once that job has committed:
+     * the map has a later `updated_at` and 13 keyframes;
+     * the cup is `struck`: no point of the map carries its id, the summary does not count it, and
+       the next update that commits drops its record;
+     * the other objects photos 1–9 showed keep their ids.
+   * Photos 10–13 sent one per update remove the cup too, at the latest with photo 13: after photo
+     12, it is the second that shows the cup's place empty. The cup is then no object of the map:
+     its record is `struck`, or already dropped when an earlier of these updates struck it.
+2. **The cameras of an update's images** (§4, Inputs). The second job's `inputs` holds four
+   entries, one for each of photos 10–13 in the order sent, each with its `status` and, unless
+   `rejected`, its `T_map_cam` and sigmas. No entry is about photos 1–9. An update of one image has
+   one entry.
+3. **The cameras of images, with the map left as it is** (§6). `POST /api/maps/office/locate` with
+   photos 12 and 13, sent between the two updates, answers `frames` with two entries in the order
+   sent, each `located` with its `T_map_cam` and sigmas. No job is made; `updated_at`, the
+   keyframes and the objects stay as they were, so the cup is still in the map. With
+   `update_map: true` the answer is the same plus `job`, an update as in 1 and 2.
