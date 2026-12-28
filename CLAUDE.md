@@ -42,7 +42,8 @@ torch lives only in the inference server process: never import it in the service
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
 - **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/3.x; minors are
-  additive but for the recorded exceptions of high_level_spec.md §7; a package copy at
+  additive but for the exceptions high_level_spec.md §7 allows, each recorded in the Schema
+  versions table of `README.md`; a package copy at
   `src/oh_my_slam/service/api.schema.json` must equal it). Requests are validated against it;
   tests check every response against it. `/api/openapi.json` and `SKILL.md` are generated from the
   same endpoint definitions (`service/routes.py`). Errors are typed (`code`, `retryable`); an

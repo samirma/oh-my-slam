@@ -49,7 +49,7 @@ server.sh --status | --stop
     the body, `ETag` and cache headers) or the diagnostic `Server-Timing` above.
 * **Access.** Requests from the LAN are accepted without authentication: the service is meant
   for a trusted network. Upload caps are recorded in `README.md`.
-* **Console** (O11, oms/2.20). The same service serves the operator console at `/ui/`, and
+* **Console** (O11). The same service serves the operator console at `/ui/`, and
   `GET /` redirects to it ([ui.md](ui.md) §2). The console is not part of the API: its
   responses are files, with no `schema`, and `/api/openapi.json` does not describe them.
 
@@ -105,7 +105,7 @@ error code `invalid_request` (§9).
   id, once defined, stays known to the map with its values (map.md §2, Ids). A camera sent by an
   earlier job of the same map that is still queued or running counts as known, so a later job may omit it. If that
   earlier job does not commit, the later job fails with `invalid_request`. A camera on a fixed
-  mount may carry `body_mount` (oms/2.15, [`BodyMount`]), its pose in the robot's body frame
+  mount may carry `body_mount` ([`BodyMount`]), its pose in the robot's body frame
   (§4, Body links); it is one of the camera's values.
 * **`frames[]`** — each [`FrameInput`] has:
   * `name`, unique within the map: a name the map or the request already holds is rejected
@@ -114,9 +114,9 @@ error code `invalid_request` (§9).
   * `camera_id`;
   * an optional `prior` [`Prior`]. A prior without sigmas takes fixed defaults: `metric`
     0.05 m / 2°, `drifting` 0.20 m / 5°. Clients should always send sigmas. A prior may also
-    give `sigma_tilt_deg` (oms/2.4), the 1-σ uncertainty of its pitch and roll, known from
+    give `sigma_tilt_deg`, the 1-σ uncertainty of its pitch and roll, known from
     gravity, independent of `sigma_rot_deg` (map.md §1, Prior rotation sigma), and
-    `odometry_epoch` (oms/2.18), an integer (default 0) that the client increments whenever
+    `odometry_epoch`, an integer (default 0) that the client increments whenever
     it re-anchors the odometry its priors come from: a reset, or a relocalisation that jumps
     its odometry frame (map.md §1, Odometry epochs);
   * an optional `height_above_floor_m` with `height_sigma_m`, overriding the camera's;
@@ -125,17 +125,17 @@ error code `invalid_request` (§9).
     0.001) is metres along the optical axis (z-depth), 0 no value. Another size, or a part that
     is not a 16-bit PNG, refuses the request with `invalid_request` (`details.field`
     `frames[i].depth`). The ignore masks remove its pixels as they remove the image's. A locate
-    frame may carry one too since oms/2.17 (§6, Query depth);
+    frame may carry one too (§6, Query depth);
   * an optional `ignore_mask`, a part name, combined with the camera's mask: a pixel in the
     union of the two masks contributes nothing anywhere (map.md §2, Ignored pixels);
-  * an optional `body` (oms/2.15, [`FrameBody`]): the camera's mount on the robot's body at the
+  * an optional `body` ([`FrameBody`]): the camera's mount on the robot's body at the
     exposure and the body's motion since an earlier frame, a metric relative prior (§4, Body
     links).
-* **`labels`** (update requests, optional, oms/2.3) — text prompts added to the map's label
+* **`labels`** (update requests, optional) — text prompts added to the map's label
   vocabulary (map.md §5): at most 64 entries, each 1–64 characters after trimming. Labels are
   compared as map.md §5 defines (case-folded, `_` as a space). An invalid label refuses the
   request with `invalid_request` (`details.field: "labels"`); it is never a frame status. The
-  objects read reports the effect on each record's label as `label_scores` (oms/2.4, map.md §5).
+  objects read reports the effect on each record's label as `label_scores` (map.md §5).
 * **Request order** is the order of addition (map.md §3). A client sends the images of one camera in
   the order they were taken: in the map a later frame wins, and the console draws each camera at
   the last of its placed images (ui.md §14). The service does not check this order and refuses no
@@ -158,7 +158,7 @@ With `O3-jobs` a job commits once, after fusion.
   * `created_at` and `ended_at`. Once registration has run, the job also carries
   `inputs[]` and `quality`.
   * `timings_s`, the seconds the job spent per execution stage, a map of stage name to seconds.
-    Stages are additive and a consumer ignores those it does not know. `stored_pairs` (oms/2.4)
+    Stages are additive and a consumer ignores those it does not know. `stored_pairs`
     is the time spent measuring stored-to-stored pairs for the cycle rule (map.md §1, Measurable
     pair); it is 0 when no such pair was measured, and cached pairs cost nothing. An HTTP
     request's `upload` and `validate` stages run before the job is submitted, and its request
@@ -169,7 +169,7 @@ With `O3-jobs` a job commits once, after fusion.
     spent calling each engine attempted, including failed attempts and retries.
     `multiview_mapanything` then signals fallback. These stages are part of registration;
     they do not identify which frames were placed.
-  * `focal_warnings` (oms/2.23), optional on the job, including a rejected job. For each
+  * `focal_warnings`, optional on the job, including a rejected job. For each
     multi-view call that estimates focal length independently, group distinct views by
     `camera_id` before placement checks. Convert estimated horizontal focal lengths to
     rectified input pixels (undo crop and resize). With at least 8 finite positive estimates,
@@ -198,22 +198,22 @@ With `O3-jobs` a job commits once, after fusion.
   | Field | Meaning |
   | --- | --- |
   | `name` | The frame's name. |
-  | `camera_id` | Optional (oms/3.2). The `camera_id` the request gave for the frame, whatever the frame's `status`. For a frame with a committed pose, the camera is the one of that id in the map summary's `cameras`. Absent in a job stored before oms/3.2. |
+  | `camera_id` | Optional. The `camera_id` the request gave for the frame, whatever the frame's `status`. For a frame with a committed pose, the camera is the one of that id in the map summary's `cameras`. Absent in a job stored before oms/3.2. |
   | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state), `kept_at_prior` or `rejected` (Kept at prior and Choosing a status, below). |
-  | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; for `rejected` only, also `depth_inconsistent` (oms/2.16, Depth consistency, below) and `rotation_inconsistent` (oms/2.22, map.md §4, Repair). |
+  | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; for `rejected` only, also `depth_inconsistent` (Depth consistency, below) and `rotation_inconsistent` (map.md §4, Repair). |
   | `inliers` | Number of inliers. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. For the frames of a job the gate rejected (`accept_if`, map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
-  | `depth_scale` | Optional (oms/2.4). The factor applied to raw monocular depth for content in place of the map's k: the floor-check scale (map.md §2, including `stereo_scale.judged`), else the confident `stereo_scale.scale` when applied under map.md §1, Keyframe depth scale (`judged` stays false). Absent otherwise, including `detail` `floor_not_judged`. |
-  | `body_link` | Optional (oms/2.15). Present when the frame sent `body.motion`: what became of its link to its `from` frame, `{from, state, reason, baseline_m, sigma_m, rotation_deg, rotation_residual_deg}` (Body links, below). |
-  | `stereo_scale` | Optional (oms/2.14). Present when the frame's own depth scale was measured by motion stereo at the job's end (map.md §1, Keyframe depth scale): `{scale, sigma_rel, neighbours, judged}`, with `link_neighbours` (oms/2.15). `scale` is the factor from its raw depth to map metres (comparable to `depth_scale`), `sigma_rel` its relative sigma, `neighbours` the names of the keyframes whose pairs gave it, `link_neighbours` those of them whose pair's baseline was a body link path, and `judged` whether it decided the floor check (map.md §2, Floor check, About a measured scale: the frame then has `depth_scale` and its content instead of `detail` `floor_not_judged`). Absent when nothing was measured. It never changes the frame's registration or pose. |
+  | `depth_scale` | Optional. The factor applied to raw monocular depth for content in place of the map's k: the floor-check scale (map.md §2, including `stereo_scale.judged`), else the confident `stereo_scale.scale` when applied under map.md §1, Keyframe depth scale (`judged` stays false). Absent otherwise, including `detail` `floor_not_judged`. |
+  | `body_link` | Optional. Present when the frame sent `body.motion`: what became of its link to its `from` frame, `{from, state, reason, baseline_m, sigma_m, rotation_deg, rotation_residual_deg}` (Body links, below). |
+  | `stereo_scale` | Optional. Present when the frame's own depth scale was measured by motion stereo at the job's end (map.md §1, Keyframe depth scale): `{scale, sigma_rel, neighbours, judged}`, with `link_neighbours`. `scale` is the factor from its raw depth to map metres (comparable to `depth_scale`), `sigma_rel` its relative sigma, `neighbours` the names of the keyframes whose pairs gave it, `link_neighbours` those of them whose pair's baseline was a body link path, and `judged` whether it decided the floor check (map.md §2, Floor check, About a measured scale: the frame then has `depth_scale` and its content instead of `detail` `floor_not_judged`). Absent when nothing was measured. It never changes the frame's registration or pose. |
   | `prior_residual_m`, `prior_residual_deg` | The residual between the committed pose and the frame's prior as placed (map.md §1, The prior as placed), for every status with a pose: registered, provisional and kept frames alike; null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is `quality.max_displacement_m` / `max_displacement_deg`, frames without a prior aside: those are measured against their image-only pose (map.md §1). |
-  | `prior_residual_sent_m`, `prior_residual_sent_deg` | Optional (oms/2.13). The residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior **as sent**, before any prior scale or drift estimate placed it, for every status with a pose (a kept frame's included: its distance from what it sent); null without a prior or a pose. With `prior_residual_*` (against the prior as placed) and `quality.drift_correction`, a client separates what the drift estimate moved from what the images moved. |
-  | `inlier_floor_share` | Optional (oms/2.13). The share of the frame's image pose's inliers that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no image pose, a rotation-only fit) or the map has no floor. |
-  | `group_seed` | Optional (oms/2.26). On a `registered` or `provisional` frame: the name of the frame at whose prior alone the frame's group stands in the map (map.md §2, Match graph, step 2; the seed names itself; a seed dropped as a duplicate is replaced by the group's first frame; of two groups joined, the one with the larger seed sigma), null when images tie the frame to the map's origin. A group is no better placed than its seed's prior was: a pose in a group seeded in the same job says nothing about the client's drift, and one in an earlier group only how far the odometry drifted since that seed. As of this job: a later one can tie the group to the map. |
+  | `prior_residual_sent_m`, `prior_residual_sent_deg` | Optional. The residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior **as sent**, before any prior scale or drift estimate placed it, for every status with a pose (a kept frame's included: its distance from what it sent); null without a prior or a pose. With `prior_residual_*` (against the prior as placed) and `quality.drift_correction`, a client separates what the drift estimate moved from what the images moved. |
+  | `inlier_floor_share` | Optional. The share of the frame's image pose's inliers that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no image pose, a rotation-only fit) or the map has no floor. |
+  | `group_seed` | Optional. On a `registered` or `provisional` frame: the name of the frame at whose prior alone the frame's group stands in the map (map.md §2, Match graph, step 2; the seed names itself; a seed dropped as a duplicate is replaced by the group's first frame; of two groups joined, the one with the larger seed sigma), null when images tie the frame to the map's origin. A group is no better placed than its seed's prior was: a pose in a group seeded in the same job says nothing about the client's drift, and one in an earlier group only how far the odometry drifted since that seed. As of this job: a later one can tie the group to the map. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
-  | `depth_inconsistent_with` | With reason `depth_inconsistent` only (oms/2.16): the names of the frames whose sensor depth its committed view contradicts (failing pairs, map.md §4), or, for a frame rejected because its registration rested only on rejected frames, the names of those frames; in canonical order. |
-  | `detail` | For a `kept_at_prior` frame kept for a failed check (`reason` `plain`, `blur`, `few_features` or `too_close`): `loose_image_pose` when its image pose fails a looseness test (that detail wins whatever else it fails, while `reason` stays the check's), else `conflict_unsupported` when its image-only pose conflicts with the prior beyond the conflict bound (it contributes nothing, free-by-rule cells included), and **null otherwise — including when the images give no pose at all**. For another `kept_at_prior` frame: `no_image_pose` (the images give no pose), `loose_image_pose` or `conflict_unsupported`, as its images showed. For a `registered` or `provisional` monocular frame the floor check did not judge (oms/2.5; map.md §2, Floor check): `floor_not_judged`; the frame has no `depth_scale`, keeps its pose, and its content is excluded. Null for every other frame. |
+  | `depth_inconsistent_with` | With reason `depth_inconsistent` only: the names of the frames whose sensor depth its committed view contradicts (failing pairs, map.md §4), or, for a frame rejected because its registration rested only on rejected frames, the names of those frames; in canonical order. |
+  | `detail` | For a `kept_at_prior` frame kept for a failed check (`reason` `plain`, `blur`, `few_features` or `too_close`): `loose_image_pose` when its image pose fails a looseness test (that detail wins whatever else it fails, while `reason` stays the check's), else `conflict_unsupported` when its image-only pose conflicts with the prior beyond the conflict bound (it contributes nothing, free-by-rule cells included), and **null otherwise — including when the images give no pose at all**. For another `kept_at_prior` frame: `no_image_pose` (the images give no pose), `loose_image_pose` or `conflict_unsupported`, as its images showed. For a `registered` or `provisional` monocular frame the floor check did not judge (map.md §2, Floor check): `floor_not_judged`; the frame has no `depth_scale`, keeps its pose, and its content is excluded. Null for every other frame. |
 
   **Kept at prior.** `kept_at_prior` is a frame with a prior that its images did not confirm.
   `reason` says why it is kept, and `detail` follows the table above and the rules below.
@@ -223,7 +223,7 @@ With `O3-jobs` a job commits once, after fusion.
     * With a `drifting` prior, its pose is the prior placed through the current drift estimate,
       with the drift-grown sigmas (map.md §1, Drift-grown sigma; a prior without sigmas takes
       the 0.20 m / 5° default of §3). This holds on every engine.
-    * With a used body link to a confirmed frame (oms/2.15, Body links below), its pose is the
+    * With a used body link to a confirmed frame (Body links below), its pose is the
       linked pose with the composed sigmas, whatever its prior (map.md §1, Body links).
   * **Residuals.** Its `prior_residual_*` are 0, measured against the prior as placed; its
     `prior_residual_sent_*` are its distance from the prior as sent.
@@ -248,7 +248,7 @@ With `O3-jobs` a job commits once, after fusion.
   which gives each frame its fitted pose, or none. The outcome does not depend on frame order,
   and a dry run predicts the same statuses subject to the limits under Dry run below.
   A frame with no prior placed by a linked edge
-  (oms/2.15, map.md §2) is `registered` like any frame its images place. These rules give the
+  (map.md §2) is `registered` like any frame its images place. These rules give the
   status:
   * A hypothesis's support is its inlier count over the best image hypothesis's inlier count;
     it is supported at 0.25 or more (the same definition as locate, §6).
@@ -272,11 +272,11 @@ With `O3-jobs` a job commits once, after fusion.
     Only failure of the update's combined repair or final check puts this reason in
     `quality.failed_checks`.
   * In updates, `few_features` is only the checks' verdict: fewer keypoints than the
-    registration minimum (§6); one `README.md` constant serves both (currently 15). A frame
+    registration minimum (§6); one `README.md` constant serves both. A frame
     with a prior that passed the checks but was not placed is `kept_at_prior` with
     `no_overlap`, `detail` `no_image_pose` or `loose_image_pose`.
   * Looseness tests: an image pose whose sigma is too wide to confirm the prior (`README.md`
-    constants) and, since oms/2.19, a rotation-only fit more than twice a `metric` prior's
+    constants) and a rotation-only fit more than twice a `metric` prior's
     rotation sigma from it whose depth confirmation agreed on too few points (map.md §2, Thin
     rotation-only fits).
   * A frame with a prior whose image fails a quality check, or that is too close, is
@@ -329,22 +329,22 @@ With `O3-jobs` a job commits once, after fusion.
 
   **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`) include the
   image-registration noise, calibrated so that the containment targets
-  (`update.sigma_containment`, evaluation.md) are met. Since oms/2.18 a registered frame's
+  (`update.sigma_containment`, evaluation.md) are met. A registered frame's
   sigmas on the prior-first engine (points fits, multi-view, linked and standpoint placements,
   map.md §2 Reference sigma) also carry its references' own: a frame resting on a loosely
   placed keyframe reports that looseness. All sigmas are 3-D RMS (§6) and mean the same for every engine.
 
-  **Drift correction** (oms/2.5). `quality.drift_correction` reports what the drift estimate did
+  **Drift correction.** `quality.drift_correction` reports what the drift estimate did
   to the job's `drifting` priors: `{translation_m, rotation_deg, odo_scale, held,
   agreeing_frames, restarted}`, defined in map.md §4; null when the job has no `drifting`
   prior.
 
-  **Prior scale** (oms/2.18). `quality.prior_scale` `{value, sigma, applied, evidence_count}`
+  **Prior scale.** `quality.prior_scale` `{value, sigma, applied, evidence_count}`
   reports the map's one scale for its priors, and `quality.replaced[]` `{name,
   displacement_m}` the keyframes that a change of the applied scale moved; both are defined in
   map.md §4 (the rules in map.md §1, Prior scale).
 
-  **Scale check** (oms/2.8). `quality.scale_check` compares the camera heights the client sent
+  **Scale check.** `quality.scale_check` compares the camera heights the client sent
   with what the frames' own depth measures: `{median_ratio, spread, frames}`, over the job's
   frames that carry a sent height (`height_above_floor_m`, per frame or per camera) and show a
   measurable floor plane of their own (map.md §2), whether or not the floor check judged them:
@@ -356,7 +356,7 @@ With `O3-jobs` a job commits once, after fusion.
   deviation over `median_ratio`, `frames` their count. Null when no frame qualifies. A ratio far
   from 1 means the sent height and the depth disagree: a wrong height, or a wrong depth scale.
 
-* **Body links** (oms/2.15). A frame's `body` carries where its camera sits on the robot's
+* **Body links.** A frame's `body` carries where its camera sits on the robot's
   body and how the body moved since an earlier frame. Composed, they give the camera-to-camera
   relative pose with a metric baseline, even for a turn in place. It is a relative camera
   prior; the frame's `prior` keeps its meaning and is still sent, and the two are never counted
@@ -456,12 +456,12 @@ With `O3-jobs` a job commits once, after fusion.
     `reason`: `from_unknown` (the
     `from` frame is neither in the request nor stored in the map: rejected,
     or its job did not commit), `from_unconfirmed` (the `from` frame is not image-confirmed: a
-    stored `kept_at_prior` frame, or a job frame that ends unregistered; since oms/2.16 also a
+    stored `kept_at_prior` frame, or a job frame that ends unregistered; also a
     keyframe marked suspect, map.md §4), `from_no_mount` (a stored `from` frame without a mount),
     `stale_mount`, `from_stale_mount`, `from_moving` (a `none` motion from a stored frame that
     was not standing), `no_match` (fewer epipolar inliers between the two than
     the registration minimum), `inconsistent` (the images' relative rotation disagrees with the
-    link's beyond its bound) or `engine` (reserved: every engine now uses links). `baseline_m`,
+    link's beyond its bound) or `engine` (reserved: every engine uses links). `baseline_m`,
     `sigma_m` and `rotation_deg` are the link's camera translation length, its 1-σ and its
     rotation angle (null when a mount is missing or stale or `from` is unknown);
     `rotation_residual_deg` the angle between the images' relative rotation and the link's when
@@ -477,7 +477,7 @@ With `O3-jobs` a job commits once, after fusion.
 
 * **Gate.** `accept_if` ([`AcceptIf`]) gates the job. The quality report and the gate are
   defined in map.md §4.
-* **Depth consistency** (oms/2.16). The rules are in map.md §4 (Depth consistency). A client
+* **Depth consistency.** The rules are in map.md §4 (Depth consistency). A client
   sees them as:
   * a frame `rejected` with reason `depth_inconsistent`, its `depth_inconsistent_with` naming
     the frames it contradicts or depended on;
@@ -503,20 +503,20 @@ With `O3-jobs` a job commits once, after fusion.
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered`,
     `kept_at_prior` or `rejected`), `predicted_reason`;
-  * `prediction_uncertain: true` (oms/2.22) whenever the job may use the multi-view engine for
+  * `prediction_uncertain: true` whenever the job may use the multi-view engine for
     this frame but the dry run uses geometry alone (map.md §2, Match graph steps 7–8).
     Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
     predicted acceptance may change;
   * the predicted links to its neighbours in the request: `neighbour_inliers[]`;
   * the flags `plain` and `too_close`;
   * with `predicted_reason` `duplicate`: `duplicate_of`, as in `inputs[]`;
-  * with `predicted_reason` `depth_inconsistent` (oms/2.16): `depth_inconsistent_with`, as in
+  * with `predicted_reason` `depth_inconsistent`: `depth_inconsistent_with`, as in
     `inputs[]`;
   * with `predicted_reason` `too_close`: `min_distance_m` and `scene_distance_m`, as in
     `inputs[]`;
-  * `stereo_scale` (oms/2.14): the keyframe depth scale the update would measure for the frame,
+  * `stereo_scale`: the keyframe depth scale the update would measure for the frame,
     as in `inputs[]`, absent when it would measure none;
-  * `body_link` (oms/2.15): the frame's link as the update would use it, as in `inputs[]`, for
+  * `body_link`: the frame's link as the update would use it, as in `inputs[]`, for
     every frame that sends `body.motion`. Its `baseline_m` and `sigma_m` follow from the request
     and the stored body records alone; `state`, `reason` and `rotation_residual_deg` come from
     the dry run's own matching, and its linked edges enter the predicted statuses (map.md §2,
@@ -539,7 +539,7 @@ With `O3-jobs` a job commits once, after fusion.
 * **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, update_map?}`
   registers each frame against the map's current state. The map does not change unless
   `update_map` is true (Adding the frames to the map, below). A locate frame takes no `body` (§4, Body
-  links, Validation). It may carry a `depth` part (oms/2.17), with the conventions and
+  links, Validation). It may carry a `depth` part, with the conventions and
   validation of an update frame's (§3): see Query depth, below. Unlike an update, locate answers
   `invalid_request` for a frame whose image does not decode or is not its camera's size
   (`details.field` `frames[i].image`), and for a `name` repeated in the request
@@ -551,17 +551,17 @@ With `O3-jobs` a job commits once, after fusion.
   | --- | --- |
   | `name` | The frame's name. |
   | `status` | `located` or `rejected`. |
-  | `reason` | When rejected: `no_overlap`, `few_features`, `plain`, `blur` or `prior_conflict`; since oms/2.17 also `depth_inconsistent`, for a frame that sent depth (Query depth, below); otherwise null. |
+  | `reason` | When rejected: `no_overlap`, `few_features`, `plain`, `blur` or `prior_conflict`; also `depth_inconsistent`, for a frame that sent depth (Query depth, below); otherwise null. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. The sigmas describe the chosen hypothesis only, not the spread of rivals; they include the image-registration noise, calibrated so that `locate.sigma_containment` (evaluation.md) is met. |
   | `inlier_ratio` | The share of inliers. |
   | `ambiguity` | `{pos_m, rot_deg}` of the strongest supported rival, or null; see below. |
-  | `rivals` | `[{pos_m, rot_deg, support}]`, every supported rival; empty when none. Since oms/2.17 each entry of a frame sent with a prior also carries `outside_prior` (Ambiguity, below); `ambiguity` repeats it. |
+  | `rivals` | `[{pos_m, rot_deg, support}]`, every supported rival; empty when none. Each entry of a frame sent with a prior also carries `outside_prior` (Ambiguity, below); `ambiguity` repeats it. |
   | `consistent_with_prior` | Null without a prior; always true for a located frame with a prior (see below). |
   | `height_consistent` | With a camera-height scale (see below): whether the located camera height agrees with the expected one within 3 sigma; null otherwise. |
-  | `prior_residual_m`, `prior_residual_deg` | Optional (oms/2.13). The located pose against the frame's prior as sent; null without a prior or a pose. |
-  | `prior_residual_placed_m`, `prior_residual_placed_deg` | Optional (oms/2.18). Present for a located frame sent with a prior: the located pose against the prior as placed (Prior placement, below). |
-  | `inlier_floor_share` | Optional (oms/2.13). The share of the located pose's inliers that are floor points (Floor points, below); null for a turn fit, without a pose or without a map floor. |
-  | `depth_check` | Optional (oms/2.17). Present only when the frame sent `depth`: `{pose, refused}` (Query depth, below). `pose` is `confirmed` or `untested` for the reported pose, null without a pose; `refused` counts the distinct hypotheses the depth refused, those within the rival tolerance (0.10 m and 5°) of each other counting once. Absent for a frame without depth. |
+  | `prior_residual_m`, `prior_residual_deg` | Optional. The located pose against the frame's prior as sent; null without a prior or a pose. |
+  | `prior_residual_placed_m`, `prior_residual_placed_deg` | Optional. Present for a located frame sent with a prior: the located pose against the prior as placed (Prior placement, below). |
+  | `inlier_floor_share` | Optional. The share of the located pose's inliers that are floor points (Floor points, below); null for a turn fit, without a pose or without a map floor. |
+  | `depth_check` | Optional. Present only when the frame sent `depth`: `{pose, refused}` (Query depth, below). `pose` is `confirmed` or `untested` for the reported pose, null without a pose; `refused` counts the distinct hypotheses the depth refused, those within the rival tolerance (0.10 m and 5°) of each other counting once. Absent for a frame without depth. |
 
 * **With a prior.** The reported pose is the hypothesis nearest the prior among those with
   support at least 0.25, nearest by hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)): the
@@ -579,7 +579,7 @@ With `O3-jobs` a job commits once, after fusion.
   client that fuses the answer with its own prior does not count the prior twice.
   * σ_rel = hypot(scale × covariance σ, floor[depth kind / none]), for position and rotation
     separately: the registration covariance sigma in map metres, and the noise floor below.
-  * **Reference scale** (oms/2.12). When the located pose rests on points lifted from stored
+  * **Reference scale.** When the located pose rests on points lifted from stored
     depth, the position sigma also holds the reference depth's scale error: hypot(σ_rel,
     s × d), with s the `scale_sigma_rel` of the depth those points came from (the map's, or a
     monocular keyframe's own; over the pose's inliers, the mean, a triangulated point or a depth
@@ -636,7 +636,7 @@ With `O3-jobs` a job commits once, after fusion.
     | without depth | 0.15 m / 2.1° | 0.15 m / 2.1° | 0.15 m / 2.1° |
 
     Locate uses the `none` column.
-* **Prior placement** (oms/2.18). A locate frame's prior is placed in the map exactly as an
+* **Prior placement.** A locate frame's prior is placed in the map exactly as an
   update places it (map.md §1, Prior scale, Drift estimate, Odometry epochs), by that
   state's mapper map: a `metric` prior under the map's prior scale, a `drifting` prior through
   the map's drift estimate (its odometry scale, its epoch: a prior of another epoch as sent)
@@ -645,7 +645,7 @@ With `O3-jobs` a job commits once, after fusion.
   `outside_prior`, `consistent_with_prior` and the hypotheses' prior choice use.
   `prior_residual_*` stay against the prior as sent; `prior_residual_placed_*` are against the
   prior as placed.
-* **Query depth** (oms/2.17). A frame that sends `depth` (§3) has every pose hypothesis tested
+* **Query depth.** A frame that sends `depth` (§3) has every pose hypothesis tested
   against its references' sensor depth images, with registration's depth confirmation (map.md
   §1, Measurable pair and Depth agreement: `SENSOR_DEPTH_TOL`, `MIN_AGREEING`,
   `DEPTH_CONFIRM_AGREEMENT`, the occlusion rule):
@@ -678,7 +678,7 @@ With `O3-jobs` a job commits once, after fusion.
     and the calibration of `locate.sigma_containment`), the floor points rule below or a turn
     fit (placed at its keyframes' own centre, reported `untested`): it only tests hypotheses;
   * `depth_check` reports it.
-* **Floor points** (oms/2.13). The depth-consistency guard of registration (map.md §2,
+* **Floor points.** The depth-consistency guard of registration (map.md §2,
   Texture-aliasing guards: each inlier against the frame's own depth) does not apply to a locate
   frame, even one that sends depth (Query depth tests whole hypotheses instead); the floor guard
   does. With a map floor (`floor_z_m`, when the map has one), a map point
@@ -705,7 +705,7 @@ With `O3-jobs` a job commits once, after fusion.
   per-keyframe floor ratio remains.
 * **Ambiguity.** `ambiguity` is non-null whenever a supported rival hypothesis exists.
   * A rival is a pose hypothesis, other than the reported one, farther than 0.10 m or 5° from
-    it. Hypotheses come from separate groups of reference keyframes (oms/2.12), each
+    it. Hypotheses come from separate groups of reference keyframes, each
     solved on its own correspondences, as well as from subsets of one group, so that one biased
     solution meets a rival when another group of references disagrees.
   * A hypothesis's support is its inlier count over the best hypothesis's inlier count (at most
@@ -715,7 +715,7 @@ With `O3-jobs` a job commits once, after fusion.
   * `rivals` lists every supported rival with its distance and support, strongest first;
     `ambiguity` repeats its first entry. Rivals within 0.10 m and 5° of each other are one
     rival: only the strongest of them is listed.
-  * **Outside the prior** (oms/2.17). For a frame sent with a prior, each `rivals` entry (and
+  * **Outside the prior.** For a frame sent with a prior, each `rivals` entry (and
     `ambiguity`) carries `outside_prior`: true when the rival lies outside the prior's conflict
     bound, the bound of a prior conflict in updates (§4, Choosing a status) and of the reported
     pose (With a prior, above): 3 × sqrt(σ_prior² + σ_rival²), position and rotation tested
@@ -725,25 +725,25 @@ With `O3-jobs` a job commits once, after fusion.
     is listed all the same: the flag tells the client which rivals its prior already excludes.
     Absent without a prior.
 * **Reasons.**
-  * `depth_inconsistent` (oms/2.17): the frame's depth refused every hypothesis (Query depth).
+  * `depth_inconsistent`: the frame's depth refused every hypothesis (Query depth).
   * `few_features`: the frame has fewer keypoints than a pose needs inliers, counted as
-    registration extracts them (oms/2.13: SIFT at registration's contrast threshold, outside the
+    registration extracts them (SIFT at registration's contrast threshold, outside the
     ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
-    constant recorded in `README.md` (currently 15).
+    constant recorded in `README.md`.
   * `no_overlap`: the frame has enough keypoints but gets no pose.
 * **Provisional frames (required once `O3` is claimed).** Locate works against a map
   whose newest frames are still provisional, and uses them as references.
 * **Frames kept at prior.** Locate never uses a `kept_at_prior` frame as a reference.
-* **Suspect keyframes** (oms/2.16). Locate never uses a keyframe the depth-consistency limit
+* **Suspect keyframes.** Locate never uses a keyframe the depth-consistency limit
   marked suspect (map.md §4) as a reference.
-* **Frames the floor check did not judge** (oms/2.6). A keyframe with `detail`
+* **Frames the floor check did not judge.** A keyframe with `detail`
   `floor_not_judged` (map.md §2) stays a reference for image matching and pose, with its
   features used and its depth not (in locate; registration's rule is map.md §2): that depth lifts no located
   frame, gives it no keypoint depth, no depth confirmation of a candidate pose and no scale
   evidence. A frame whose only references that carry depth are such keyframes is located as one
   with no depth reference: from the images alone.
 * **Nothing located** is a `200` response with every frame `rejected`, not an error.
-* **Adding the frames to the map** (oms/2.25). With `update_map: true` (default false) the request
+* **Adding the frames to the map.** With `update_map: true` (default false) the request
   also starts an ordinary update (§4) of the map, with the same cameras and frames: each frame's
   prior, camera height, depth and mask as sent.
   * The answer is the one locate gives without it, plus `job`: the queued [`Job`]. `job` is absent
@@ -771,7 +771,7 @@ With `O3-jobs` a job commits once, after fusion.
   * `objects` — [`AnalysisObject`]: as map.md §5, plus `bbox_px` and `centre_cam_m`, without
     the map-only fields (`state`, `moved_from_m`, `region`, `supported_by`,
     `inside_of`, `label_scores`, `detection_votes`), which only [`MapObject`] carries;
-  * `masks` (oms/2.7) — implies `objects`: each object also carries `mask`, its pixels in the
+  * `masks` — implies `objects`: each object also carries `mask`, its pixels in the
     image (`{size: [height, width], counts}`, COCO run-length encoding, column-major, compressed
     string form), ignored pixels removed;
   * `points` — the frame's 3-D points (`float32` xyz), their object ids (`uint32`, 0 = none) and
@@ -783,20 +783,20 @@ With `O3-jobs` a job commits once, after fusion.
   * `depth` — the frame's depth at the image's size, as a base64 `uint16` array (rows ×
     columns), metres = value × 0.001, 0 = no value (also for a non-finite value), 65 535 beyond
     65.535 m: the input depth when given, else the model's.
-* **Labels** (oms/2.7). `labels` are text prompts with the rules of an update's labels (§3): at
+* **Labels.** `labels` are text prompts with the rules of an update's labels (§3): at
   most 64 entries, each 1–64 characters after trimming, compared as map.md §5 defines; an invalid
   label refuses the request with `invalid_request` (`details.field: "labels"`). Detection prompts
   with the default vocabulary (`README.md`), the map's vocabulary when `map` is given, and
   `labels`, duplicates removed; with `labels_only: true` (default false) it prompts with `labels`
   alone, and `labels_only` without `labels`, or with an empty list, is `invalid_request`. A detection's `label` is the
   prompt it was detected as, in the client's form when it equals one of the request's `labels`.
-* **Matches** (oms/2.7). When `labels` is given, the response carries `matches`, one entry per
+* **Matches.** When `labels` is given, the response carries `matches`, one entry per
   client label in request order: `{label, object_id, score}`, the returned object (score at
   least `min_score`) whose `label` equals that label with the highest `score`, ties broken by
   the lower `id`; `object_id` and `score` are null when no returned object has that label.
   `matches` refers to `objects`, so a request with `labels` returns `objects` even when
   `outputs` does not name it.
-* **Camera-frame centre** (oms/2.7). Every [`AnalysisObject`] carries `centre_cam_m`, its box
+* **Camera-frame centre.** Every [`AnalysisObject`] carries `centre_cam_m`, its box
   centre in the camera's optical frame (x right, y down, z forward), in metres at the output's
   scale, whatever the frame of the other outputs.
 * **Object ids.** With `map` and `T_map_cam`, a detection matched to a map object carries that
@@ -815,23 +815,23 @@ With `O3-jobs` a job commits once, after fusion.
 * **Frame of the outputs.**
   * With `map` and `T_map_cam`: every output is in the map frame and scale-corrected to the map;
     `frame` is `map`.
-  * With `T_map_cam` and no `map` (oms/2.7): every output is in the frame `T_map_cam` is given
+  * With `T_map_cam` and no `map`: every output is in the frame `T_map_cam` is given
     in, taken as gravity-aligned with z up, at the scale given by **Scale** below; `frame` is
     `client`. No detection gets a map id.
   * Without `T_map_cam`: outputs are in a gravity-aligned camera frame: the camera at the
     origin, z up, yaw 0 along the viewing direction; `frame` is `gravity_camera`.
-* **Scale check** (oms/2.8). Outside the map frame (`client` or `gravity_camera`), when the
+* **Scale check.** Outside the map frame (`client` or `gravity_camera`), when the
   camera gives `height_above_floor_m`, the response carries `scale_check`: `{sent_height_m,
   model_height_m, ratio, floor_inlier_share, depth_source}`. `model_height_m` is the camera's
   height above the frame's own floor plane in the raw depth (`depth_source` `sensor` with a
   depth image, else `monocular`, the model's own metres, before the sent height rescales it);
-  `ratio` is `sent_height_m / model_height_m`; `floor_tilt_deg` (oms/2.10) is the angle between
+  `ratio` is `sent_height_m / model_height_m`; `floor_tilt_deg` is the angle between
   the frame's floor normal in the raw depth and the up axis used (the pose's, or the estimated
   gravity), null without a floor plane; `floor_inlier_share` is the share of the frame's
   valid depth pixels on that plane. With no measurable floor plane, `model_height_m` and
   `ratio` are null and `floor_inlier_share` is 0. Absent in the map frame and without a sent
   height.
-* **Motion stereo** (oms/2.11). A request may carry `frames[]`: other images of the same
+* **Motion stereo.** A request may carry `frames[]`: other images of the same
   camera, each `{image, T_ref_frame, sigma_pos_m, sigma_rot_deg}`, `image` a part name and
   `T_ref_frame` the pose of that frame's optical frame in the reference frame's (the request's
   `image`), in metres. An entry may add `ignore_mask`, a part name: that frame's own mask, combined with
@@ -876,10 +876,10 @@ With `O3-jobs` a job commits once, after fusion.
   * A frame's `points` counts its triangulated matches with σ(ln z) below the bound, whatever
     its status; 0 for a frame that was never triangulated (too few matches, or a translation too
     short to triangulate). An empty `frames` is the same as none.
-* **Depth sigma** (oms/2.11). The output `depth_sigma` is σ(ln z) per pixel of `depth`, base64
+* **Depth sigma.** The output `depth_sigma` is σ(ln z) per pixel of `depth`, base64
   `uint16`, value × 0.001, 0 where `depth` is 0; also for a single frame (then the scale's sigma
   combined with the frame's own spread).
-* **Horizontality from the pose** (oms/2.10). With `T_map_cam` (frame `map` or `client`), the
+* **Horizontality from the pose.** With `T_map_cam` (frame `map` or `client`), the
   pose's up axis (map +z) defines the horizontal, whatever the depth's own floor says. For
   monocular depth, the frame's floor plane (as the floor check chooses it, map.md §2) has its
   normal rotated onto the pose's up axis, about the camera centre, before any other use: the
@@ -889,7 +889,7 @@ With `O3-jobs` a job commits once, after fusion.
   axis, or the depth is a sensor's, the depth is used as measured; beyond it, the depth is
   rotated. Without a measurable floor plane the depth is used as measured. In the
   `gravity_camera` frame the estimated gravity is the up axis and nothing is rotated.
-* **Unsupported beams** (oms/2.10). A range-scan beam's nearest return counts only when it is
+* **Unsupported beams.** A range-scan beam's nearest return counts only when it is
   held by at least a minimum number of valid pixels (a constant in `README.md`), none of them
   the model's low-confidence pixels, depth edges or image-border pixels; a beam whose returns
   are all unsupported is `unseen`, never a short-range `obstacle`. Each beam carries `support`,
@@ -955,7 +955,7 @@ With `O3-jobs` a job commits once, after fusion.
 
 ## 10. Operator reads (O11)
 
-Two reads exist for the operator console ([ui.md](ui.md)), since oms/2.20. They are reads
+Two reads exist for the operator console ([ui.md](ui.md)). They are reads
 like the others: they never wait for an update, never need the inference server, and change
 nothing. A service that serves them and the console lists `O11` in `capabilities`.
 
@@ -1030,7 +1030,7 @@ it, and no other object was moved.
 
 ## 12. Places (O12)
 
-A **place** (oms/3.3) is a named spot that a client writes on a map for other clients to read: a
+A **place** is a named spot that a client writes on a map for other clients to read: a
 thing it confirmed, or a room. The service stores it and moves it with the map; it never makes,
 judges, changes or removes one by itself.
 

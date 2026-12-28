@@ -8,7 +8,7 @@ the scene, while a robot (a wheeled base, a humanoid or an arm, real or simulate
 that scene. oh-my-slam builds and keeps that map from the robot's camera frames, and answers
 the questions the skill's scripts ask about it.
 
-**The operator** (oms/2.20). One person also looks at the map and tends it: the operator, who
+**The operator.** One person also looks at the map and tends it: the operator, who
 runs the robot, must be able to check what it acts on, and makes, extends and deletes maps by
 hand. The operator is served by the **operator
 console** (§6, [specs/ui.md](specs/ui.md)), a web page over the same API. The
@@ -22,7 +22,7 @@ job list) and one field, `camera_id` of a job's input (api.md §4). Locate's `up
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
 particular robot, scene or task:
 * robot knowledge reaches it only as camera pose priors and camera parameters (§4), with one
-  exception (oms/3.3): **places**, what clients write on a map for each other (C15; api.md §12).
+  exception: **places**, what clients write on a map for each other (C15; api.md §12).
   The service stores them, moves them with the map, and uses them for nothing: no registration,
   locate, fusion, object, grid or frame analysis depends on one;
 * footprints and height bands are parameters of the requests that need them.
@@ -83,7 +83,7 @@ used.
 | C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
 | C15 | To leave on the map, for other robots and later sessions, the things it confirmed and the rooms it knows, by name, with where it stood and how it got there; and to read them from the map with no memory of its own. | Places (api.md §12) |
 
-**Operator contract** (oms/2.20). Each row is something the operator needs in order to check
+**Operator contract.** Each row is something the operator needs in order to check
 or tend the map. Each row's test is in ui.md §11 or in §11 below.
 
 | # | The operator needs | Provided by |
@@ -108,12 +108,12 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 * **Poses.** `T_a_b` is the 4×4 homogeneous pose of frame b in frame a, written as nested
   row-major arrays `M[row][col]`. `T_map_cam` is the pose of the camera's *optical* frame in the
   map frame, so it maps optical-frame points to map-frame points.
-* **Body frame** (oms/2.15). Fixed to the robot's body: z up (along gravity when the body stands
+* **Body frame.** Fixed to the robot's body: z up (along gravity when the body stands
   level), x forward, y left. `T_body_cam` is the pose of the camera's optical frame in it.
 * **Scale.** Every response that carries map-frame metres, the answer to a place's write apart
   (api.md §12), also carries:
   * `scale_source`: one of `priors`, `depth`, `camera_height`, `monocular`, and `baseline`
-    (frame analysis with motion stereo, oms/2.11);
+    (frame analysis with motion stereo);
   * `scale_sigma_rel`: the relative one-sigma uncertainty of the map's scale.
 
 ## 4. Inputs
@@ -138,7 +138,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   * `drifting` — reliable relative motion between frames of one request, with drift over time.
   * `none` — no prior. This is the case for camera-only robots.
 
-* **Body links** (oms/2.15). A frame may carry its camera's mount on the robot's body
+* **Body links.** A frame may carry its camera's mount on the robot's body
   (`T_body_cam`, per frame or fixed per camera) and the body's motion since an earlier named
   frame. Composed, they are a metric relative camera prior (api.md §4, Body links; map.md §1).
 
@@ -189,49 +189,11 @@ Schema (draft 2020-12). Each response names its schema version in `schema`. A ch
 removes or renames a field raises the major version, as does one that narrows a field's allowed
 values or changes its meaning — **except** while there is one client updated in step with the
 service, when a removal, value narrowing or meaning change may ship in a minor if the client
-update lands in the same step and the minor's entry below explicitly
-records it (as in oms/2.2, oms/2.5 and oms/2.25 below). Those recorded in-step minors are the
+update lands in the same step and the minor's entry in `README.md` (Schema versions) explicitly
+records it. Those recorded in-step minors are the
 exceptions to compatibility; every other minor only adds fields or enum
 values, or changes no schema shape. The skill's client is written
 against this schema.
-
-**Schema versions.** This table is a changelog. It states no requirement of its own: the
-behaviour of each entry is specified in the sections named, and only there; an entry describes its
-own time, and a later one may have removed what it added.
-
-| Schema | Added or changed | Specified in |
-| --- | --- | --- |
-| oms/2.2 | Four narrowings, accepted within a minor because the single client was updated in step: no passage `kind` `narrow` (a `narrow` flag replaces it), and `door` only with a found leaf; no locate `reason` `too_close`; health `lanes` may be the single `worker` lane; an input status's `reason` is null for `registered` and `provisional` | map.md §6; api.md §6; inference.md; api.md §4 |
-| oms/2.3 | Update `labels`: the map's label vocabulary | api.md §3; map.md §5 |
-| oms/2.4 | Object `label_scores` and the client-label choice; `quality.floor_inconsistent`; input `depth_scale`; prior `sigma_tilt_deg`; the sent camera height as a z measurement in registration; `floor_sigma_m` as a robust deviation; `timings_s.stored_pairs` | map.md §5, §4, §2, §1, §6; api.md §3, §4 |
-| oms/2.5 | Meaning change accepted within a minor because the single client was updated in step, with additive fields: `quality.drift_correction`; the meaning of an input's `T_map_cam` and `prior_residual_*` changed; input `detail` `floor_not_judged`. Also: the monocular noise floor, the sent height measured from z = 0, the floor kept across versions, the drift estimate fitted on the priors as sent | map.md §4, §2, §6, §1; api.md §4, §6 |
-| oms/2.6 | `failed_checks` `depth_inconsistent` and `quality.depth_pairs`. No new shape: the parallax choice between depth-confirmed hypotheses; a frame kept at a prior its images contradict contributes nothing; a `floor_not_judged` keyframe as a reference | map.md §4, §1, §2, §6; api.md §4, §6 |
-| oms/2.7 | Frame analysis `labels`, `labels_only`, `masks`, `matches` and `centre_cam_m`; a `T_map_cam` without a map | api.md §7 |
-| oms/2.8 | `scale_check` in the quality report and in frame analysis | api.md §4, §7 |
-| oms/2.9 | Grid drops (`floor_observed` 3) and the grid request's `blind_disc` | map.md §6 |
-| oms/2.10 | Frame analysis: horizontality from the pose (`sigma_tilt_deg`, `scale_check.floor_tilt_deg`) and unsupported range-scan beams (`support`) | api.md §7 |
-| oms/2.11 | Frame analysis motion stereo: `frames[]`, `motion`, `baseline_check`, `depth_sigma`, and `scale_source` `baseline` | api.md §7 |
-| oms/2.12 | No new shape: the `monocular` `scale_sigma_rel` constant; the reference depth's scale error in a located pose's sigma; locate hypotheses from separate groups of references | map.md §1; api.md §6 |
-| oms/2.13 | Texture-aliasing guards in registration and locate; no drift correction from one view; `prior_residual_sent_*`, `inlier_floor_share`, locate's `prior_residual_*`, `drift_correction.held` and `agreeing_frames`; ignored pixels never filled before a model sees the image | map.md §2, §1; api.md §4, §6, §7 |
-| oms/2.14 | The keyframe depth scale, measured by motion stereo: `stereo_scale` | map.md §1, §2; api.md §4 |
-| oms/2.15 | Body links: a frame's `body`, a camera's `body_mount`, `body_link`, `stereo_scale.link_neighbours`; link-measured scales as evidence of a map's scale (`scale_source` `baseline`) | api.md §4; map.md §1, §2 |
-| oms/2.16 | A depth contradiction rejects frames (`reason` `depth_inconsistent`, `depth_inconsistent_with`) or marks a stored keyframe suspect (`quality.suspect_keyframes`) instead of rejecting the whole update; `depth_pairs[].outcome` | map.md §4; api.md §4 |
-| oms/2.17 | A locate frame's `depth`: `depth_check`, the locate reason `depth_inconsistent`; rivals' `outside_prior` | api.md §6 |
-| oms/2.18 | The prior scale (`quality.prior_scale`, `quality.replaced`); odometry epochs (`odometry_epoch`, `drift_correction.restarted`); the reference sigma; locate's prior placement (`prior_residual_placed_*`) | map.md §1, §2, §4; api.md §3, §4, §6 |
-| oms/2.19 | No new shape: a depth pair fails only on a supported contradiction; a thin rotation-only fit is kept at its prior | map.md §4, §2 |
-| oms/2.20 | The operator console and its reads (O11): `GET /api/maps`, `GET /api/jobs`. Additive optional fields (present from oms/2.20, optional in the schema so earlier minors validate): support-surface `sigma_height_m` and `sigma_polygon_m`; passage `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` | ui.md; api.md §10; map.md §5–§6 |
-| oms/2.21 | Meaning change accepted within a minor because the single client is updated in step: an input's `depth_scale` is the factor applied to its content in place of k, so it is also present for a confident measured scale (`stereo_scale.judged` false), not only for the floor check's. No new shape: that content rule; silhouettes left out of the depth-consistency counts between two new `metric` frames, and the fewest of them rejected | map.md §1, §2, §4; api.md §4 |
-| oms/2.22 | Reject the union of tied minimum depth covers. Add `rotation_inconsistent` as a frame rejection reason for rotation repair without priors, and `prediction_uncertain` on dry-run frames | map.md §2, §4; api.md §4; ui.md §12 |
-| oms/2.23 | Optional `Job.focal_warnings` for disagreement with the supplied calibration | api.md §4 |
-| oms/2.24 | A map's first update is rejected when its priors are not level (`priors_not_level`); `prior_gravity` on the quality report and the map summary | map.md §1; ui.md §3, §7 |
-| oms/2.25 | Locate's `update_map` and `job`. Removals accepted within a minor because the single client is updated in step: every read and field that gave a camera pose or an image of an earlier request, with their errors. Meaning change accepted on the same ground: a job is kept 24 hours after it ends, whatever versions are kept. No new shape: the bird's-eye image draws no camera; the console shows the camera of an input image only | api.md §4, §6; map.md §2, §8; ui.md §1, §13 |
-| oms/2.26 | `group_seed` on a job's inputs: whose prior a registered frame's group stands on. No new shape: closing a job weighs each view by its references' sigmas; the grids last asked for are prepared for each new version. Meaning change accepted within a minor because the single client is updated in step: the summary's `bounds_m` covers the cloud alone, and the bird's-eye image the cloud and the object footprints; neither covers a camera | api.md §4; map.md §1, §6, §8 |
-| oms/2.27 | Meaning change accepted within a minor because the single client is updated in step: on a map with neither priors nor a camera height, `floor_z_m` is the lowest large plane within a step of the nearest one below the cameras, no longer the lowest of all. No new shape | map.md §6 |
-| oms/3.0 | Map versions are removed: a map has one current state, named by `updated_at` where an answer named a version, and in a job. Removed: `GET /api/maps/{name}/versions`, `POST /api/maps/{name}/revert`, `?version`, locate's `version`, every map version number in an answer (those of a job, an object and its relations included), `kept_versions`, `--keep-versions`. `map_unreadable` replaces `version_gone` | map.md §1, §2, §5; api.md §2, §4–§6, §9, §10; ui.md §3 |
-| oms/3.1 | Meaning change accepted within a minor because the single client is updated in step: `objects` in the map summary and the map list no longer counts `struck` records. An object is seen gone by images of several updates together, no longer of one only, and its place is cleared from the grid as from the cloud. No new shape: the console locates several images at once | map.md §5; api.md §10; ui.md §13 |
-| oms/3.2 | Optional `camera_id` on a job's inputs, for the console (§1, Pruning). No new shape: the console draws the cameras of all the images of the last update, and every camera as a frustum fixed in the map | api.md §4; ui.md §14, §15 |
-| oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
-| oms/3.4 | No new shape: when both frames of a pair carry depth, every reading of its matches takes the depth confirmation, and one that explains clearly fewer of them than another is dropped; `rotation_pairs` and `rotation_inconsistent` follow | map.md §1, §4 |
 
 ## 8. Concurrency and latency
 
@@ -263,8 +225,8 @@ Every estimate the skill acts on carries its uncertainty in the same response:
 * object centres: a sigma, and whether each extent was seen in full or partially;
 * the map scale: its source and relative sigma;
 * grid cells: an observation count, with the unknown state kept distinct from free;
-* support surfaces estimated from oms/2.20 onward: a height sigma and a horizontal
-  polygon-boundary sigma (map.md §5); older estimates without them have unknown uncertainty;
+* support surfaces, on every new estimate: a height sigma and a horizontal
+  polygon-boundary sigma (map.md §5); a stored estimate without them has unknown uncertainty;
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
 
 An estimate the console shows has its uncertainty beside it, never the estimate alone

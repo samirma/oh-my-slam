@@ -19,7 +19,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     nothing committed and no map created. A frame `kept_at_prior` is not rejected. An engine
     that cannot tie kept frames to the priors' frame, on a first update where no prior-carrying frame
     registers, may reject the update the same way (`prior_frames_rejected`).
-* **Level priors** (oms/2.24). The first update, whichever engine maps it, and its dry run
+* **Level priors.** The first update, whichever engine maps it, and its dry run
   measure the up direction that several of its photos show and compare it with the priors' +z;
   `quality.prior_gravity` holds the angle, the limit and the measured up (`PriorGravity`).
   * The estimates are combined in the priors' frame, which finds a tilted frame, and in each
@@ -82,7 +82,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
       that surface (occluded) is no contradiction. A point outside the other view's image or
       depth range counts neither way. The agreement is measured over the points that count.
       Locate applies the same test to each pose hypothesis of a frame that sends a depth image,
-      against its references' sensor depth (api.md §6, Query depth, oms/2.17).
+      against its references' sensor depth (api.md §6, Query depth).
     * **Symmetric scenes.** When the scene itself is symmetric, depth cannot reject a lattice
       pose: both poses agree with the depths. When two distinct pose hypotheses of a pair,
       with rotations at least 10° apart (a constant in `README.md`), both pass the depth
@@ -182,7 +182,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   always false), and nothing re-gauges the map. A stored keyframe moves in two cases only, each
   reported in its own field: a later job's images confirm a `kept_at_prior` one
   (Re-registration, §2; `quality.reregistered`), or a changed prior scale re-places it
-  (oms/2.18; Re-placement, below; `quality.replaced`). `quality.gauge_shift` and
+  (Re-placement, below; `quality.replaced`). `quality.gauge_shift` and
   `quality.previous_residuals` leave out both movements and compare every other keyframe of the
   job's base state (§2), `kept_at_prior` ones included, with its pose in the state that would be
   committed. `gauge_shift` is the median translation (m) and rotation (deg), its `scale_ratio`
@@ -194,7 +194,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **New-frame displacement.** How far the service moves the update's new frames from what was
   sent is in `quality.max_displacement_m` and `max_displacement_deg` (§4), not in
   `gauge_shift`. A client setting `max_displacement_*` asks exactly that.
-  * A frame with a prior: its committed pose against the prior as placed (oms/2.18: through
+  * A frame with a prior: its committed pose against the prior as placed (through
     the prior scale, Prior scale below, and a `drifting` prior through the drift estimate);
     the prior as sent when nothing places it otherwise.
   * A frame without a prior: its committed pose against its image-only pose (the pose its
@@ -218,7 +218,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   rotation. `quality` always reports `prior_disagreement_deg`: the largest such disagreement
   over the update's frames, 0 when none.
 * **Prior rotation sigma.** A prior's rotation is weighed by `sigma_rot_deg`, for all three
-  axes. When the prior also gives `sigma_tilt_deg` (oms/2.4), pitch and roll are weighted by it
+  axes. When the prior also gives `sigma_tilt_deg`, pitch and roll are weighted by it
   and yaw by `sigma_rot_deg`: a robot knows pitch and roll from gravity whatever its yaw
   drift. This holds on every engine, wherever the prior's rotation is used: the conflict bound
   (api.md §4), the pose refinement, the drift estimate and the rotation check above. The
@@ -287,12 +287,12 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     their sigmas. Only candidate-pool frames that conflict with their priors under the identity
     are rejected with `prior_conflict`; other frames keep their normal status (a failed-check,
     `too_close` or loose frame's status, reason and detail are always Choosing a status's);
-  * **No correction from one view** (oms/2.13). A frame's image-only pose may move its
+  * **No correction from one view.** A frame's image-only pose may move its
     `drifting` prior's position by more than the prior's own position sigma (as sent) away from
     the prior as placed by the estimate in force only when at least `DRIFT_AGREE_MIN` (`README.md`, 3) independent views agree on that
     correction. Repeated texture aliases where a camera is, so only the position is tested: a
     rotation the images measure (a robot's yaw off its odometry by more than its sigma) is the
-    conflict bound's and the fit's, as before, and a rotation-only pose (its centre the prior's)
+    conflict bound's and the fit's, and a rotation-only pose (its centre the prior's)
     is never held. The move is the image-only pose's position residual against the prior as placed, weighed
     as registration fuses the two (the image's share σ_placed² / (σ_placed² + σ_image²),
     σ_placed the drift-grown sigma): an image pose looser than its prior moves it little. The
@@ -394,7 +394,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     no count bound, and resets to the new fit's inliers whenever the estimate changes. The
     no-count-bound rule applies only to the supporting frames: odometry-scale evidence stays
     capped by a constant recorded in `README.md`.
-* **Prior scale** (oms/2.18). A robot's odometry may count its travel with a scale error (a
+* **Prior scale.** A robot's odometry may count its travel with a scale error (a
   wheel radius a few per cent off): every prior it sends, `metric` and `drifting` alike, then
   carries that error, growing with the distance travelled from where the odometry started. The
   map keeps **one prior scale** *s* for its priors, map metres per metre of the priors' travel,
@@ -468,10 +468,10 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     in `quality.replaced` (§4); a stored keyframe's movement is excluded from
     `previous_residuals` and `gauge_shift`. A job's own frames report their re-placed poses
     with their residuals against their priors as placed under the new scale. A keyframe stored
-    before oms/2.18 carries no placement record: it never moves, and its reference corrections
+    without a placement record never moves, and its reference corrections
     end there.
   * **Report.** `quality.prior_scale` (§4).
-* **Odometry epochs** (oms/2.18). A client may re-anchor its odometry (a reset, a
+* **Odometry epochs.** A client may re-anchor its odometry (a reset, a
   relocalisation): its priors then jump, and odometry differences across the jump mean
   nothing. A prior's `odometry_epoch` (api.md §3, default 0) names the odometry it comes from.
   * A job whose `drifting` priors name a newer epoch than the drift estimate's restarts the
@@ -503,10 +503,10 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   such rotation keeps all its features.
 * **Scale.** The scale comes from the first available of:
   1. `metric` priors (`scale_source: priors`), while no prior scale is applied (Prior scale,
-     above, oms/2.18): once one is, the priors did not give the map's scale, the images
+     above): once one is, the priors did not give the map's scale, the images
      corrected it, and the source is the next available one;
   2. depth images (`depth`);
-  3. body-link baselines (`baseline`, oms/2.15): the link-measured scales (Keyframe depth
+  3. body-link baselines (`baseline`): the link-measured scales (Keyframe depth
      scale, below: a measurement whose agreeing pairs are all body-link pairs) of the map's
      image-confirmed monocular keyframes are one vote for the map's monocular depth scale k (raw
      monocular depth to map metres) once at least `LINK_SCALE_MIN` (`README.md`, 3) of them
@@ -526,7 +526,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
      or floor plane (§2, Floor check);
   5. monocular depth (`monocular`).
 
-  **The order of k's evidence** (the monocular depth scale, oms/2.15): camera heights pooled with
+  **The order of k's evidence** (the monocular depth scale): camera heights pooled with
   the link vote (item 3; the link vote alone without camera heights), then the baselines of
   `metric` priors once they span `PRIOR_SPAN_M`, then those of `drifting` priors (the
   odometry's, within its drift; reported as `priors`), then the monocular model's metres. Body
@@ -536,20 +536,20 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   only (§2), and never from the depth of a `floor_not_judged` keyframe, whether as the frame's
   own evidence or as a reference's for a later frame (§2). For `camera_height`, it never falls
   below the median of the sent heights' relative sigmas over the frames that anchor it, since
-  residuals cannot reveal an error common to them all. For `monocular` (oms/2.12), it is
+  residuals cannot reveal an error common to them all. For `monocular`, it is
   a constant measured against truth and recorded in `README.md` with its evidence, one sigma of the
   scale's natural logarithm, that never shrinks with the number of frames, since a scene's frames
-  share the model's error; the monocular scale bound of the floor check is a separate constant. A map last
-  updated before oms/2.12 with a `monocular` scale reads with that constant too, in every response.
+  share the model's error; the monocular scale bound of the floor check is a separate constant. A
+  `monocular` scale stored with another sigma reads with that constant too, in every response.
   It is one sigma: the relative error of any horizontal distance, in every
   direction, stays within 3 × `scale_sigma_rel`. A later update may refine the scale:
   `quality.scale_ratio_vs_prev` reports the change.
-* **Keyframe depth scale** (oms/2.14). A monocular keyframe's own depth scale (raw depth to map
+* **Keyframe depth scale.** A monocular keyframe's own depth scale (raw depth to map
   metres) spreads about the map's k by up to 2 × either way, most where the floor check is least
   reliable. It is measured by motion stereo against neighbour keyframes whose relative
   translation is known independently of the images and of any keyframe's depth:
   * **When.** At the end of every job, once its statuses are final, for every image-confirmed
-    monocular keyframe with a `metric` or `drifting` prior, or (oms/2.15) with a body link path to
+    monocular keyframe with a `metric` or `drifting` prior, or with a body link path to
     a possible neighbour (Body links, below), that the job added or re-registered,
     and for every stored one with any such job keyframe within the order gap of it (below,
     whether or not that keyframe then qualifies as a pair), measured again over all its
@@ -564,7 +564,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     bounds and their distance does not), whose priors' optical axes lie at most
     `KEYFRAME_PAIR_MAX_DEG` (60°) apart. The relative pose is the two priors' as sent; a `drifting`
     pair's translation is taken in map metres (times the drift estimate's odometry scale, §4
-    `drift_correction.odo_scale`), and since oms/2.18 a `metric` pair's times the prior scale in
+    `drift_correction.odo_scale`), and a `metric` pair's times the prior scale in
     force (Prior scale, above). Its translation sigma σ_t is, for a `drifting` pair,
     hypot(hypot(`DRIFT_POS_REL`, σ_odo) × |t|, `KEYFRAME_BASELINE_SIGMA_MIN_M` (0.03 m), sqrt(|σ_a²
     − σ_b²|)): the drift both priors share since the client's last fix cancels; the odometry's error
@@ -578,7 +578,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     the root sum of squares of the two rotation sigmas. A pair takes part only when σ_t / |t| is
     at most `KEYFRAME_BASELINE_REL_MAX` (0.20); at most `KEYFRAME_SCALE_PAIRS` (4) of them, the
     nearest in viewing direction first.
-    **Body-link pairs** (oms/2.15). A keyframe of the same camera joined to the measured one by a
+    **Body-link pairs.** A keyframe of the same camera joined to the measured one by a
     body link path (Body links, below; both mounts fresh) is a neighbour whatever the trust of
     the two priors, or without priors: its relative pose, σ_t and rotation sigma are the path's,
     and the two priors' difference is not used for that pair. The order gap is the path's length
@@ -586,7 +586,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     axes given by the path's relative camera rotation R (`acos(R[2,2])`, zero-based indices),
     and the pair takes part when σ_t / |t| is at most `KEYFRAME_BASELINE_REL_MAX`, as above.
     Body-link pairs are chosen before prior pairs among the `KEYFRAME_SCALE_PAIRS`.
-  * **Each pair** is the motion stereo of frame analysis (api.md §7, oms/2.11): matches, the
+  * **Each pair** is the motion stereo of frame analysis (api.md §7): matches, the
     relative rotation and translation direction refined on the images with the priors' relative
     pose as the prior (its length kept), triangulation with per-point σ(ln z); it qualifies with
     at least `BASELINE_MIN_POINTS` points below `BASELINE_POINT_SIGMA_MAX` and a refined rotation
@@ -618,17 +618,17 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     remeasurements: only adding or re-registering the frame selects them.
     This substitution affects neither registration nor locate: the keyframe's depth lifts
     later frames' points fits at k (§2), never at its measured scale. Applying it gives no
-    vote for k and changes neither `scale_source` nor `scale_sigma_rel`. Independently
-    (oms/2.15), a measurement whose agreeing pairs are all body-link pairs (a
+    vote for k and changes neither `scale_source` nor `scale_sigma_rel`. Independently,
+    a measurement whose agreeing pairs are all body-link pairs (a
     **link-measured scale**) is a vote for k (Scale, above, item 3: pooled with camera heights,
     never on a map whose scale comes from `metric` priors or depth images): its baselines
     depend neither on k nor on the drift estimate. A measurement with a prior pair among its
     agreeing pairs stays no evidence.
   * **Persistence and report.** The scale, its sigma and its neighbours are kept with the
-    keyframe in the mapper's store; a keyframe stored before oms/2.14 has none. A job's input
-    status reports it as `stereo_scale` (api.md §4), a dry run as its frame's predicted
+    keyframe in the mapper's store; a keyframe stored without them counts as not measured. A
+    job's input status reports it as `stereo_scale` (api.md §4), a dry run as its frame's predicted
     `stereo_scale`; `link_neighbours` names the body-link pairs.
-* **Body links** (oms/2.15). A frame's `body` (api.md §4, Body links) holds the camera's mount on
+* **Body links.** A frame's `body` (api.md §4, Body links) holds the camera's mount on
   the robot's body at the exposure (`T_body_cam`, its own or its camera's `body_mount`) and,
   optionally, the body's motion since an earlier frame (`motion`, `T_from_body`). A link joins
   the frame to its `from` frame.
@@ -639,7 +639,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     the body still) has a tilt default of 0.1°; its baseline is the change of the mount alone,
     the two mounts taken as independent readings unless they are the same reading (baseline
     about 0; Camera relative pose, below).
-  * **Kept frames** (oms/2.15). Whatever the path that keeps it (a failed check, the distance
+  * **Kept frames.** Whatever the path that keeps it (a failed check, the distance
     limit, no image pose, a loose or unsupported image pose, kept before the job's origin, a
     drift outlier), a frame that ends `kept_at_prior` with a usable link to a
     confirmed `from` frame (both mounts fresh, not `inconsistent`) is kept at the linked pose (the
@@ -684,15 +684,15 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     position is its partner's plus the link. It is no fit point, no supporting frame and no
     agreeing view of the drift estimate (Drift estimate, No correction from one view, above):
     counting it would count its partner twice. Its own image-only points fit, when that fit is a
-    placement (§2, Match graph), enters as before.
+    placement (§2, Match graph), enters the estimate as any frame's does.
   * **Persistence.** The body record (mount, stamps, `standing`, motion) is kept with the frame
     in the mapper's store, as its prior is, also for a frame that ends the job `kept_at_prior`.
     Within its job every frame of the request has its record, a frame the checks reject
     (`duplicate` name aside, `unusable_image` or any other check) and one of the other engine
     included: a frame linking `from` it in the same job has `from_unconfirmed`, and paths
     compose through it. A frame the job rejects is not stored, so a later job's frame linking
-    `from` it has `from_unknown` (api.md §4). A frame stored before oms/2.15 has none
-    (`from_no_mount`).
+    `from` it has `from_unknown` (api.md §4). A frame stored without a mount
+    gives `from_no_mount`.
 
 ## 2. Map state (O2)
 
@@ -745,7 +745,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     `quality.height_inconsistent` lists it by name. The gate is evaluated on the frame's
     image-only pose, before the height term of the registration below, so that it still
     measures a disagreement; where the frame has no such term, on the committed pose.
-  * **Sent height in registration** (oms/2.4). When a frame sends `height_above_floor_m` with
+  * **Sent height in registration.** When a frame sends `height_above_floor_m` with
     `height_sigma_m` and the map has a floor (§6: `floor_z_m` from priors or a camera height,
     the base state's, or on a first update the floor those define), the height is a
     z measurement in the pose refinement: the camera's z is the floor + the height, weighted by
@@ -758,7 +758,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     `scale_sigma_rel` term never applies to the z = 0 convention. The term adds to the frame's
     image evidence and its prior, and its effect shows in the committed pose and sigmas, which
     stay calibrated (api.md §4).
-  * **Floor check** (oms/2.4). A frame with a sent `height_above_floor_m` whose own depth,
+  * **Floor check.** A frame with a sent `height_above_floor_m` whose own depth,
     at its committed pose, holds a measurable floor plane (among the large horizontal planes below the camera holding
     at least a minimum share of the frame's depth points, a constant in `README.md`, the one
     nearest the expected height within the floor check's bound, the monocular scale bound for a
@@ -776,7 +776,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
       scale differs from k by more than the monocular scale bound (a constant in `README.md`,
       the relative bound on one monocular frame's depth scale), the frame is not judged for
       registration and pose: it keeps k, is never rejected for it and is not listed in
-      `quality.floor_inconsistent`. Its content is excluded all the same (oms/2.5): no cloud
+      `quality.floor_inconsistent`. Its content is excluded all the same: no cloud
       points, no grid evidence (no occupancy, no free space from its depth, no `height_m`) and
       no objects, since its depth has no scale it can be placed with. Its input status carries
       no `depth_scale` and has `detail` `floor_not_judged`. Its pose is trusted (What a frame
@@ -788,7 +788,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
       camera-height evidence is formed from poses and other frames' floor. What its depth gives
       a later frame is in the references bullet below (A `floor_not_judged` keyframe as a
       reference).
-    * **About a measured scale** (oms/2.14). A frame the check did not judge about k whose own
+    * **About a measured scale.** A frame the check did not judge about k whose own
       depth scale was confidently measured by motion stereo at its job's end (§1, Keyframe
       depth scale) is judged about that measured scale instead: when its own scale k · H / h_f
       lies within the monocular scale bound of the measured scale, the out-of-bound scale is
@@ -822,15 +822,15 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * Only image-confirmed keyframes are registration references for new
     frames; `kept_at_prior` frames of earlier updates are not, nor are frames that end the job
     kept. Within a job, a job frame counts as an edge once it is registered (match graph,
-    below). A keyframe marked suspect by the depth-consistency limit (oms/2.16, §4) is no
+    below). A keyframe marked suspect by the depth-consistency limit (§4) is no
     reference either, from the round of the job that marks it on: not for new frames,
     re-registration, the pose-duplicate pass, a body link's `from` frame, the multi-view engine's
     anchors, the standpoint joins or the rotation check's stored pairs (§1, §4). Its pose and
     content stay (§4).
-  * **A `floor_not_judged` keyframe as a reference** (oms/2.6). An image-confirmed keyframe whose
+  * **A `floor_not_judged` keyframe as a reference.** An image-confirmed keyframe whose
     `detail` is `floor_not_judged` (its own depth scale lay beyond the monocular scale bound,
     above) stays a registration reference for image matching and pose. Its pose is trusted, its
-    depth is the out-of-bound part. That depth (oms/2.13), at the map's scale k as any
+    depth is the out-of-bound part. That depth, at the map's scale k as any
     monocular keyframe's, lifts the matches of a later frame's points fit (its pose only: the
     texture-aliasing guards and the reference depth scale of the refinement bound what a wrong
     scale can do). It gives nothing else:
@@ -844,14 +844,14 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     confirmation and no scale evidence from those references, and the update's scale source is
     chosen from the evidence that remains (§1, Scale). Locate uses such a keyframe's features
     without its depth (api.md §6).
-  * **Thin rotation-only fits** (oms/2.19). A rotation-only fit (its centre the prior's) of a
+  * **Thin rotation-only fits.** A rotation-only fit (its centre the prior's) of a
     frame with a `metric` prior that lies more than `ROTATION_PRIOR_K` (`README.md`, 2) times the
     prior's rotation sigma from the prior, and whose depth confirmation (§1, Measurable pair)
     agreed on fewer than `ROTATION_CONFIRM_MIN` (`README.md`) points in one of its directions,
     fails a looseness test (api.md §4): the frame is `kept_at_prior`, `detail`
     `loose_image_pose`, and is no registration reference. A fit without a depth confirmation
     (no depth image on either side) is unchanged.
-  * **Texture-aliasing guards** (oms/2.13). Repeated texture (floor planks, tiles, carpet, a
+  * **Texture-aliasing guards.** Repeated texture (floor planks, tiles, carpet, a
     wood-grain panel) matches a frame to the wrong place with hundreds of inliers. Two guards
     apply to every points fit (PnP) of a frame against the map's lifted points: the registration of a new frame, its retries, the
     candidate poses near its prior, and re-registration (below); a rotation-only fit (its centre
@@ -873,8 +873,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        either. A monocular frame's own depth scale is not tested here: the floor check judges it (a
        frame beyond the monocular scale bound keeps its pose, `floor_not_judged`), so for monocular
        depth r is taken about its median (the depth's shape is tested, not its scale) and the median
-       test does not apply. A locate query is not tested here, even one that sends a depth image
-       (oms/2.17): its depth tests whole pose hypotheses instead (api.md §6, Query depth).
+       test does not apply. A locate query is not tested here, even one that sends a depth
+       image: its depth tests whole pose hypotheses instead (api.md §6, Query depth).
     2. **Floor points.** With a map floor (`floor_z_m` from priors, a camera height or the base
        state, §6; on a first update without one, none), a map point is a floor point when it
        lies within max(0.06 m, 3 × hypot(the floor's sigma, the point's height sigma)) of the
@@ -907,7 +907,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        is not refitted. A map without a floor has no floor points, and this guard does not apply.
     The input status's `inlier_floor_share` (api.md §4) is the share of the committed image
     pose's inliers that are floor points (null without a points fit or without a map floor).
-  * **Reference sigma** (oms/2.18).
+  * **Reference sigma.**
     This fixed-reference composition applies on the prior-first engine to its points-fit,
     multi-view, linked and standpoint placements as stated below. An image pose is measured relative to its references, so
     their own error is part of its error in the map frame: a pose resting on a reference of
@@ -926,7 +926,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * **Re-registration.** A stored `kept_at_prior` frame is eligible when a new registered frame of
     the job covers at least 10 % of its image (the overlap of §1, with the kept frame as the
     reference) and matches it with at least the registration minimum of inliers (the `README.md`
-    constant, currently 15). The service then re-runs that stored frame's registration against the
+    constant). The service then re-runs that stored frame's registration against the
     confirmed map. A frame kept for a failed check is eligible too. It is confirmed by its images
     only, never by depth, and only when its fitted pose passes the prior checks (api.md §4);
     otherwise it stays `kept_at_prior` and is not listed in `quality.reregistered`. If its images
@@ -944,11 +944,11 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     graph:
     1. An edge joins two frames of the job, or a new frame and a confirmed stored keyframe.
        Each edge needs at least the registration minimum of inliers: the implementation
-       constant in `README.md` (currently 15) behind `few_features` (api.md §6). An edge counts
+       constant in `README.md` behind `few_features` (api.md §6). An edge counts
        only if the frame's fitted pose then passes the prior checks (step 3). The 100-inlier
        measurable-pair threshold (§1) stays for the rotation check and the other pair
        limits.
-       **Linked edge** (oms/2.15). Two frames joined by a body link (§1, Body links: the frame
+       **Linked edge.** Two frames joined by a body link (§1, Body links: the frame
        and its `from` frame, both mounts fresh, the `from` frame in the job or a confirmed
        stored keyframe; a `from` frame that is a stored `kept_at_prior` frame, or a job frame
        that ends unregistered, gives none: `from_unconfirmed`) are also joined by an edge when they share at least the registration
@@ -969,7 +969,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        reference that carries them (not a `floor_not_judged` one, whose depth is not used:
        above), is placed only if it passes the depth confirmation of §1
        (Measurable pair); a candidate failing it is not a placement. A points fit is a
-       candidate only once it passes the texture-aliasing guards (above, oms/2.13). When two distinct candidate
+       candidate only once it passes the texture-aliasing guards (above). When two distinct candidate
        poses of a frame against one reference both pass it (§1, Symmetric scenes), the pair is
        ambiguous and that reference alone places the frame in neither, unless the parallax
        separates them. Two that share the rotation but lie far apart (§1, Translational
@@ -985,7 +985,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        seed prior's. This floor applies to every frame whose placement depends on the component,
        whatever the engine or pass (multi-view registration, a retry, re-registration), until the
        component links to a confirmed keyframe.
-       **A linked pose** (oms/2.15): a frame with a linked edge to a placed frame has a candidate
+       **A linked pose**: a frame with a linked edge to a placed frame has a candidate
        pose there, the partner's pose composed with the edge's relative pose. Its sigmas are
        relative to the partner, as an image pose's are to its references: the link's σ_t and the
        refinement's rotation sigma, floored as an image pose's; they are its hypothesis sigmas in
@@ -1092,7 +1092,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   the state exactly as it was.
 * **Storage.** The store keeps the current state only. A state that a commit replaced stays while a
   running read or job uses it, and is then deleted, at the latest when the service next starts.
-* **Places** (O12, oms/3.3). What clients write on the map for each other (api.md §12) is stored
+* **Places** (O12). What clients write on the map for each other (api.md §12) is stored
   with the map and is no part of its state. Writing or deleting a place is no commit, and no commit
   changes or drops one: places last, over restarts too, until a client deletes them or the map is
   deleted; a map made again under the name begins with none. A service stopped or killed at any
@@ -1178,25 +1178,25 @@ becomes a job with a `job_id`. A job goes through these states:
   * `prior_disagreement_deg` (§1), 0 when no image relative rotation disagrees with the priors;
   * `height_inconsistent`: the names of the frames the height gate (§2) excluded from content;
     empty when none;
-  * `floor_inconsistent` (oms/2.4): the names of the frames the floor check (§2) excluded from
+  * `floor_inconsistent`: the names of the frames the floor check (§2) excluded from
     content, by the sent height against the frame's own floor (frames with a sensor depth image
     only; a monocular frame is rescaled or not judged, never listed here, though a frame not
     judged gives no content too); empty when none. A frame may be in both lists;
-  * `drift_correction` (oms/2.5): `{translation_m, rotation_deg, odo_scale}`, the drift
+  * `drift_correction`: `{translation_m, rotation_deg, odo_scale}`, the drift
     estimate's correction at the job's frames, from the prior as sent to the prior as placed (§1,
     Drift estimate): the largest translation and the largest rotation, over the job's frames
     with a `drifting` prior, between a frame's prior as sent and as placed, and the estimate's
-    odometry scale (map metres per odometry metre, 1 without scale evidence; since oms/2.18 the
+    odometry scale (map metres per odometry metre, 1 without scale evidence; the
     prior scale while one is in force, §1 Prior scale). The estimate is
     the one the job's frames were placed with, after any change the job accepted. On a dry run,
     the estimate it would place them with. Null when no frame of the job has a `drifting`
     prior; the identity estimate gives `{0, 0, 1}`. It tells a client how much of a frame's
     `prior_residual_*` (api.md §4) is the estimate moving the prior and how much is the images.
-    It also carries (oms/2.13) `held`, whether the one-view rule of §1 (No correction from one
+    It also carries `held`, whether the one-view rule of §1 (No correction from one
     view) held at least one of the job's frames, and `agreeing_frames`, the names of the views
     (this job's frames and earlier jobs' held ones) that agreed on the largest correction the
     rule tested, that frame included, sorted; empty when no frame's correction exceeded its
-    prior's sigma; and (oms/2.18)
+    prior's sigma; and
     `restarted`, `signalled` or `detected` when the job restarted the estimate (§1, Odometry
     epochs), else null;
   * `rotation_pairs`: every measurable pair (§1) the final rotation check evaluated, on dry runs as
@@ -1205,21 +1205,21 @@ becomes a job with a `job_id`. A job goes through these states:
     image-measured and the committed relative rotation angles, and the angle between those two
     rotations. Empty unless the check ran on at least one measurable pair; it shows which pairs
     drove `rotation_inconsistent`;
-  * `depth_pairs` (oms/2.6): every pair the depth-consistency limit (below) evaluated, on dry
+  * `depth_pairs`: every pair the depth-consistency limit (below) evaluated, on dry
     runs as on jobs, each `{a, b, agree_ratio_ab, agree_ratio_ba, fails}`: the frame names in
     canonical order; the share of points that agree among those that agree or contradict, in
     each direction (a's depth points mapped into b, then b's into a), null for a direction with
     fewer than the depth confirmation's minimum count of such points; and whether the pair
     failed the limit. Empty when the limit evaluated no pair (no sensor depth). On a
     `depth_inconsistent` rejection it shows which frames contradict each other, so a client can drop
-    or retake them. Since oms/2.16 it lists every pair of every round of the resolution (below; a
+    or retake them. It lists every pair of every round of the resolution (below; a
     pair evaluated in several rounds as last evaluated), the pairs of frames rejected
     `depth_inconsistent` included, and each row carries `outcome`: null for a pair that passes;
     `frame_rejected` (a frame of it was rejected `depth_inconsistent`, or no longer registered after
     a re-run), `keyframe_suspect` (it involves a keyframe this job marked suspect) or
     `update_rejected` (the hard limit rejected the update) for a failing pair; `applied: false`
     (optional) on the rows of a round that was not applied (below, Resolution step 6);
-  * `suspect_keyframes` (oms/2.16): one `{name, contradicted_by}` per stored keyframe the job
+  * `suspect_keyframes`: one `{name, contradicted_by}` per stored keyframe the job
     marked suspect (below, Depth consistency), `contradicted_by` the frames that supported the
     mark, each `{name, agree_ratio_keyframe, agree_ratio_frame}`: the agreeing share of the
     keyframe's depth points seen by the frame and of the frame's seen by the keyframe (as
@@ -1230,12 +1230,12 @@ becomes a job with a `job_id`. A job goes through these states:
     frame this job's images confirmed (§2): how far its confirmation moved the frame in the
     map, as a distance and an angle. Empty when there are none; a dry run predicts it. This
     movement is not in `previous_residuals` or `gauge_shift`;
-  * `prior_scale` (oms/2.18): `{value, sigma, applied, evidence_count}`, the map's prior scale
+  * `prior_scale`: `{value, sigma, applied, evidence_count}`, the map's prior scale
     after the job (§1, Prior scale): `value` the scale in force when `applied`, else the latest
     estimate, 1 without one; `sigma` its relative sigma, null without an estimate; `applied`
     whether the priors are placed with it; `evidence_count` the baselines recorded (at least
     the minimum prior distance). On a dry run, what the job would leave;
-  * `replaced` (oms/2.18): one `{name, displacement_m}` per keyframe the job re-placed under a
+  * `replaced`: one `{name, displacement_m}` per keyframe the job re-placed under a
     changed prior scale (§1, Prior scale, Re-placement), stored or the job's own, in canonical
     order: how far it moved in the map. Empty when none; a dry run predicts it. A stored
     keyframe's movement here is not in `previous_residuals` or `gauge_shift`;
@@ -1276,7 +1276,7 @@ becomes a job with a `job_id`. A job goes through these states:
       solve: the measurement is never seeded from, nor refined toward, the committed or the
       joint solve. It uses the pair's images, its depth images when both frames carry them,
       and the cycle-consistency rule (§1, Measurable pair), nothing else.
-    * **Repair** (oms/2.22). After depth resolution, unless it rejects the whole update,
+    * **Repair.** After depth resolution, unless it rejects the whole update,
       the prior-first and multi-view engines together check all registered frames of the
       update, whatever engine placed them. A dry run predicts this with its geometric poses.
       A median over 3° rejects immediately.
@@ -1302,7 +1302,7 @@ becomes a job with a `job_id`. A job goes through these states:
       estimates uncertainty; it does not bound the error.
   * **Depth consistency** (every update whose frames carry sensor depth images, with or without
     priors: wide drifting priors do not exclude a 90° lattice pose): two committed views must
-    not contradict each other's depth images. Since oms/2.16 a contradiction rejects the new
+    not contradict each other's depth images. A contradiction rejects the new
     frames that cause it (`rejected`, reason `depth_inconsistent`, api.md §4), or marks a
     stored keyframe suspect, and the rest of the update commits; the hard limit rejects the
     whole update, `failed_checks` holding `depth_inconsistent`, only where no consistent part
@@ -1317,7 +1317,7 @@ becomes a job with a `job_id`. A job goes through these states:
       relative pose (§1, Depth agreement). A point is a contradiction only when the other view
       would see through it by more than the depth tolerance of the depth confirmation (a
       constant in `README.md`) plus three times the two frames' combined committed position
-      sigma (since oms/2.18 with their references' sigma composed in, §2 Reference sigma).
+      sigma (with their references' sigma composed in, §2 Reference sigma).
     * A prior scale that changes at the job's end (§1, Prior scale) re-places keyframes after
       the resolution's rounds (below): the rounds pair the poses of the registration fixed
       point, and the final check of the committed poses (Whole-update rejection) pairs the
@@ -1326,7 +1326,7 @@ becomes a job with a `job_id`. A job goes through these states:
     * A pair fails under the depth confirmation's minimum count and agreement threshold (§1,
       Measurable pair), in either direction: at least that minimum of points agree or
       contradict, and fewer than that threshold of them agree. The contradiction must also be
-      supported (oms/2.19): fewer than a clear share of them agree (a constant in `README.md`,
+      supported: fewer than a clear share of them agree (a constant in `README.md`,
       below the agreement threshold), or at least a minimum number of points contradict (a
       constant in `README.md`). Keep the depth tolerance and committed pose fixed. Only
       between two new frames with `metric` priors, omit a would-be contradiction at a
@@ -1343,7 +1343,7 @@ becomes a job with a `job_id`. A job goes through these states:
     * A scene that is symmetric as a whole, where the committed depths agree everywhere,
       remains the accepted degenerate case.
     * It applies to every engine.
-    * **Resolution** (oms/2.16). The pairs are evaluated at the job's registration fixed point
+    * **Resolution.** The pairs are evaluated at the job's registration fixed point
       (both engines' frames placed, before the job's fusion), in rounds; a pair that involves
       a keyframe marked suspect in this job (below) counts for no rejection. One round:
       1. The suspect test (below) runs on every stored keyframe.
@@ -1394,7 +1394,7 @@ becomes a job with a `job_id`. A job goes through these states:
         job's end.
       A one-frame update whose frame fails is rejected whole: the empty set is its only
       consistent part. Frames rejected in an update that commits are not stored.
-    * **Suspect stored keyframes** (oms/2.16). A stored keyframe (image-confirmed in the base
+    * **Suspect stored keyframes.** A stored keyframe (image-confirmed in the base
       state, with a sensor depth image, not re-registered in this job) is marked **suspect**
       instead of rejecting the new frames that contradict it when at least
       `SUSPECT_MIN_FRAMES` (`README.md`: 3) of the update's frames each:
@@ -1442,7 +1442,7 @@ where its row allows omission.
 | --- | --- |
 | `id` | Positive integer (§2, Ids). |
 | `label`, `detected_as[]`, `score` | Label chosen (Label choice, below), labels it was detected as, and confidence. |
-| `label_scores[]` | Optional (oms/2.4). Up to the 3 best label candidates of the record, `{label, score}`, in the order of the label choice (below): the first is `label` (whose score is always above 0, §5 Label choice), the rest follow by score, highest first. `score` is the label's `detection_votes[].share` (same count, same denominator, same ignored-pixel rule), in 0–1, so the scores sum to at most 1. Present whenever the map's label vocabulary holds client labels (§5, Label vocabulary); otherwise it may be omitted. A label with no share is no candidate: the list holds fewer than 3 entries when fewer labels got votes. Map objects only; frame analysis does not carry it. |
+| `label_scores[]` | Optional. Up to the 3 best label candidates of the record, `{label, score}`, in the order of the label choice (below): the first is `label` (whose score is always above 0, §5 Label choice), the rest follow by score, highest first. `score` is the label's `detection_votes[].share` (same count, same denominator, same ignored-pixel rule), in 0–1, so the scores sum to at most 1. Present whenever the map's label vocabulary holds client labels (§5, Label vocabulary); otherwise it may be omitted. A label with no share is no candidate: the list holds fewer than 3 entries when fewer labels got votes. Map objects only; frame analysis does not carry it. |
 | `detection_votes[]` | `{label, share}`, highest share first: `share` is the number of frames that gave that label over the number of image-confirmed frames whose view frustum contains the object's box centre and that gives a view of it (Ignored pixels, below), detected or not, plus every confirmed frame that detected the object even with the box centre outside its frustum (`kept_at_prior` frames excluded, except a frame kept only for `too_close` with a `metric` prior, which counts as a confirmed frame here, §2 What a frame contributes), so shares sum to at most 1 and may sum to less. Map objects only; frame analysis does not carry it. |
 | `centre_m`, `size_m`, `yaw_deg` | Upright oriented box in the map frame: z is up, x is the longer horizontal side. |
 | `sigma_centre_m` | One-sigma uncertainty of the centre. Its formula is in `README.md`. |
@@ -1478,8 +1478,8 @@ api.md §11 has an example.
 
 `Objects` also lists `surfaces[]`: the horizontal support planes estimated from the fused
 points, such as the floor, table tops, counters and shelves. Each has `id`, `height_m`,
-`polygon_m` and `area_m2`, and, when estimated from oms/2.20 onward, `sigma_height_m` and
-`sigma_polygon_m`. An older stored estimate is read without these two: its uncertainty is unknown
+`polygon_m` and `area_m2`, and, on every new estimate, `sigma_height_m` and
+`sigma_polygon_m`. A stored estimate that lacks these two is read without them: its uncertainty is unknown
 and a discretisation floor cannot replace it. A surface `id` is a positive integer (§2, Ids). An
 arm descends to and places on these heights.
 * `sigma_height_m` is the 1-σ standard deviation of `height_m` in map metres: it combines the
@@ -1510,7 +1510,7 @@ arm descends to and places on these heights.
   read-only, and a dry run the vocabulary it would use.
 * **Label choice.** A record's `label` is the engine's own choice among the labels of its
   `detection_votes` (its evidence rule, `README.md`; it need not be the highest `share`), with
-  two exceptions (oms/2.4). A label with no share (share 0 or no `detection_votes` entry) is never
+  two exceptions. A label with no share (share 0 or no `detection_votes` entry) is never
   chosen: when the engine's choice has no share, the best-share label is chosen instead. A label
   the record cannot carry by Doorways (below: an opening, or `door` on a box that is not a leaf)
   never takes part in the choice, as a candidate or as the best-share label; when no voted label
@@ -1525,10 +1525,10 @@ arm descends to and places on these heights.
   chosen; else the client label of the highest share among those within the margin of `L`'s
   share is chosen, if there is one (so `L` itself when `L` is a client label); else `E`. The margin is applied
   once, against the best-share label, not chained. Candidates of equal share are ordered as
-  before this rule. The same rule chooses the label of a merged object (`README.md`, Persistent
+  `detection_votes` lists them. The same rule chooses the label of a merged object (`README.md`, Persistent
   identity) from the merged evidence. `label_scores` lists the candidates in this order. The
   rule changes the label only, not `detection_votes`, `detected_as[]` or `score`, and a map with
-  no client label chooses as before.
+  no client label chooses `E`.
 * **Ignored pixels.** Detections follow §2: masked pixels give no detection or vote. On every
   engine, a view where the object lies mostly in ignored pixels (§2) is not a view of it: the
   object's share of its projected box or mask in the ignored region exceeds
@@ -1561,7 +1561,7 @@ arm descends to and places on these heights.
 **stand**: the cell below its camera) is free, whatever the image saw. So is the ring around it
 that the image could not see: the near blind zone on the floor, from the camera's height and its
 lower field-of-view edge.
-* **Blind disc extent** (oms/2.9). The request's `blind_disc` chooses the disc: `full` (default)
+* **Blind disc extent.** The request's `blind_disc` chooses the disc: `full` (default)
   as above; `footprint`, the disc limited to `footprint_radius_m` around the stand (a request
   with `footprint` and no `footprint_radius_m` is `invalid_request`); `none`, the stand's own
   cell only. Whatever the extent, a disc cell is free by rule only when the straight segment
@@ -1619,14 +1619,14 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
     below the cameras. This estimate reads the map's content alone, whatever the order of the
     updates; the map's floor also depends on the one before it (Floor across updates, below).
 
-  **Floor across updates** (oms/2.5). On every map, whatever fixed its frame, an update keeps
+  **Floor across updates.** On every map, whatever fixed its frame, an update keeps
   the base state's `floor_z_m` unless the new estimate (by whichever of the rules above
   applies) differs from it by more than max(0.06 m, 3 × the new estimate's `floor_sigma_m`).
 
   Other planes, such as the room floor seen past a worktop's edge, are support surfaces
   (`surfaces[]`), not the floor.
 
-  **Drops** (oms/2.9). A cell whose floor was not observed and that holds a surface below the
+  **Drops.** A cell whose floor was not observed and that holds a surface below the
   floor band (lower than `floor_z_m` − max(0.06 m, 3 × `floor_sigma_m`)), with the evidence an
   occupied cell needs, is a **drop**: a worktop's edge, a stair down, a hole. Its `state` is
   occupied (2), whatever the band, its `floor_observed` is 3 and its `height_m` is that
@@ -1636,7 +1636,7 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
   * a candidate whose surface is reached from observed floor through neighbouring cells by
     height steps no larger than a step limit is floor continuing, not a drop;
   * a connected set of candidates smaller than a minimum area is not a drop;
-  * a candidate where an obstacle of the requested band stands is that obstacle, as before.
+  * a candidate where an obstacle of the requested band stands is that obstacle.
 
   The step limit and the minimum area are constants in `README.md`. A coarser grid (`cell_m`
   above the fused resolution) marks a cell that covers a drop as a drop, even when it also
@@ -1649,17 +1649,17 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
   side of it, is floor: it never makes an occupied cell or defines a passage, whatever `z_min`
   is. The band classifies by the height of the surface, the height of the points that make it,
   never by the centre of the voxel that holds them: the result does not depend on where the
-  floor falls in the grid's voxels. Existing volumes derived before oms/2.4 without surface
+  floor falls in the grid's voxels. Existing volumes stored without surface
   heights retain their voxel-centre approximation on reads. Rebuild from frames
   before extending such a volume for a new update.
 
-  **Floor sigma** (oms/2.4). `floor_sigma_m` is a robust standard deviation of the heights of
+  **Floor sigma.** `floor_sigma_m` is a robust standard deviation of the heights of
   the points under the robot at the floor's level (within a tolerance in `README.md`), for example
   1.4826 × the median absolute deviation, not a half-width of a histogram peak. The points are those
   of the kept frames, after the floor check (§2): a frame the check excluded, or did not judge
   (`floor_not_judged`), adds none.
 * Optional `footprint_radius_m`: the robot's radius.
-* Optional `blind_disc` (oms/2.9): `full` (default), `footprint` or `none` (Blind disc extent
+* Optional `blind_disc`: `full` (default), `footprint` or `none` (Blind disc extent
   above). Echoed in the header.
 * `height_cap_m`: the ceiling of the `height_m` layer, relative to `floor_z_m`. Default 2.0 m,
   or the band's `z_max` when the request gives one. Echoed in the header.
@@ -1679,13 +1679,13 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
   output cell; for finer cells copy the nearest native cell's count. Resampled counts
   describe native evidence, not distinct frames at the requested resolution;
 * `height_m`: float32, the highest surface in the cell at or below `height_cap_m`, relative to
-  `floor_z_m`, NaN if none; in a drop cell, the drop's surface, negative (oms/2.9). Surfaces
+  `floor_z_m`, NaN if none; in a drop cell, the drop's surface, negative. Surfaces
   above the cap, such as a ceiling, are left out;
 * `floor_observed`: uint8:
   * 1 — a floor surface was observed in the cell at the floor height;
   * 2 — not observed, but free by rule: the robot stood here, or the cell lies in the near blind
     disc around a stand (Unconfirmed frames, above, says which frames count);
-  * 3 — a drop (oms/2.9, Drops above): no floor observed, a surface below the floor band;
+  * 3 — a drop (Drops above): no floor observed, a surface below the floor band;
     `state` is occupied;
   * 0 — not observed.
   A cell that is free but whose floor was not observed means the camera saw through it above a
@@ -1723,10 +1723,10 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
     none;
   * `leaf`: deprecated, `leaves[0]` or null;
   * `kind`: `door` when a leaf (a door object) is found, so `leaves` is not empty; else
-    `opening`. (`narrow` is no longer a kind: see below.)
+    `opening`. (`narrow` is a field, not a kind: see below.)
   * `narrow`: true when `width_m` is below 2 × `footprint_radius_m`, false when not, null when
     that parameter is not given.
-  * `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m` (oms/2.20):
+  * `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m`:
     * `sigma_centre_m` is the 1-σ horizontal position uncertainty of `centre_m` as a 2-D RMS
       (`sqrt(trace Σ_xy)`, metres).
     * `sigma_jambs_m` is the larger of the two `jambs_m` points' horizontal 2-D RMS position

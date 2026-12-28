@@ -1,7 +1,7 @@
 # Operator console
 
 Part of the [high-level specification](../high_level_spec.md) (§2 operator contract, §6). The
-console and the two reads it needs (api.md §10) are group **O11**, added in oms/2.20.
+console and the two reads it needs (api.md §10) are group **O11**.
 
 ## 1. Purpose and limits
 
@@ -220,13 +220,13 @@ The map in three dimensions, z up.
 * **A job.** From `GET /api/jobs/{id}`:
   * state, `progress`, `eta_s`, `created_at`, `ended_at`, `updated_at`;
   * `scale_source`, `scale_sigma_rel`, and `timings_s` as a table of every stage it holds;
-  * `focal_warnings` (oms/2.23), when present, as a table with a warning in plain words;
+  * `focal_warnings`, when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
   (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, `inliers`, the sigmas, the prior
   residuals (as placed and as sent), `inlier_floor_share`, `depth_scale`, `stereo_scale`,
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
-  `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
+  `duplicate_of`, `depth_inconsistent_with`), and `group_seed`, a null one with what
   it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
   images' (§13): those of the last update are in the last cameras' panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
@@ -563,7 +563,7 @@ image (U10), whoever sent the update; normally it is the robot's.
     map's `created_at`.
 * **One frustum per camera** (§15), that of its newest placed image: among that job's `inputs`
   (`GET /api/jobs/{id}`), the last one of the camera, in request order (api.md §3), that is not
-  `rejected`. The camera is the input's `camera_id`; inputs without one (a job before oms/3.2) count
+  `rejected`. The camera is the input's `camera_id`; inputs without one count
   as one camera. An update of six images of each of two cameras thus shows two frustums, and none
   shows more than it had cameras. A camera whose images were all rejected has none.
 * **Replaced together.** The cameras of a newer update replace all those drawn, at once, with no
@@ -613,7 +613,7 @@ frustum, the same one in the plan (§4) and in 3-D (§5).
 * **Lens.** The `fx`, `fy`, `cx`, `cy`, `width` and `height` of the camera that took the image:
   * for an input image, the camera it was sent with;
   * for a last camera, the record in the map summary's `cameras` that the input's `camera_id` names
-    (api.md §4). A job without `camera_id` (before oms/3.2) takes the map's camera when the map has
+    (api.md §4). A job without `camera_id` takes the map's camera when the map has
     exactly one;
   * when these give none, a nominal lens, and the panel and the legend say that the lens is not
     known.
