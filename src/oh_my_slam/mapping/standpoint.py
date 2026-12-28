@@ -18,7 +18,9 @@ one the pair is not measurable (``two_readings``, ``plane_reading``, ``_reading`
 is the first of up to ``EPIPOLAR_HYPOTHESES`` sequential hypotheses that the pair's depth images
 confirm (``anchored.depth_check``) after a PnP refinement on its depth-lifted inliers kept on its
 hypothesis (``depth_pose``), whose rotation is then the measured one: repetitive or symmetric
-content (a square tile lattice) can make the largest consensus a false geometry. Every hypothesis
+content (a square tile lattice) can make the largest consensus a false geometry. Every reading of a
+hypothesis is tested so, and the confirmed one that holds the most depth-lifted inliers is the
+hypothesis's; another that holds nearly as many stays for the chain (``_read_depth``). Every hypothesis
 that could make the pair measurable is evaluated, not only up to the first confirmed: when two
 confirmed ones have rotations at least ``SYMMETRIC_MIN_DEG`` apart, the scene itself is symmetric
 (depth cannot reject either): the parallax picks one when the measured parallax is plausible for
@@ -81,7 +83,6 @@ from oh_my_slam.mapping.anchored import (
     CANDIDATE_MAX_ANGLE_DEG,
     CANDIDATE_MAX_DIST_M,
     DEPTH_CONFIRM_AGREEMENT,
-    EPIPOLAR_HYPOTHESES,
     K_SIGMA,
     MEASURABLE_INLIERS,
     MEASURABLE_OVERLAP,
@@ -183,12 +184,19 @@ TURN_READING_MIN_DEG = 5.0
 PLANE_READING_SHARE = 0.5
 PLANE_READING_MIN_DEG = 2.0
 PLANE_READING_COST = 2.0
-LOG_HYPOTHESES = EPIPOLAR_HYPOTHESES  # (L1) at most this many hypothesis lines per pair
 # ``turn_parallax``: a rotation-only consensus holding this share of the epipolar inliers (the
 # supported-hypothesis share) and one standpoint measures a turn in place whose epipolar
 # consensus took a repeating texture's aliases with it (empty room, walls repeating every 2 m:
 # 40-56 % of 750-990 inliers at 0.4-0.7 px, where the whole consensus read 365-591 px)
 TURN_MIN_SHARE = SUPPORT_MIN
+# ``_read_depth``: a depth-confirmed reading stays beside the one that holds the most of its
+# hypothesis's depth-lifted inliers when it holds at least this share of that count. At 0.5 a good
+# lens leaves four times the pairs undecided with no fewer errors (README "Readings and depth")
+READING_RIVAL_SHARE = 0.7
+# the revision of the rules that measure a pair, part of the stored pairs' cache key
+# (``View.digest``): raised when they change, so no fit of the older rules is reused (2: oms/3.4,
+# every reading takes the depth confirmation)
+MEASURING_RULES = 2
 
 
 DepthImage = tuple[NDArray[np.float32], Intrinsics]  # metres on a grid, the grid's intrinsics
@@ -222,13 +230,13 @@ class View:
         return self._depth[0]
 
     def digest(self) -> str:
-        """What its two-view fits depend on (``Pairs`` cache key): its features, intrinsics and
-        whether it carries a depth image."""
+        """What its two-view fits depend on (``Pairs`` cache key): its features, intrinsics,
+        whether it carries a depth image, and the measuring rules (``MEASURING_RULES``)."""
         if not self._digest:
             h = hashlib.sha1(np.ascontiguousarray(self.feats.kps).tobytes())
             h.update(np.ascontiguousarray(self.feats.desc).tobytes())
             h.update(repr((self.K.fx, self.K.fy, self.K.cx, self.K.cy, self.K.width,
-                           self.K.height, self.depth is not None)).encode())
+                           self.K.height, self.depth is not None, MEASURING_RULES)).encode())
             self._digest.append(h.hexdigest()[:20])
         return self._digest[0]
 
@@ -256,7 +264,9 @@ class TwoView:
     measured_px: float | None = None
     predicted_px: float | None = None
     # the pair's other reading, the plain turn that explains its matches too (``two_readings``);
-    # None when it has one reading. The chain of stronger pairs chooses (``_reading``)
+    # None when it has one reading. The chain of stronger pairs chooses (``_reading``). Once its
+    # depth images confirmed the pair, ``turn`` and ``plane`` hold the readings they left beside
+    # ``R_ab``, whichever these are (``_read_depth``)
     turn: Array | None = None
     # its other reading when its matches lie on one plane, that plane's other relative pose
     # (``plane_reading``); chosen as the turn is
@@ -267,7 +277,7 @@ class TwoView:
 
     @property
     def others(self) -> list[Array]:
-        """Its readings but the refined pose ``R_ab`` (``turn``, ``plane``)."""
+        """Its readings but ``R_ab`` (``turn``, ``plane``)."""
         return [R for R in (self.turn, self.plane) if R is not None]
 
     @property
@@ -463,6 +473,26 @@ class DepthPose:
     ransac_deg: float
 
 
+def _lifted(a: View, b: View, e: Epipolar, da: DepthImage, db: DepthImage
+            ) -> tuple[Array, Array, Array]:
+    """A hypothesis's inliers with depth on both sides: their points in a's and in b's camera
+    (m) and b's pixels."""
+    za = sample_depth(da[0], da[1], a.K, e.ua).astype(np.float64)
+    zb = sample_depth(db[0], db[1], b.K, e.ub).astype(np.float64)
+    ok = np.isfinite(za) & np.isfinite(zb) & (za > MIN_DEPTH_M) & (zb > MIN_DEPTH_M)
+    return e.ra[ok] * za[ok, None], e.rb[ok] * zb[ok, None], e.ub[ok]
+
+
+def _held(b: View, Pa: Array, ub: Array, T: Array) -> int:
+    """How many of a hypothesis's lifted inliers (``_lifted``) a metric relative pose ``T_a_b``
+    holds: a's points that reproject within the registration threshold of b's pixels."""
+    x = (Pa - T[:3, 3]) @ T[:3, :3]
+    front = x[:, 2] > MIN_DEPTH_M
+    px = x[front, :2] / x[front, 2:] * [b.K.fx, b.K.fy] + [b.K.cx, b.K.cy]
+    off = np.linalg.norm(px - ub[front], axis=1)
+    return int((off <= REPROJ_PX * b.K.width / REF_WIDTH).sum())
+
+
 def depth_pose(a: View, b: View, e: Epipolar, R_ab: Array, da: DepthImage, db: DepthImage
                ) -> DepthPose | None:
     """The metric relative pose ``T_a_b`` (b's camera in a's) of a hypothesis from the pair's
@@ -475,13 +505,10 @@ def depth_pose(a: View, b: View, e: Epipolar, R_ab: Array, da: DepthImage, db: D
     threshold of it), and when that still moves further, the seed itself is the pose: the
     refinement never replaces the hypothesis with another. None with fewer than six lifted
     inliers on both sides or no PnP."""
-    za = sample_depth(da[0], da[1], a.K, e.ua).astype(np.float64)
-    zb = sample_depth(db[0], db[1], b.K, e.ub).astype(np.float64)
-    ok = np.isfinite(za) & np.isfinite(zb) & (za > MIN_DEPTH_M) & (zb > MIN_DEPTH_M)
-    lifted = int(ok.sum())
+    Pa, Pb, ub = _lifted(a, b, e, da, db)
+    lifted = len(ub)
     if lifted < PNP_MIN_POINTS:
         return None
-    Pa, Pb, ub = e.ra[ok] * za[ok, None], e.rb[ok] * zb[ok, None], e.ub[ok]
     t = np.median(Pa - Pb @ R_ab.T, axis=0)  # x_a = R x_b + t
     r0, _ = cv2.Rodrigues(R_ab.T)
     t0 = (-R_ab.T @ t).reshape(3, 1)
@@ -530,13 +557,55 @@ def _hyp_line(a: View, b: View, k: int, tv: TwoView, sampson_deg: float, dp: Dep
             f"{tv.share:.2f}, sampson {sampson_deg:.2f} deg, {pnp}, {t}{agree}: {verdict}")
 
 
+def _read_depth(a: View, b: View, k: int, e: Epipolar, tv: TwoView, da: DepthImage,
+                db: DepthImage) -> tuple[DepthPose | None, list[str]]:
+    """The depth confirmation of hypothesis ``k`` (its fit ``tv``) at every reading of its matches
+    (map.md §1 "Several readings"): its refined pose, the plain turn, the plane's other pose, each
+    with its own depth pose (``depth_pose``) tested by the pair's depth images both ways
+    (``depth_check``). A slide along a plain wall agrees with them as well as the true turn does;
+    the matches tell the two apart: the confirmed reading that holds the most of the hypothesis's
+    lifted inliers (``_held``, the same matches for each; ties to the first) becomes ``tv``'s, and
+    another that holds ``READING_RIVAL_SHARE`` of that count, at least ``PLANE_READING_MIN_DEG``
+    from it, stays beside it (``TwoView.others``). Returns that reading's depth pose (None: none
+    confirmed) and the log lines (L1), one per reading."""
+    if tv.share < VIEW_SHARE:
+        return None, [_hyp_line(a, b, k, tv, rot_deg(tv.R_ab), None, None, "skipped overlap")]
+    Pa, _, ub = _lifted(a, b, e, da, db)
+    readings, lines = [tv.R_ab, *tv.others], []
+    got: list[tuple[int, DepthPose, tuple[float, float]]] = []
+    for R in readings:
+        dp = depth_pose(a, b, e, R, da, db)
+        counts, verdict = None, "rejected no pnp"
+        if dp is not None:
+            ok, ab, ba = depth_check(DepthRef(np.eye(4), da[0], da[1].K()),
+                                     DepthRef(dp.T, db[0], db[1].K()))
+            counts = (ab, ba)
+            verdict = "confirmed" if ok else "rejected agreeing" if min(
+                ab.agree, ba.agree) < MIN_AGREEING else "rejected agreement"
+            n = _held(b, Pa, ub, dp.T)
+            if ok:
+                got.append((n, dp, (ab.ratio, ba.ratio)))
+            if len(readings) > 1:
+                verdict += f", holds {n} of {len(ub)} matches"
+        lines.append(_hyp_line(a, b, k, tv, rot_deg(R), dp, counts, verdict))
+    if not got:
+        return None, lines
+    most, best, tv.agreement = max(got, key=lambda g: g[0])
+    tv.R_ab, tv.t_m = best.T[:3, :3].copy(), best.T[:3, 3].copy()
+    left = [dp.T[:3, :3].copy() for n, dp, _ in got if n >= READING_RIVAL_SHARE * most
+            and rot_deg(dp.T[:3, :3].T @ tv.R_ab) >= PLANE_READING_MIN_DEG]
+    tv.turn, tv.plane = (*left, None, None)[:2]
+    return best, lines
+
+
 def two_view(a: View, b: View) -> TwoView | None:
     """The two-view fit of a pair (module docstring), None below ``MIN_MATCHES``. When both
     frames carry depth images, its sequential epipolar hypotheses (``epipolar_hypotheses``, in
     support order) are each refined by PnP on the depth-lifted inliers (``depth_pose``) and
-    tested by the pair's depth images both ways (``depth_check``): every hypothesis that could
-    make the pair measurable (``CHECK_MIN_INLIERS``), not only up to the first confirmed. The
-    first confirmed is the fit (its inliers, overlap and PnP rotation), unless
+    tested by the pair's depth images both ways (``depth_check``), at every reading of their
+    matches (``_read_depth``): every hypothesis that could make the pair measurable
+    (``CHECK_MIN_INLIERS``), not only up to the first confirmed. The first confirmed is the fit
+    (its inliers, overlap and PnP rotation, at the reading that holds the most matches), unless
 
     * another confirmed one lies ``SYMMETRIC_MIN_DEG`` or more from it: the fit is the one
       whose predicted parallax matches the measured one when that measurement is plausible
@@ -566,7 +635,7 @@ def two_view(a: View, b: View) -> TwoView | None:
     first.depth = True
     e0 = e  # the pair's matches: its largest consensus
     tv: TwoView | None = first
-    lines: list[str] = []
+    lines: list[str] = []  # (at most three readings of ``EPIPOLAR_HYPOTHESES`` hypotheses)
     confirmed: list[TwoView] = []
     k = 0
     # RANSAC takes the largest consensus first: once one is below the measurable threshold, so
@@ -574,31 +643,16 @@ def two_view(a: View, b: View) -> TwoView | None:
     while e is not None and len(e.ua) >= CHECK_MIN_INLIERS:
         k += 1
         if tv is not None:
-            sampson = rot_deg(tv.R_ab)
-            dp = None if tv.share < VIEW_SHARE else depth_pose(a, b, e, tv.R_ab, da, db)
-            counts = None
-            if tv.share < VIEW_SHARE:
-                verdict = "skipped overlap"
-            elif dp is None:
-                verdict = "rejected no pnp"
-            else:
-                ok, ab, ba = depth_check(DepthRef(np.eye(4), da[0], da[1].K()),
-                                         DepthRef(dp.T, db[0], db[1].K()))
-                counts = (ab, ba)
-                verdict = "confirmed" if ok else "rejected agreeing" if min(
-                    ab.agree, ba.agree) < MIN_AGREEING else "rejected agreement"
-                if ok:
-                    tv.R_ab, tv.t_m, tv.depth, tv.hyp = dp.T[:3, :3].copy(), \
-                        dp.T[:3, 3].copy(), True, k
-                    tv.turn = tv.plane = None  # its depth images chose the reading
-                    tv.agreement, tv.measured_px = (ab.ratio, ba.ratio), first.parallax
-                    tv.predicted_px = predicted_parallax(e0.ua, a.K, da[0], da[1], dp.T,
-                                                         math.sqrt(a.K.fx * b.K.fx))
-                    confirmed.append(tv)
-            lines.append(_hyp_line(a, b, k, tv, sampson, dp, counts, verdict))
+            dp, read = _read_depth(a, b, k, e, tv, da, db)
+            lines += read
+            if dp is not None:
+                tv.depth, tv.hyp, tv.measured_px = True, k, first.parallax
+                tv.predicted_px = predicted_parallax(e0.ua, a.K, da[0], da[1], dp.T,
+                                                     math.sqrt(a.K.fx * b.K.fx))
+                confirmed.append(tv)
         e = next(hyps, None)
         tv = None if e is None or len(e.ua) < CHECK_MIN_INLIERS else _fit(a, b, e)
-    for line in lines[:LOG_HYPOTHESES]:
+    for line in lines:
         log.info(line.replace("{K}", str(k)))
     return _verdict(a, b, first, confirmed)
 
@@ -653,8 +707,8 @@ def _verdict(a: View, b: View, first: TwoView, confirmed: list[TwoView]) -> TwoV
                  pair, about, first.measured_px, confirmed[pick].hyp)
         confirmed = [confirmed[pick]]
     got = confirmed[0]
-    log.info("%s: chose hyp %d at %.2f deg (%d inliers)", pair, got.hyp, rot_deg(got.R_ab),
-             got.inliers)
+    log.info("%s: chose hyp %d at %.2f deg (%d inliers)%s", pair, got.hyp, rot_deg(got.R_ab),
+             got.inliers, "".join(f", or {rot_deg(R):.2f} deg" for R in got.others))
     return got
 
 
@@ -676,7 +730,9 @@ def places(a: View, b: View, T_a_b: Array, pairs: Pairs | None = None) -> bool:
     rotation (within ``SYMMETRIC_MIN_DEG``) at a position ``TWIN_MIN_M`` or more away and the
     parallax picks the fit, or cannot separate the two (map.md §1 "Translational twins",
     ``twin_pick``: measured at the pair's matches, predicted by a's depth). True otherwise
-    (no fit, or no depth fit to compare)."""
+    (no fit, or no depth fit to compare). A fit left with several readings
+    (``TwoView.others``) is not measurable but not ambiguous here: the candidate is compared with
+    the reading that holds the most matches."""
     tv = two_view(a, b) if pairs is None else pairs.get(a, b)
     if tv is None:
         return True
@@ -844,18 +900,21 @@ def _chain(tree: dict[int, list[tuple[int, Array]]], i: int, j: int) -> Array | 
 
 def _reading(a: View, b: View, tv: TwoView, chain: Array) -> TwoView:
     """A pair of several readings (``TwoView.others``) at the one nearest to the ``chain`` of
-    strictly stronger pairs: its refined pose, or the plain turn or the plane's other pose. The
-    cycle rule then judges it as any pair."""
+    strictly stronger pairs: its own ``R_ab``, or the plain turn or the plane's other pose, or one
+    its depth images left beside it. The cycle rule then judges it as any pair. The depth pose's
+    position, agreement and predicted parallax are ``R_ab``'s: another reading carries none."""
     other = min(tv.others, key=lambda r: rot_deg(chain.T @ r))
     pose_deg, other_deg = rot_deg(chain.T @ tv.R_ab), rot_deg(chain.T @ other)
     if other_deg >= pose_deg:
         return tv
-    kind = "turning in place" if other is tv.turn else "as the plane's other pose"
-    log.info("two-view %s-%s: two readings, %.1f deg moving or %.1f deg %s: the chain of "
+    own, kind, name = ("holding the most matches", "holding fewer", "latter") if tv.depth else \
+        ("moving", "turning in place", "turn") if other is tv.turn else \
+        ("moving", "as the plane's other pose", "plane's")
+    log.info("two-view %s-%s: two readings, %.1f deg %s or %.1f deg %s: the chain of "
              "stronger pairs takes the %s (%.1f deg off it, the other %.1f)", a.name, b.name,
-             rot_deg(tv.R_ab), rot_deg(other), kind,
-             "turn" if other is tv.turn else "plane's", other_deg, pose_deg)
-    return dataclasses.replace(tv, R_ab=other, turn=None, plane=None)
+             rot_deg(tv.R_ab), own, rot_deg(other), kind, name, other_deg, pose_deg)
+    return dataclasses.replace(tv, R_ab=other, turn=None, plane=None, t_m=None, agreement=None,
+                               predicted_px=None)
 
 
 def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[Judged]:

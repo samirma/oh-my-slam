@@ -33,7 +33,7 @@ server.sh --status | --stop
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
-  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.3"`), except
+  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.4"`), except
     `/api/openapi.json`, which is an OpenAPI document.
   * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
     diagnostic request telemetry for operators and profilers, and is the stated exception to

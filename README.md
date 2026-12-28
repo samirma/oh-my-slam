@@ -45,7 +45,7 @@ Model weights are downloaded on the first start of the inference server:
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/3.3) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/3.4) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame and priors), **O2** (the map's
 state, replaced whole by each commit: *Map state*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
@@ -98,13 +98,13 @@ they need. New maps take the *prior-first registration* (below).
   `specs/api.schema.json`, each operation's `tags` its groups or `base`) and SKILL.md's *Groups*
   column all derive from it; a test checks the groups against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.3; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/3.4; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (high_level_spec.md §7). Every body names `schema.SCHEMA_VERSION`
-  (oms/3.3), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
+  (oms/3.4), which `SchemaVersion` holds to the oms/3 line (`^oms/3\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
   renaming of a field raises the major version. oms/3.0 removed the versions of a map.
   Since oms/3.1 the object counts leave `struck` records out; a map's count is written by its commit, so
@@ -1066,16 +1066,19 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
   the lifted, and `local`/`seed from` the RANSAC's angle when it was kept on the hypothesis), t
   and |t|, a>b and b>a agree / through / occluded / outside of points = ratio: confirmed |
   rejected agreement | rejected agreeing | rejected no pnp | skipped overlap`), one verdict per
-  pair (`chose hyp k`, `none confirmed`, `ambiguous hyp k1 / hyp k2`, translational twins), one
+  pair (`chose hyp k`, `none confirmed`, `ambiguous hyp k1 / hyp k2`, translational twins; a
+  hypothesis of several readings has one line for each, its verdict followed by `holds n of m
+  matches`, and the choice names the readings left beside it: `or x deg`), one
   rotation check line per pair (measured and committed angles, inliers, overlap, parallax, the
   hypothesis, |t|, the agreement, the angle to its chain, and whether it is outside the pair
   limits), the cycle rule's removals, and on the geometric engine one line per registration gate
   test (`image pose against k (n inliers on it) |dt|: agreement a/t/o = r, a/t/o = r:
   confirmed | fails`, |dt| the distance to that keyframe: a turn in place with |dt| about 1 m is
-  a translational twin) and per translation test (`translation test against k: parallax`). The first that the pair's depth images confirm is the pair's
-  fit: its inliers and overlap make the pair measurable and its PnP rotation is the
-  image-measured one (0.02-0.16° off on the tiled test room where the Sampson rotation was
-  0.2-3.9° off). With no confirmed hypothesis the pair carries no measurement (`TwoView.confirmed`
+  a translational twin) and per translation test (`translation test against k: parallax`). The
+  first that the pair's depth images confirm is the pair's fit: its inliers and overlap make the
+  pair measurable and its PnP rotation, at the reading that holds the most matches (*Readings and
+  depth*, below), is the image-measured one (0.02-0.16° off on the tiled test room where the
+  Sampson rotation was 0.2-3.9° off). With no confirmed hypothesis the pair carries no measurement (`TwoView.confirmed`
   false: not measurable). *Symmetric scenes* (map.md §1, P24): when a second confirmed
   hypothesis lies at least `SYMMETRIC_MIN_DEG` = 10° (`anchored`) from the first, the scene
   itself is symmetric (its depths agree with both). Since P30 the pair takes the one whose
@@ -1231,8 +1234,9 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     5° from its refined pose, and the cycle rule's chain of strictly stronger pairs chooses: the
     pair takes the reading nearest to it, and the rule then judges it as any pair. Without such a
     chain the pair's own images leave it ambiguous: it is not measurable, whatever weaker pairs
-    say (map.md §1 "Cycle consistency"). No committed or joint pose enters and no limit moves;
-    with depth images on both sides the depth confirmation has chosen already. *Measured*: on the
+    say (map.md §1 "Several readings"). No committed or joint pose enters and no limit moves;
+    with depth images on both sides the depth drops readings first (*Readings and depth*, below).
+    *Measured*: on the
     36 photos of `camera` the check now measures 83 pairs instead of 71, the largest 5.0° off
     their consistent rotations instead of 32.4°; four photos alone still blame exactly the one
     turned 18° off in a control. *Accepted case*: pairs are left out that weaker ones could have
@@ -1256,6 +1260,54 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     times as much. The chain of stronger pairs chooses between the readings by the same rule as for
     a turn, never a committed pose, and no limit moves. Of 391 measurable pairs of that street three
     have such a reading (`tests/unit/test_plane_reading.py`).
+  * *Readings and depth* (map.md §1 "Several readings", oms/3.4; `standpoint.two_view`). With depth
+    images on both sides, every reading of a hypothesis (the refined pose, the turn, the plane's
+    other pose) gets its own depth pose (`depth_pose`) and depth confirmation. Before, only the
+    refined pose was tested, and once confirmed it dropped the others untested: a turn of 30.75°
+    before a plain wall was measured as 14.55° with a slide of 0.60 m, agreeing at 0.997 / 0.959
+    with the depth images, and that one pair past the 10° limit rejected a correct six-frame
+    update. What tells the readings apart is the matches: of the hypothesis's inliers with depth on
+    both sides (the same for each of its readings), those whose point in a, moved by the reading's
+    depth pose, falls within the registration threshold (`REPROJ_PX`) of b's pixel. The confirmed
+    reading that holds the most is the hypothesis's; another confirmed one stays beside it when it
+    holds at least `READING_RIVAL_SHARE` = 0.7 of that count and its rotation lies at least
+    `PLANE_READING_MIN_DEG` = 2° away (nearer, it is the same reading, whatever its position). On
+    that turn the client counted 199 of 204 for the turn and 66 for the slide. The chain then
+    chooses as for a turn; when it takes another reading than the one holding the most, the pair
+    carries no depth position, agreement or predicted parallax (they were that one's).
+    MapAnything's gate (`standpoint.places`) compares a candidate with the reading that holds the
+    most, whether or not others are left: the pair is then not measurable but not `ambiguous`.
+    *Measured* on random synthetic pairs (640 × 480, a wall with or without panels and floor, turns
+    in place and moves of 0.1-1 m, a third of them with 30 % false matches; the pair's rotation
+    against the truth). Near-exact lens (focal within 2 %, radial term within 0.02), 2564 pairs, 780 with
+    several readings:
+
+    | Rule, on the 780 | Below 3° | 3-10° | Above 10° | Undecided | None confirmed |
+    | --- | --- | --- | --- | --- | --- |
+    | Refined pose only (before) | 572 | 81 | 24 | 0 | 103 |
+    | Every reading, depth confirmation alone | 525 | 13 | 2 | 226 | 14 |
+    | Every reading, the parallax rules of hypotheses | 635 | 51 | 8 | 72 | 14 |
+    | Matches held, share 0.5 | 658 | 15 | 3 | 90 | 14 |
+    | Matches held, share 0.7 | 723 | 16 | 3 | 24 | 14 |
+    | Matches held, share 0.9 | 738 | 17 | 4 | 7 | 14 |
+
+    The parallax rules are not used between readings: they call two readings less than 10° and
+    0.3 m apart one geometry and take the first (32 times the worse one by 2° or more), and where
+    they do compare they took the worse one 14 times; the matches held at 0.7 did once. On a bad
+    lens (focal 6 % off, radial term up to 0.1; 930 pairs with several readings) the matches chose
+    a reading at least 2° worse 26 times and left 95 undecided, against 12 and 157 at 0.5: a lens
+    error can make the false reading fit better, and the share cannot repair a wrong calibration.
+    The whole fit (`two_view`, every hypothesis) on 2958 near-exact pairs drawn the same way, before
+    and after: below 3° 2570 and 2738, 3-10° 157 and 83, above 10° 35 and 11, not confirmed 196 and
+    98, undecided 0 and 28.
+    *Accepted cases*: 15 of those 2570 pairs measured right before are undecided, and without a
+    chain the rotation check loses them. Of the 11 pairs still above 10° (the camera moved in all,
+    and 10 have their matches in a band of at most 120 px) 8 have only one reading, the wrong one
+    (up to 22° off), 2 had the true one rejected by the depth images, and in 1 the false one held
+    more of 26 matches. The matches held are a's points in b's image, so on hard pairs (a narrow
+    band of matches) the fit can differ with which frame comes first, as it did before. Cost:
+    1-2 ms on a pair of 51 ms.
+    Tests: `tests/unit/test_depth_readings.py`.
   * *Stored-to-stored pairs* (P27). When a pair evaluated involves stored keyframes, the pairs
     among the stored keyframes that are ends of such pairs and can share a view (`close`) join
     the rule's candidates (`standpoint.stored_pairs`), so a chain may pass through them; a
@@ -1267,8 +1319,10 @@ hypot(dp / sqrt(σp² + σh,p²), dr / sqrt(σr² + σh,r²)).
     keyframes): such a pair is the degenerate case. The fits are cached with the map
     (`AnchoredMap.pair_cache`, `stored_pairs.json` in the mapper's folder, saved with each
     commit, reused across jobs), keyed by keyframe id and a digest of each
-    view's keypoints, descriptors, intrinsics and depth presence (`View.digest`), and pruned to
-    the keyframes the map still holds; a dry run reads it and writes nothing. The seconds of the
+    view's keypoints, descriptors, intrinsics and depth presence and of the measuring rules'
+    revision (`MEASURING_RULES`, `View.digest`: a fit cached before oms/3.4 is measured again), and
+    pruned to the keyframes the map still holds (a fit of older rules, about 0.7 kB, goes with
+    them); a dry run reads it and writes nothing. The seconds of the
     fits not found there are the job's `timings_s.stored_pairs`.
   * *Outside the pair limits* (P28a, P28b, `standpoint.outside`). Each frame of a measurable
     pair gives it a verdict over its own measurable pairs of the check (after the rule; stored

@@ -16,7 +16,7 @@ from referencing import Registry, Resource
 from oh_my_slam.service.errors import ApiError, invalid
 
 SCHEMA_FILE = Path(__file__).with_name("api.schema.json")
-SCHEMA_VERSION = "oms/3.3"
+SCHEMA_VERSION = "oms/3.4"
 MAX_DEPTH = 32  # of a request's JSON: the deepest body of the API nests far less
 
 

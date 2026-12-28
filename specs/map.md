@@ -107,6 +107,24 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
       ambiguous: it counts as no measurable pair, and registration must not choose a pose on
       it alone. This applies to measurement and, the same way, to the registration gate (§2,
       Match graph, step 2), alongside the rule above.
+    * **Several readings.** The matches of one pose hypothesis can fit several relative poses with
+      distinct rotations: a turn in place also fits a larger or smaller turn with a movement, and
+      the matches of one plane fit two poses. Each is a reading of the pair, and readings with the
+      same rotation (within a constant in `README.md`) count as one. When both frames carry
+      depth, every reading takes the depth confirmation, and one that fails it is dropped. A
+      slide along a plain wall can pass it as well as the true turn, so passing it does not
+      choose between readings: a confirmed one is dropped only when it explains clearly fewer of
+      that hypothesis's matches, lifted by their depth, than its confirmed reading that explains
+      the most (a share, a constant in `README.md`). When more than one reading is left, the pair
+      takes the one nearest to the chain of stronger pairs (Cycle consistency, below), and
+      without such a chain it counts as no measurable pair. No stored, committed or joint pose
+      chooses a reading.
+      Symmetric scenes and Translational twins compare hypotheses, each at its reading that
+      explains the most matches; they do not choose between the readings of one hypothesis. A
+      pair left with several readings is not ambiguous in their sense: that alone does not keep
+      its reference from placing a frame. Where the registration gate (§2, Match graph, step 2)
+      compares a candidate pose with the pair's own pose, that is the reading that explains the
+      most, by the same two rules.
     * **Cycle consistency.** The cycle-consistency rule applies to every pair: a pair whose
       two-view rotation disagrees by more than 10° (a constant in `README.md`) with the chain
       of stronger measured pairs is not measurable. Where both frames carry depth it applies
@@ -134,7 +152,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
         because a chain uses only strictly stronger pairs). The measurement never uses the
         stored or committed poses, and the chain never falls back to committed rotations: a
         pair whose chain still cannot be measured is the degenerate case above. A measurement
-        is cached with the map and reused across jobs while both stored frames are unchanged.
+        is cached with the map and reused across jobs while both stored frames, and the rules
+        that measured it, are unchanged.
         The seconds spent are reported as the job's `timings_s.stored_pairs` (api.md §4);
   * a rotation-only hypothesis takes the standpoint's position sigma, and the position test
     (api.md §4) uses it;

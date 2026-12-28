@@ -1,6 +1,6 @@
 ---
 name: oh-my-slam
-description: "Short reference of the oh-my-slam HTTP API (schema oms/3.3) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, objects and support surfaces, navigation grid, points near a place and bird's-eye image, each from the map's current state; locating frames with uncertainty and ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); the places robots leave on a map for each other by name (things, rooms); health and timings."
+description: "Short reference of the oh-my-slam HTTP API (schema oms/3.4) for the robot-guide skill's client: update jobs (and dry runs) that build an anchored map from camera frames with pose priors, per-frame status and the quality gate; the map summary, objects and support surfaces, navigation grid, points near a place and bird's-eye image, each from the map's current state; locating frames with uncertainty and ambiguity, and adding them to the map when asked; analysing one frame without changing a map (objects, the best match per label, image masks, points, a range scan); the places robots leave on a map for each other by name (things, rooms); health and timings."
 ---
 
 # oh-my-slam API
@@ -8,7 +8,7 @@ description: "Short reference of the oh-my-slam HTTP API (schema oms/3.3) for th
 Generated from the API definitions (`python -m oh_my_slam.service.skill`); never edit it by hand. The full contract is `GET /api/openapi.json` (OpenAPI 3.1, its schemas those of `specs/api.schema.json`) and `specs/api.md`.
 
 * Service: `server.sh` on port 9091, every route under `/api/`, reachable from the LAN.
-* Every JSON body carries `schema` (`oms/3.3`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
+* Every JSON body carries `schema` (`oms/3.4`); units are metres, degrees and seconds; `T_a_b` is the 4x4 row-major pose of b in a; the map frame has z up.
 * Implemented groups (`GET /api/health` → `capabilities`): O1, O2, O3-jobs, O4, O5, O6, O7, O8, O9, O10, O11, O12. Refuse what is missing instead of calling it.
 * Errors answer `{schema, error: {code, message, retryable, details}}`; a frame that cannot be used is an input status, never an error; but locate and frame analysis answer `invalid_request` for an image that does not decode or is not its camera's size, and locate for a repeated frame name.
 * A map has one current state, which each committed update replaces as a whole; every read answers from the state current as it arrives. `updated_at` names it: two answers with the same one come from the same state, another one tells that the map changed (a committed job gives the one it made). Another `created_at` tells that the map was deleted and made again: positions and ids kept from the old one are void.
