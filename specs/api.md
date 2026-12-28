@@ -219,12 +219,14 @@ With `O3-jobs` a job commits once, after fusion.
   alone place a frame: one they do not place is `rejected`, never put at a guessed place. These
   rules give the status:
   * `registered`: the frame passes the checks below, and its images tie it to the map, directly or
-    through other frames of the job (map.md §2). On a map's first update, the map is the frame
-    that fixes the map frame, chosen from the largest group of images (map.md §1), and all that
-    registration ties to it. The order of the request plays no part in this.
+    through other frames of the job (map.md §2). On a map's first update the first frame in
+    canonical name order (map.md §2, Match graph) that ends `registered` fixes the map frame (map.md
+    §1), and the frames tied to it are the map. The order of the request plays no part in this: the
+    client gives the first name to the image that most others overlap, since the images not tied to
+    it are `rejected`.
   * `no_overlap`: the frame passes the checks, but nothing ties its images to the map. So end
-    * the frames of a first update that registration does not tie to the frame that fixes the map
-      frame, even when they are tied to each other;
+    * the frames of a first update that are not tied to its first registered frame, even when they
+      are tied to each other;
     * every frame of a later update that shows nothing the map holds;
     * the frames of one of a robot's cameras while they share nothing with the map, whatever its
       other cameras see.
@@ -301,10 +303,10 @@ With `O3-jobs` a job commits once, after fusion.
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered` or
     `rejected`), `predicted_reason`;
-  * `prediction_uncertain: true` for a frame that passes the checks but that the geometric engine
-    leaves unplaced, since the job may place it with the multi-view engine (map.md §2, Match graph).
-    Omit otherwise. The update's predicted acceptance may change with it and, through Repair
-    (map.md §4), the status of other frames;
+  * `prediction_uncertain: true` whenever the job may use the multi-view engine for
+    this frame but the dry run uses geometry alone (map.md §2, Match graph).
+    Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
+    predicted acceptance may change;
   * the predicted links to its neighbours in the request: `neighbour_inliers[]`;
   * the flags `plain` and `too_close`;
   * with `predicted_reason` `duplicate`: `duplicate_of`, as in `inputs[]`;

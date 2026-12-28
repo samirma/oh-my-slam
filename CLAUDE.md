@@ -53,7 +53,7 @@ torch lives only in the inference server process: never import it in the service
   high_level_spec.md §12.
 - **Map frame and state.** The service alone works out where the cameras are: no request carries a
   pose, a motion or a camera's mount on the robot, and only a frame analysis takes a depth image.
-  The map frame is fixed by a map's first update (one image of its largest group, gravity and the
+  The map frame is fixed by a map's first update (its first usable image by name, gravity and the
   floor; map.md §1) and never re-gauged, and that update fixes the scale, `scale_source` and
   `scale_sigma_rel` for good: the mapper's frame is the map frame, each update places its frames in
   it by their images alone, an image they do not place is `rejected`, and what is placed stays

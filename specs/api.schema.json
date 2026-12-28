@@ -915,7 +915,7 @@
         },
         "prediction_uncertain": {
           "const": true,
-          "description": "Present on a frame that passes the checks but that the geometric engine leaves unplaced: the job may place it with the multi-view engine. The frame's status and the update's acceptance may change (map.md section 2, Match graph)."
+          "description": "Present when the job may use the multi-view engine for this frame but the dry run uses geometry alone. The frame status and update acceptance may change."
         },
         "predicted_status": {
           "enum": [

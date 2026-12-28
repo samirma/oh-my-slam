@@ -8,10 +8,9 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **When the frame is fixed.** The map frame is fixed by the first committed update and never
   changes afterwards. No re-gauging.
 * **How it is fixed.** By one frame of that update: the first, in canonical name order (§2, Match
-  graph), of the largest group. A group is the frames that measurable pairs (below) join, directly
-  or through each other, among those that pass the input checks and are not `too_close`
-  (api.md §4); of groups of one size, the one with the first name. When Repair (§4) rejects that
-  frame, the registration that then runs again judges the groups anew without it.
+  graph), that passes the input checks, is not `too_close` (api.md §4) and is not rejected by
+  Repair (§4). When Repair rejects it, the registration that then runs again takes the next such
+  frame, and what is tied to the map is judged anew from that one.
   * With a sent camera height (`height_above_floor_m`) for that frame, on a `camera_height` map
     (Scale, below), z = 0 is the floor and the origin is the floor point straight below its optical
     centre. Otherwise the origin is its optical centre.
@@ -244,25 +243,14 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     1. An edge joins two frames of the job, or a new frame and a stored keyframe.
        Each edge needs at least the registration minimum of inliers: the implementation
        constant in `README.md` behind `few_features` (api.md §6).
-    2. The geometric engine places a frame by its matches to stored keyframes and to frames of the
-       job already registered, in one of two ways:
-       * by a points fit that passes the texture-aliasing guards (above) with at least the
-         acceptance minimum of inliers and the acceptance share of the frame's matches (constants in
-         `README.md`), and that has **support**: one strong pair of the frame and a reference agrees
-         with it, or two pairs with different references do. Each pair is fitted alone, once lifted
-         by the depth of the frame and once by the depth of the reference, each time with at least
-         the registration minimum of inliers. A pair that lacks one of the two fits, or whose two
-         fits differ in rotation by more than a constant in `README.md`, supports nothing. The fit
-         lifted by the reference, as the points fit is, decides the rest: the pair agrees with the
-         points fit when the two differ by at most 3 × their combined sigmas, in position and in
-         rotation, and it is strong when that fit has at least as many inliers as a measurable pair
-         needs (§1);
-       * by a rotation-only fit, only against a reference with which the frame forms one standpoint
-         group (§1), whose centre it takes.
+    2. A frame is placed by its matches to stored keyframes and to frames of the job already
+       registered. A points fit is a placement only with at least the acceptance minimum of inliers
+       and the acceptance share of the frame's matches (constants in `README.md`), and only once it
+       passes the texture-aliasing guards (above).
     3. Registration repeats until no further frame can be placed: a frame that only another frame
        of the job ties to the map registers through it. What is left is `rejected`, reason
-       `no_overlap`, whatever ties those frames to each other: on a first update every frame not
-       tied to the one that fixes the map frame (§1), on a later one every group that shares
+       `no_overlap`, whatever ties those frames to each other: on a first update every group but
+       that of the frame that fixes the map frame (§1), on a later one every group that shares
        nothing with the map.
     4. A removal (a pose duplicate, below; Repair, §4) leaves registered only what is still tied to
        the map without the removed frame: on a first update, to the frame that then fixes the map
@@ -277,17 +265,14 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        * a frame rejected as a duplicate keeps its first `duplicate_of`, even if its partner
          ends differently in the second run.
     6. The outcome does not depend on the order of frames in the request. A dry run applies the same
-       procedure with the geometric engine alone. It predicts the job's statuses, but a frame which
-       that engine leaves unplaced may be placed by the job (item 7): its status and pose, the
-       `rotation_pairs` it enters and, through Repair (§4), other frames' statuses and the update's
-       acceptance can then differ. Flag those predictions as uncertain (api.md §4).
-    7. **Engine order in a job.** The geometric engine registers first, and the multi-view engine
-       takes the frames it leaves unplaced. `README.md` specifies the default multi-view engine and
-       the rule by which a frame it places is accepted. If a selected external engine is missing,
-       fails verification or fails to answer after any retries, automatically use MapAnything for
-       the remaining work, except on cancellation or shutdown. A rejected placement is an answer.
-       Use the supplied camera calibration for lifting depth and checking poses throughout (api.md
-       §4, `focal_warnings`).
+       procedure with geometric registration, while the job may place a frame with the multi-view
+       engine (item 7): statuses and poses, and the `rotation_pairs` they enter, can differ. Flag
+       those predictions as uncertain (api.md §4): even the update's acceptance can change.
+    7. **Engine order in a job.** The multi-view engine takes the frames. `README.md` specifies the
+       default engine. If a selected external engine is missing, fails verification or fails to
+       answer after any retries, automatically use MapAnything for the remaining work, except on
+       cancellation or shutdown. A rejected placement is an answer. Use the supplied camera
+       calibration for lifting depth and checking poses throughout (api.md §4, `focal_warnings`).
 
        Calibrate position and rotation noise floors for the engine that supplied the pose.
        Separate unposed and posed calls and single-anchor cases: a single anchor gives no

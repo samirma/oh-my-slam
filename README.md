@@ -339,8 +339,8 @@ the new state. A rejected or failed job leaves the map as it was.
     `anchored_objects.masked_by` (`MapObject.masked`, on the box as fitted and again as it rests
     on its support; `detection_votes`, `extent_seen`).
 * **The map frame.** Fixed by a map's first update and never moved (map.md §1): poses are stored
-  in it directly, and no later update moves a stored keyframe. The first frame by name of
-  that update's largest group fixes it (`AnchoredMap._origin`, `first_camera`): the origin at its optical
+  in it directly, and no later update moves a stored keyframe. The first usable frame
+  by name of that update fixes it (`AnchoredMap._origin`, `first_camera`): the origin at its optical
   centre, or with a camera height, on a map that is not `monocular`, the floor that far straight
   below it, +z up, +x its heading. A
   camera whose optical axis lies within **5°** of the vertical has no heading of its own: its
@@ -445,11 +445,8 @@ evaluator, not offline.
   (`mapping.register_ma`, MapAnything), `geometric` (`mapping.anchored`, no multi-view engine) or an
   external engine in MapAnything's place (*External multi-view engines*). Unset: LoopMap where it
   is installed, else MapAnything. What follows says MapAnything for either.
-  *Engine order* (map.md §2 Match graph step 7): every frame goes to the geometric engine
-  first, as in a dry run; MapAnything takes those it leaves `no_overlap`
-  (`prior_first.run_anchored`), against the map's keyframes (the geometric engine registers a new
-  map's origin: *Origin*, below). The client's wheeled turns (W1-W3, 803cc9a) showed why:
-  MapAnything committed rotations 3-18° off and rejected frames the geometric engine registered.
+  *Engine order* (map.md §2 Match graph step 7): the multi-view engine takes the frames; a dry run
+  uses geometric registration.
   *Single-anchor floor*: a MapAnything call with a single anchor (the origin of a first update) has
   no anchor residual to estimate its rotation noise from, so its frames report `sigma_rot_deg` no
   tighter than `register_ma.SigmaFloors.single_anchor_rot_deg` = 6°, whatever pass refines them (a
@@ -495,12 +492,6 @@ evaluator, not offline.
     that registers becoming a reference at once; a frame that fails is placed again in the next
     round against what registered since (only when its candidate keyframes changed), until a round
     registers nothing.
-  * *Support* (map.md §2 step 2). Each pair of the frame and a reference is fitted alone, once
-    lifted by either one's depth. The rotations of the two fits must agree within **3°**, else the
-    pair supports nothing; their positions may differ, as the two depths differ in scale. The fit
-    lifted by the reference is the one compared with the points fit, and its inliers are the ones
-    counted. The points fit registers the frame only with one agreeing pair of at least 100 of
-    them (the measurable-pair count), or two agreeing pairs with different references.
   * *Groups the map does not reach* are `no_overlap`, as is a frame with no edge
     (map.md §2 step 3). The service keeps one connected map because two parts have no
     known relation: one drawn beside the other would be a guess, and a robot could be sent through
@@ -510,9 +501,6 @@ evaluator, not offline.
     map from another one exposed at the same instant, so by no image of its own, and the images
     alone place a frame. Two cameras of one robot are therefore tied only by what their images
     share.
-  * *The largest group decides.* The frame that fixes a first update's map frame comes from the
-    largest group of images (map.md §1), it is not simply the first photo: a first photo that
-    nothing overlaps would make a map of one photo and lose all others.
   * *One centre.* When a first update's standpoint group holds the origin, its centre is the origin's
     own, so the origin stays where it defines the frame (map.md §1).
   * *Fusion at the end.* Keyframes are fused into the cloud once the job's statuses are final
@@ -538,7 +526,7 @@ evaluator, not offline.
 * **`too_close`.** The scene distance is, for a suspicious frame, the median of its monocular depth
   at the map's scale; below 0.30 m, a frame is placed as any other and then, unless it has ≥ 300
   image feature inliers, rejected `too_close`.
-* **Origin** (map.md §1). While the map has no keyframe, the first frame by name of the largest group
+* **Origin** (map.md §1). While the map has no keyframe, the first usable frame by name
   is registered as the origin (method `origin`, `first_camera`): with a camera height (`height_m`,
   else the camera's), and a scale that is not `monocular`, the origin is the floor straight below it
   and the frame stands at that height.
