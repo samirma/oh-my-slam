@@ -120,8 +120,8 @@ becomes a job with a `job_id`. A job goes through these states:
   * A job cancelled during fusion keeps what it has committed. Its frames stay provisional, and
     the next job fuses them.
 * **Progress.** Each job reports `progress` (0–1) for its current phase and `eta_s`.
-* **What ends a job.** A client disconnect never cancels a job. Only a cancel or a stop of the
-  service ends it. A job still running when the service stops is `failed` on restart.
+* **What ends a job.** A client disconnect never ends a job; a cancel, an error or a stop of
+  the service does. A job still running when the service stops is `failed` on restart.
 * **A later observation wins** (C13). A later job wins over an earlier one, and within one job a
   later frame over an earlier one, in request order. Capture timestamps are not used.
   * Where a later image shows a change, the map shows what the later image shows: an object seen gone
@@ -180,7 +180,7 @@ where its row allows omission.
 | --- | --- |
 | `id` | Positive integer (§2, Ids). |
 | `label`, `detected_as[]`, `score` | Label chosen (Label choice, below), labels it was detected as, and confidence. |
-| `label_scores[]` | Up to the 3 best label candidates of the record, `{label, score}`: the first is `label`, the rest follow by score, highest first. `score` is the label's `detection_votes[].share`. A label without a share is no candidate, and the list is empty when `label` has none. Present whenever the map's label vocabulary holds client labels; otherwise it may be omitted. Map objects only. |
+| `label_scores[]` | Up to the 3 best label candidates of the record, `{label, score}`: the first is `label`, the rest follow by score, highest first. `score` is the label's `detection_votes[].share`. A label without a share, or one the record cannot carry (Doorways, below), is no candidate, and the list is empty when `label` has no share. Present whenever the map's label vocabulary holds client labels; otherwise it may be omitted. Map objects only. |
 | `detection_votes[]` | `{label, share}`, highest share first: `share` is the number of frames that gave that label over the number of registered frames that had the object in view, detected or not. The shares sum to at most 1. Map objects only. |
 | `centre_m`, `size_m`, `yaw_deg` | Upright oriented box in the map frame: z is up, x is the longer horizontal side. |
 | `sigma_centre_m` | One-sigma uncertainty of the centre. |

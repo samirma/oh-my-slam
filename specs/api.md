@@ -304,7 +304,8 @@ error code `invalid_request` (§9).
     of a camera the map does not hold, of that camera; else that of the heights which the map's images
     of that place were sent with; else how surely those images are placed; else the default in
     `README.md`.
-  * `sigma_pos_m`, as reported, is then widened: it is never below that difference.
+  * `sigma_pos_m`, as reported, is never below that difference, whether `height_consistent` is true or
+    false.
   * Without any height, `height_consistent` is null.
 * **Ambiguity.** `ambiguity` is non-null whenever another place fits the image too.
   * A rival is a place farther than 0.10 m or 5° from the reported pose whose `support` is at least
@@ -464,7 +465,7 @@ error code `invalid_request` (§9).
   | `map_replaced` | 409 | no | Write of a place meant for another map than the one that has the name now (§12 only); `details.created_at` is the present map's |
   | `map_unreadable` | 410 | no | The map is stored in a format the service no longer reads (map.md §1): delete it and send its images again |
   | `map_busy` | 409 | yes | Delete during a queued or running job (§5) |
-  | `inference_unavailable` | 503 | yes | Inference server down or starting |
+  | `inference_unavailable` | 503 | yes | Inference server down or starting. A retry succeeds only once it runs again, which a crashed one does not do by itself (inference.md, Crash) |
   | `out_of_memory` | 503 | yes | Device memory exhausted; the server recovers |
   | `payload_too_large` | 413 | no | Upload over the cap or the free disk |
   | `internal` | 500 | no | A bug; `details` names the failing stage |

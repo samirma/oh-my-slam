@@ -1306,7 +1306,7 @@
               }
             }
           },
-          "description": "Up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A default label is not chosen while a client label's share is within a margin (README.md) of the highest. Empty when label has no share. Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
+          "description": "Up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A default label is not chosen while a client label's share is within a margin (README.md) of the highest. Empty when label has no share. Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. A label without votes, or one the record cannot carry (map.md section 5, Doorways), is not listed."
         }
       },
       "description": "An object record of an objects read (map.md §5)."
@@ -2374,7 +2374,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "description": "What is wrong with the inference server, or null. After a crash it says that the server crashed (inference.md, Crash)."
             }
           }
         },

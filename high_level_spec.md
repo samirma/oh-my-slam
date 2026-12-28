@@ -189,8 +189,7 @@ against this schema.
   `interactive.latency_under_load`).
 * **Ordering.** One job writes a given map at a time. A map's further jobs queue in arrival
   order.
-* **Disconnects.** A job continues when its client disconnects. Only a cancel request or a stop
-  of the service ends it.
+* **Disconnects.** A job continues when its client disconnects (map.md §3).
 * **Operator console.** Viewing only reads, within the per-page bounds of ui.md §9. The robot's client
   is measured with consoles open: `operator.console_load` (specs/evaluation.md). An update, a dry run
   or a locate the operator sends takes its turn with the robot's. Before an update the console shows
