@@ -4,7 +4,7 @@
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { LAST, cameraLabel, cameraWords, drawnAlike, pickCamera } from './last_camera.mjs';
+import { LAST, cameraLabel, cameraRank, cameraWords, drawnAlike, frustumWords, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
 import { boundsOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
 
@@ -22,13 +22,10 @@ const OVERLAYS = [['image', 'input images'], ['sigma', 'camera sigma circles'], 
   ['scalebar', 'scale bar'], ['metre', '1 m lines']];
 // the capability group each overlay needs; without it the overlay is disabled, with the reason
 const OVERLAY_GROUPS = { image: 'O5', objects: 'O8', struck: 'O8', surfaces: 'O8', regions: 'O6', passages: 'O6', frontiers: 'O6' };
-// The cameras' marks, in pixels from the camera's place on the screen: where the tick along the
-// heading starts and ends, the ring of a selected one, how near a click selects it, and its label's
-// rank (the input images' before the last camera's, ui.md §4).
-const CAMERAS = {
-  image: { colour: 'image', tick: [7, 20], ring: 13, near: 10, rank: 0.2, shape: () => [[7, 0], [0, 7], [-7, 0], [0, -7]] },
-  [LAST]: { colour: 'last', tick: [15, 30], ring: 20, near: 16, rank: 0.5, shape: (heading) => g.triangle(heading, 15) },
-};
+// How the frustum of each kind of camera is drawn (ui.md §15), in both views: its colour, and how
+// opaque its inside is; an input image's is empty, so that both are seen at one place.
+export const CAMERAS = { image: { colour: PALETTE.image, fill: 0 }, [LAST]: { colour: PALETTE.last, fill: 0.25 } };
+const veil = (hex, opacity) => hex + Math.round(opacity * 255).toString(16).padStart(2, '0'); // a colour let through
 const FONT = '12px system-ui, sans-serif';
 const GRID_FORM = [['cell_m', 'cell_m (m)'], ['z_min', 'z_min (m)'], ['z_max', 'z_max (m)'],
   ['footprint_radius_m', 'footprint_radius_m (m)'], ['height_cap_m', 'height_cap_m (m)']];
@@ -226,11 +223,13 @@ export class PlanView {
     }
     const cameras = this.cameras();
     for (const camera of drawnAlike(cameras)) {
-      const { what, dash, why } = cameraWords(camera);
-      const shape = camera.kind === LAST ? 'triangle' : 'diamond';
-      item(swatch((ctx) => this.drawSwatch(ctx, camera)), `${what} (${dash ? `pale ${dash} ${shape}: ${why}` : `filled ${shape}`}) and its heading`);
+      item(swatch((ctx) => this.drawSwatch(ctx, camera)), cameraWords(camera));
     }
-    if (cameras.length && this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = PALETTE[CAMERAS[cameras.at(-1).kind].colour]; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'camera sigma_pos_m, in its colour: circle radius (m)');
+    if (cameras.length) {
+      item(null, frustumWords());
+      item(swatch((ctx) => { ctx.strokeStyle = PALETTE.select; ctx.lineWidth = 2; ctx.strokeRect(6, 2, 16, 10); }), 'selected camera: a second image rectangle beyond its frustum');
+    }
+    if (cameras.length && this.overlays.sigma) item(swatch((ctx) => { ctx.setLineDash([3, 3]); ctx.strokeStyle = CAMERAS[cameras.at(-1).kind].colour; ctx.beginPath(); ctx.arc(14, 7, 6, 0, 2 * Math.PI); ctx.stroke(); }), 'camera sigma_pos_m, in its colour: circle radius (m)');
     const sides = (dash) => swatch((ctx) => { ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.strokeStyle = PALETTE.mark; ctx.beginPath(); ctx.moveTo(2, 7); ctx.lineTo(26, 7); ctx.stroke(); });
     if (this.overlays.objects) {
       item(sides(g.PLAN_DASH.solid), 'object footprint (size_m about centre_m, yaw_deg) in its colour; arrow: moved from moved_from_m');
@@ -547,64 +546,61 @@ export class PlanView {
     });
   }
 
-  // The cameras to draw (ui.md §13, §14), the last one under the input images'.
+  // The cameras to draw (ui.md §13, §14), the last ones under the input images'.
   cameras() {
     return this.app.cameras(this.overlays.image);
   }
 
-  // A camera: its mark with a tick along its heading, solid; pale and dashed when stale, pale
-  // and dotted when `kept_at_prior`; with its name and, asked for, the circle of its sigma.
+  // The corners of a camera's frustum on the screen, its apex first.
+  onScreen(camera) {
+    const { apex, corners } = g.frustum(camera.camera, camera.pose.T);
+    return [apex, ...corners].map(([x, y]) => this.S(x, y));
+  }
+
+  // A camera: its frustum seen from above (ui.md §15), every edge projected on map x, y, dashed when
+  // stale or `kept_at_prior`; a second image rectangle beyond when selected; its name, and, asked
+  // for, the circle of its sigma. Only the lines' width, their dashes and the name are in pixels.
   drawCamera(ctx, camera) {
-    const { T, sigmaPos } = camera.pose;
-    const style = CAMERAS[camera.kind];
-    const colour = PALETTE[style.colour];
-    const [sx, sy] = this.S(...g.position(T).slice(0, 2));
-    const dash = g.cameraDash(camera);
+    const { camera: lens, pose: { T, sigmaPos } } = camera;
+    const { colour, fill: opacity } = CAMERAS[camera.kind];
+    const [sx, sy] = this.S(...g.position(T));
     if (this.overlays.sigma && typeof sigmaPos === 'number') {
       const c = new Path2D();
       c.arc(sx, sy, Math.max(sigmaPos * this.view.scale, 1), 0, 2 * Math.PI);
       this.stroke(ctx, c, colour, 1, [3, 3]);
     }
-    const { heading } = g.poseAngles(T);
-    if (heading !== null) {
-      const a = heading * Math.PI / 180;
-      const tick = new Path2D();
-      const [from, to] = style.tick;
-      tick.moveTo(sx + from * Math.cos(a), sy - from * Math.sin(a));
-      tick.lineTo(sx + to * Math.cos(a), sy - to * Math.sin(a));
-      this.stroke(ctx, tick, colour, 2.5, dash);
+    const lines = (edges) => {
+      const p = new Path2D();
+      for (const [a, b] of edges) { p.moveTo(...this.S(...a)); p.lineTo(...this.S(...b)); }
+      return p;
+    };
+    if (opacity) {
+      const outline = new Path2D();
+      g.hull(this.onScreen(camera)).forEach(([x, y], i) => (i ? outline.lineTo(x, y) : outline.moveTo(x, y)));
+      ctx.fillStyle = veil(colour, opacity);
+      ctx.fill(outline);
     }
-    const m = new Path2D();
-    style.shape(heading).forEach(([x, y], i) => (i ? m.lineTo(sx + x, sy + y) : m.moveTo(sx + x, sy + y)));
-    m.closePath();
-    this.stroke(ctx, m, colour, 2, dash);
-    ctx.fillStyle = dash.length ? `${colour}${g.PALE}` : colour;
-    ctx.fill(m);
-    if (this.isSelected(camera.kind, camera.id)) {
-      const ring = new Path2D();
-      ring.arc(sx, sy, style.ring, 0, 2 * Math.PI);
-      this.stroke(ctx, ring, PALETTE.select, 2);
-    }
-    // on the side the tick does not point to
-    this.label(cameraLabel(camera), sx + 12, heading > 0 ? sy + 20 : sy - 12, colour, this.rank(camera.kind, camera.id, style.rank));
+    if (this.isSelected(camera.kind, camera.id)) this.stroke(ctx, lines(g.rectangleSides(g.frustum(lens, T, g.FRUSTUM_M * g.SELECTED_FAR))), PALETTE.select, 2);
+    this.stroke(ctx, lines(g.frustumEdges(g.frustum(lens, T))), colour, 1.5, g.cameraDash(camera));
+    const rank = cameraRank(camera, this.app.state.select, this.hover);
+    // on the side it does not look to
+    if (rank !== null) this.label(cameraLabel(camera), sx + 6, g.axes(T).f[1] > 0 ? sy + 16 : sy - 8, colour, rank);
   }
 
-  // The same mark in the legend's swatch, 28 x 14 pixels, its heading to the right.
+  // A frustum seen from above in the legend's swatch, 28 x 14 pixels, looking to the right.
   drawSwatch(ctx, camera) {
-    const style = CAMERAS[camera.kind];
-    const dash = g.cameraDash(camera);
-    ctx.fillStyle = ctx.strokeStyle = PALETTE[style.colour];
+    const { colour, fill: opacity } = CAMERAS[camera.kind];
+    ctx.fillStyle = veil(colour, opacity);
+    ctx.strokeStyle = colour;
     ctx.lineWidth = 1.5;
-    ctx.setLineDash(dash);
-    const points = style.shape(0);
-    const k = 6 / Math.max(...points.map(([, y]) => Math.abs(y)));
+    ctx.setLineDash(g.cameraDash(camera));
     ctx.beginPath();
-    points.forEach(([x, y], i) => (i ? ctx.lineTo(9 + k * x, 7 + k * y) : ctx.moveTo(9 + k * x, 7 + k * y)));
+    ctx.moveTo(3, 7);
+    ctx.lineTo(25, 1.5);
+    ctx.lineTo(25, 12.5);
     ctx.closePath();
-    ctx.stroke();
-    if (dash.length) ctx.fillStyle += g.PALE;
     ctx.fill();
-    ctx.beginPath(); ctx.moveTo(9 + k * points[0][0], 7); ctx.lineTo(26, 7); ctx.stroke();
+    ctx.stroke();
   }
 
   drawOrigin(ctx) {
@@ -659,10 +655,7 @@ export class PlanView {
       const [px, py] = this.S(...p.centre_m);
       return Math.hypot(px - sx, py - sy) < radius;
     };
-    const camera = pickCamera(this.cameras(), (c) => {
-      const [px, py] = this.S(...g.position(c.pose.T).slice(0, 2));
-      return Math.hypot(px - sx, py - sy);
-    }, (c) => CAMERAS[c.kind].near);
+    const camera = pickCamera(this.cameras(), (c) => this.onScreen(c), sx, sy);
     if (camera) return camera;
     const objects = d.objects && d.objects.body;
     const grid = d.grid && d.grid.body;

@@ -122,7 +122,7 @@ test('the raw body of a job, whoever sent it, holds no camera pose, and the pane
   assert.ok(!side.textContent.includes(texts.write.job_poses_left_out));
 }));
 
-test("the input image's panel shows, of its job's poses, that of its own image alone (ui.md §13)", () => withDom(() => {
+test("the input image's panel shows, of its job's poses, those of the input images alone (ui.md §13)", () => withDom(() => {
   const inputs = [{ name: 'a.png', status: 'registered', T_map_cam: at(7.125) }, { name: 'b.png', status: 'registered', T_map_cam: at(8.375) }];
   const job = { schema: 'oms/3.0', job_id: 'j3', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:04.000Z', inputs };
   const located = new LocatedImages({ map: 'm', images: [{ name: 'a.png', camera: {} }], body: { map: 'm', updated_at: '2026-12-27T10:00:03.000Z', frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
@@ -133,7 +133,7 @@ test("the input image's panel shows, of its job's poses, that of its own image a
   const raw = rawOf(side, 'raw-image-job');
   assert.ok(raw.includes('7.125') && raw.includes('"b.png"') && !raw.includes('8.375'), raw);
   assert.ok(side.textContent.includes(texts.write.job_other_poses_left_out));
-  assert.equal(withoutPoses({ ...job, inputs: [inputs[0]] }, 'a.png').inputs[0], inputs[0]);
+  assert.equal(withoutPoses({ ...job, inputs: [inputs[0]] }, ['a.png']).inputs[0], inputs[0]);
   assert.equal(withoutPoses(null), null);
 }));
 

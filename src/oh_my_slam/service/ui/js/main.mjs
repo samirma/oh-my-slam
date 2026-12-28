@@ -10,7 +10,7 @@ import { paths, writes } from './paths.mjs';
 import { readFragment, writeFragment } from './fragment.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { JOB_ACTIVE, downBanner, entryExtra, has, jobEnded, levelWarning, listOf, mapLine, mapsShown, weakScale } from './fields.mjs';
+import { JOB_ACTIVE, downBanner, entryExtra, has, jobEnded, later, levelWarning, listOf, mapLine, mapsShown, weakScale } from './fields.mjs';
 import { birdseyeImage } from './images.mjs';
 import { PlanView } from './plan.mjs';
 import { View3d } from './view3d.mjs';
@@ -20,7 +20,7 @@ import { CancelDialog, DeleteDialog, redraw } from './dialogs.mjs';
 import { UpdateForm } from './update_form.mjs';
 import { LocateForm } from './locate_form.mjs';
 import { imagesOutcome } from './located.mjs';
-import { LAST, LastCamera } from './last_camera.mjs';
+import { LAST, LastCameras, NONE_CHOSEN } from './last_camera.mjs';
 
 const LIGHT_POLLS = 5; // the polls kept at once: the reference session's light reads (ui.md §9)
 const VIEW_GROUPS = { plan: null, '3d': 'O6', jobs: null, service: null };
@@ -48,7 +48,7 @@ export class App {
     this.jobIds = []; // the watched jobs that have not ended: they share the job polls (syncPollers)
     this.jobReads = new Map(); // job id -> {name, at, period}: the poll that read it last, when, and the job's own period
     this.reads = new MapReads(this.loader, () => this.changed()); // the selected map's heavy reads, and its current state
-    this.last = new LastCamera(); // the camera of the map's last update, and its switch (ui.md §14)
+    this.last = new LastCameras(); // the cameras of the map's last update, and their switch (ui.md §14)
     this.polls = new PollSet({ hidden: () => document.hidden }); // the polls of ui.md §9, by name
     this.rendering = false;
     this.planOptions = { gridParams: null };
@@ -107,9 +107,9 @@ export class App {
     return body && { state: 'ok', body, at: body.updated_at, stale: has(body, 'updated_at') && this.reads.stale(body.updated_at) };
   }
 
-  // -- the last camera (ui.md §14) ---------------------------------------------------------------
+  // -- the last cameras (ui.md §14) --------------------------------------------------------------
 
-  // Whether it can be known: it is read from the jobs.
+  // Whether they can be known: they are read from the jobs.
   get lastServed() {
     return this.has('O3') || this.has('O3-jobs');
   }
@@ -119,14 +119,43 @@ export class App {
     return Boolean(this.state.map && this.maps && !this.entry(this.state.map));
   }
 
-  // Whether its reads are wanted: its switch is on and a view that draws it is open, on a map.
+  // Whether their reads are wanted: their switch is on and a view that draws them is open, on a map.
   get lastOpen() {
     return this.last.on && this.lastServed && MAP_VIEWS.includes(this.state.view) && this.reads.current !== null;
   }
 
-  // The camera to draw, or null.
-  get lastCamera() {
-    return this.lastServed ? this.last.mark(this.reads) : null;
+  // The cameras to draw: one for each image the last update placed.
+  get lastCameras() {
+    const summary = this.summaryRead();
+    return this.lastServed ? this.last.marks(this.reads, summary && summary.body.cameras) : [];
+  }
+
+  // The line beside the switch opens their panel, with an image alone selected; again, it closes it.
+  openLast() {
+    const { select } = this.state;
+    this.state.select = select && select.kind === LAST ? null : this.lastChoice;
+    this.changed();
+  }
+
+  // Their selection with no image chosen by the operator: the only one, or none of several.
+  get lastChoice() {
+    const only = this.last.item(NONE_CHOSEN);
+    return { kind: LAST, id: only ? only.id : NONE_CHOSEN };
+  }
+
+  // The job of the last update is taken once it is read, and so is a summary that can tell the
+  // lenses: one of before its commit lacks a camera new to the map. Until then the cameras of the
+  // update before stay, stale. A summary that cannot be read is not waited for. An open panel moves
+  // on with them.
+  takeLast(job = this.watched.get(this.last.wanted)) {
+    if (!job || job.job_id !== this.last.wanted) return;
+    const read = this.summaryRead();
+    const behind = !read || (has(read.body, 'updated_at') && later(job.updated_at, read.at));
+    if (behind && !this.summaryError && LastCameras.lacksLens(job, read && read.body.cameras)) return;
+    const before = this.last.job;
+    this.last.onJob(job);
+    const { select } = this.state;
+    if (this.last.job !== before && select && select.kind === LAST) this.state.select = this.lastChoice;
   }
 
   switchLast(on) {
@@ -136,9 +165,9 @@ export class App {
     this.changed();
   }
 
-  // The cameras a view draws, in drawing order: the input images' (`withImages`) over the last one.
+  // The cameras a view draws, in drawing order: the input images' (`withImages`) over the last ones.
   cameras(withImages) {
-    return [this.lastCamera, ...(withImages && this.located ? this.located.marks(this.reads) : [])].filter(Boolean);
+    return [...this.lastCameras, ...(withImages && this.located ? this.located.marks(this.reads) : [])];
   }
 
   // -- selection ---------------------------------------------------------------------------
@@ -198,8 +227,8 @@ export class App {
   }
 
   // -- polls (ui.md §9): health and the map list always, the summary of the map shown, one job
-  // list (the jobs view's, an open dialog's, or the selected map's for its last camera), the jobs
-  // watched while active, and the last camera's until it is read; at most LIGHT_POLLS of them, the
+  // list (the jobs view's, an open dialog's, or the selected map's for its last cameras), the jobs
+  // watched while active, and the last cameras' until it is read; at most LIGHT_POLLS of them, the
   // watched jobs taking turns in what the others leave
 
   syncPollers() {
@@ -210,7 +239,7 @@ export class App {
     want.set('maps', { key: this.mapsEpoch ? `maps|${this.mapsEpoch}` : 'maps', read: () => poll(paths.maps()), ok: (b) => this.onMaps(b), err: (e) => { this.mapsError = e; this.changed(); } });
     const { map, view } = this.state;
     if (map && this.reads.current !== null) {
-      want.set('summary', { key: `summary|${map}`, read: () => poll(paths.summary(map)), ok: (b) => this.onSummary(b), err: (e) => { this.summaryError = e; this.changed(); } });
+      want.set('summary', { key: `summary|${map}`, read: () => poll(paths.summary(map)), ok: (b) => this.onSummary(b), err: (e) => { this.summaryError = e; this.takeLast(); this.changed(); } });
     }
     // a dialog needs every map's active jobs (ui.md §12), whatever else is open
     if (view === 'jobs' || this.modal || this.lastOpen) {
@@ -291,7 +320,7 @@ export class App {
     for (const j of listOf(b, 'jobs')) if (j.map === map && this.reads.current !== null) this.reads.saw(map, j.updated_at);
     if (map && filter === map) {
       this.last.onList(b, this.madeAt.get(map));
-      this.last.onJob(this.watched.get(this.last.wanted)); // when it was read already
+      this.takeLast(); // when it was read already
       this.syncPollers();
     }
     this.changed();
@@ -315,12 +344,13 @@ export class App {
     this.summary = b;
     this.summaryError = null;
     this.reads.saw(b.map, b.updated_at);
+    this.takeLast();
     if (job !== b.running_job) this.syncPollers();
     this.changed();
   }
 
   onJob(b) {
-    this.last.onJob(b);
+    this.takeLast(b);
     if (this.run) this.run.onJob(b);
     this.followLocated((images) => images.onJob(b));
     // a watched job that committed: the views move on (ui.md §7 "Active jobs")
@@ -523,7 +553,7 @@ export class App {
     return Boolean(at && before && at !== before);
   }
 
-  // Nothing read from the earlier map of the name is kept, its two cameras included. When it was
+  // Nothing read from the earlier map of the name is kept, the cameras drawn included. When it was
   // the one selected, the new one is shown and the operator is told.
   startAgain(name) {
     if (this.state.map === name) {

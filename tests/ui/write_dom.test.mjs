@@ -563,14 +563,14 @@ test('a map made again under its name by another client: nothing of the earlier 
     app.onJobs({ jobs: [{ job_id: 'old', map: 'room', state: 'committed', updated_at: entry(0, 5).updated_at, statuses: { registered: 1 } }] }, 'room');
     app.last.onJob({ job_id: 'old', state: 'committed', updated_at: entry(0, 5).updated_at, inputs: [{ name: 'f', status: 'registered', T_map_cam: POSE }] });
     app.located = image;
-    assert.equal(app.lastCamera.name, 'f');
+    assert.equal(app.lastCameras[0].name, 'f');
     return app;
   };
-  const kept = (app) => [app.state.map, app.reads.current, app.located, app.reads.slots.size, app.summary, app.lastCamera];
-  const fresh = (n) => ['room', entry(1, n).updated_at, null, 0, null, null];
+  const kept = (app) => [app.state.map, app.reads.current, app.located, app.reads.slots.size, app.summary, app.lastCameras.length];
+  const fresh = (n) => ['room', entry(1, n).updated_at, null, 0, null, 0];
   let app = setup();
   app.onMaps({ maps: [entry(0, 6), hall] }); // a commit makes no new map
-  assert.deepEqual([app.reads.current, app.located, app.reads.slots.size, app.lastCamera.stale], [entry(0, 6).updated_at, image, 1, true]);
+  assert.deepEqual([app.reads.current, app.located, app.reads.slots.size, app.lastCameras[0].stale], [entry(0, 6).updated_at, image, 1, true]);
   app.onMaps({ maps: [entry(1, 1), hall] });
   assert.deepEqual(kept(app), fresh(1));
   assert.match(app.note.text, /Map room was deleted and made again by another client/);
@@ -591,7 +591,7 @@ test('a map made again under its name by another client: nothing of the earlier 
   // one that is not selected: the selected one keeps its own
   app = setup();
   app.onMaps({ maps: [entry(0, 5), { ...entry(1, 1), name: 'hall' }] });
-  assert.deepEqual([app.located, app.reads.slots.size, app.lastCamera.name, app.note], [image, 1, 'f', null]);
+  assert.deepEqual([app.located, app.reads.slots.size, app.lastCameras[0].name, app.note], [image, 1, 'f', null]);
 });
 
 test('an error or no answer draws nothing new, keeps the form and is told; with the option on it may have started a job', async () => {

@@ -7,7 +7,7 @@ import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, input
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
 import { listLines, locatedLines, poseRows, rowOutcome } from './located.mjs';
-import { LAST, lastLines } from './last_camera.mjs';
+import { LAST, NONE_CHOSEN, lastLines, lastPartLines, lastRow } from './last_camera.mjs';
 import { button, fieldList, fill, h, keptDetails, rawBody, recordTable, table } from './dom.mjs';
 
 // `at`: the updated_at of the body the panel is drawn from (ui.md §3), or null.
@@ -145,11 +145,12 @@ function imagesPanel(app, images, item) {
   return h('section', { class: 'panel image-panel', 'aria-label': t('located_title') },
     items.length > 1 ? [h('h2', {}, t('located_title_many')), told(listLines(app.texts, images)),
       h('ul', { class: 'list' }, items.map((i) => item('image', i.name, outcome(i))))] : null,
-    imagePart(app, images.shown(app.state.select)),
+    imagePart(app, images.shown(app.state.select), items.map((i) => i.name)),
     h('p', {}, button(t(items.length > 1 ? 'located_clear_many' : 'located_clear'), () => { app.clearLocated(); app.syncPollers(); app.changed(); }, { 'data-key': 'image-clear' })));
 }
 
-function imagePart(app, image) {
+// `names`: those of the images located together, whose poses their job's raw body keeps.
+function imagePart(app, image, names) {
   const { pose, job, result, body } = image;
   const t = (key, vars) => say(app.texts, key, vars);
   const rivals = (v) => (v.length ? v.map((r) => joinPresent(fmt.metres(r.pos_m), fmt.degrees(r.rot_deg), `support ${fmt.percent(r.support)}`, r.outside_prior ? 'outside the prior' : null)).join('; ') : 'none');
@@ -161,7 +162,7 @@ function imagePart(app, image) {
     job ? h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'image-job')) : null,
     result ? keptDetails('image-result', false, {}, t('located_answer'), fieldList(rows(result, RESULT_KNOWN, RESULT_ABOVE, { rivals }))) : null,
     rawBody(body, { key: 'image', ...(result ? { record: result } : {}) }),
-    job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, image.name) : null];
+    job ? jobBody(app, job, { key: 'image-job', title: `Raw body of job ${job.job_id}`, ...(image.input ? { record: image.input } : {}) }, names) : null];
 }
 
 // Lines {tone, text} told by a camera's panel, and its pose with the summary's floor (ui.md §6).
@@ -172,17 +173,27 @@ function poseFields(app, pose) {
   return fieldList(poseRows(pose, s ? s.body.floor_z_m : null));
 }
 
-// The last camera's panel (ui.md §14): what became of its image, its update and its pose; its job's
-// raw body with no other image's pose.
+// The last cameras' panel (ui.md §14): their update; of several images, the list of them all, and
+// the part of the one chosen: what became of it and its pose; the update's job and its raw body.
 function lastPanel(app) {
-  const title = say(app.texts, 'last_title');
-  const mark = app.lastCamera;
-  if (!mark) return panel(title, null, h('p', { class: 'empty' }, say(app.texts, app.last.none.key, app.last.none.vars)));
-  const { job, input } = app.last.shown;
-  return h('section', { class: 'panel last-panel', 'aria-label': title }, heading(`${title}: ${mark.name}`, job.updated_at),
-    told(lastLines(app.texts, app.last, mark)), poseFields(app, mark.pose),
+  const t = (key) => say(app.texts, key);
+  const { last, lastCameras: marks, state: { select } } = app;
+  const title = t('last_title');
+  if (!marks.length) return panel(title, null, h('p', { class: 'empty' }, say(app.texts, last.none.key, last.none.vars)));
+  const { job, items } = last;
+  const chosen = last.item(select.id);
+  // chosen again in the list, the panel stays and no image is chosen
+  const row = ({ id, input }) => {
+    const on = id === select.id;
+    return h('li', {}, button(lastRow(app.texts, input), () => app.select(LAST, on ? NONE_CHOSEN : id), { class: on ? 'selected' : '', 'aria-pressed': String(on), 'data-key': `item-last-${id}` }));
+  };
+  const mark = chosen && marks.find((m) => m.id === chosen.id);
+  return h('section', { class: 'panel last-panel', 'aria-label': title }, heading(title, job.updated_at),
+    told(lastLines(app.texts, last, marks)),
+    items.length > 1 ? h('ul', { class: 'list' }, items.map(row)) : null,
+    chosen ? [h('h3', {}, chosen.input.name), told(lastPartLines(app.texts, chosen.input, mark ?? null)), mark ? poseFields(app, mark.pose) : null] : null,
     h('p', {}, link(`job ${job.job_id}`, () => app.showJob(job.job_id), 'last-job')),
-    jobBody(app, job, { key: 'last-job', record: input }, mark.name));
+    rawBody(job, { key: 'last-job', ...(chosen ? { record: chosen.input } : {}) }));
 }
 
 function detail(app, objects, grid) {
@@ -225,7 +236,7 @@ function missing(sel, r) {
 }
 
 // An input status's fields (api.schema.json InputStatus) but its name.
-export const INPUT_KNOWN = ['status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
+export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
   'depth_scale', 'stereo_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m', 'prior_residual_m', 'prior_residual_deg',
   'prior_residual_sent_m', 'prior_residual_sent_deg', 'body_link', 'group_seed'];
 // A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
@@ -314,11 +325,11 @@ function jobDetail(app) {
   return panel(`Job ${id}`, null, parts, jobBody(app, j, { key: 'job' }));
 }
 
-// A job's raw body without the camera poses of its inputs, but for that of the image whose camera
-// the panel shows (`keep`, its name), and the line that says so when any is left out (ui.md §7).
-function jobBody(app, j, opts, keep = null) {
+// A job's raw body without the camera poses of its inputs, but for those of the input images
+// (`keep`, their names), and the line that says so when any is left out (ui.md §7).
+function jobBody(app, j, opts, keep = []) {
   const shown = withoutPoses(j, keep);
-  return [shown === j ? null : h('p', { class: 'muted' }, say(app.texts, keep === null ? 'job_poses_left_out' : 'job_other_poses_left_out')), rawBody(shown, opts)];
+  return [shown === j ? null : h('p', { class: 'muted' }, say(app.texts, keep.length ? 'job_other_poses_left_out' : 'job_poses_left_out')), rawBody(shown, opts)];
 }
 
 // A job's cancel while it is active, and what one that ended without a commit left: whether a

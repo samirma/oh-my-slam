@@ -1,15 +1,15 @@
 // The 3-D view (ui.md §5): the fused points of one points read over the summary's bounds, the
-// input images' cameras as frustums, the last camera as its position and direction, the objects as
-// boxes, the floor and the map axes, in hand-written WebGL 2 (README "Operator console"). z is kept up.
+// cameras as frustums (§15), the objects as boxes, the floor and the map axes, in hand-written
+// WebGL 2 (README "Operator console"). z is kept up.
 
 import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
-import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, orbitKey, perspective, project } from './mat.mjs';
+import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, orbitKey, perspective, project, projectSolid } from './mat.mjs';
 import { button, fill, h } from './dom.mjs';
 import { boundsOf, colourOf, listOf, textColour } from './fields.mjs';
-import { LAST, cameraLabel, cameraWords, drawnAlike, pickCamera } from './last_camera.mjs';
+import { cameraLabel, cameraRank, cameraWords, drawnAlike, frustumWords, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
-import { PALETTE } from './plan.mjs';
+import { CAMERAS, PALETTE } from './plan.mjs';
 
 const VS = `#version 300 es
 uniform mat4 uViewProj;
@@ -34,12 +34,51 @@ void main() {
   if (vZ > uClip) discard;
   colour = vec4(vColour, 1.0);
 }`;
+// The cameras' frustums: lines uWidth pixels wide, each a quad of two triangles spread on the screen
+// about the line from aPos to aOther (its side aSide, 0 for a face), an end nearer than the near
+// plane moved to it along the line.
+const CAMERA_VS = `#version 300 es
+uniform mat4 uViewProj;
+uniform vec2 uHalf;
+uniform float uWidth;
+in vec3 aPos;
+in vec3 aOther;
+in float aSide;
+in vec4 aColour;
+out vec4 vColour;
+void main() {
+  vColour = aColour;
+  vec4 a = uViewProj * vec4(aPos, 1.0);
+  if (aSide != 0.0) {
+    vec4 b = uViewProj * vec4(aOther, 1.0);
+    float da = a.z + a.w, db = b.z + b.w;
+    if (da <= 0.0 && db <= 0.0) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    vec4 p = da < 0.0 ? mix(a, b, da / (da - db)) : a;
+    vec4 q = db < 0.0 ? mix(b, a, db / (db - da)) : b;
+    vec2 d = (q.xy / q.w - p.xy / p.w) * uHalf;
+    float len = length(d);
+    if (len > 0.0) p.xy += vec2(-d.y, d.x) / len * aSide * uWidth / 2.0 / uHalf * p.w;
+    a = p;
+  }
+  gl_Position = a;
+}`;
+const CAMERA_FS = `#version 300 es
+precision mediump float;
+uniform float uOpacity;
+uniform vec4 uEdge;
+in vec4 vColour;
+out vec4 colour;
+void main() {
+  colour = vec4(mix(vColour.rgb, uEdge.rgb, uEdge.a), vColour.a * uOpacity);
+}`;
+const CAMERA_FLOATS = 11; // of a vertex: aPos, aOther, aSide, aColour
+const CAMERA_LINE_PX = 2; // on an edge of the background's colour, a pixel on each side
+const FACE_OPACITY = 0.4; // of a face, in shares of the plan's fill: a frustum is seen through several
+const HIDDEN_OPACITY = 0.4; // of what other things hide of a frustum
 const GREY = [0.55, 0.55, 0.55];
-const FRUSTUM_M = 0.25; // the depth of an input image's frustum
-// The last camera's mark (ui.md §5), in pixels: its triangle's radius, where the tick along its
-// direction ends, and the ring of a selected one. The direction is seen from AHEAD_M along it.
-const MARK_PX = { r: 11, tick: 30, ring: 16 };
-const AHEAD_M = 0.1;
 const HEIGHT_SPAN_M = 2.0; // the height colouring runs over 0-2 m above floor_z_m
 const SELECT_MARGIN_M = 0.05; // the selected box's second outline, this far outside it
 const POINT_PX = { min: 1, max: 8, start: 3 }; // the points' size on the screen, in CSS pixels
@@ -61,6 +100,7 @@ export class View3d {
     this.clip = null; // metres; null: the map's full height, the default
     this.orbit = null;
     this.closer = null; // {centre}
+    this.hover = null; // {kind, id}: the item under the pointer; a camera's name is then written
     this.build();
     this.gl = this.canvas.getContext('webgl2', { antialias: true });
     if (this.gl) this.initGl();
@@ -74,6 +114,7 @@ export class View3d {
     this.vp = null;
     this.clip = null;
     this.closer = null;
+    this.hover = null;
     this.uploaded = { points: null, closer: null };
     for (const m of Object.values(this.buffers || {})) m.count = 0;
   }
@@ -134,13 +175,17 @@ export class View3d {
       gl.compileShader(s);
       return s;
     };
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VS));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(p);
-    this.prog = p;
+    const program = (vs, fs) => {
+      const p = gl.createProgram();
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      return p;
+    };
+    const p = this.prog = program(VS, FS);
     this.loc = { vp: gl.getUniformLocation(p, 'uViewProj'), size: gl.getUniformLocation(p, 'uSize'), clip: gl.getUniformLocation(p, 'uClip'), pos: gl.getAttribLocation(p, 'aPos'), col: gl.getAttribLocation(p, 'aColour') };
-    this.buffers = { points: this.mesh(), closer: this.mesh(), lines: this.mesh() };
+    this.buffers = { points: this.mesh(), closer: this.mesh(), lines: this.mesh(), cameras: this.cameraMesh(program(CAMERA_VS, CAMERA_FS)) };
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.DEPTH_TEST);
   }
 
@@ -157,6 +202,24 @@ export class View3d {
     gl.vertexAttribPointer(this.loc.col, 3, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     return { vao, pos, col, count: 0 };
+  }
+
+  // The frustums' own mesh: interleaved vertices (cameraVertices), the faces before the lines.
+  cameraMesh(prog) {
+    const gl = this.gl;
+    const vao = gl.createVertexArray(), data = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, data);
+    let at = 0;
+    for (const [name, size] of [['aPos', 3], ['aOther', 3], ['aSide', 1], ['aColour', 4]]) {
+      const loc = gl.getAttribLocation(prog, name);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 4 * CAMERA_FLOATS, 4 * at);
+      at += size;
+    }
+    gl.bindVertexArray(null);
+    const loc = Object.fromEntries(['uViewProj', 'uHalf', 'uWidth', 'uOpacity', 'uEdge'].map((k) => [k, gl.getUniformLocation(prog, k)]));
+    return { prog, loc, vao, data, faces: 0, count: 0 };
   }
 
   fillMesh(m, xyz, rgb) {
@@ -228,7 +291,7 @@ export class View3d {
     this.app.reads.close(['closer'], { forget: true });
   }
 
-  // The cameras to draw (ui.md §13, §14), the last one under the input images'.
+  // The cameras to draw (ui.md §13, §14), the last ones under the input images'.
   cameras() {
     return this.app.cameras(this.show.image);
   }
@@ -279,7 +342,14 @@ export class View3d {
     const fillLines = (mesh, [xyz, rgb]) => this.fillMesh(mesh, new Float32Array(xyz), new Float32Array(rgb));
     const { select } = this.app.state;
     fillLines(this.buffers.lines, lineArrays(this.summary(), this.objects(), {
-      select, showStruck: this.showStruck, closer: this.closer, images: this.cameras().filter((c) => c.kind !== LAST), boxes: this.show.boxes }));
+      select, showStruck: this.showStruck, closer: this.closer, boxes: this.show.boxes }));
+    const { faces, lines } = cameraVertices(this.cameras(), select);
+    const gl = this.gl;
+    const mesh = this.buffers.cameras;
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh.data);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...faces, ...lines]), gl.STATIC_DRAW);
+    mesh.faces = faces.length / CAMERA_FLOATS;
+    mesh.count = mesh.faces + lines.length / CAMERA_FLOATS;
   }
 
   // -- drawing ------------------------------------------------------------------------------
@@ -335,36 +405,65 @@ export class View3d {
       gl.bindVertexArray(m.vao);
       gl.drawArrays(mode, 0, m.count);
     }
+    this.drawCameras(vp, w, hgt, dpr);
     gl.bindVertexArray(null);
     ctx.font = '12px system-ui, sans-serif';
     if (this.show.labels) this.drawLabels(ctx, w, hgt);
-    const { select } = this.app.state;
-    const last = this.cameras().find((c) => c.kind === LAST);
-    if (last) drawLastCamera(ctx, vp, w, hgt, last, Boolean(select) && select.kind === LAST);
     this.drawCameraLabels(ctx, w, hgt);
   }
 
-  // The cameras' names; where they would overlap, the selected one's is kept, then the input
-  // images' in the order sent, then the last camera's (ui.md §4).
-  drawCameraLabels(ctx, w, hgt) {
-    const { select } = this.app.state;
-    const rank = (c) => (select && select.kind === c.kind && select.id === c.id ? 0 : c.kind === LAST ? 2 : 1);
-    const labels = this.cameras().map((c) => ({ text: cameraLabel(c), at: g.position(c.pose.T), colour: PALETTE[c.kind === LAST ? 'last' : 'image'], rank: rank(c), by: c.kind === LAST ? MARK_PX.r : 0 }))
-      .map((l) => ({ ...l, p: project(this.vp, l.at, w, hgt) })).filter((l) => l.p && l.p[2] <= 1);
-    const boxes = labels.map((l) => ({ x: l.p[0] + l.by, y: l.p[1] - l.by, w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
-    for (const i of g.placeLabels(boxes)) this.drawLabel(ctx, w, hgt, labels[i].at, labels[i].text, labels[i].colour, labels[i].by);
+  // The frustums over what is drawn already: what other things hide of them first, fainter, then
+  // the rest. They hide nothing themselves.
+  drawCameras(vp, w, hgt, dpr) {
+    const { gl } = this;
+    const { prog, loc, vao, faces, count } = this.buffers.cameras;
+    if (!count) return;
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(loc.uViewProj, false, vp);
+    gl.uniform2f(loc.uHalf, w / 2 * dpr, hgt / 2 * dpr);
+    gl.bindVertexArray(vao);
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    const edge = g.rgbOf(PALETTE.bg).map((v) => v / 255);
+    for (const [depth, opacity] of [[gl.GREATER, HIDDEN_OPACITY], [gl.LEQUAL, 1]]) {
+      gl.depthFunc(depth);
+      gl.uniform1f(loc.uOpacity, opacity);
+      gl.uniform4f(loc.uEdge, ...edge, 0);
+      if (faces) gl.drawArrays(gl.TRIANGLES, 0, faces);
+      for (const [width, own] of [[CAMERA_LINE_PX + 2, 1], [CAMERA_LINE_PX, 0]]) {
+        gl.uniform4f(loc.uEdge, ...edge, own);
+        gl.uniform1f(loc.uWidth, width * dpr);
+        gl.drawArrays(gl.TRIANGLES, faces, count - faces);
+      }
+    }
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
-  // A text beside a point of the map, `by` pixels farther when a mark is there, on an edge of the
-  // background's colour.
-  drawLabel(ctx, w, hgt, at, text, colour, by = 0) {
+  // The corners of a camera's frustum on the screen, with where the view's near plane cuts it.
+  onScreen(camera, w, hgt) {
+    const f = g.frustum(camera.camera, camera.pose.T);
+    return projectSolid(this.vp, [f.apex, ...f.corners], g.frustumEdges(f), w, hgt);
+  }
+
+  // The cameras' names; where they would overlap, the one of the lowest rank is kept (ui.md §4).
+  drawCameraLabels(ctx, w, hgt) {
+    const labels = this.cameras().map((c) => ({ text: cameraLabel(c), at: g.position(c.pose.T), colour: CAMERAS[c.kind].colour, rank: cameraRank(c, this.app.state.select, this.hover) }))
+      .filter((l) => l.rank !== null).map((l) => ({ ...l, p: project(this.vp, l.at, w, hgt) })).filter((l) => l.p && l.p[2] <= 1);
+    const boxes = labels.map((l) => ({ x: l.p[0], y: l.p[1], w: ctx.measureText(l.text).width, h: 13, rank: l.rank }));
+    for (const i of g.placeLabels(boxes)) this.drawLabel(ctx, w, hgt, labels[i].at, labels[i].text, labels[i].colour);
+  }
+
+  // A text beside a point of the map, on an edge of the background's colour.
+  drawLabel(ctx, w, hgt, at, text, colour) {
     const p = project(this.vp, at, w, hgt);
     if (!p || p[2] > 1) return;
     ctx.lineWidth = 3;
     ctx.strokeStyle = PALETTE.bg;
-    ctx.strokeText(text, p[0] + 4 + by, p[1] - 4 - by);
+    ctx.strokeText(text, p[0] + 4, p[1] - 4);
     ctx.fillStyle = colour;
-    ctx.fillText(text, p[0] + 4 + by, p[1] - 4 - by);
+    ctx.fillText(text, p[0] + 4, p[1] - 4);
   }
 
   drawLabels(ctx, w, hgt) {
@@ -425,10 +524,7 @@ export class View3d {
     const w = this.canvas.clientWidth, hgt = this.canvas.clientHeight;
     let best = null, bestD = 12;
     // what is hidden is not picked
-    const camera = pickCamera(this.cameras(), (c) => {
-      const p = project(this.vp, g.position(c.pose.T), w, hgt);
-      return p ? Math.hypot(p[0] - sx, p[1] - sy) : Infinity;
-    }, () => bestD);
+    const camera = pickCamera(this.cameras(), (c) => this.onScreen(c, w, hgt), sx, sy);
     if (camera) return camera;
     for (const o of this.show.boxes || this.show.labels ? this.objects() : []) {
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
@@ -436,6 +532,14 @@ export class View3d {
       if (p && Math.hypot(p[0] - sx, p[1] - sy) < bestD) { best = ['object', o.id]; bestD = Math.hypot(p[0] - sx, p[1] - sy); }
     }
     return best;
+  }
+
+  // The item under the pointer (none when it left): a camera's name is written while it is there.
+  setHover(hit) {
+    const name = (x) => (x ? `${x.kind}:${x.id}` : '');
+    const before = name(this.hover);
+    this.hover = hit && { kind: hit[0], id: String(hit[1]) };
+    if (name(this.hover) !== before) this.draw();
   }
 
   bindInput() {
@@ -446,6 +550,7 @@ export class View3d {
       drag = { x: e.offsetX, y: e.offsetY, orbit: this.orbit && { ...this.orbit, target: [...this.orbit.target] }, pan: e.shiftKey || e.button === 2, moved: false };
     });
     cv.addEventListener('pointermove', (e) => {
+      if (!drag) this.setHover(this.pick(e.offsetX, e.offsetY));
       if (!drag || !drag.orbit) return;
       const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
@@ -470,6 +575,7 @@ export class View3d {
       }
       drag = null;
     });
+    cv.addEventListener('pointerleave', () => this.setHover(null));
     cv.addEventListener('contextmenu', (e) => e.preventDefault());
     cv.addEventListener('wheel', (e) => {
       if (!this.orbit) return;
@@ -506,59 +612,36 @@ function lineList() {
   return { lines: [xyz, rgb], record };
 }
 
-// An input image's camera (LocatedImage.mark) as a frustum; dashed when stale, dotted when
-// `kept_at_prior`. A selected one has a second rectangle beyond.
-function drawFrustum(record, image, select) {
-  record((seg) => {
-    const c = g.rgbOf(PALETTE.image).map((v) => v / 255);
-    const dash = g.cameraDash(image, g.CAMERA_DASH_3D);
-    const line = (a, b) => (dash ? g.dashes3d(a, b, ...dash) : [[a, b]]).forEach(([p, q]) => seg(p, q, c));
-    const rectangle = (corners) => corners.forEach((k, i) => line(k, corners[(i + 1) % 4]));
-    const { centre, corners } = g.frustum(image.camera, image.pose.T, FRUSTUM_M);
-    for (const k of corners) line(centre, k);
-    rectangle(corners);
-    if (select && select.kind === image.kind && select.id === image.id) rectangle(g.frustum(image.camera, image.pose.T, FRUSTUM_M * 1.3).corners);
-  });
-}
-
-// The last camera (LastCamera.mark) on the labels' canvas, over what hides it: its position as the
-// plan's triangle, turned along its direction as seen here, with a tick; only the triangle when it
-// looks straight at or away from the eye. Pale and dashed as in the plan (`cameraDash`).
-export function drawLastCamera(ctx, vp, w, hgt, camera, selected = false) {
-  const { T } = camera.pose;
-  const at = g.position(T);
-  const p = project(vp, at, w, hgt);
-  if (!p || p[2] > 1) return;
-  const q = project(vp, at.map((v, i) => v + AHEAD_M * g.axes(T).f[i]), w, hgt);
-  const seen = q && Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.5;
-  const turn = seen ? Math.atan2(p[1] - q[1], q[0] - p[0]) : null;
-  const dash = g.cameraDash(camera);
-  const stroke = (path, colour, pattern = dash) => { // on an edge of the background's colour
-    for (const [style, width, dashes] of [[PALETTE.bg, 5, []], [colour, 2.5, pattern]]) {
-      ctx.strokeStyle = style;
-      ctx.lineWidth = width;
-      ctx.setLineDash(dashes);
-      ctx.beginPath();
-      path();
-      ctx.stroke();
+// The cameras' frustums (ui.md §15) as the vertices of triangles, {faces, lines}, CAMERA_FLOATS
+// numbers each, every place in map coordinates: nothing here is of a view. A last camera's is
+// filled; the edges are dashed when stale or `kept_at_prior`; a selected one has a second image
+// rectangle beyond.
+export function cameraVertices(cameras, select = null) {
+  const faces = [], lines = [];
+  const rgb = (hex) => g.rgbOf(hex).map((v) => v / 255);
+  for (const c of cameras) {
+    const { colour, fill: opacity } = CAMERAS[c.kind];
+    const line = (a, b, hex) => {
+      for (const [p, q, side] of [[a, b, 1], [a, b, -1], [b, a, -1], [a, b, -1], [b, a, -1], [b, a, 1]]) lines.push(...p, ...q, side, ...rgb(hex), 1);
+    };
+    const f = g.frustum(c.camera, c.pose.T);
+    const [k0, k1, k2, k3] = f.corners;
+    if (opacity) {
+      const triangles = [...g.rectangleSides(f).map(([a, b]) => [f.apex, a, b]), [k0, k1, k2], [k0, k2, k3]];
+      for (const p of triangles.flat()) faces.push(...p, ...p, 0, ...rgb(colour), opacity * FACE_OPACITY);
     }
-    ctx.setLineDash([]);
-  };
-  const { r, tick, ring } = MARK_PX;
-  if (seen) stroke(() => { ctx.moveTo(p[0] + r * Math.cos(turn), p[1] - r * Math.sin(turn)); ctx.lineTo(p[0] + tick * Math.cos(turn), p[1] - tick * Math.sin(turn)); }, PALETTE.last);
-  stroke(() => {
-    g.triangle(seen ? turn * 180 / Math.PI : null, r).forEach(([x, y], i) => (i ? ctx.lineTo(p[0] + x, p[1] + y) : ctx.moveTo(p[0] + x, p[1] + y)));
-    ctx.closePath();
-  }, PALETTE.last);
-  ctx.fillStyle = dash.length ? `${PALETTE.last}${g.PALE}` : PALETTE.last;
-  ctx.fill();
-  if (selected) stroke(() => ctx.arc(p[0], p[1], ring, 0, 2 * Math.PI), PALETTE.select, []);
+    const dash = g.cameraDash(c, g.CAMERA_DASH_3D);
+    for (const [a, b] of g.frustumEdges(f)) for (const [p, q] of dash ? g.dashes3d(a, b, ...dash) : [[a, b]]) line(p, q, colour);
+    if (select && select.kind === c.kind && select.id === String(c.id)) {
+      for (const [a, b] of g.rectangleSides(g.frustum(c.camera, c.pose.T, g.FRUSTUM_M * g.SELECTED_FAR))) line(a, b, PALETTE.select);
+    }
+  }
+  return { faces, lines };
 }
 
-// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the input
-// images' cameras, object boxes and the closer-look cube; a summary without bounds_m has no floor
-// squares.
-export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, images = [], boxes = true } = {}) {
+// The 3-D view's line vertices [xyz, rgb] (ui.md §5): the floor squares and axes, the
+// object boxes and the closer-look cube; a summary without bounds_m has no floor squares.
+export function lineArrays(s, objects, { select = null, showStruck = false, closer = null, boxes = true } = {}) {
   const { lines, record } = lineList();
   const floor = s && typeof s.floor_z_m === 'number' ? s.floor_z_m : 0;
   // the floor at floor_z_m as 1 m squares, and the axes at the origin
@@ -575,7 +658,6 @@ export function lineArrays(s, objects, { select = null, showStruck = false, clos
     seg([0, 0, 0], [0, 1, 0], [0.3, 0.85, 0.4]);
     seg([0, 0, 0], [0, 0, 1], [0.35, 0.55, 1]);
   });
-  for (const image of images) drawFrustum(record, image, select);
   for (const o of boxes ? objects : []) record((seg) => {
     if (o.state === 'struck' && !showStruck) return;
     const selected = select && select.kind === 'object' && select.id === String(o.id);
@@ -620,12 +702,11 @@ function clipText(clip) {
 export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck = false, closer = false, cameras = [], boxes = true, labels = true } = {}) {
   const out = [[null, `points: ${COLOUR_WORDS[colourMode] || colourMode}; ${clipText(clip)}`]];
   for (const c of drawnAlike(cameras)) {
-    const { what, dash, why } = cameraWords(c);
-    const drawn = c.kind === LAST ? 'a triangle and a tick along its viewing direction, of one size at any distance, over what hides it' : `a frustum ${fmt.metres(FRUSTUM_M)} deep`;
-    out.push([PALETTE[c.kind === LAST ? 'last' : 'image'], `${what}, ${drawn}${dash ? `, ${dash}: ${why}` : ''}`]);
+    out.push([CAMERAS[c.kind].colour, cameraWords(c)]);
   }
+  if (cameras.length) out.push([null, `${frustumWords()}; fainter where something hides it`]);
   if (cameras.length > 1) out.push([null, 'a camera name that would overlap another is left out: zoom in or select the camera']);
-  if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's second rectangle beyond, or its ring)`]);
+  if (cameras.length || boxes) out.push([PALETTE.select, `selected: a second outline (box ${fmt.metres(SELECT_MARGIN_M)} outside, a camera's second image rectangle beyond)`]);
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],
     [null, 'moved object: dashed arrow from moved_from_m to centre_m, label "(moved)"']);

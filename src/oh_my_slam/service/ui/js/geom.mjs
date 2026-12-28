@@ -283,36 +283,68 @@ export function movedArrow3d(from, to, head = 0.1) {
   return out;
 }
 
-// The dash of a camera's mark (ui.md §10 "Never by hue alone"): solid; dashed when stale; dotted
-// when its pose is uncertain (`kept_at_prior`); dash-dotted when both. `CAMERA_DASH` in the plan
-// view's pixels, `CAMERA_DASH_3D` in metres.
+// -- camera frustums (ui.md §15)
+
+// The depth of every frustum along the optical axis, metres.
+export const FRUSTUM_M = 0.25;
+// How many times as far from the apex the second image rectangle of a selected one lies.
+export const SELECTED_FAR = 1.3;
+// The lens drawn when that of the camera is not known: 4:3, 60 degrees wide.
+export const NOMINAL_LENS = Object.freeze({ width: 640, height: 480, fx: 320 / Math.tan(30 / DEG), fy: 320 / Math.tan(30 / DEG), cx: 320, cy: 240 });
+
+// A camera's frustum in the map: its apex and the corners of its image rectangle `depth` metres
+// along the optical axis, from fx, fy, cx, cy, width, height (distortion not drawn) and T_map_cam.
+// It depends on nothing of a view.
+export function frustum(cam, T, depth = FRUSTUM_M) {
+  const corners = [[0, 0], [cam.width, 0], [cam.width, cam.height], [0, cam.height]];
+  const apply = (p) => [0, 1, 2].map((i) => T[i][0] * p[0] + T[i][1] * p[1] + T[i][2] * p[2] + T[i][3]);
+  return {
+    apex: position(T),
+    corners: corners.map(([u, v]) => apply([(u - cam.cx) / cam.fx * depth, (v - cam.cy) / cam.fy * depth, depth])),
+  };
+}
+
+// The sides of its image rectangle, and all its edges, as [from, to] pairs of map points.
+export const rectangleSides = ({ corners }) => corners.map((c, i) => [c, corners[(i + 1) % 4]]);
+export const frustumEdges = (f) => [...f.corners.map((c) => [f.apex, c]), ...rectangleSides(f)];
+
+// The dash of a camera's frustum (ui.md §10 "Never by hue alone", §15): solid; dashed when stale;
+// dotted when its pose is uncertain (`kept_at_prior`); dash-dotted when both. `CAMERA_DASH` in the
+// plan view's pixels, `CAMERA_DASH_3D` in metres.
 export const CAMERA_DASH = Object.freeze({ solid: [], stale: [6, 3], uncertain: [2, 2], both: [6, 2, 2, 2] });
 export const CAMERA_DASH_3D = Object.freeze({ solid: null, stale: [0.03, 0.02], uncertain: [0.006, 0.014], both: [0.04, 0.012, 0.006, 0.012] });
-// The opacity, as a colour's last two hex digits, of the fill of a mark that is not solid.
-export const PALE = '99';
 export function cameraDash(mark, dashes = CAMERA_DASH) {
   return dashes[mark.stale && mark.uncertain ? 'both' : mark.stale ? 'stale' : mark.uncertain ? 'uncertain' : 'solid'];
 }
 
-// The corners of the last camera's mark in both views, as pixel offsets from its place on the
-// screen: a triangle of radius `r` with a corner along the heading (up when it has none). In the
-// plan the input image's diamond lies inside it.
-export function triangle(headingDeg, r) {
-  return [0, 120, 240].map((turn) => {
-    const a = ((headingDeg ?? 90) + turn) / DEG;
-    return [r * Math.cos(a), -r * Math.sin(a)];
-  });
+// The convex hull of points of the screen, in order round it: the outline of a frustum as drawn.
+export function hull(points) {
+  const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (list) => {
+    const out = [];
+    for (const [x, y] of list) {
+      for (; out.length > 1; out.pop()) {
+        const [[ax, ay], [bx, by]] = out.slice(-2);
+        if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) > 0) break;
+      }
+      out.push([x, y]);
+    }
+    return out.slice(0, -1);
+  };
+  return p.length < 2 ? p : [...half(p), ...half(p.reverse())];
 }
 
-// A camera's frustum (ui.md §5): its centre and the four image corners at depth `depth` metres,
-// from fx, fy, cx, cy, width, height (distortion not drawn) and T_map_cam.
-export function frustum(cam, T, depth = 0.3) {
-  const corners = [[0, 0], [cam.width, 0], [cam.width, cam.height], [0, cam.height]];
-  const apply = (p) => [0, 1, 2].map((i) => T[i][0] * p[0] + T[i][1] * p[1] + T[i][2] * p[2] + T[i][3]);
-  return {
-    centre: position(T),
-    corners: corners.map(([u, v]) => apply([(u - cam.cx) / cam.fx * depth, (v - cam.cy) / cam.fy * depth, depth])),
-  };
+// How far (x, y) lies outside a hull, 0 inside it; a hull may be a line or a point.
+export function outside(outline, x, y) {
+  let inside = outline.length > 2, best = Infinity;
+  outline.forEach(([ax, ay], i) => {
+    const [bx, by] = outline[(i + 1) % outline.length];
+    const dx = bx - ax, dy = by - ay;
+    if (dx * (y - ay) - dy * (x - ax) < 0) inside = false;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(ax + t * dx - x, ay + t * dy - y));
+  });
+  return inside ? 0 : best;
 }
 
 // -- measuring (ui.md §4)

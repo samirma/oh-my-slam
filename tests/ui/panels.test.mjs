@@ -159,9 +159,9 @@ test('of two instants the later is told by time, not by text; no instant is neve
 });
 
 test('the 3-D legend names every layer drawn, with its units, and the closer look while on', () => {
-  const plain = legend3d({ floor: 0.02, clip: 2.4, cameras: [{ kind: 'image', camera: {}, stale: false, uncertain: false }] });
+  const plain = legend3d({ floor: 0.02, clip: 2.4, cameras: [{ kind: 'image', camera: {}, lensKnown: true, stale: false, uncertain: false }] });
   const all = plain.map(([, t]) => t).join(' | ');
-  for (const want of ['clip above 2.40 m', 'frustum 0.25 m deep', 'size_m (m)', 'floor_z_m 0.020 m: 1 m squares', 'x axis, 1 m', 'y axis, 1 m', 'z axis (up), 1 m']) {
+  for (const want of ['clip above 2.40 m', 'camera frustum: 0.25 m deep', 'size_m (m)', 'floor_z_m 0.020 m: 1 m squares', 'x axis, 1 m', 'y axis, 1 m', 'z axis (up), 1 m']) {
     assert.ok(all.includes(want), want);
   }
   assert.ok(!all.includes('closer look'));

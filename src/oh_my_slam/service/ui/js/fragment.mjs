@@ -1,7 +1,7 @@
 // The selection as the URL's fragment (ui.md §3):
 // #map=<name>&view=<plan|3d|jobs|service>&select=<kind>:<id>&job=<id>&last_camera=off
 // each value percent-encoded; unknown keys and kinds are ignored. The cameras (ui.md §13, §14)
-// are not part of it, chosen or not; only the switch of the last one is, while it is off.
+// are not part of it, chosen or not; only the switch of the last cameras is, while it is off.
 
 export const VIEWS = ['plan', '3d', 'jobs', 'service'];
 const KEYS = ['map', 'view', 'select', 'job', 'last_camera'];

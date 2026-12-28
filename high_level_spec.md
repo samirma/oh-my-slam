@@ -15,8 +15,8 @@ console** (§6, [specs/ui.md](specs/ui.md)), a web page over the same API. The
 operator is not a second client: the console adds no map feature. It changes a map only on an
 explicit action of the operator, never by itself or as a side effect of viewing. It shows what the
 client contract already provides. Of its own it needs two reads (api.md §10: the map list and the
-job list). Locate's `update_map` (api.md §6), which it also uses, is for either: the skill may use
-it, and need not.
+job list) and one field, `camera_id` of a job's input (api.md §4). Locate's `update_map`
+(api.md §6), which it also uses, is for either: the skill may use it, and need not.
 
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
@@ -36,10 +36,13 @@ by the language model:
 
 **Pruning.** A response field that no skill script reads is a candidate for removal. The skill
 publishes the fields its client reads, and the rest are pruned in a later minor version. The
-console is never a reason to keep a field: it shows whatever a body holds (ui.md §3). Only two
-things are outside this rule: the operator reads (api.md §10), which the skill does not call, and
-locate's `update_map` with its `job` (api.md §6), which is for the skill and the operator alike
-and which the skill need not use.
+console is never a reason to keep a field: it shows whatever a body holds (ui.md §3). Only three
+things are outside this rule:
+* the operator reads (api.md §10), which the skill does not call;
+* locate's `update_map` with its `job` (api.md §6), which is for the skill and the operator alike
+  and which the skill need not use;
+* `camera_id` of a job's input (api.md §4), the only field added to another answer for the console:
+  it tells which of the map's cameras took an image, so the console can draw its lens (ui.md §15).
 
 This document states requirements. Detailed decisions are recorded in `README.md` and must not
 contradict it. Examples of such decisions: defaults, thresholds, encodings, palette.
@@ -89,7 +92,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | U7 | To make a map from images and add images to one, knowing beforehand what would become of each. | Update form with a dry run (ui.md §12), updates (api.md §4) |
 | U8 | To delete a map and to cancel a job, never by accident. | Confirmed actions (ui.md §12), over the deletes of api.md |
 | U9 | To see where the camera of each image it gives stands in the map, and how sure that is. The map changes only when the operator asks for it. | Locate images (ui.md §13), locate (api.md §6) |
-| U10 | To follow the map as updates arrive, and to see where the camera of the last one stood. | Current state (ui.md §3); last camera (ui.md §14), over the jobs of api.md §4, §10 |
+| U10 | To follow the map as updates arrive, and to see where the cameras of the last one's images stood. | Current state (ui.md §3); last cameras (ui.md §14), over the jobs of api.md §4, §10 |
 
 ## 3. Frames and units
 
@@ -156,9 +159,9 @@ commit replaces as a whole. No request can ask for an earlier state, compare wit
   of the request itself (for a job, of the update that made it). The camera poses of earlier
   requests are the mapper's internal working data: no request asks for them, and no answer, image
   or list gives them. The console shows only the cameras of the images the operator gives
-  (ui.md §13) and that of the map's last update, read from that update's own job (ui.md §14). A
-  camera's mount on the robot's body (`T_body_cam`) is no such pose: it does not say where the
-  camera stood.
+  (ui.md §13) and those of the images of the map's last update, read from that update's own job
+  (ui.md §14). A camera's mount on the robot's body (`T_body_cam`) is no such pose: it does not say
+  where the camera stood.
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -220,6 +223,7 @@ own time, and a later one may have removed what it added.
 | oms/2.27 | Meaning change accepted within a minor because the single client is updated in step: on a map with neither priors nor a camera height, `floor_z_m` is the lowest large plane within a step of the nearest one below the cameras, no longer the lowest of all. No new shape | map.md §6 |
 | oms/3.0 | Map versions are removed: a map has one current state, named by `updated_at` where an answer named a version, and in a job. Removed: `GET /api/maps/{name}/versions`, `POST /api/maps/{name}/revert`, `?version`, locate's `version`, every map version number in an answer (those of a job, an object and its relations included), `kept_versions`, `--keep-versions`. `map_unreadable` replaces `version_gone` | map.md §1, §2, §5; api.md §2, §4–§6, §9, §10; ui.md §3 |
 | oms/3.1 | Meaning change accepted within a minor because the single client is updated in step: `objects` in the map summary and the map list no longer counts `struck` records. An object is seen gone by images of several updates together, no longer of one only, and its place is cleared from the grid as from the cloud. No new shape: the console locates several images at once | map.md §5; api.md §10; ui.md §13 |
+| oms/3.2 | Optional `camera_id` on a job's inputs, for the console (§1, Pruning). No new shape: the console draws the cameras of all the images of the last update, and every camera as a frustum fixed in the map | api.md §4; ui.md §14, §15 |
 
 ## 8. Concurrency and latency
 

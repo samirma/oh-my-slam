@@ -218,11 +218,11 @@ test('the job list of the previous map is dropped when only the selected map\'s 
 test('the input image, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, at: AT(1) } };
-  const mark = { kind: 'image', id: 'f.jpg', ...image, stale: false, uncertain: false };
-  const segs = (o) => lineArrays({}, [box(1)], { images: [mark], ...o })[0].length / 6 - 3;
-  assert.deepEqual([segs({}), segs({ images: [] }), segs({ boxes: false }), segs({ images: [], boxes: false })], [20, 12, 8, 0]);
+  const mark = { kind: 'image', id: 'f.jpg', ...image, lensKnown: true, stale: false, uncertain: false };
+  const segs = (o) => lineArrays({}, [box(1)], o)[0].length / 6 - 3;
+  assert.deepEqual([segs({}), segs({ boxes: false })], [12, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');
-  assert.match(legend({ cameras: [mark] }), /input image: its camera.*objects: box.*object label/);
+  assert.match(legend({ cameras: [mark] }), /input image: the frustum of its camera.*objects: box.*object label/);
   assert.match(legend({ cameras: [{ ...mark, stale: true }] }), /input image: .*dashed: stale: the map has changed since/);
   // images drawn alike share an entry
   assert.equal(legend({ cameras: [mark, { ...mark, id: 'g.jpg' }, { ...mark, id: 'h.jpg', stale: true }] }).match(/input image/g).length, 2);
@@ -248,11 +248,12 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   view.update();
   assert.deepEqual(view.labels.drawn, ['f.jpg']);
   assert.deepEqual(view.pick(...at()), ['image', 'f.jpg']);
+  assert.equal(view.buffers.cameras.count, 8 * 6); // its eight edges, no face
   app.reads.saw('a', AT(2));
   view.draw();
   assert.deepEqual(view.labels.drawn, ['f.jpg (stale)']);
   control('3d-show-image').on.change({ target: { checked: false } });
-  assert.deepEqual([view.labels.drawn, view.pick(...at())], [[], null]);
+  assert.deepEqual([view.labels.drawn, view.pick(...at()), view.buffers.cameras.count], [[], null, 0]);
   control('3d-point-size').on.input({ target: { value: '6' } });
   assert.equal(view.pointPx, 6);
   assert.ok(view.canvas.drawn.some((c) => c[0] === 'uniform1f' && c[2] === 6));
@@ -273,7 +274,7 @@ test('plan labels that would overlap are left out; the selected and the pointed 
   for (const k of ['objects', 'surfaces', 'regions', 'passages', 'frontiers']) plan.overlays[k] = false;
   plan.renderLegend();
   assert.doesNotMatch(plan.legend.textContent, /label that would overlap/);
-  plan.cameras = () => [{ kind: 'image', id: 'f.jpg', pose: { T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] }, camera: {} }];
+  plan.cameras = () => [{ kind: 'image', id: 'f.jpg', pose: { T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] }, camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, lensKnown: true }];
   plan.renderLegend();
   assert.match(plan.legend.textContent, /label that would overlap another is left out/);
   delete plan.cameras;

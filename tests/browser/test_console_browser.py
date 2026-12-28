@@ -3,9 +3,11 @@ its offline mapper double: every view draws with no script error and no refused 
 neither an input image nor a last camera shows no camera in the plan, in 3-D or in a list; two
 images located without the option show their cameras in both views and leave the map's ``updated_at``
 as it was; with the option their job is in the jobs view and after the commit both poses drawn are
-the job's, with the last camera at the place of the last one sent; a rejected image shows its reason and no camera; the camera
-of another client's update is drawn in both views, a second update moves it and the views on, and
-its switch takes it from both, also after a reload; a frame name that holds markup is shown as
+the job's, with a last camera at the place of each; a rejected image shows its reason and no
+camera; after another client's update of six images six frustums are drawn in both views, each
+selectable, a second update replaces them all, and their switch takes them from both, also after a
+reload; whatever the pan, zoom and orbit a frustum stays on the map points of its camera, and one
+behind a wall is seen through it, fainter; a frame name that holds markup is shown as
 text; a link restores its selection; on the ``image`` base layer an object's overlay lies on the
 footprint the bird's-eye image draws, within 2 px; an object label that holds markup is shown as
 text; a viewing session's requests are all ``GET`` of the console's files and of the reads of ui.md
@@ -66,7 +68,7 @@ POSES = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.
 LABEL = "<b>cup</b><i>x</i>"  # an object label that holds markup: shown as text
 SELECT_RGB = (0x5A, 0xD1, 0xFF)  # the plan view's selection colour (plan.mjs PALETTE.select)
 IMAGE_RGB = (0x00, 0xFF, 0x00)  # the input image's colour, no other mark's (plan.mjs PALETTE.image)
-LAST_RGB = (0x22, 0xD3, 0xEE)  # the last camera's (PALETTE.last)
+LAST_RGB = (0x22, 0xD3, 0xEE)  # a last camera's (PALETTE.last)
 
 
 def objects(backend: FakeBackend) -> None:
@@ -584,24 +586,66 @@ def marks(pg: Any, key: str, rgb: tuple[int, int, int] = IMAGE_RGB) -> Any:
     return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), rgb, 40)
 
 
-def camera_drawn(pg: Any, view: str, last: bool = False, index: int = 0) -> None:
-    """The camera of the input image ``index``, or the last one, is drawn in ``view``: in the plan its mark is
-    where its pose is; in 3-D its lines and its name are."""
-    camera, rgb = ("lastCamera", LAST_RGB) if last else (f"located.items[{index}]", IMAGE_RGB)
-    pg.click(f"#tabs button[data-view='{view}']")
-    pg.locator(f"canvas[data-key='{'3d' if view == '3d' else 'plan'}-canvas']").wait_for()
-    deadline = time.monotonic() + 15
+def frustum(T: Any) -> list[tuple[Any, Any]]:
+    """The edges of the frustum of ``CAMERA`` at pose ``T`` in the map, 0.25 m deep (README, ui.md
+    §15): computed here, so that what the console draws is checked against the pose alone."""
+    T = np.array(T, float)
+    w, h = CAMERA["width"], CAMERA["height"]
+    rays = [[(u - CAMERA["cx"]) / CAMERA["fx"], (v - CAMERA["cy"]) / CAMERA["fy"], 1.0]
+            for u, v in ((0, 0), (w, 0), (w, h), (0, h))]
+    corners = [T[:3, :3] @ (0.25 * np.array(r)) + T[:3, 3] for r in rays]
+    return [(T[:3, 3], c) for c in corners] + [(corners[k], corners[(k + 1) % 4]) for k in range(4)]
+
+
+def on_screen(pg: Any, view: str, T: Any) -> Any:
+    """Points along the edges of the frustum at ``T``, 41 on each, as pixels of the canvas of
+    ``view``: map points through that view's own map to screen."""
+    points = np.array([a + t * (b - a) for a, b in frustum(T) for t in np.linspace(0, 1, 41)])
+    if view == "plan":
+        o, x, y = (np.array(pg.evaluate("([x, y]) => omsConsole.plan.S(x, y)", p))
+                   for p in ([0, 0], [1, 0], [0, 1]))
+        return o + points[:, :1] * (x - o) + points[:, 1:2] * (y - o)
+    vp = np.array(pg.evaluate("() => Array.from(omsConsole.view3d.vp)")).reshape(4, 4).T
+    box = pg.locator("canvas[data-key='3d-canvas']").bounding_box()
+    clip = np.column_stack([points, np.ones(len(points))]) @ vp.T
+    assert (clip[:, 3] > 0).all()
+    ndc = clip[:, :2] / clip[:, 3:]
+    return np.column_stack([(ndc[:, 0] + 1) / 2 * box["width"], (1 - ndc[:, 1]) / 2 * box["height"]])
+
+
+def frustums_seen(pg: Any, view: str, poses: list[Any], rgb: tuple[int, int, int] = LAST_RGB,
+                  alone: bool = True, timeout: float = 15) -> None:
+    """In ``view`` the frustums of the cameras at ``poses`` are drawn along the map points of
+    their edges, and with ``alone`` nothing else is in their colour ``rgb``."""
+    deadline = time.monotonic() + timeout
     while True:
         seen = marks(pg, f"{view}-canvas", rgb)
-        if view == "plan":  # filled: the diamond's corners are 7 px from its centre, the triangle's 15
-            x, y = (round(v) for v in pg.evaluate(
-                f"() => {{ const p = omsConsole.plan, T = omsConsole.{camera}.pose.T; "
-                "return p.S(T[0][3], T[1][3]); }"))
-            seen = seen[max(y - 3, 0):y + 4, max(x - 3, 0):x + 4]
-        if seen.sum() >= 25:
+        near = np.zeros_like(seen)
+        shares = []
+        for T in poses:
+            at = np.round(on_screen(pg, view, T)).astype(int)
+            hits = []
+            for x, y in at:
+                assert 3 <= x < seen.shape[1] - 3 and 3 <= y < seen.shape[0] - 3, "out of the view"
+                hits.append(seen[y - 2:y + 3, x - 2:x + 3].any())
+                near[y - 3:y + 4, x - 3:x + 4] = True
+            shares.append(float(np.mean(hits)))
+        stray = int((seen & ~near).sum()) if alone else 0
+        if min(shares) >= 0.8 and stray == 0:
             return
-        assert time.monotonic() < deadline, f"no camera is drawn in {view}"
+        assert time.monotonic() < deadline, (view, shares, stray)
         pg.wait_for_timeout(200)
+
+
+def camera_drawn(pg: Any, view: str, last: bool = False, index: int = 0) -> None:
+    """The camera of the input image ``index``, or that last camera, is drawn in ``view``: its
+    frustum's edges are where its pose puts them."""
+    items, rgb = ("lastCameras", LAST_RGB) if last else ("located.items", IMAGE_RGB)
+    pg.click(f"#tabs button[data-view='{view}']")
+    pg.locator(f"canvas[data-key='{view}-canvas']").wait_for()
+    until(pg, "omsConsole.plan.view" if view == "plan" else "omsConsole.view3d && omsConsole.view3d.vp")
+    T = pg.evaluate(f"() => omsConsole.{items}[{index}].pose.T")
+    frustums_seen(pg, view, [T], rgb, alone=False)
 
 
 def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
@@ -617,7 +661,7 @@ def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
         for rgb in (IMAGE_RGB, LAST_RGB):
             assert marks(pg, f"{view}-canvas", rgb).sum() == 0, (view, rgb)
         legend = pg.locator("#view .legend").inner_text()
-        assert "its camera" not in legend and "last camera" not in legend
+        assert "input image" not in legend and "last camera" not in legend
         assert "No update was committed in the last 24 hours" in pg.locator(".last-switch").inner_text()
         side = pg.locator("#side").inner_text()
         assert not [f for f in frames if f in side]
@@ -626,6 +670,11 @@ def no_camera_drawn(site: Site, pg: Any, name: str) -> None:
 def poses_shown(pg: Any) -> dict[str, dict[str, Any]]:
     """The input images' poses as drawn, by name, in the order sent."""
     return dict(pg.evaluate("() => omsConsole.located.items.map((i) => [i.name, i.pose])"))
+
+
+def last_poses(pg: Any) -> dict[str, Any]:
+    """The last cameras' poses as drawn, by name, in request order."""
+    return dict(pg.evaluate("() => omsConsole.lastCameras.map((c) => [c.name, c.pose.T])"))
 
 
 def writes_of(page: Page) -> list[tuple[str, str]]:
@@ -750,16 +799,19 @@ def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         assert (p["from"], p["at"]) == ("job", doc["updated_at"])
         assert p["T"] == committed[n]["T_map_cam"] != located[n]["T"]
         assert p["sigmaPos"] == committed[n]["sigma_pos_m"]
-    # their job is the last update: its camera is at the last image's place, the panel of each
+    # their job is the last update: a last camera is at the place of each, the panels of all
     # within reach
-    until(pg, "omsConsole.lastCamera && !omsConsole.lastCamera.stale")
-    assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == drawn["query.jpg"]["T"]
+    until(pg, "omsConsole.lastCameras.length === 2 && !omsConsole.lastCameras[0].stale")
+    assert last_poses(pg) == {n: p["T"] for n, p in drawn.items()}
     pg.click("#tabs button[data-view='plan']")
     legend = pg.locator("#view .legend")
-    legend.get_by_text("input image: its camera").wait_for()
+    legend.get_by_text("input image: the frustum of its camera").wait_for()
     assert "last camera" in legend.inner_text()
     pg.click("[data-key='plan-last-open']")
-    pg.locator("#side .last-panel").get_by_text("Last camera: query.jpg").wait_for()
+    last = pg.locator("#side .last-panel")
+    last.get_by_text("Last cameras").wait_for()
+    assert [b.inner_text().split(" · ")[0] for b in last.locator("[data-key^='item-last-']").all()
+            ] == list(images)
     assert pg.locator("#side .image-panel").count() == 1
     assert writes_of(page) == [("POST", "/api/maps/loft/locate")]
     assert page.errors == []
@@ -780,30 +832,74 @@ def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
     assert page.errors == []
 
 
-# -- the last camera (ui.md §14) -----------------------------------------------------------------
+# -- the last cameras and their frustums (ui.md §14, §15) -----------------------------------------
 
 
-def test_the_camera_of_another_client_s_update_is_drawn_and_moves_on_until_switched_off(
+# apart from each other, and from the map's origin, whose axes are drawn over a camera: level,
+# tilted, straight down
+SIX = [pose(30, 0.2, 2.6), pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90),
+       pose(150, 3.4, 2.2), pose(200, 3.4, 1.0, tilt_deg=60), pose(-60, 3.2, -0.4)]
+
+
+def drawn_last(pg: Any, view: str, names: list[str], poses: list[Any]) -> None:
+    """The last cameras are those of ``names`` at ``poses``, one frustum each and no other."""
+    pg.click(f"#tabs button[data-view='{view}']")
+    pg.locator(f"canvas[data-key='{view}-canvas']").wait_for()
+    until(pg, "omsConsole.plan.view" if view == "plan" else "omsConsole.view3d && omsConsole.view3d.vp")
+    assert list(last_poses(pg)) == names
+    frustums_seen(pg, view, poses)
+
+
+def test_the_cameras_of_another_client_s_update_are_drawn_and_replaced_until_switched_off(
         site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/ui/" + frag(map="attic", view="plan"))
-    until(pg, "omsConsole.lastCamera && omsConsole.lastCamera.name === 'a2'")
-    # away from the map's origin, whose axes are drawn over a camera
-    for name, view, T in (("a3", "plan", pose(80, 1.2, -0.8)), ("a4", "3d", pose(100, 1.6, -1.2))):
-        pg.click(f"#tabs button[data-view='{view}']")
-        doc = site.commit("attic", [name], [T])  # with no action of the operator
-        until(pg, f"omsConsole.lastCamera.name === '{name}' && !omsConsole.lastCamera.stale",
-              timeout=20)
-        assert pg.evaluate("() => omsConsole.lastCamera.pose.T") == doc["inputs"][-1]["T_map_cam"]
-        until_at(pg, doc["updated_at"])
+    until(pg, "omsConsole.lastCameras.length === 3")
+    six = [f"b{i}" for i in range(6)]
+    doc = site.commit("attic", six, SIX)  # with no action of the operator
+    until(pg, "omsConsole.lastCameras.length === 6 && !omsConsole.lastCameras[0].stale", timeout=20)
+    until_at(pg, doc["updated_at"])
+    poses = [i["T_map_cam"] for i in doc["inputs"]]
+    assert last_poses(pg) == dict(zip(six, poses, strict=True))
     for view in ("plan", "3d"):
-        camera_drawn(pg, view, last=True)
-        assert "last camera: that of the map's last update" in pg.locator("#view .legend").inner_text()
-        pg.click(f"[data-key='{view}-last-open']")
+        if view == "3d":  # from above at a slant, its boxes and names off: each frustum by itself
+            pg.click("#tabs button[data-view='3d']")
+            until(pg, "omsConsole.view3d && omsConsole.view3d.orbit")
+            pg.evaluate("() => { const v = omsConsole.view3d; v.setShown('boxes', false); "
+                        "v.setShown('labels', false); "
+                        "v.orbit = { target: [2, 1.5, 1], yaw: -90, pitch: 60, distance: 6 }; v.draw(); }")
+        drawn_last(pg, view, six, poses)
+        assert pg.locator(".last-switch").inner_text().split("\n")[-1].startswith("6 cameras, ")
+        assert "last camera, of an image of the map's last update: its frustum" in pg.locator(
+            "#view .legend").inner_text()
+        # each selected by a click inside its frustum as drawn; then the panel shows its image
+        canvas = pg.locator(f"canvas[data-key='{view}-canvas']")
         panel = pg.locator("#side .last-panel")
-        panel.get_by_text("Last camera: a4").wait_for()
-        assert re.search(r"position x, y, z\s+[^\n]*±", panel.inner_text())
+        for name, T in zip(six, poses, strict=True):
+            x, y = on_screen(pg, view, T).mean(axis=0)
+            canvas.click(position={"x": float(x), "y": float(y)})
+            panel.get_by_role("heading", name=name).wait_for()
+            assert re.search(r"position x, y, z\s+[^\n]*±", panel.inner_text())
+            assert panel.locator("[aria-pressed='true']").inner_text().startswith(name)
         assert "last_camera" not in pg.url and "select" not in urlsplit(pg.url).fragment
         pg.click(f"[data-key='{view}-last-open']")  # chosen again: closed
+        panel.wait_for(state="detached")
+
+    # a second update, one of its images rejected: they replace the six
+    more = [pose(100, 0.4, 2.2), pose(0, 3.0, -0.6), pose(45, 2.2, 2.6, tilt_deg=45)]
+    doc = site.commit("attic", ["c0", "c1", "c1"], more)
+    assert [i["status"] == "rejected" for i in doc["inputs"]].count(True) == 1
+    placed = [i for i in doc["inputs"] if i["status"] != "rejected"]
+    until(pg, "omsConsole.lastCameras.length === 2 && !omsConsole.lastCameras[0].stale", timeout=20)
+    until_at(pg, doc["updated_at"])
+    for view in ("3d", "plan"):
+        drawn_last(pg, view, ["c0", "c1"], [i["T_map_cam"] for i in placed])
+        assert "2 cameras of 3 images" in pg.locator(".last-switch").inner_text()
+    pg.click("[data-key='plan-last-open']")
+    rows = pg.locator("#side .last-panel [data-key^='item-last-']")
+    rows.nth(2).wait_for()
+    assert [r.split(" · ")[0] for r in rows.all_inner_texts()] == ["c0", "c1", "c1"]
+    assert sum("rejected" in r for r in rows.all_inner_texts()) == 1
+    pg.click("[data-key='plan-last-open']")
 
     def gone() -> None:
         for view in ("plan", "3d"):
@@ -812,8 +908,9 @@ def test_the_camera_of_another_client_s_update_is_drawn_and_moves_on_until_switc
             pg.wait_for_timeout(500)
             assert not pg.locator(f"[data-key='{view}-last']").is_checked()
             assert marks(pg, f"{view}-canvas", LAST_RGB).sum() == 0, view
-            assert "last camera:" not in pg.locator("#view .legend").inner_text()
+            assert "last camera" not in pg.locator("#view .legend").inner_text()
 
+    pg.click("#tabs button[data-view='3d']")
     pg.click("[data-key='3d-last']")  # off in one view: gone from both
     gone()
     assert "last_camera=off" in urlsplit(pg.url).fragment
@@ -824,10 +921,127 @@ def test_the_camera_of_another_client_s_update_is_drawn_and_moves_on_until_switc
     pg.wait_for_timeout(2500)
     assert not [u for _, u in page.requests if urlsplit(u).path.startswith("/api/jobs")]
     pg.click("[data-key='3d-last']")
-    camera_drawn(pg, "3d", last=True)
-    camera_drawn(pg, "plan", last=True)
+    until(pg, "omsConsole.lastCameras.length === 2")
+    for view in ("3d", "plan"):
+        for index in (0, 1):
+            camera_drawn(pg, view, last=True, index=index)
     assert "last_camera" not in pg.url
     assert writes_of(page) == [] and page.errors == []
+
+
+def test_moving_turning_and_zooming_a_view_leaves_each_frustum_on_its_map_points(
+        site: Site, page: Page) -> None:
+    """The defect this guards against: a mark whose place, direction or size in the map follows
+    the point of view. Where a frustum is expected is computed here from the pose of the job."""
+    doc = site.commit("lab", ["m0", "m1", "m2"], [SIX[1], SIX[2], SIX[3]])
+    poses = [i["T_map_cam"] for i in doc["inputs"]]
+    pg = page.open(f"{site.url}/ui/" + frag(map="lab", view="plan"))
+    until_at(pg, doc["updated_at"])
+    until(pg, "omsConsole.lastCameras.length === 3")
+
+    def drag(canvas: Any, dx: float, dy: float, shift: bool = False) -> None:
+        box = canvas.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        if shift:
+            pg.keyboard.down("Shift")
+        pg.mouse.move(x, y)
+        pg.mouse.down()
+        pg.mouse.move(x + dx, y + dy, steps=4)
+        pg.mouse.up()
+        if shift:
+            pg.keyboard.up("Shift")
+        pg.mouse.move(box["x"] + 5, box["y"] + 5)  # off every camera
+
+    def size() -> float:
+        """The drawn length of the first one's edges, pixels."""
+        at = on_screen(pg, view, poses[0]).reshape(8, 41, 2)
+        return float(np.linalg.norm(at[:, -1] - at[:, 0], axis=1).sum())
+
+    view = "plan"
+    canvas = pg.locator("canvas[data-key='plan-canvas']")
+    frustums_seen(pg, view, poses)
+    first, scale = size(), pg.evaluate("() => omsConsole.plan.view.scale")
+    drag(canvas, -60, 25)
+    frustums_seen(pg, view, poses)
+    assert abs(size() - first) < 1e-6
+    for wheel in (-240, 700):  # nearer, then farther than at first
+        pg.mouse.wheel(0, wheel)
+        pg.wait_for_timeout(200)
+        frustums_seen(pg, view, poses)
+        now = pg.evaluate("() => omsConsole.plan.view.scale")
+        assert now != scale
+        assert abs(size() / first - now / scale) < 1e-6
+
+    view = "3d"
+    pg.click("#tabs button[data-view='3d']")
+    until(pg, "omsConsole.view3d && omsConsole.view3d.vp")
+    canvas = pg.locator("canvas[data-key='3d-canvas']")
+    canvas.scroll_into_view_if_needed()
+    pg.evaluate("() => { const v = omsConsole.view3d; v.setShown('boxes', false); "
+                "v.setShown('labels', false); "
+                "v.orbit = { target: [2, 1.8, 1], yaw: -60, pitch: 50, distance: 5 }; v.draw(); }")
+    frustums_seen(pg, view, poses)
+    seen = [size()]
+    for move in (lambda: drag(canvas, 150, 40), lambda: drag(canvas, -400, -60),
+                 lambda: drag(canvas, 40, 30, shift=True), lambda: pg.mouse.wheel(0, 500),
+                 lambda: pg.mouse.wheel(0, -400)):
+        before = pg.evaluate("() => omsConsole.view3d.orbit")
+        move()
+        pg.wait_for_timeout(200)
+        assert pg.evaluate("() => omsConsole.view3d.orbit") != before
+        frustums_seen(pg, view, poses)
+        seen.append(size())
+    assert seen[4] < 0.75 * seen[3] and seen[5] > 1.4 * seen[4]  # farther: smaller; nearer: larger
+    assert page.errors == []
+
+
+@pytest.fixture(scope="module")
+def walled(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
+    """A map of one dense grey wall, x = 1 m, with a camera on its far side."""
+    x, y, z = (a.ravel() for a in np.meshgrid([0.98, 1.0], np.arange(-1.2, 1.2, 0.01),
+                                              np.arange(0, 2, 0.01)))
+    backend = FakeBackend()
+    backend.cloud = Cloud(np.column_stack([x, y, z]).astype(np.float32),
+                          np.full((len(y), 3), 90, np.uint8), np.zeros(len(y), np.uint32))
+    backend.objects = []
+
+    def build(s: Site) -> None:
+        s.commit("wall", ["other way"], [pose(-90, 1.0, 0.1)])  # the map's bounds hold the wall
+        s.commit("wall", ["behind"], [pose(90, 1.6, -0.1, 1.0)])
+
+    with serve(Path(tmp_path_factory.mktemp("walled")) / "data", backend, build) as s:
+        yield s
+
+
+def test_in_3d_a_camera_behind_a_wall_is_seen_through_it_fainter(walled: Site, page: Page) -> None:
+    from PIL import Image
+
+    pg = page.open(f"{walled.url}/ui/" + frag(map="wall", view="3d"))
+    until(pg, "omsConsole.lastCameras.length === 1 && omsConsole.view3d && omsConsole.view3d.vp")
+    T = pg.evaluate("() => omsConsole.lastCameras[0].pose.T")
+    until(pg, "/[1-9]\\d* points/.test(document.getElementById('view').innerText)")
+
+    def along(yaw: float) -> Any:
+        """The colours along its edges, seen from the side ``yaw`` of the map's x axis."""
+        pg.evaluate("(yaw) => { const v = omsConsole.view3d; v.setPointSize(8); "
+                    "v.orbit = { target: [1.3, 0, 1], yaw, pitch: 5, distance: 3.5 }; v.draw(); }", yaw)
+        pg.wait_for_timeout(300)
+        shot = np.asarray(Image.open(io.BytesIO(pg.locator(
+            "canvas[data-key='3d-canvas']").screenshot())).convert("RGB")).astype(int)
+        at = np.round(on_screen(pg, "3d", T)).astype(int)
+        # of each point's neighbours, the one most of the camera's hue
+        near = [shot[y - 2:y + 3, x - 2:x + 3].reshape(-1, 3) for x, y in at]
+        return np.array([n[np.argmax(n[:, 2] - n[:, 0])] for n in near])
+
+    strong = {yaw: _near(along(yaw)[None], LAST_RGB, 40)[0].mean() for yaw in (0, 180)}
+    clear, hidden = max(strong, key=strong.__getitem__), min(strong, key=strong.__getitem__)
+    assert strong[clear] > 0.8 and strong[hidden] < 0.1, strong
+    seen = along(hidden)
+    # behind the grey wall: its hue is seen, fainter than on the other side
+    assert np.mean(seen[:, 2] - seen[:, 0] > 40) > 0.8
+    assert np.median(seen[:, 2]) < 0.8 * LAST_RGB[2]
+    assert along(clear)[:, 2].mean() > np.mean(seen[:, 2]) + 40
+    assert page.errors == []
 
 
 LIGHT = {"health", "maps", "summary", "jobs"}  # polled (ui.md §9)
@@ -849,12 +1063,12 @@ def _kind(path: str) -> str | None:
 def test_a_session_stays_within_the_reference_session(site: Site, page: Page) -> None:
     pg = page.open(f"{site.url}/ui/" + frag(map="yard", view="plan"))
     until_at(pg, site.updated_at("yard"))
-    until(pg, "omsConsole.lastCamera")
+    until(pg, "omsConsole.lastCameras.length === 3")
     before = site.http.get("/api/jobs?map=yard").json()["jobs"][0]["job_id"]
     pg.wait_for_timeout(1000)
     made = site.commit("yard", ["y3"])  # a commit of another client while the page shows the map
     until_at(pg, made["updated_at"])
-    until(pg, "omsConsole.lastCamera.name === 'y3'")
+    until(pg, "omsConsole.lastCameras.map((c) => c.name).join() === 'y3'")
     pg.click("#tabs button[data-view='3d']")
     pg.wait_for_timeout(5000)
     assert page.errors == []
@@ -868,8 +1082,8 @@ def test_a_session_stays_within_the_reference_session(site: Site, page: Page) ->
         assert kind in LIGHT | HEAVY | {"job"}, url
         if kind == "jobs":
             assert parse_qs(parts.query)["limit"] == ["50"], url
-            assert parse_qs(parts.query)["map"] == ["yard"], url  # the last camera's (ui.md §14)
-        if kind == "job":  # the last camera's, and the map's job while it runs (ui.md §9)
+            assert parse_qs(parts.query)["map"] == ["yard"], url  # the last cameras' (ui.md §14)
+        if kind == "job":  # the last cameras', and the map's job while it runs (ui.md §9)
             assert parts.path.rsplit("/", 1)[1] in (before, made["job_id"]), url
         if kind in ("grid", "summary"):  # the default grid: no parameter
             assert parts.query == "", url

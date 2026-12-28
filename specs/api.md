@@ -33,7 +33,7 @@ server.sh --status | --stop
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
 * **Responses.**
-  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.1"`), except
+  * Every JSON response carries `schema` (the schema version, e.g. `"oms/3.2"`), except
     `/api/openapi.json`, which is an OpenAPI document.
   * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
     diagnostic request telemetry for operators and profilers, and is the stated exception to
@@ -191,6 +191,7 @@ With `O3-jobs` a job commits once, after fusion.
   | Field | Meaning |
   | --- | --- |
   | `name` | The frame's name. |
+  | `camera_id` | Optional (oms/3.2). The `camera_id` the request gave for the frame, whatever the frame's `status`. For a frame with a committed pose, the camera is the one of that id in the map summary's `cameras`. Absent in a job stored before oms/3.2. |
   | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state), `kept_at_prior` or `rejected` (Kept at prior and Choosing a status, below). |
   | `reason` | Null for `registered` and `provisional`. Set for `rejected` and `kept_at_prior`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `prior_conflict`, `duplicate` or `unusable_image`; for `rejected` only, also `depth_inconsistent` (oms/2.16, Depth consistency, below) and `rotation_inconsistent` (oms/2.22, map.md §4, Repair). |
   | `inliers` | Number of inliers. |
@@ -1009,9 +1010,9 @@ it, and no other object was moved.
      12, it is the second that shows the cup's place empty. The cup is then no object of the map:
      its record is `struck`, or already dropped when an earlier of these updates struck it.
 2. **The cameras of an update's images** (§4, Inputs). The second job's `inputs` holds four
-   entries, one for each of photos 10–13 in the order sent, each with its `status` and, unless
-   `rejected`, its `T_map_cam` and sigmas. No entry is about photos 1–9. An update of one image has
-   one entry.
+   entries, one for each of photos 10–13 in the order sent, each with its `camera_id`, its `status`
+   and, unless `rejected`, its `T_map_cam` and sigmas. No entry is about photos 1–9. An update of
+   one image has one entry.
 3. **The cameras of images, with the map left as it is** (§6). `POST /api/maps/office/locate` with
    photos 12 and 13, sent between the two updates, answers `frames` with two entries in the order
    sent, each `located` with its `T_map_cam` and sigmas. No job is made; `updated_at`, the
