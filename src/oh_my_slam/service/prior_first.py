@@ -746,11 +746,13 @@ def _depth_image(fr: _Frame) -> tuple[NDArray[np.float32], Intrinsics] | None:
 
 
 def _input(fr: _Frame, pl: Placement | None, am: AnchoredMap | None = None) -> dict[str, Any]:
-    """The ``InputStatus`` of a frame: rejected by the checks (``pl`` None) or as placed; a
-    monocular keyframe's own depth scale from the floor check (``depth_scale``, map.md §2)."""
+    """The ``InputStatus`` of a frame: rejected by the checks (``pl`` None) or as placed; its
+    camera's id (oms/3.2); a monocular keyframe's own depth scale from the floor check
+    (``depth_scale``, map.md §2)."""
     if pl is None:  # rejected by the checks
         row = input_row(fr.work.name, "rejected", fr.reason, 0, None, None, None, None,
                         fr.scene_m, fr.duplicate_of)
+        row["camera_id"] = fr.work.camera_id
         link = body_link(fr, None, am)
         if link is not None:
             row["body_link"] = link
@@ -765,6 +767,7 @@ def _input(fr: _Frame, pl: Placement | None, am: AnchoredMap | None = None) -> d
                     pl.sigma_rot_deg, res, pl.scene_m, pl.duplicate_of, detail,
                     _depth_scale(am, pl), sent_residual(pl.T, fr.work.prior, fr.work.trust),
                     pl.inlier_floor_share)
+    row["camera_id"] = fr.work.camera_id
     got = stereo_scale(k)
     if got is not None:
         row["stereo_scale"] = got

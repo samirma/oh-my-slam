@@ -119,7 +119,7 @@ table.grid tr.flag td { background: #3a2a1f; }
 
 .swatch { display: inline-block; width: 1em; height: 1em; vertical-align: middle; border: 1px solid var(--text); margin-right: 4px; }
 .panel h3 { font-size: 1em; margin: 8px 0 4px; }
-.image-panel { border-left: 4px solid #00ff00; } /* the colour of its mark, plan.mjs PALETTE.image */
+.image-panel { border-left: 4px solid #00ff00; } /* the colour of its frustum, plan.mjs PALETTE.image */
 .last-panel { border-left: 4px solid #22d3ee; } /* PALETTE.last */
 .last-switch { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 

@@ -1,6 +1,6 @@
 // The input images (ui.md §13), with no page element: the cameras of the images the operator
 // located together, from the locate's answer and then from the job that adds them to the map, and
-// the plain words of their panel. The pose and the words of an image of a job serve the last camera too
+// the plain words of their panel. The pose and the words of an image of a job serve the last cameras too
 // (last_camera.mjs).
 
 import { degrees, metres } from './format.mjs';
@@ -58,9 +58,10 @@ export class LocatedImage {
   }
 
   // The camera as the views draw it, or null: stale once the map (`reads`, reads.mjs) has changed
-  // since its pose.
+  // since its pose, uncertain when its job kept it at its prior.
   mark(reads) {
-    return this.pose && { kind: 'image', id: this.name, name: this.name, pose: this.pose, camera: this.camera, stale: reads.stale(this.pose.at), uncertain: false };
+    return this.pose && { kind: 'image', id: this.name, name: this.name, pose: this.pose, camera: this.camera, lensKnown: true,
+      stale: reads.stale(this.pose.at), uncertain: this.pose.from === 'job' && this.input.status === 'kept_at_prior' };
   }
 }
 

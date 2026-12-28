@@ -7,9 +7,9 @@ console and the two reads it needs (api.md §10) are group **O11**, added in oms
 
 The console is a web page, served by `server.sh`, on which the **operator** (the person who runs
 the robot) checks the map the robot acts on: what it holds, how far its numbers can be
-trusted, what each update did to it and where the last one was seen from (§14), and what the
-service is doing. The operator also makes, extends and deletes maps on it (§12), and locates
-images in one (§13).
+trusted, what each update did to it and where the images of the last one were taken from (§14), and
+what the service is doing. The operator also makes, extends and deletes maps on it (§12), and
+locates images in one (§13).
 
 * **Not a second client.** The console adds no map feature. Everything it shows comes from the
   public API of api.md: the reads the skill's scripts use, the two operator reads (api.md §10)
@@ -19,8 +19,8 @@ images in one (§13).
   the update option of §13, each started by the operator; viewing changes nothing. It sends no
   frame analysis.
 * **Cameras.** The only cameras a view, list or panel shows are those of the images the operator
-  gives (§13) and that of the map's last update (§14; high_level_spec.md §5, Camera poses). The
-  map's keyframes appear only as counts and by name.
+  gives (§13) and the **last cameras**, those of the images of the map's last update (§14;
+  high_level_spec.md §5, Camera poses). The map's keyframes appear only as counts and by name.
 * **Not needed by the robot.** The service behaves the same whether the console is open or
   not, within the load bound of §9, until the operator uses an action of §12 or §13.
 * **Units.** Metres, degrees and seconds, with the unit written beside every number. Frames
@@ -51,7 +51,7 @@ images in one (§13).
   still works: reads of a map never need it (inference.md).
 * **Capability.** `GET /api/health` lists `O11` when `/ui/` and the operator reads are served.
   The console reads `capabilities` and disables, with the reason, a part whose group is
-  missing: the last camera (O3 or O3-jobs), locating images (O5), grid and points (O6), objects
+  missing: the last cameras (O3 or O3-jobs), locating images (O5), grid and points (O6), objects
   (O8), the actions of §12 and the update option of §13.
 * **Access.** As the API: the LAN is trusted, there is no authentication (api.md §1). The
   console gives no right the API does not: whoever can open it can already change a map through
@@ -94,8 +94,8 @@ images in one (§13).
 * **Raw body.** Every panel can show the JSON body it was drawn from, `schema` included. The
   base64 text of a binary array (`data`, api.schema.json `Binary`) may be cut to its first
   characters, with its full length stated beside it. The `T_map_cam` of a job's `inputs[]` is left
-  out, and the panel says so, but for the input images' own (§7, §13) and, in the last camera's
-  panel, that camera's own (§14). No other value is shortened or left out.
+  out, and the panel says so, but for the input images' own (§7, §13) and, in the last cameras'
+  panel, those of that update (§14). No other value is shortened or left out.
 * **Later minors.** A field the console does not know is shown in its panel by name with its
   raw value, and an enum value it does not know as that value; neither is dropped. Removing a
   field from a body never breaks the console: the row that showed it is absent.
@@ -130,15 +130,15 @@ The map seen from above: map +x to the right, +y up, as the bird's-eye image.
     passage to an unobserved side is marked, and each leaf's `polygon_m` is drawn, an intruding
     one highlighted;
   * **frontiers**: `centre_m` with `length_m`;
-  * **input images**: the camera of each image located (§13), a mark with a tick along its heading
-    (§6), its name, and an optional circle of radius `sigma_pos_m`;
-  * **last camera**: the camera of the map's last update (§14), with the same parts in a mark of
-    its own; its switch is that of §14;
+  * **input images**: the camera of each image located (§13), as its frustum (§15), with its
+    name and an optional circle of radius `sigma_pos_m`;
+  * **last cameras**: those of the map's last update (§14), with the same parts, their names by
+    §14, Names; their switch is that of §14;
   * the map origin with its axes, a scale bar, and optional 1 m lines.
 * **Labels.** A label that would overlap another is left out, and the legend says so. The input
-  images' cameras keep theirs first, in the order sent, then the last camera, passages, regions,
-  objects, surfaces and frontiers. The label of the selected item and of the one under the pointer
-  is always drawn.
+  images' cameras keep theirs first, in the order sent, then a last camera that is alone (§14,
+  Names), passages, regions, objects, surfaces and frontiers. The label of the selected item and of
+  the one under the pointer is always drawn.
 * **Accuracy.** An overlay is drawn within one screen pixel of its map position at every zoom. On
   the `image` base layer the overlays therefore lie on the footprints the bird's-eye image
   already draws.
@@ -168,32 +168,28 @@ The map in three dimensions, z up.
 * **Closer look.** On request, one more read at `voxel_m` 0.01 inside a 1 m cube centred on the
   selected object, or on the view's centre, drawn with the overview. One such box at a time. This
   is how an object to be grasped is checked.
-* **Input images.** The camera of each image located (§13) as a frustum from its `T_map_cam` and
-  the `fx`, `fy`, `cx`, `cy`, `width` and `height` it was sent with (distortion is not drawn), in
-  the colour of the plan view.
-* **Last camera.** The camera of the map's last update (§14) from its `T_map_cam`, in the colour
-  of the plan view: its position and direction only, as the plan's mark with a tick along its
-  optical axis. The mark keeps its size at every distance and is drawn over what hides it. It has
-  no frustum.
+* **Cameras.** Those of the images located (§13) and the last cameras (§14), as their frustums
+  (§15), in the colours of the plan view, with their names (a last camera's by §14, Names).
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
   z, in its `color`, with its label. `struck` records are hidden unless asked for.
 * **Layers.** The input images' cameras, the object boxes and the object labels are each switched
-  on or off (on by default), and the last camera by the switch of §14; what is hidden cannot be
-  picked and has no legend entry. The size of the points on the screen can be set, from 1 to 8 px.
+  on or off (on by default), and the last cameras by the switch of §14; what is switched off
+  cannot be picked and has no legend entry. The size of the points on the screen can be set, from
+  1 to 8 px.
 * **References.** The floor at `floor_z_m` as 1 m squares, and the map axes at the origin:
   x red, y green, z blue.
 * **Clip.** A height above which points are hidden, set in the browser with no request. By
   default, and with the slider fully raised, no point is hidden: the view shows the map's full
   height, also after it has grown taller.
 * **Moving about.** Orbit with z kept up, pan, zoom, a top view and a fit to the bounds. A
-  click selects an object or a camera (§14 when the last one is at an input image's place).
+  click selects an object or a camera (§15, Selecting).
 * **Another map.** Selecting another map clears everything of the previous one at once, in this
   view and in the plan, the cameras included, and fits the view to the new map's bounds when
   they are read. A commit of the same map leaves pan, zoom and orbit as they are, in both views.
 
 ## 6. Detail panels
 
-* **Camera pose**, of an input image (§13) and of the last camera (§14). `sigma_pos_m` and
+* **Camera pose**, of an input image (§13) and of a last camera (§14). `sigma_pos_m` and
   `sigma_rot_deg`, and from `T_map_cam`, with f, r and d the camera's z, x and y axes in the map
   frame:
   * position x, y, z, and height above the floor, z − the summary's `floor_z_m`;
@@ -226,12 +222,12 @@ The map in three dimensions, z up.
   * `focal_warnings` (oms/2.23), when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
-  (api.md §4): `name`, `status`, `reason`, `detail`, `inliers`, the sigmas, the prior
+  (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, `inliers`, the sigmas, the prior
   residuals (as placed and as sent), `inlier_floor_share`, `depth_scale`, `stereo_scale`,
   `body_link`, and the fields a reason brings (`min_distance_m`, `scene_distance_m`,
   `duplicate_of`, `depth_inconsistent_with`), and `group_seed` (oms/2.26), a null one with what
   it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
-  images' (§13): the last camera's pose is in its own panel (§14).
+  images' (§13): the last cameras' poses are in their own panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
@@ -270,13 +266,13 @@ The console must never slow the robot's client. These limits hold per open page.
 * **Light reads** are the only ones polled: health, the map list, the selected map's summary,
   the job list and the watched job.
   * Each is sent at most once every 2 s, and only while the part that shows it is open.
-  * For the last camera (§14), the open plan or 3-D view needs the job list of the selected map
+  * For the last cameras (§14), the open plan or 3-D view needs the job list of the selected map
     (`?map=<name>&limit=50`). One job list is polled at a time: that of an open dialog (§12) comes
     first.
   * Nothing is polled while the page is hidden.
   * After a failed poll the period doubles, up to 30 s, and returns to 2 s at the first
     success.
-* **The last camera's job** (§14) has ended, so it is read once: its answer is kept while its map
+* **The last cameras' job** (§14) has ended, so it is read once: its answer is kept while its map
   is selected. A failed read is sent again with the periods of a failed poll.
 * **Heavy reads** are those of a map's content: objects, grid, bird's-eye image and metadata, and
   points.
@@ -284,7 +280,7 @@ The console must never slow the robot's client. These limits hold per open page.
   * An answer is kept in the page, and the same read is not sent again while its `updated_at` is
     the map's current one (§3).
   * A map whose `created_at` changed was deleted and made again by another client. Nothing read
-    from the earlier one is kept, its input images (§13) and last camera (§14) included: the
+    from the earlier one is kept, its input images (§13) and last cameras (§14) included: the
     console says so and shows the new one.
   * After a commit the open part's heavy reads are sent again no more often than once every 5 s,
     and the points read no more often than once every 30 s. Until then the part is stale (§3).
@@ -307,16 +303,16 @@ The console must never slow the robot's client. These limits hold per open page.
 * **Theme.** A dark page on the background `#1d2027`, the one the objects' display colours are
   defined against (`README.md`, Display colours). The page's text has a contrast of at least
   4.5:1 with its background, and its controls and legend marks at least 3:1. The console's own
-  palette (grid states, the input images' cameras, the last camera, the two colour scales) is
+  palette (grid states, the input images' cameras, the last cameras, the two colour scales) is
   recorded in `README.md`.
 * **Grid states.** The colours of unknown, free and occupied cells differ pairwise by a
   contrast of at least 3:1.
 * **Over a base layer.** A base layer has light and dark places. Every mark, line and label
   drawn over one has an edge of the opposite lightness, so it reads on both.
 * **Never by hue alone.** In every view that draws them, states that matter are also told
-  apart by shape, fill or dash: an input image's camera and the last camera, whether each is
-  stale, whether the last camera's pose is `kept_at_prior`, partial extents, `struck` and `moved`
-  objects, drops, free cells whose floor was not observed, narrow passages.
+  apart by shape, fill or dash: an input image's camera and a last one, whether each is stale and
+  whether its pose is `kept_at_prior` (§15), partial extents, `struck` and `moved` objects, drops,
+  free cells whose floor was not observed, narrow passages.
 * **Legends.** Every layer and overlay that is on has its legend on the screen, with units.
 * **Numbers.** Lengths in metres with two decimals, three below 0.1 m; angles in degrees with
   one decimal; relative sigmas and shares as percentages with one decimal; durations in
@@ -362,7 +358,13 @@ They are tested in three ways.
   * the bird's-eye image's place and `updated_at` read from the PNG's own text metadata, also when
     a commit between the two reads gave the metadata read another `pixel_to_map` and `updated_at`;
   * heading, pitch, roll and height of §6, the near-vertical case included;
-  * an object's footprint and box corners, and an input image's frustum corners;
+  * an object's footprint and box corners;
+  * of §15: a frustum's apex and corners in the map from a pose and a lens, for a camera that looks
+    level, straight down, straight up and one that is rolled; the same corners whatever the pan,
+    zoom or orbit of the view; its edges in the plan, their length in step with the plan's scale;
+    each source of the lens, with a map of one camera and of several, with and without `camera_id`;
+    what a click selects inside one frustum, on its edge, beside it, and where several lie; the dash of
+    a camera that is stale, `kept_at_prior`, both and neither, and the fill of each kind;
   * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
     stays when another is selected, their `updated_at` and object counts equal, or when it is made
     again under its name (§9);
@@ -389,13 +391,16 @@ They are tested in three ways.
     and a missing answer, which draw nothing new; what clears them, all together, and what marks
     each stale, one that the job did not place beside others that it did included; the form emptied
     by the job's commit whatever is drawn by then, and kept when changed since;
-  * of §14: the job and the image chosen from a job list and a job, with rejected, failed,
-    cancelled and active jobs, a newest job that placed no image, a last input that was rejected,
-    and a job of a deleted map of the same name; each reason there is none, with the list or the
-    chosen job's read pending and failed, an empty list, and only jobs that did not commit; what a
-    click selects where both cameras are at one place; when it is stale and when `kept_at_prior`;
-    the raw body without the other images' poses; with the switch off no request for it, with it
-    on one read of each job and one job list polled at a time.
+  * of §14: the job chosen from a job list, with rejected, failed, cancelled and active jobs, a
+    newest job that placed no image, and a job of a deleted map of the same name; its cameras, one
+    for each image not `rejected`, in request order, also when a rejected image has the name of
+    another; all of them replaced by a newer job's; the panel's list, its choice of a placed and of
+    a rejected image, and what it shows after a newer update; the names written for one camera and
+    for several; the line beside the switch, with and without rejected images; each reason there is
+    none, with the list or the chosen job's read pending and failed, an empty list, and only jobs
+    that did not commit; when they are stale and when one is `kept_at_prior`; the poses in the raw
+    body of their panel and of the jobs view; with the switch off no request for them, with it on
+    one read of each job and one job list polled at a time.
 * **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
   missing), against the service with its offline mapper double:
   * every view draws with no script error and no refused load;
@@ -405,12 +410,16 @@ They are tested in three ways.
   * a map with neither an input image nor a last camera shows no camera in the plan, in 3-D or in
     a list; two images located together without the option show both cameras in both views and
     leave the map's `updated_at` as it was; with the option their job is in the jobs view, and
-    after the commit both poses drawn are the job's, with the last camera at the place of the last
-    image sent and the panel of each within reach; a rejected image shows its reason and no camera;
-  * after an update sent by another client the last camera is drawn in both views, with its legend
-    entry and panel, and the views show the new state; a second update moves both on, with no
-    action of the operator. Switched off in one view, the camera is gone from both, also after a
-    reload, until it is switched on;
+    after the commit both poses drawn are the job's, with a last camera at the place of each and the
+    panels of all within reach; a rejected image shows its reason and no camera;
+  * after an update of six images sent by another client six last cameras are drawn in both views,
+    with their legend entry and panel, each selectable in both, and the views show the new state; a
+    second update, with one of its images rejected, replaces them all by those of its other images,
+    with no action of the operator. Switched off in one view, the cameras are gone from both, also
+    after a reload, until they are switched on;
+  * panning and zooming the plan, and orbiting, panning and zooming in 3-D, leave every frustum on
+    the map points it had, those points projected as any other of the map;
+  * in 3-D a camera behind a wall is seen through it, fainter;
   * a frame name and a label that hold markup are shown as text;
   * a link restores its selection;
   * the requests of a session that only views are all `GET` and within the reference session of §9;
@@ -504,7 +513,7 @@ locate of api.md §6.
   nothing new is drawn. With the option on, a request that got no answer is told as one that may
   have started a job.
 * **Located.** The camera of every located image is drawn in the plan (§4) and in 3-D (§5), all in
-  one colour that no other mark has, each with its name (§4, Labels).
+  one colour that no other mark has, each with its name.
 * **Rejected.** The `reason` is told in plain words and nothing is drawn for that image.
 * **Panel.** With several images, a list gives every image of the request, in the order sent, with
   what came of it, and says how many were located. Choosing one in the list, or its camera in a
@@ -531,46 +540,80 @@ locate of api.md §6.
   its images' status, or by choosing another map. An error or a missing answer clears nothing.
   They are not part of the URL's fragment (§3).
 
-## 14. Last camera
+## 14. Last cameras
 
-The console shows where the camera of the selected map's last update stood (U10), whoever sent the
-update; normally it is the robot's.
+The console shows where the cameras of the selected map's last update stood (U10), one for each of
+its images, whoever sent the update; normally it is the robot's.
 
-* **Switch.** One control for the plan and the 3-D view, on by default, for every map. It is
-  kept in the URL's fragment (§3), so it survives a reload and goes with a shared link. Off,
-  the camera is not drawn, has no legend entry and no panel, and no request is sent for it.
+* **Switch.** One control for all of them, in the plan and in 3-D, on by default, for every map. It
+  is kept in the URL's fragment (§3), so it survives a reload and goes with a shared link. Off, the
+  cameras are not drawn and have no legend entry and no panel, and no request is sent for them.
 * **The update.** From the map's job list (api.md §10), the job with the latest `updated_at` among
   those that:
   * are `committed`: a rejected, failed or cancelled job gives no pose, and a dry run is no job;
   * placed an image: `statuses` counts at least one that is not `rejected`;
   * are of this map, not of a deleted one of the same name: their `updated_at` is not before the
     map's `created_at`.
-* **The image.** The last of that job's `inputs` (`GET /api/jobs/{id}`), in request order, that is
-  not `rejected`.
-* **One at a time.** The camera of a newer update replaces the one drawn, with no action of the
-  operator. No earlier camera, trail or list of them is shown.
-* **Drawing.** In the plan (§4) and in 3-D (§5), in a colour and a shape that no other mark has. A
-  `kept_at_prior` pose is drawn as less certain, in a way that differs from stale.
+* **The images.** Every one of that job's `inputs` (`GET /api/jobs/{id}`) that is not `rejected`,
+  each with a frustum of its own (§15): an update that placed six images shows six.
+* **Replaced together.** The cameras of a newer update replace all those drawn, at once, with no
+  action of the operator. None of an earlier update stays among them, and there is no trail or
+  list of earlier ones.
+* **Names.** One camera alone has its name written. Of several, only the selected one and the one
+  under the pointer have, so that many images do not cover the other labels.
 * **At an input image's place.** This is the normal result of adding located images to the map
-  (§13): their job is then the last update. Both cameras are drawn, each with its legend entry. The
-  last camera's mark is the larger in the plan and lies under the input image's there; in 3-D it
-  covers only the centre of the input image's frustum; so both are seen. A click where both
-  lie selects the input image's camera; the line beside the switch opens the last camera's panel.
-* **Panel.** Opened by selecting the camera in either view, or by the line beside the switch; the
-  selection is not part of the URL's fragment. It gives the image's name; its `status`, `reason`
-  and `detail` in plain words, and for `kept_at_prior` that the images did not confirm the pose;
-  the update's age since `updated_at`; a link to the job; and the camera pose with its sigmas
-  (§6).
-* **Stale.** The camera is marked stale while the map's current `updated_at` (§3) is later than
-  that of every job in the list it was chosen from, or while the newly chosen job is still being
+  (§13): their job is then the last update. Both cameras are drawn, each with its legend entry.
+* **Panel.** Opened by selecting a camera in either view, or by the line beside the switch; the
+  selection is not part of the URL's fragment.
+  * It gives the update's age since `updated_at` and a link to the job.
+  * When the update had several images, it lists them all in request order, each with its `status`,
+    a rejected one with its `reason` too. Choosing one shows its part and selects its frustum, if it
+    has one; until one is chosen, no part is shown. An image alone is shown without a list.
+  * An image's part gives its name; its `status`, `reason` and `detail` in plain words, and for
+    `kept_at_prior` that the images did not confirm the pose; and, unless it is `rejected`, the
+    camera pose with its sigmas (§6) and, where it applies, that the lens is not known (§15).
+  * When a newer update replaces the cameras, an open panel moves on to it, with no image chosen.
+* **Stale.** The cameras are marked stale while the map's current `updated_at` (§3) is later than
+  that of every job in the list theirs was chosen from, or while the newly chosen job is still being
   read.
-* **Beside the switch**, while it is on, one line gives the image's name and the update's age, and
-  opens the panel. When there is no last camera it says why, in plain words, by the first that
-  holds:
+* **Beside the switch**, while it is on, one line gives the number of cameras shown, the number of
+  images the update had when some were rejected, and the update's age, and opens the panel. When
+  there is no last camera it says why, in plain words, by the first that holds:
   * the map has no committed update yet (the map list does not name it);
   * the job list, or the chosen job, is not read yet or could not be;
   * the list is `truncated`, and no update among the map's 50 newest jobs placed an image;
   * the list holds committed jobs of this map, but none placed an image;
   * no update was committed in the last 24 hours, the time a job is kept (api.md §4). This is also
-    the reason when the list is empty or holds only jobs that did not commit. A camera goes away
-    when its job leaves the list.
+    the reason when the list is empty or holds only jobs that did not commit. The cameras go away
+    when their job leaves the list.
+
+## 15. Camera frustums
+
+Every camera the console draws, an input image's (§13) or a last one (§14), is drawn as its
+frustum, the same one in the plan (§4) and in 3-D (§5).
+
+* **Shape.** It is given in map coordinates. Its apex is the position in `T_map_cam` and its axes
+  are that pose's rotation; its opening is that of the lens (distortion is not drawn); its depth
+  along the optical axis is one length in metres, the same for every camera and every map.
+* **Lens.** The `fx`, `fy`, `cx`, `cy`, `width` and `height` of the camera that took the image:
+  * for an input image, the camera it was sent with;
+  * for a last camera, the record in the map summary's `cameras` that the input's `camera_id` names
+    (api.md §4). A job without `camera_id` (before oms/3.2) takes the map's camera when the map has
+    exactly one;
+  * when these give none, a nominal lens, and the panel and the legend say that the lens is not
+    known.
+* **Fixed in the map.** Moving, turning or zooming a view changes neither the pose of a frustum nor
+  its size in metres: it looks larger or smaller only as the map around it does. It has no least
+  size on the screen, and no part of it turns towards the viewer. Only the width of its lines, their
+  dashes and its label may be set in pixels.
+* **In the plan** it is seen from above: all its edges, projected on map x and y. A camera that
+  looks straight down or up thus shows the rectangle of its image around its position.
+* **In 3-D** it is drawn in perspective. What other things hide of it is drawn too, fainter, so a
+  camera behind a wall is still found.
+* **Told apart.** A last camera and an input image's differ in colour and in fill, so that both are
+  seen where they coincide. A stale camera and one whose pose is `kept_at_prior` each have a dash of
+  their own, and one that is both a third.
+* **Selecting.** A click anywhere on a frustum as drawn, its inside and its hidden part included,
+  selects that camera. Where several lie, an input image's comes before a last one, then the one
+  whose centre, the mean of its apex and four corners as drawn, is nearest to the click; the lists
+  of the panels (§13, §14) and the line beside the switch (§14) reach every one.

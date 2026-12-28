@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
+import { lookAt, multiply, perspective, project, projectSolid } from '../../src/oh_my_slam/service/ui/js/mat.mjs';
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 const close = (a, b, tol = 1e-9) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
@@ -113,13 +114,95 @@ test("an object's footprint and box corners, and a camera's frustum corners", ()
   assert.equal(g.footprint({ centre_m: [0, 0, 0], size_m: [2, 2, 2] })[0][0], 1);
   const cam = { fx: 100, fy: 100, cx: 50, cy: 40, width: 100, height: 80 };
   const fr = g.frustum(cam, T(LEVEL, [0, 0, 1]), 1);
-  assert.deepEqual(fr.centre, [0, 0, 1]);
+  assert.deepEqual(fr.apex, [0, 0, 1]);
   // the top-left corner: u = 0 (left: +y map), v = 0 (up: +z map), 1 m ahead (+x)
   close(fr.corners[0][0], 1);
   close(fr.corners[0][1], 0.5);
   close(fr.corners[0][2], 1.4);
   close(fr.corners[2][1], -0.5);
   close(fr.corners[2][2], 0.6);
+});
+
+test('a frustum stands at the pose: its apex there, its image rectangle 0.25 m along the optical axis, as wide as the lens', () => {
+  const cam = { fx: 500, fy: 400, cx: 330, cy: 230, width: 640, height: 480 };
+  const c = 0.6, s = 0.8;
+  const poses = {
+    level: T(LEVEL, [1, 2, 3]),
+    down: T([[0, -1, 0], [-1, 0, 0], [0, 0, -1]], [1, 2, 3]),
+    up: T([[0, 1, 0], [-1, 0, 0], [0, 0, 1]], [1, 2, 3]),
+    rolled: T([[0, 0, 1], [-c, s, 0], [-s, -c, 0]], [1, 2, 3]),
+  };
+  const dist = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  for (const [name, pose] of Object.entries(poses)) {
+    const f = g.frustum(cam, pose);
+    assert.deepEqual(f.apex, [1, 2, 3], name);
+    const axis = [0, 1, 2].map((i) => pose[i][2]);
+    for (const k of f.corners) close(k.reduce((sum, v, i) => sum + (v - f.apex[i]) * axis[i], 0), g.FRUSTUM_M, 1e-12);
+    close(dist(f.corners[0], f.corners[1]), 0.25 * 640 / 500, 1e-12);
+    close(dist(f.corners[1], f.corners[2]), 0.25 * 480 / 400, 1e-12);
+    const edges = g.frustumEdges(f);
+    assert.equal(edges.length, 8);
+    assert.deepEqual(edges.slice(4), g.rectangleSides(f));
+    // each corner is seen at its corner of the image
+    f.corners.forEach((k, i) => {
+      const d = k.map((v, a) => v - f.apex[a]);
+      const [x, y, z] = [0, 1, 2].map((col) => d.reduce((sum, v, row) => sum + v * pose[row][col], 0));
+      close(cam.cx + cam.fx * x / z, [0, 640, 640, 0][i], 1e-9);
+      close(cam.cy + cam.fy * y / z, [0, 0, 480, 480][i], 1e-9);
+    });
+  }
+  // straight down it is still a frustum in the plan: the rectangle around its apex
+  const down = g.frustum(cam, poses.down);
+  const outline = g.hull([down.apex, ...down.corners].map(([x, y]) => [x, y]));
+  assert.equal(outline.length, 4);
+  assert.equal(g.outside(outline, 1, 2), 0);
+});
+
+test('the outline of a frustum as drawn, and how far a point lies outside it', () => {
+  const square = g.hull([[0, 0], [10, 0], [5, 5], [10, 10], [0, 10], [5, 0]]);
+  assert.deepEqual(square.map((p) => p.join()).sort(), ['0,0', '0,10', '10,0', '10,10']);
+  assert.deepEqual([[5, 5], [10, 5], [13, 5], [13, 14], [-2, 0]].map(([x, y]) => g.outside(square, x, y)), [0, 0, 3, 5, 2]);
+  // seen edge on it is a line, or a point
+  const line = g.hull([[0, 0], [10, 0], [5, 0]]);
+  assert.deepEqual([[5, 0], [5, 2], [13, 4]].map(([x, y]) => g.outside(line, x, y)), [0, 2, 5]);
+  assert.equal(g.outside(g.hull([[1, 1], [1, 1]]), 4, 5), 5);
+});
+
+test('a frustum in 3-D: map points only, the same for every orbit, pan and zoom; what is picked is what is drawn', async () => {
+  const { View3d, cameraVertices } = await import('../../src/oh_my_slam/service/ui/js/view3d.mjs');
+  const cam = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
+  const of = (id, x, more = {}) => ({ kind: 'last', id, name: id, camera: cam, lensKnown: true, stale: false, uncertain: false, pose: { T: T(LEVEL, [x, 0, 1]) }, ...more });
+  const camera = of('a', 0);
+  const f = g.frustum(cam, camera.pose.T);
+  const { faces, lines } = cameraVertices([camera]);
+  // of each vertex: its map point, the other end of its edge, the side, the colour
+  const rows = (list) => Array.from({ length: list.length / 11 }, (_, i) => list.slice(i * 11, i * 11 + 11));
+  const corners = new Set([f.apex, ...f.corners].map(String));
+  for (const r of [...rows(faces), ...rows(lines)]) assert.ok(corners.has(String(r.slice(0, 3))) && corners.has(String(r.slice(3, 6))), String(r));
+  assert.equal(rows(lines).length, 8 * 6);
+  assert.equal(rows(faces).length, 6 * 3);
+  assert.equal(rows(cameraVertices([{ ...camera, kind: 'image' }]).faces).length, 0); // edges only
+  assert.equal(rows(cameraVertices([camera], { kind: 'last', id: 'a' }).lines).length, 12 * 6);
+  assert.equal(rows(cameraVertices([camera, of('b', 2)], { kind: 'last', id: 'a' }).lines).length, 20 * 6); // of two, the one chosen
+  assert.ok(rows(cameraVertices([of('a', 0, { stale: true })]).lines).length > 3 * 8 * 6); // the same frustum, dashed
+
+  // the view is no input of what is drawn: only the matrix of the frame changes
+  const view = Object.create(View3d.prototype);
+  const eyes = [[[3, 1, 2], [0, 0, 1]], [[-2, -2, 4], [0.5, 0, 0]], [[0.4, 1, 1.2], [0.1, 0, 1]], [[30, -10, 20], [0, 0, 1]]];
+  for (const [eye, target] of eyes) {
+    view.vp = multiply(perspective(0.9, 2, 0.02, 300), lookAt(eye, target, [0, 0, 1]));
+    const seen = view.onScreen(camera, 800, 400);
+    assert.equal(seen.length, 5);
+    [f.apex, ...f.corners].forEach((p, i) => { const want = project(view.vp, p, 800, 400); close(seen[i][0], want[0], 1e-9); close(seen[i][1], want[1], 1e-9); });
+  }
+
+  // partly behind the eye: cut at the near plane, never mirrored
+  const vp = multiply(perspective(0.9, 2, 0.02, 300), lookAt([0.1, 0, 1], [1, 0, 1], [0, 0, 1]));
+  const cut = projectSolid(vp, [f.apex, ...f.corners], g.frustumEdges(f), 800, 400);
+  assert.equal(cut.length, 4 + 4); // the corners ahead, and where the four rays cross the plane
+  for (const [x, y, z] of cut) assert.ok([x, y, z].every(Number.isFinite) && z >= -1 - 1e-6);
+  const behind = multiply(perspective(0.9, 2, 0.02, 300), lookAt([5, 0, 1], [6, 0, 1], [0, 0, 1]));
+  assert.deepEqual(projectSolid(behind, [f.apex, ...f.corners], g.frustumEdges(f), 800, 400), []);
 });
 
 test('a measured distance with its sigma and bearing', () => {
@@ -268,15 +351,6 @@ test('the 3-D view tells partial extents and the selection apart by dash and sha
   const grown = g.grownBox(box, 0.05);
   assert.deepEqual(grown.size_m, [1.1, 1.1, 1.1]);
   assert.deepEqual(box.size_m, [1, 1, 1]);
-  // the input image selected: a second image rectangle beyond its frustum
-  const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-  const image = { kind: 'image', id: 'f1', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I }, stale: false, uncertain: false };
-  const imageSegs = (opts) => lineArrays({}, [], { images: [image], ...opts })[0].length / 6 - 3;
-  assert.equal(imageSegs({}), 8);
-  assert.equal(imageSegs({ select: { kind: 'image', id: 'f1' } }), 12);
-  assert.equal(imageSegs({ images: [image, { ...image, id: 'f2' }], select: { kind: 'image', id: 'f1' } }), 20); // of two, the one chosen
-  // stale: the same frustum, dashed
-  assert.ok(imageSegs({ images: [{ ...image, stale: true }] }) > 3 * 8);
   const legend = legend3d().map(([, t]) => t).join(' | ');
   assert.ok(legend.includes('selected: a second outline') && legend.includes('extent partial: the end faces of that axis dashed'));
   // a toggle draws again with its legend; before the first update there is nothing to draw

@@ -199,6 +199,40 @@ def test_bare_frames_with_priors_are_kept_at_them(client: Client) -> None:
     assert (job["inputs"][0]["status"], job["inputs"][0]["reason"]) == ("rejected", "no_overlap")
 
 
+def test_each_input_names_the_camera_the_request_gave_it_whatever_its_status(
+        client: Client) -> None:
+    """api.md §4 ``camera_id`` (oms/3.2): on every status and in every state of the job; the
+    committed ones' cameras are in the map summary. A job stored before has none, and is valid."""
+    from oh_my_slam.service.schema import validate
+
+    fr, files = frames_for(client, [base_pose(0), base_pose(20)], tag="a")
+    fr[1]["camera_id"] = "arm"
+    job = client.update("m", fr, files, cameras={"cam": CAM, "arm": CAM})
+    assert [(i["status"], i["camera_id"]) for i in job["inputs"]] == [
+        ("registered", "cam"), ("registered", "arm")]
+    T = base_pose(20)
+    off = T.copy()
+    off[:3, 3] += [0.5, 0.0, 0.0]
+    fr, files = frames_for(client, [base_pose(180), T], tag="b", priors=[base_pose(180), off])
+    for f, cam in zip(fr, ("arm", "cam"), strict=True):
+        f["camera_id"] = cam
+    files["bad"] = b"not an image"
+    fr += [{"name": "a0", "image": "b0", "camera_id": "arm"},  # a name the map holds
+           {"name": "broken", "image": "bad", "camera_id": "cam"}]
+    want = [("kept_at_prior", None, "arm"), ("rejected", "prior_conflict", "cam"),
+            ("rejected", "duplicate", "arm"), ("rejected", "unusable_image", "cam")]
+    refused = client.update("m", fr, files, accept_if={"max_rejected_share": 0.2})
+    assert refused["state"] == "rejected"
+    job = client.update("m", fr, files)
+    for doc in (refused, job):
+        assert [(i["status"], i["reason"] if i["status"] == "rejected" else None, i["camera_id"])
+                for i in doc["inputs"]] == want
+    cameras = client.get("/api/maps/m", "MapSummary")["cameras"]
+    assert {i["camera_id"] for i in job["inputs"] if i["T_map_cam"] is not None} <= set(cameras)
+    before = {k: v for k, v in job["inputs"][0].items() if k != "camera_id"}
+    validate("InputStatus", before)
+
+
 def test_every_frame_with_a_prior_rejected_creates_no_map(client: Client) -> None:
     """map.md §1: the first update whose frames with a prior are all rejected is rejected
     ``prior_frames_rejected``; the first-camera rule never applies with priors."""

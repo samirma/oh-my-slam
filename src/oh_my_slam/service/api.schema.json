@@ -399,6 +399,11 @@
         "name": {
           "type": "string"
         },
+        "camera_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "oms/3.2. The camera_id the request gave for the frame, whatever its status. For a frame with a committed pose, the camera is the one of that id in the map summary's cameras. Absent in a job stored before oms/3.2."
+        },
         "status": {
           "enum": [
             "registered",

@@ -56,7 +56,7 @@ test('text has 4.5:1 on every background it is written on; controls and legend m
   assert.match(rule('.legend canvas'), /border:\s*1px solid var\(--control\)/);
   const marks = Object.entries(PALETTE).filter(([k]) => !['bg', 'unknown'].includes(k));
   for (const [k, c] of marks) atLeast(c, vars.bg, 3, `legend mark ${k}`);
-  // the two cameras' marks: their names are text, their colours no other mark's and no object's (§13, §14)
+  // the cameras' colours: their names are text, and they are no other mark's and no object's (§13, §14)
   const objects = readFileSync(new URL('../../src/oh_my_slam/segmentation/colors.py', import.meta.url), 'utf8');
   for (const mark of ['image', 'last']) {
     atLeast(PALETTE[mark], vars.bg, 4.5, `${mark} camera's name`);

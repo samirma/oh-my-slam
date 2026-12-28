@@ -71,7 +71,7 @@ test('the fragment is written and read back, whatever the names hold', () => {
   assert.equal(writeFragment({ map: 'm', view: 'plan' }), '#map=m&view=plan');
 });
 
-test("the last camera's switch goes with the link while it is off; absent or of another value, it is on", () => {
+test("the last cameras' switch goes with the link while it is off; absent or of another value, it is on", () => {
   assert.equal(writeFragment({ map: 'm', lastCamera: true }), '#map=m');
   assert.equal(writeFragment({ map: 'm', lastCamera: false }), '#map=m&last_camera=off');
   for (const [hash, on] of [['#map=m&last_camera=off', false], ['#last_camera=off', false], ['#map=m', true], ['', true], ['#map=m&last_camera=', true], ['#map=m&last_camera=on', true], ['#map=m&last_camera=OFF', true], ['#map=m&last_camera=%E0%A4%A', true]]) {
@@ -88,7 +88,7 @@ test('a link of before, with a version of the map, still opens the map', () => {
 });
 
 test('unknown keys and values a fragment cannot hold are ignored', () => {
-  // a kind the console does not know, or one of the two cameras, which are not part of a link (§13, §14)
+  // a kind the console does not know, or a camera drawn, which is not part of a link (§13, §14)
   for (const kind of ['keyframe', 'image', 'last']) {
     assert.equal(readFragment(`#map=m&select=${kind}:f1`).select, null);
     assert.equal(writeFragment({ map: 'm', select: { kind, id: 'f1' } }), '#map=m');

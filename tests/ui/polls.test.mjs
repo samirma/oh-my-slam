@@ -51,7 +51,7 @@ test('the light polls are never more than five, and every watched job is among t
   }
 });
 
-test('one job list is polled: that of the last camera in a view of the map, and first that of a dialog or of the jobs view', () => {
+test('one job list is polled: that of the last cameras in a view of the map, and first that of a dialog or of the jobs view', () => {
   const watched = { running: 'j1' };
   for (const [view, opts, names, list] of [
     ['plan', {}, ['health', 'maps', 'summary', 'jobs'], '/api/jobs?map=m&limit=50'],
@@ -66,7 +66,7 @@ test('one job list is polled: that of the last camera in a view of the map, and 
     assert.deepEqual(got.names, names, view);
     if (list) assert.equal(got.app.want.get('jobs').read(), list);
   }
-  // without the jobs of api.md no list is asked for the last camera
+  // without the jobs of api.md no list is asked for the last cameras
   const { app } = page({ view: 'plan' });
   app.health = { capabilities: ['O1', 'O5'] };
   app.syncPollers();

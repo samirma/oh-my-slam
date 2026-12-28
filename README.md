@@ -3753,8 +3753,8 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | Grid: free, floor not observed (0) | `#f1f3f6` | diagonal hatch |
   | Grid: occupied | `#e5484d` (3.5:1 against free, 3.4:1 against unknown) | |
   | Grid: drop (`floor_observed` 3) | `#845ef7` (3.8:1 against free, 3.1:1 against unknown) | cross hatch |
-  | Input image's camera (ui.md §13) | `#00ff00` | a diamond; dashed when stale |
-  | Last camera (ui.md §14) | `#22d3ee` (9.0:1) | a triangle, larger than the diamond and drawn under it; dotted when `kept_at_prior`, dashed when stale, dash-dotted when both |
+  | Input image's camera (ui.md §13) | `#00ff00` | its frustum in edges only |
+  | Last cameras (ui.md §14) | `#22d3ee` (9.0:1) | their frustums filled, translucent, and drawn under the input images' |
   | Weak scale in the status bar | `#ffb020` (8.9:1) | the word "weak" |
   | Control borders, legend mark edges | `#6b7382` (3.4:1; 3.0:1 on panels `#252932`) | |
 
@@ -3781,46 +3781,40 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   overview `voxel_m` L / 250 within 0.01–0.10 m, the closer look a 1 m cube at 0.01 m, the
   weak-scale bound 0.10, and the file budget 2 MiB.
 * **3-D drawing.** Hand-written WebGL 2 (`service/ui/js/view3d.mjs`, `mat.mjs`): nothing is
-  vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing
-  for the console. Points are drawn 3 px wide (1-8 px, a control of the view). An input image's
-  camera is a frustum 0.25 m deep, its lines solid, dashed when stale (0.03 m, gap 0.02 m), dotted
-  when `kept_at_prior` (0.006 m, gap 0.014 m), dash-dotted when both (0.04 m and 0.006 m, gaps
-  0.012 m; `CAMERA_DASH_3D`). The last camera is only its position and direction, drawn on the
-  labels' canvas over what hides it (`drawLastCamera`): the plan's triangle, 11 px, and a tick to
-  30 px along the optical axis as seen, pale and dashed as in the plan (`CAMERA_DASH`, `PALE`), in a
-  16 px ring when selected. Objects are boxes in their display colour: a
-  struck one's edges dotted (0.02 m every 0.07 m), a moved one with a dashed arrow (0.10 m every
-  0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels ending "(struck)" or
-  "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`). Both points reads,
-  the overview and the closer look, are sent again after a commit, at most every 30 s
-  (`reads.mjs` `MapReads.want`); until the new answer they show the earlier one, marked stale.
-  The overview's box is the summary's `bounds_m`, so its read waits for the summary read after
-  the commit: a commit that changes the bounds makes one read, not two.
+  vendored, so `service/ui/vendor/` does not exist and `THIRD_PARTY_LICENSES.md` lists nothing for
+  the console. Points are drawn 3 px wide (1-8 px, a control of the view). Objects are boxes in
+  their display colour: a struck one's edges dotted (0.02 m every 0.07 m), a moved one with a
+  dashed arrow (0.10 m every 0.15 m, a 0.1 m head) from `moved_from_m` to `centre_m`, their labels
+  ending "(struck)" or "(moved)", each in the 3-D legend (`geom.mjs` `dashes3d`, `movedArrow3d`).
+  Both points reads, the overview and the closer look, are sent again after a commit, at most every
+  30 s (`reads.mjs` `MapReads.want`); until the new answer they show the earlier one, marked stale.
+  The overview's box is the summary's `bounds_m`, so its read waits for the summary read after the
+  commit: a commit that changes the bounds makes one read, not two.
 * **Grid layers.** A grid layer is drawn unsmoothed as a texture of K × K pixels per cell, K 4
   up to 250 000 cells, 3 up to 1.5 million, else 2 (`geom.mjs` `layerScale`), so the state
   layer's dots, hatch and cross show at every grid size (`stateTexel`).
 * **Raw body and later minors** (ui.md §3). Every panel has a *Raw body*: the JSON it was drawn
   from, `schema` included (a detail panel: its record, then the whole body), written only when
-  opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400
-  characters is shortened, to its first 64 and its full length (`fields.mjs` `rawText`), and only
-  the `T_map_cam` of a job's `inputs[]` is left out, with a line saying so, but for the input
-  image's own and, in its panel, the last camera's (`withoutPoses`); no other value (a message, a name, a label) is ever shortened.
-  The plan and 3-D
-  views list their other bodies (map summary, grid header, bird's-eye metadata, points reads), each with every field, its `updated_at` and,
-  while a later commit is known and its own answer has not come, "(stale)" there and a stale note inside; the
-  camera panel, drawn from the summary, likewise. Fields the console does not know are rows or
-  table columns of their own, by name, in italics, with their raw value (a string as it is,
-  anything else as its JSON: never rounded or given a unit by the name's suffix,
-  `fields.mjs` `rawValue`). A body's own top-level fields are kept likewise in the panel drawn
-  from its lists: the objects (objects body), the jobs view, the service view for the map list, and each map's line of the map picker for
-  its entry (`panels.mjs` `unknownFields`, `main.mjs` `entryExtra`). A field removed from a body
-  removes its row or column, and a part that still cannot be drawn says so in that part while
-  the rest of the page works. In the two views a removed list (a grid's `passages`, `frontiers`
-  or `regions`, `surfaces`) is read as empty, and a record that
-  lacks a field it needs is left out of the drawing and of the picks, the rest drawn and
-  pickable; a summary without `bounds_m` fits the plan view to a 10 m square, has no 3-D floor
-  squares and no overview points read; an object without `color` is drawn in white
-  (`fields.mjs` `listOf`, `boundsOf`, `colourOf`; `view3d.mjs` `lineArrays`).
+  opened; only the base64 `data` of a binary array (api.schema.json `Binary`) over 400 characters
+  is shortened, to its first 64 and its full length (`fields.mjs` `rawText`), and only the
+  `T_map_cam` of a job's `inputs[]` is left out, with a line saying so, but for the input images'
+  own and, in the last cameras' panel, those of that update (`withoutPoses`); no other value (a
+  message, a name, a label) is ever shortened. The plan and 3-D views list their other bodies (map
+  summary, grid header, bird's-eye metadata, points reads), each with every field, its `updated_at`
+  and, while a later commit is known and its own answer has not come, "(stale)" there and a stale
+  note inside; the camera panel, drawn from the summary, likewise. Fields the console does not know
+  are rows or table columns of their own, by name, in italics, with their raw value (a string as it
+  is, anything else as its JSON: never rounded or given a unit by the name's suffix, `fields.mjs`
+  `rawValue`). A body's own top-level fields are kept likewise in the panel drawn from its lists:
+  the objects (objects body), the jobs view, the service view for the map list, and each map's line
+  of the map picker for its entry (`panels.mjs` `unknownFields`, `main.mjs` `entryExtra`). A field
+  removed from a body removes its row or column, and a part that still cannot be drawn says so in
+  that part while the rest of the page works. In the two views a removed list (a grid's `passages`,
+  `frontiers` or `regions`, `surfaces`) is read as empty, and a record that lacks a field it needs
+  is left out of the drawing and of the picks, the rest drawn and pickable; a summary without
+  `bounds_m` fits the plan view to a 10 m square, has no 3-D floor squares and no overview points
+  read; an object without `color` is drawn in white (`fields.mjs` `listOf`, `boundsOf`, `colourOf`;
+  `view3d.mjs` `lineArrays`).
 * **Keyboard** (ui.md §10). Every control is a button, link, select, input or summary, reached
   by Tab with a 2 px `#ffcf5c` focus ring (3:1 or more on every background). The two views'
   canvases take the focus too: in the plan view the arrows pan by 50 px, + and - zoom about the
@@ -3841,10 +3835,20 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a located camera's position and height
   carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
   height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
-* **Last camera** (ui.md §14). `last_camera.mjs` holds the logic: the image of the map's last
-  update is found in the map's job list and that one job, whose `updated_at` is its commit's; the
-  service has no read or field for it. `last_switch.mjs` is the switch of both views, on by
-  default; off, neither read is sent for it.
+* **Camera frustums** (ui.md §15), in both views: 0.25 m deep. Their lines are solid, dashed when
+  stale, dotted when `kept_at_prior`, dash-dotted when both; in 3-D the dash is 0.03 m with a gap of
+  0.02 m, the dot 0.006 m with 0.014 m, and dash-dotted 0.04 m and 0.006 m with gaps of 0.012 m. A
+  selected one has a second image rectangle, 1.3 times as far from the apex, in the selection's
+  colour. The nominal lens is 4:3 with a horizontal field of view of 60°. Lines are 1.5 px wide in
+  the plan and 2 px in 3-D, on a dark edge. A last camera is filled to 25 % in the plan and, since
+  several faces lie behind each other, 10 % a face in 3-D; what something hides in 3-D is drawn at
+  40 % of its opacity. A click selects a frustum inside its outline or up to 3 px beside it.
+* **Last cameras** (ui.md §14). `last_camera.mjs` holds the logic: the images of the map's last
+  update are found in the map's job list and that one job, whose `updated_at` is its commit's; the
+  service has no read for them, and one field, the input's `camera_id`. An update by a camera new
+  to the map is drawn once a summary as new as its commit gives the lens (or cannot be read); until
+  then it counts as being read. `last_switch.mjs` is the
+  switch of both views, on by default; off, neither read is sent for them.
 * **Changing maps and locating images** (ui.md §12, §13). `images.mjs` (headers, cameras),
   `compose.mjs` (checks, request, split, following) and `located.mjs` (the located cameras, then
   their job) hold the logic; `image_form.mjs` (what both forms share), `update_form.mjs`,
@@ -3875,8 +3879,8 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   24 objects; from the navigation's start (the page's `performance.now()`) to the plan view
   drawn with all its objects takes at most 3 s. The frames are placed at their priors while that map is built (`tests.fakes.service.placed_at_priors`):
   their random textures share no feature. Last run on 2026-12-28 on the serving machine, on the
-  console and tests of oms/3.1 (with Playwright in an environment of its own, the project's venv
-  untouched): all 16 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
+  console and tests of oms/3.2 (with Playwright in an environment of its own, the project's venv
+  untouched): all 18 tests pass. In the run of 2026-12-20 the first view of that map came about 0.1 s after the navigation's start
   on the loopback.
 * **Why the console is specified as it is.** The reasons behind the requirements of ui.md and
   api.md §10 (the requirements themselves are stated there; this table only records why):
@@ -3887,7 +3891,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   | D2 | The console creates, updates and deletes maps and cancels jobs, on an explicit action only. | The operator has to tend maps without a command line (the console was read-only in oms/2.20's first form). The skill stores positions and object ids, so a write behind its back can break what it holds: hence the confirmations and the warning of active jobs. The service has no authentication, so the console opens nothing the API did not. |
   | D3 | The map list is back, as a read (`GET /api/maps`). | A page cannot choose a map it cannot list. It was removed because the skill never called it; the skill still does not need it. |
   | D4 | A job list. | A rejected job commits nothing, so no other read tells of it; it is the first thing an operator looks for. |
-  | D5 | The only cameras shown are those of the images the operator gives and that of the map's last update. | The operator asks where those images stand, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second is read from that update's own job: no read or field is added for it, and it goes away with the job. |
+  | D5 | The only cameras shown are those of the images the operator gives and those of the images of the map's last update. | The operator asks where those images stand, and from where the map was last updated. An answer gives a camera pose only for an image of its own request (high_level_spec.md §5), so the second are read from that update's own job, and go away with it: no read is added for them. One field is, the input's `camera_id`: a map can hold several cameras, and the job did not say which took an image. |
   | D6 | Same service, same port, under `/ui/`; the API stays under `/api/`. | One entry point and one address to give a person. No second process to start, and no cross-origin rule to open. |
   | D7 | Static files, no build step, nothing fetched from outside, vendored code only. | The robot's LAN may be offline, and the repository has no JavaScript toolchain to maintain. |
   | D8 | No new bird's-eye option. The overlays lie on what the image already draws. | The removed layers option stays removed; the coincidence is itself a check of `pixel_to_map`. |

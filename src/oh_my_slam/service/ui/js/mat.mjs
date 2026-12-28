@@ -89,6 +89,18 @@ export function orbitKey(o, key, shift = false) {
   }
 }
 
+// A convex solid of the map as drawn on a width x height screen: its corners `points` projected,
+// and where one of its `edges`, [from, to] pairs, passes the view's near plane, the point there; none
+// when it lies all behind that plane.
+export function projectSolid(m, points, edges, width, height) {
+  const ahead = (p) => (m[2] + m[3]) * p[0] + (m[6] + m[7]) * p[1] + (m[10] + m[11]) * p[2] + m[14] + m[15]; // from that plane
+  const cuts = edges.filter(([a, b]) => ahead(a) > 0 !== ahead(b) > 0).map(([a, b]) => {
+    const t = ahead(a) / (ahead(a) - ahead(b));
+    return a.map((v, i) => v + t * (b[i] - v));
+  });
+  return [...points.filter((p) => ahead(p) > 0), ...cuts].map((p) => project(m, p, width, height)).filter(Boolean);
+}
+
 // A map point through a view-projection matrix onto a width x height screen: [sx, sy, depth],
 // null behind the camera.
 export function project(m, p, width, height) {
