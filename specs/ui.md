@@ -207,7 +207,7 @@ The map in three dimensions, z up.
   with `sigma_polygon_m`, `centre_m` with `sigma_centre_m`, `width_m` with `sigma_width_m`, and
   `jambs_m` with `sigma_jambs_m` (when those sigma fields are present).
 * **Camera model.** The summary's record of a camera, which has no position: intrinsics, image
-  size, `distortion`, `depth_scale_m` and `height_above_floor_m` with `height_sigma_m`.
+  size, `distortion` and `height_above_floor_m` with `height_sigma_m`.
 
 ## 7. Jobs view
 
@@ -222,15 +222,15 @@ The map in three dimensions, z up.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
   (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, `inliers`, the sigmas,
   `inlier_floor_share`, `depth_scale`, and the fields a reason brings (`min_distance_m`,
-  `scene_distance_m`, `duplicate_of`, `depth_inconsistent_with`), a null one with what
-  it means. Its `T_map_cam` is not shown, in the row or in the raw body, but for the input
-  images' (§13): those of the last update are in the last cameras' panel (§14).
+  `scene_distance_m`, `duplicate_of`), a null one with what it means. Its `T_map_cam` is not shown,
+  in the row or in the raw body, but for the input images' (§13): those of the last update are in
+  the last cameras' panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
 * **Quality report.** `accepted` and `failed_checks` first, then every field of `quality`
-  (map.md §4), numbers with their units, and its lists (`rotation_pairs`, `depth_pairs`,
-  `suspect_keyframes`, `height_inconsistent`, `floor_inconsistent`) as tables.
+  (map.md §4), numbers with their units, and its lists (`rotation_pairs`,
+  `height_inconsistent`) as tables.
 * **Texts.** The plain words for each value of a job's state, an input's `status`, `reason` and
   `detail`, `failed_checks`, a locate's `reason`, an object's `state` and a passage's `kind` are
   data, one JSON file of the console. Every value the schema lists has an entry (§11).
@@ -465,8 +465,8 @@ a request of the public API, sent only when the operator uses the control that n
   camera gets an id of its own values, so it never conflicts with one the map holds.
 * **What the images must share.** The form says in plain words that images alone place a camera:
   each must overlap the map or another image that does, and the rest are rejected (api.md §4,
-  `no_overlap`). For a new map it says that only the largest group of images that overlap
-  each other is kept.
+  `no_overlap`). For a new map it says that the largest group of images that overlap each
+  other starts the map, and that images nothing joins to it are rejected.
 * **Labels.** Optional, as api.md §3.
 * **Check first.** The dry run shows each image's prediction in one short plain line,
   whether the update would be accepted, and what to try. Mark each `prediction_uncertain`

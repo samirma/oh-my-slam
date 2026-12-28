@@ -1,4 +1,4 @@
-"""oms/2.16: depth consistency rejects frames, not updates (map.md §4 "Resolution",
+"""Depth consistency rejects frames, not updates (map.md §4 "Resolution",
 "Whole-update rejection", "Suspect stored keyframes"; api.md §4 "Depth consistency").
 
 The decision (``standpoint.depth_resolve``) on hand-made pairs: one contradicting frame goes
@@ -29,7 +29,7 @@ from tests.unit.test_service_prior_first import CAM, client, dry, frames_for  # 
 def _counts(r: float | None) -> DepthCounts:
     """One way of a pair: 1000 points agreeing or contradicting at ratio ``r`` (below the
     agreement threshold, at least ``CONTRADICTION_MIN_POINTS`` contradict: a supported
-    contradiction, oms/2.19); None: too few counted points (an unmeasured direction)."""
+    contradiction); None: too few counted points (an unmeasured direction)."""
     if r is None:
         return DepthCounts(1000, 5, 0, 0, 995)
     return DepthCounts(1000, round(1000 * r), 1000 - round(1000 * r), 0, 0)
@@ -146,7 +146,7 @@ def test_contradictors_that_disagree_or_contradict_others_mark_nothing() -> None
     assert resolve(split, new).mark == {}
     # n3 also contradicts s3: it supports no mark, two frames are left
     assert resolve([*pairs, P("n3", "s3", 0.5)], new).mark == {}
-    # a re-registered or newly stored keyframe is never marked
+    # a keyframe this job stored is never marked
     assert resolve(pairs, new, fixed=FIXED - {"k_s0"}).mark == {}
 
 
@@ -157,11 +157,11 @@ def test_plan_depth_rerun_rounds(tmp_path: Any, monkeypatch: pytest.MonkeyPatch)
     """``plan_depth_rerun`` applies a round: marks and unmarks keyframes, forces the rejected
     frames for the next registration; ends without a change. A round that would cross the share
     (frames rejected, for a contradiction or as dependents, over the frames registered in the
-    first registration) or that is pending at the run limit is not applied: the update is rejected whole and the round reported ``applied``
-    false (its rows, its marks in ``depth_pending``)."""
+    first registration) or that is pending at the run limit is not applied: the update is
+    rejected whole and the round reported ``applied`` false (its rows, its marks in ``depth_pending``)."""
     am = AnchoredMap(tmp_path / "m")
     am.keyframes = [Keyframe(k, f"s{i}", "cam", an.Intrinsics(1, 1, 0, 0, 2, 2), np.eye(4), 0.0,
-                             0.0, "fused", None, "sensor") for i, k in enumerate(("k_s0", "k_s1"))]
+                             0.0, "sensor") for i, k in enumerate(("k_s0", "k_s1"))]
     plans: list[Any] = []
     monkeypatch.setattr(sp, "depth_plan", lambda m, pls: plans.pop(0))
     pls = [Placement(f"n{i}", "registered", inliers=40 + i) for i in range(8)]
@@ -226,8 +226,8 @@ def test_a_monocular_frame_resting_on_a_rejected_frame_goes_with_it() -> None:
     assert res.contradict == {"n2"}
 
 
-def test_a_re_registered_keyframe_counts_as_stored_but_never_votes() -> None:
-    """A stored keyframe the job re-registered (in ``stored``, not ``fixed``): a failing pair
+def test_a_keyframe_the_job_stored_counts_as_stored_but_never_votes() -> None:
+    """A keyframe the job stored before this round's frames (in ``stored``, not ``fixed``): a failing pair
     with it rejects the new frame; it is never marked, and a suspect-test frame failing with
     it still supports a mark of another keyframe."""
     pairs, new = _suspect_case()
@@ -289,7 +289,7 @@ def test_one_bad_frame_is_rejected_alone_and_the_rest_commits(
 def test_most_of_the_update_contradicting_rejects_it_whole(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Two of three frames contradict: no consistent part remains (more than half), the update
-    is rejected ``depth_inconsistent`` as before oms/2.16, nothing commits."""
+    is rejected ``depth_inconsistent``, nothing commits."""
     fr, files = frames_for(client, [base_pose(30.0 * k) for k in range(6)], tag="s")
     before = client.update("m", fr, files, cameras={"cam": CAM})["updated_at"]
     _corrupt(monkeypatch, {"t0", "t1"})
@@ -336,7 +336,7 @@ def test_a_stored_keyframe_contradicted_by_a_look_is_marked_suspect(
     now = state(client.service.store)
     am = AnchoredMap.load(now.mapper)
     kf = next(k for k in am.keyframes if k.name == "b4")
-    assert kf.suspect == {"contradicted_by": by} and not kf.reference() and kf.usable()
+    assert kf.suspect == {"contradicted_by": by} and not kf.reference()
     client.get("/api/maps/m/grid?cell_m=0.1", "Grid")
     assert client.service.derived is not None
     meta = client.service.derived.get(now).meta

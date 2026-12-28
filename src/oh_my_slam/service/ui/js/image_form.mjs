@@ -1,12 +1,12 @@
 // What the update form (ui.md §12) and the form that locates an image (§13) share: a dialog whose
-// content outlives it, with images, their names, their orientation, one camera a size, a camera
-// height and priors. What it computes is in images.mjs and compose.mjs.
+// content outlives it, with images, their names, their orientation, one camera a size and a
+// camera height. What it computes is in images.mjs and compose.mjs.
 
 import * as fmt from './format.mjs';
 import { button, h, keptDetails } from './dom.mjs';
 import { Modal, jobList, redraw } from './dialogs.mjs';
 import { cameraGroups, focalFrom35, fovFromFocal, imageInfo, knownCameras, proposeCamera, sizeSent } from './images.mjs';
-import { activeJobs, chooseCameras, frameNames, parseHeight, parsePriors, say } from './compose.mjs';
+import { activeJobs, chooseCameras, frameNames, parseHeight, say } from './compose.mjs';
 import { words } from './fields.mjs';
 
 const HEAD_BYTES = 256 * 1024; // enough for the headers of nearly every image
@@ -29,7 +29,6 @@ export class ImageForm {
     this.refused = []; // files that could not be added, with why
     this.upright = true;
     this.choices = new Map(); // camera group key -> choice (images.mjs proposeCamera)
-    this.priors = null; // {file, priors, problems}
     this.text = { height: '', sigma: '' };
     this.edited();
   }
@@ -97,9 +96,7 @@ export class ImageForm {
     const problems = [];
     const given = frameNames(this.items.map((i) => i.file.name));
     const names = this.items.map((i, k) => (i.name === null ? given[k] : i.name.trim()));
-    const prior = given.map((n) => (this.priors ? this.priors.priors.get(n) ?? null : null));
-    // a pose of the priors file is that of the pixels as stored: such an image is never turned
-    const turned = this.items.map((i, k) => this.upright && !(prior[k] && prior[k].T_map_cam) && i.info.orientation !== 1);
+    const turned = this.items.map((i) => this.upright && i.info.orientation !== 1);
     const sizes = this.items.map((i, k) => sizeSent(i.info, turned[k]));
     const groups = cameraGroups(this.items.map((i, k) => ({ width: sizes[k][0], height: sizes[k][1], focal35: i.info.focal35 })));
     const known = this.knownCameras();
@@ -116,15 +113,10 @@ export class ImageForm {
     if (names.includes('')) problems.push(this.t('image_name_missing'));
     else if (new Set(names).size < names.length) problems.push(this.t('image_name_repeated'));
     for (const [key, why] of chosen.problems) problems.push(`${key.split('|')[0]}: ${this.t(why)}`);
-    if (this.priors) {
-      problems.push(...this.priors.problems.slice(0, 5).map((p) => `${this.priors.file}: ${p}`));
-      if (!this.priors.problems.length && this.items.length && !prior.some(Boolean)) problems.push(this.t('priors_match_none'));
-    }
     if (height.problem) problems.push(this.t(height.problem));
     const idOf = new Map(groups.flatMap((g) => g.members.map((k) => [k, chosen.ids.get(g.key)])));
-    return { problems, given, names, posed: prior.some((p) => p && p.T_map_cam), prior, turned, groups, height: height.height, sigma: height.sigma,
-      cameras: chosen.cameras, known,
-      frames: names.map((name, k) => ({ name, cameraId: idOf.get(k), prior: prior[k] })) };
+    return { problems, given, names, turned, groups, height: height.height, sigma: height.sigma,
+      cameras: chosen.cameras, known, frames: names.map((name, k) => ({ name, cameraId: idOf.get(k) })) };
   }
 
   // The cameras the map holds.
@@ -205,15 +197,6 @@ export class ImageForm {
       h('label', {}, this.t('height_label'), ' ', this.field('height', { inputmode: 'decimal' })), ' ', h('label', {}, this.t('sigma_label'), ' ', this.field('sigma', { inputmode: 'decimal' })));
   }
 
-  priorsPicker() {
-    return h('label', {}, this.t('priors_label'), ' ', h('input', { type: 'file', accept: 'application/json,.json', 'data-key': 'form-priors', onchange: async (e) => {
-      const [file] = e.target.files;
-      if (file) this.priors = { file: file.name, ...parsePriors(await file.text()) };
-      e.target.value = '';
-      this.changedContent();
-    } }));
-  }
-
   // The files refused, and the turning of photos stored on their side.
   refusedNote() {
     return this.refused.length ? h('div', { class: 'error' }, this.t('images_refused'), h('ul', {}, this.refused.map((r) => h('li', {}, r)))) : null;
@@ -231,7 +214,7 @@ export class ImageForm {
       h('span', { class: 'about' },
         h('input', { type: 'text', value: item.name ?? g.names[k], 'data-key': `form-name-${k}`, 'aria-label': this.t('image_name_label', { file: item.file.name }), autocomplete: 'off', spellcheck: 'false', disabled: busy,
           oninput: (e) => { item.name = e.target.value; this.changedContent(); } }),
-        h('span', { class: 'muted' }, `${sizeSent(item.info, g.turned[k]).join(' × ')} px · ${megabytes(item.file.size)}${g.prior[k] ? ` · prior ${g.prior[k].trust}` : ''}`),
+        h('span', { class: 'muted' }, `${sizeSent(item.info, g.turned[k]).join(' × ')} px · ${megabytes(item.file.size)}`),
         status ? h('span', { class: 'words' }, status.text) : null),
       button(this.t('image_remove'), () => this.remove([item]), { 'data-key': `form-remove-${k}`, 'aria-label': `${this.t('image_remove')} ${item.file.name}`, disabled: busy }));
   }
@@ -258,14 +241,6 @@ export class ImageForm {
         c.mode === 'fov' ? h('p', { class: 'warn' }, input('fov', this.t('camera_fov_label')), ' ', this.t('camera_guess')) : null,
         c.mode === 'manual' ? h('p', { class: 'numbers' }, input('fx', 'fx (px)'), input('fy', 'fy (px)'), input('cx', 'cx (px)'), input('cy', 'cy (px)'), input('distortion', this.t('camera_distortion_label'))) : null);
     }));
-  }
-
-  // The priors file read; `some` tells that the images it does not name go without.
-  refreshPriors(el, g, some = null) {
-    const have = g.prior.filter(Boolean).length;
-    redraw(el, this.priors ? [this.priors.file, have, g.prior.length] : null, () => (this.priors ? [
-      h('p', {}, this.t('priors_read', { file: this.priors.file, have, of: g.prior.length }), ' ', button(this.t('priors_remove'), () => { this.priors = null; this.changedContent(); }, { 'data-key': 'form-priors-remove' })),
-      some && have && have < g.prior.length ? h('p', { class: 'warn' }, some) : null] : []));
   }
 
   // The jobs an update of `map` would share the worker with, the robot's included

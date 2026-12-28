@@ -1,4 +1,4 @@
-"""``Job.focal_warnings`` (api.md §4, oms/2.23): a camera whose stated focal length disagrees with
+"""``Job.focal_warnings`` (api.md §4): a camera whose stated focal length disagrees with
 the one a multi-view engine estimates by itself. It suggests checking the calibration and changes
 nothing else: no intrinsics, check or status reads it."""
 

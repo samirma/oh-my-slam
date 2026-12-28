@@ -11,7 +11,6 @@
   "status": {
     "registered": "Registered: the images placed this frame.",
     "provisional": "Provisional: registered, not yet fused into the map.",
-    "kept_at_prior": "Kept at its prior: the images did not confirm the pose sent.",
     "rejected": "Rejected: the frame is not in the map and its image is not kept."
   },
   "reason": {
@@ -20,67 +19,42 @@
     "plain": "because the image is too plain (little texture).",
     "too_close": "because the scene is too close to the camera.",
     "blur": "because the image is blurred.",
-    "prior_conflict": "because its pose prior conflicts with what the images show.",
     "duplicate": "because the same name or image is already in the request or the map.",
     "unusable_image": "because the image does not decode or is not its camera's size.",
     "depth_inconsistent": "because its depth contradicts the map's other keyframes.",
     "rotation_inconsistent": "because the images contradict its turn against the others, or nothing verified it."
   },
   "detail": {
-    "no_image_pose": "The images gave no pose for it.",
-    "loose_image_pose": "The image pose was too loose to confirm the prior.",
-    "conflict_unsupported": "Its images conflict with the prior without enough support to reject it.",
     "floor_not_judged": "The floor check did not judge it."
+  },
+  "input_null": {
+    "reason": "it was not rejected",
+    "detail": "no remark",
+    "sigma_pos_m": "no pose",
+    "sigma_rot_deg": "no pose",
+    "inlier_floor_share": "no pose fitted to points, or no floor in the map"
   },
   "contribution": {
     "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent or floor_inconsistent, which withhold that content.",
     "provisional": "Its pose is in the map; its content (points, occupancy, heights, objects) enters with its fusion.",
     "content_withheld": "It keeps its pose and counts for free-by-rule cells, but its content (points, occupancy, heights, objects) is left out.",
-    "kept_at_prior": "It contributes only free-by-rule grid cells (the floor where the robot stood and its near blind disc), until a later job's images confirm it.",
-    "too_close": "With a metric prior it still contributes at its prior pose, never as scale evidence: its detections to object records and detection_votes and, from a depth image, its depth points to the cloud, occupancy and heights. With a drifting prior it contributes only free-by-rule grid cells. The input status does not say which prior it had.",
-    "conflict_unsupported": "It contributes nothing to the map, not even free-by-rule cells, until a later job's images confirm it.",
     "rejected": "It contributes nothing to the map."
   },
   "failed_checks": {
     "max_residual_m": "The update would move what the map already holds by more than the accept_if limit.",
     "max_gauge_shift_m": "The map frame would shift more than the accept_if limit.",
-    "max_displacement_m": "A new image would be placed farther from the pose sent with it (or from where its own image puts it) than the accept_if distance limit.",
-    "max_displacement_deg": "A new image would be turned more from the pose sent with it (or from where its own image puts it) than the accept_if angle limit.",
-    "max_prior_disagreement_deg": "The priors disagree with the images by more than the accept_if angle limit.",
+    "max_displacement_m": "A new image would be placed farther from where the image itself puts it than the accept_if distance limit.",
+    "max_displacement_deg": "A new image would be turned more from how the image itself puts it than the accept_if angle limit.",
     "max_rejected_share": "Too large a share of the frames was rejected.",
-    "hard_limit": "A hard limit of the service refused the update.",
-    "prior_frames_rejected": "Frames with metric priors were rejected on the map's first update.",
-    "priors_not_level": "The poses sent are not level: their z axis is not the direction the photos show as up.",
+    "hard_limit": "No image of the update could be placed in the map.",
     "rotation_inconsistent": "The images contradict the committed rotations between frames beyond the limit.",
     "depth_inconsistent": "The new frames' depth contradicts the map's keyframes."
-  },
-  "prior_gravity_state": {
-    "level": "The poses sent are level: {angle} from the gravity the photos show (limit {limit}).",
-    "tilted": "The poses sent are {angle} from level (limit {limit}), by the gravity {agreeing} of {frames} photos show. A map made with them would be tilted.",
-    "weak": "The first poses may not be level: they are {angle} from the gravity the photos show (limit {limit}), but only {agreeing} of {frames} photos agree, too few to be sure.",
-    "unchecked": "This map is probably tilted: its first poses are {angle} from the gravity one photo showed (limit {limit}). It was made before such poses were refused."
-  },
-  "body_link_state": {
-    "used": "Used: the body link constrained this frame's pose.",
-    "unused": "Unused: the body link did not constrain this frame's pose."
-  },
-  "body_link_reason": {
-    "from_unknown": "Its from frame is not known to the map.",
-    "from_unconfirmed": "Its from frame is not confirmed by the images.",
-    "from_no_mount": "Its from frame has no camera mount.",
-    "stale_mount": "This frame's camera mount is stale.",
-    "from_stale_mount": "The from frame's camera mount is stale.",
-    "from_moving": "The from frame was not standing.",
-    "no_match": "The two images matched too little.",
-    "inconsistent": "The images' relative rotation disagrees with the link's.",
-    "engine": "The engine that placed the frame uses no body links."
   },
   "locate_reason": {
     "no_overlap": "The image shows too little of what the map holds, so no place in the map fits it. Take it where the map has images, or check that this is the right map.",
     "few_features": "The image has too little detail to match. Aim at a place with more detail, with more light.",
     "plain": "The image is too plain (bare wall, floor or ceiling). Aim at a place with more detail.",
     "blur": "The image is blurred. Hold the camera still and take it again.",
-    "prior_conflict": "No place that fits the image is near the pose given in the priors file. Check that pose, or locate the image without it.",
     "depth_inconsistent": "The depth sent with the image contradicts every place that would fit it."
   },
   "object_state": {
@@ -98,34 +72,27 @@
   },
   "predicted": {
     "registered": "Will be placed in the map",
-    "provisional": "Will be placed in the map",
-    "kept_at_prior": "Will be kept at the pose you sent, unconfirmed",
     "rejected": "Will be rejected"
   },
   "predicted_reason": {
-    "no_overlap": "it shares too little with the other images",
+    "no_overlap": "it shares too little with the map's images",
     "few_features": "it shows too little detail to match",
     "plain": "it is too plain (little texture)",
     "too_close": "it was taken too close to the scene",
     "blur": "it is blurred",
-    "prior_conflict": "its pose disagrees with what the images show",
     "duplicate": "its name or picture is already in the map or in this list",
     "unusable_image": "it does not decode, or is not its camera's size",
     "depth_inconsistent": "its depth contradicts the other images",
     "rotation_inconsistent": "how it is turned against the others could not be verified"
   },
   "advice": {
-    "turning": "No poses came with the images. If the camera turned on the spot, there is no baseline (no distance between the views) and the images alone cannot place it: take steps between the photos, or send a priors file with the camera's poses.",
     "overlap": "Take photos that share more of the scene: each should show at least half of what the one before it shows. When adding to a map, include some views of places the map already has.",
     "texture": "Some images show too little to match (bare walls, floors, darkness): aim at places with detail, with more light.",
     "blur": "Some images are blurred: hold the camera still for each photo.",
     "too_close": "Some images were taken too close to what they show: step back.",
-    "priors": "The poses sent disagree with the images: check that each pose belongs to its image, that it is the camera's optical frame (x right, y down, z forward) in a map frame with z up, and that its sigmas are honest.",
-    "level_map": "Correct the poses: the frame they are given in is tilted. Its z axis must point up, against gravity. The direction the photos show as up is prior_gravity.up in the quality report. Without poses, the photos alone level a new map.",
-    "level_camera": "Correct the poses: every camera points higher or lower than its pose says. Check the angle at which the camera is mounted on the robot. The direction the photos show as up, seen from each camera's heading, is prior_gravity.up in the quality report. Without poses, the photos alone level a new map.",
     "duplicate": "Some images are already in the map, by name or by content: remove them, or give them new names.",
     "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them.",
-    "depth": "Some images contradict the depth of the others: check the camera's focal length and the poses.",
+    "depth": "Some images contradict the depth of the others: check the camera's focal length.",
     "camera": "The images contradict each other's rotation: check the focal length, above all when it is a guess, and leave out photos of repeated patterns."
   },
   "write": {
@@ -159,13 +126,15 @@
     "images_clear": "Remove all",
     "images_parts": "This is more than the service takes in one request, so it is sent in about {parts} updates, one after another, each once the one before has committed. Keep this page open and visible until the last one is sent. It stops at the first that fails.",
     "images_upright": "Turn photos upright ({count})",
-    "images_upright_help": "The service uses the pixels as the file stores them and ignores the camera's rotation tag, so an untouched portrait photo would be mapped lying on its side. Now turned (and compressed again): {count}. A photo with a pose in the priors file is never turned: its pose is that of the stored pixels.",
+    "images_upright_help": "The service uses the pixels as the file stores them and ignores the camera's rotation tag, so an untouched portrait photo would be mapped lying on its side. Now turned (and compressed again): {count}.",
     "image_name_label": "Name of {file}",
     "image_name_missing": "Each image needs a name.",
     "image_name_repeated": "Two images have the same name: give each its own.",
     "image_remove": "Remove",
     "order_label": "Order",
     "order_help": "The order matters: where images disagree, a later one wins over an earlier one.",
+    "images_share": "Only the images tell where each camera stood: each image must overlap the map, or another image that does. The others are rejected.",
+    "images_share_new": "In a new map, only the largest group of images that overlap each other, directly or through others, is kept.",
     "order_natural": "By file name",
     "order_reversed": "By file name, reversed",
     "camera_title": "Camera",
@@ -183,19 +152,11 @@
     "camera_numbers": "fx and fy must be numbers above 0, cx and cy numbers.",
     "camera_distortion": "the distortion must be 4 to 8 numbers, or empty.",
     "camera_fov": "the field of view must be from 10 to 170 degrees.",
-    "height_title": "Camera height (gives the map its size in metres)",
-    "height_help": "Without poses, a map's size in metres is only estimated from the images. If every photo was taken with the camera at the same known height above the floor, and the floor is in view, give that height.",
+    "height_title": "Camera height (gives a new map its size in metres)",
+    "height_help": "Without it, a new map's size in metres is only estimated from the images, and later images do not correct it. If every photo was taken with the camera at the same known height above the floor, and the floor is in view, give that height.",
     "height_label": "Height above the floor, metres",
     "sigma_label": "Its uncertainty (1 sigma), metres",
     "height_invalid": "The camera height must be a number above 0 and its uncertainty 0 or more, given together with a height.",
-    "priors_title": "Camera poses (priors), optional",
-    "priors_turning": "Images from a camera that only turned on the spot are usually rejected without poses: with no distance between the views there is no baseline to measure depth from. Move between the photos, or give the poses.",
-    "priors_help": "A JSON file: an object of image file name to pose, for example {\"img1.jpg\": {\"trust\": \"metric\", \"T_map_cam\": [[…], […], […], [0, 0, 0, 1]], \"sigma_pos_m\": 0.03, \"sigma_rot_deg\": 1}}. T_map_cam is the pose of the camera (x right, y down, z forward) in the map frame (z up), in metres.",
-    "priors_label": "Priors file",
-    "priors_read": "{file}: {have} of {of} images have a prior.",
-    "priors_some": "The images without a prior are placed by the images alone.",
-    "priors_match_none": "The priors file names none of these images: its names must be the file names, with their endings.",
-    "priors_remove": "Remove the priors",
     "labels_label": "Objects to look for besides the usual ones, optional (one a line, or between commas)",
     "labels_help": "Text such as \"fire extinguisher\". The map keeps them for its later updates.",
     "labels_invalid": "At most 64 labels, each of 1 to 64 characters.",
@@ -252,7 +213,6 @@
     "locate_camera_help": "The pose found depends on the focal length. The best source is a calibration, then the focal length the photo itself records (EXIF, a rounded number that can be 8 % off), then a guess.",
     "locate_height_title": "Camera height, optional",
     "locate_height_help": "The height of the camera above the floor, if you know it. It helps to tell apart places that look alike.",
-    "locate_prior_title": "Camera pose (prior), optional",
     "locate_go": "Locate",
     "step_locating": "The service is locating the images…",
     "locate_refused": "Nothing was located. {error}",
@@ -268,7 +228,6 @@
     "located_pose_stays": "The pose shown is still the one the image was located at.",
     "located_stale": "Stale: the map has changed since this pose.",
     "located_ambiguous": "Not certain: another place in the map also fits this image, {distance} and {angle} away from this pose.",
-    "located_ambiguous_prior": "That other place does not agree with the pose given in the priors file.",
     "located_ambiguous_locate": "This is what the location said, before the image was added.",
     "located_pose_locate": "Camera pose, located in the map of {at}",
     "located_pose_job": "Camera pose, as added to the map of {at}",

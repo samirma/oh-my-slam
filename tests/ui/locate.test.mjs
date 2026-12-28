@@ -14,7 +14,7 @@ const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api
 const at = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
 const camera = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
-const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, inlier_ratio: 0.6, ambiguity: null, rivals: [], consistent_with_prior: null, height_consistent: null };
+const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, inlier_ratio: 0.6, ambiguity: null, rivals: [], height_consistent: null };
 const rejected = { ...located, status: 'rejected', reason: 'no_overlap', T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null };
 const queued = { job_id: 'j1', map: 'room', state: 'queued', inputs: null, quality: null, error: null, updated_at: null };
 const input = { name: 'a.jpg', status: 'registered', reason: null, detail: null, T_map_cam: at(5), sigma_pos_m: 0.01, sigma_rot_deg: 0.2 };
@@ -35,13 +35,13 @@ const staleAt = (i, n) => i.mark(seen(n)).stale;
 const told = (i, stale = false) => locatedLines(texts, i, stale).map((l) => l.text).join(' | ');
 
 test('the request: the map alone with the option off, update_map with it on; no labels, the frame as an update\'s', () => {
-  const frame = { name: 'a.jpg', cameraId: 'c1', prior: { trust: 'none' } };
+  const frame = { name: 'a.jpg', cameraId: 'c1' };
   const given = { cameras: { c1: camera }, height: 1.2, sigma: 0.05 };
-  const sent = { cameras: { c1: camera }, frames: [{ name: 'a.jpg', image: 'image0', camera_id: 'c1', prior: { trust: 'none' }, height_above_floor_m: 1.2, height_sigma_m: 0.05 }] };
+  const sent = { cameras: { c1: camera }, frames: [{ name: 'a.jpg', image: 'image0', camera_id: 'c1', height_above_floor_m: 1.2, height_sigma_m: 0.05 }] };
   assert.deepEqual(locateRequest([frame], { ...given, update: false }), sent);
   assert.deepEqual(locateRequest([frame], { ...given, update: true }), { ...sent, update_map: true });
   // a camera the map holds is named, not sent
-  assert.deepEqual(locateRequest([{ name: 'a', cameraId: 'robot', prior: null }], {}), { frames: [{ name: 'a', image: 'image0', camera_id: 'robot' }] });
+  assert.deepEqual(locateRequest([{ name: 'a', cameraId: 'robot' }], {}), { frames: [{ name: 'a', image: 'image0', camera_id: 'robot' }] });
   // every field is one the schema knows
   const known = (def, doc) => Object.keys(doc).forEach((k) => assert.ok(schema.$defs[def].properties[k], `${def}.${k}`));
   for (const update of [false, true]) {
@@ -81,8 +81,6 @@ test('an ambiguity warns in plain words with the distance and the angle to the o
   const i = image({ ...located, ambiguity: { pos_m: 2.345, rot_deg: 178.26 } });
   const line = locatedLines(texts, i).find((l) => l.tone === 'warn');
   assert.match(line.text, /another place in the map also fits this image, 2\.35 m and 178\.3° away|2\.34 m and 178\.3° away/);
-  assert.doesNotMatch(told(i), /priors file/);
-  assert.match(told(image({ ...located, ambiguity: { pos_m: 2, rot_deg: 1, outside_prior: true } })), /does not agree with the pose given/);
 });
 
 test('the pose is stale once the map has changed since it was located', () => {
@@ -90,7 +88,7 @@ test('the pose is stale once the map has changed since it was located', () => {
   assert.deepEqual([staleAt(i, 2), staleAt(i, 3), staleAt(i, 4)], [false, false, true]);
   assert.match(told(i, true), /Stale: the map has changed since this pose/);
   assert.doesNotMatch(told(i), /Stale/);
-  assert.deepEqual([i.mark(seen(4)).kind, i.mark(seen(4)).name, i.mark(seen(4)).camera, i.mark(seen(4)).uncertain], ['image', 'a.jpg', camera, false]);
+  assert.deepEqual([i.mark(seen(4)).kind, i.mark(seen(4)).name, i.mark(seen(4)).camera], ['image', 'a.jpg', camera]);
 });
 
 test('the job commits: its pose is drawn, of the instant of its commit, also for an image the locate rejected; the ambiguity stays the locate\'s', () => {
@@ -110,9 +108,9 @@ test('the job commits: its pose is drawn, of the instant of its commit, also for
     assert.match(told(i), /a\.jpg was added to the map\..*Registered: /);
     assert.equal(/This is what the location said, before/.test(told(i)), result !== rejected);
   }
-  const kept = image(located, { ...queued, state: 'committed', updated_at: AT(4), inputs: [{ ...input, status: 'kept_at_prior', reason: 'no_overlap' }] });
-  assert.deepEqual(drawn(kept), [5, AT(4), 'job']);
-  assert.match(told(kept), /Kept at its prior/);
+  const unfused = image(located, { ...queued, state: 'committed', updated_at: AT(4), inputs: [{ ...input, status: 'provisional' }] });
+  assert.deepEqual(drawn(unfused), [5, AT(4), 'job']);
+  assert.match(told(unfused), /Provisional: /);
 });
 
 test('a job that ends without a pose of the image: not added, with why; the pose located stays, the job\'s is never drawn', () => {

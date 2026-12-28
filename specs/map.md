@@ -10,12 +10,11 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **How it is fixed.** By one frame of that update: the first, in canonical name order (§2, Match
   graph), of the largest group. A group is the frames that measurable pairs (below) join, directly
   or through each other, among those that pass the input checks and are not `too_close`
-  (api.md §4); of groups of one size, the one with the first name. When a later step of the job
-  (Depth consistency or Repair, §4) rejects that frame, the registration that then runs again
-  judges the groups anew without it.
-  * With a sent camera height (`height_above_floor_m`) for that frame, on a map whose `scale_source`
-    is not `monocular` (Scale, below), z = 0 is the floor and the origin is the floor point straight
-    below its optical centre. Otherwise the origin is its optical centre.
+  (api.md §4); of groups of one size, the one with the first name. When Repair (§4) rejects that
+  frame, the registration that then runs again judges the groups anew without it.
+  * With a sent camera height (`height_above_floor_m`) for that frame, on a `camera_height` map
+    (Scale, below), z = 0 is the floor and the origin is the floor point straight below its optical
+    centre. Otherwise the origin is its optical centre.
   * +z is up, estimated from the gravity of all the frames that update registers and from the floor
     plane.
   * +x is that camera's heading (high_level_spec.md §3).
@@ -51,100 +50,37 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   their spread. A rotation-only hypothesis takes this position sigma. A first update may be one
   such group, a turn on the spot: the images give its rotations and its one centre, and Scale
   (below) its metres.
-* **Measurable pair.** A pair of frames is measurable only with at least 100 epipolar
-  inliers and an overlap (§1, Overlap) of at least 10 %. For a frame's image-only pose against
-  its references, both must hold with the same registered reference. Otherwise
-  it counts as no measurable pair. Standpoint grouping and image-based pair limits (§4)
-  use this threshold. Depth consistency (§4) selects its pairs independently.
-  * The epipolar inliers are those of a relative pose that the pair's own depth images confirm when
-    both frames carry depth; repetitive or symmetric content can make the largest consensus a false
-    geometry, and a pair with no confirmed pose counts as no measurable pair. This depth
-    confirmation is the same test that registration applies to candidate poses (§2, Match graph), so
-    a lattice pose can be neither measured nor registered. Its agreement threshold is a constant in
-    `README.md`. It never uses the depth of a `floor_not_judged` keyframe (§2, the references
-    bullet): against such a reference it is the case of a reference without depth.
-  * When exactly one frame of the pair carries a depth image, the pair's relative pose is the points
-    fit of that frame's depth-lifted matches in the other image, with at least the registration
-    minimum of inliers (§2, Match graph). The epipolar inliers and the overlap are counted for that
-    pose. Without such a fit the pair is not measurable.
-  * **Depth agreement.** Points of one view's depth image are mapped into the other view under
-    the candidate pose. A point is a contradiction only if the other view would see through
-    it: it lies in front of the surface that view measures along that ray. A point behind
-    that surface (occluded) is no contradiction. A point outside the other view's image or
-    depth range counts neither way. The agreement is measured over the points that count.
-    Locate applies the same test to each pose hypothesis of a frame that sends a depth image,
-    against its references' sensor depth (api.md §6, Query depth).
-  * **Symmetric scenes.** When the scene itself is symmetric, depth cannot reject a lattice
-    pose: both poses agree with the depths. When two distinct pose hypotheses of a pair,
-    with rotations at least 10° apart (a constant in `README.md`), both pass the depth
-    confirmation, the pair takes the one whose predicted two-view parallax (above) matches
-    the measured parallax of the pair's matches, over their largest consensus, as for
-    translational twins (below), but only when that measured parallax is plausible for the
-    pair: not above the largest two-view parallax that the hypotheses predict, each from its
-    own baseline and the depths, times a margin (the parallax plausibility margin, a constant
-    in `README.md`). A measurement far above what the baselines and depths allow is a false
-    consensus, not evidence. When the parallax cannot separate them, within its noise (a
-    model in `README.md`, as below), or is implausible, the pair is ambiguous and counts as no
-    measurable pair, and registration must not choose between them on that pair alone. This
-    applies to measurement and, the same way, to the registration gate (§2, Match graph,
-    step 2).
-  * **Translational twins.** On a plain wall and floor, a pose with the true rotation and a
-    shifted position can agree with both depth images as well as the true one. When two
-    depth-confirmed hypotheses share the rotation (differ by less than 10°) but their
-    positions are at least 0.3 m apart (a constant in `README.md`), the pair takes the one
-    whose predicted two-view parallax (above) matches the measured parallax of the pair's
-    matches: a turn in place predicts about 1 px, a shifted pose hundreds. Only when the
-    parallax cannot separate them, within its noise (a model in `README.md`), is the pair
-    ambiguous: it counts as no measurable pair, and registration must not choose a pose on
-    it alone. This applies to measurement and, the same way, to the registration gate (§2,
-    Match graph, step 2), alongside the rule above.
-  * **Several readings.** The matches of one pose hypothesis can fit several relative poses with
-    distinct rotations: a turn in place also fits a larger or smaller turn with a movement, and the
-    matches of one plane fit two poses. Each is a reading of the pair, and readings with the same
-    rotation (within a constant in `README.md`) count as one. When both frames carry depth, every
-    reading takes the depth confirmation, and one that fails it is dropped. A slide along a plain
-    wall can pass it as well as the true turn, so passing it does not choose between readings: a
-    confirmed one is dropped only when it explains clearly fewer of that hypothesis's matches,
-    lifted by their depth, than its confirmed reading that explains the most (a share, a constant in
-    `README.md`). When more than one reading is left, the pair takes the one nearest to the chain of
-    stronger pairs (Cycle consistency, below), and without such a chain it counts as no measurable
-    pair. No stored or committed pose chooses a reading. Symmetric scenes and Translational
-    twins compare hypotheses, each at its reading that explains the most matches; they do not choose
-    between the readings of one hypothesis. A pair left with several readings is not ambiguous in
-    their sense: that alone does not keep its reference from placing a frame. Where the registration
-    gate (§2, Match graph, step 2) compares a candidate pose with the pair's own pose, that is the
-    reading that explains the most, by the same two rules.
-  * **Cycle consistency.** The cycle-consistency rule applies to every pair: a pair whose
-    two-view rotation disagrees by more than 10° (a constant in `README.md`) with the chain
-    of stronger measured pairs is not measurable. Where both frames carry depth it applies
-    after the depth confirmation, because a scene can be symmetric for depth too. A chain composes the
-    two-view rotations along a path of measurable pairs that each have strictly more inliers
-    than the pair. The rule is independent of the committed poses. It cannot catch a lattice
-    geometry that stays consistent around a whole cycle, or a pair with no stronger chain:
-    an accepted degenerate case, as above. Each frame of a measurable pair gives the pair a
-    verdict: a frame with two or more measurable pairs, none of which has a chain of stronger
-    pairs to be judged against, puts each of those pairs outside; a frame whose only
-    measurable pair has no chain (for example either frame of a two-frame job, or a frame
-    joined by one pair), or a frame with some chained and some unchained pairs, keeps its
-    pairs. A pair is outside the image-based pair limits (§4) only when **both** its frames put it
-    outside; it then neither passes nor fails the rotation check, and it never rejects the
-    job on its own. Otherwise the pair stays measurable and is judged against the committed
-    rotations, so a sequence measured by its adjacent pairs only stays judged. Depth
-    confirmation does not change this. A false lattice pair kept this way can cause a
-    rejection. A whole sequence registered through a lattice pose, which every measured pair
-    agrees with, is left to the depth-consistency limit (§4).
-    * **Stored-to-stored pairs.** When the rule needs a chain for a pair that involves a stored
-      keyframe, including a standpoint join of a new frame to stored keyframes, the job measures the
-      stored-to-stored pairs that chain needs. Each is measured from the two stored keyframes' own
-      images as a two-view fit, with the depth confirmation where both carry depth, under the same
-      rules as any measured pair (this rule included, which ends because a chain uses only strictly
-      stronger pairs). The measurement never uses the stored or committed poses, and the chain never
-      falls back to committed rotations: a pair whose chain still cannot be measured is the
-      degenerate case above. A measurement is cached with the map and reused across jobs while both
-      stored frames, and the rules that measured it, are unchanged. The seconds spent are reported
-      as the job's `timings_s.stored_pairs` (api.md §4).
-* **Rotations.** The committed relative rotations of overlapping neighbours must agree with their
-  image-measured relative rotations: a hard limit (§4, `rotation_inconsistent`).
+* **Measurable pair.** A pair of frames is measurable only with at least 100 epipolar inliers and an
+  overlap (above) of at least 10 %. For a frame's image-only pose against its references, both must
+  hold with the same registered reference. A pair is measured as a two-view fit of its own two
+  images, never from a stored or committed pose. Standpoint grouping and the rotation check (§4) use
+  measurable pairs only.
+  * **Several readings.** The matches of a pair can fit several relative poses with distinct
+    rotations: a turn in place also fits a larger or smaller turn with a movement, and the matches
+    of one plane fit two poses. Each is a reading of the pair, and readings with the same rotation
+    (within a constant in `README.md`) count as one. When there is more than one, the pair takes the
+    one nearest to the chain of stronger pairs (Cycle consistency, below), and without such a chain
+    it is not measurable. It can still place a frame (§2, Match graph).
+  * **Cycle consistency.** A pair whose two-view rotation disagrees by more than 10° (a constant in
+    `README.md`) with the chain of stronger measured pairs is not measurable. A chain composes the
+    two-view rotations along a path of measurable pairs that each have strictly more inliers than
+    the pair.
+    * **Pairs without a chain.** Each frame of a measurable pair gives the pair a verdict: a frame
+      with two or more measurable pairs, none of which has a chain of stronger pairs to be judged
+      against, puts each of those pairs outside; a frame whose only measurable pair has no chain, or
+      a frame with some chained and some unchained pairs, keeps its pairs. A pair is outside the
+      rotation check (§4) only when **both** its frames put it outside; it then neither passes nor
+      fails it. So a sequence measured by its adjacent pairs only stays judged.
+    * **Stored-to-stored pairs.** When a pair that involves a stored keyframe needs a chain, a
+      standpoint join of a new frame to stored keyframes included, the job measures the
+      stored-to-stored pairs that chain needs, under the same rules as any pair. A measurement is
+      cached with the map and reused across jobs while both stored frames, and the rules that
+      measured it, are unchanged. The seconds spent are the job's `timings_s.stored_pairs`
+      (api.md §4).
+    * **What it cannot catch.** Repeated or symmetric content can give a pair a false geometry. In a
+      pair without a stronger chain, or when it agrees with itself around a whole cycle, it is not
+      detected: an accepted degenerate case. It can reject a correct update, or place a whole
+      sequence wrong.
 * **Every engine.** These apply to every engine: calibrated sigmas (their 3-D RMS meaning and
   containment calibration mean the same thing on every engine; the containment targets of
   evaluation.md apply), the `rotation_inconsistent` limit (§4), and object `state` and
@@ -172,48 +108,46 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **Static image content.** Features whose image position stays within 2 px across at least 3
   frames of a job whose relative rotation exceeds 5° are excluded from matching. A job without
   such rotation keeps all its features.
+* **Depth of a keyframe.** It is always the service's own estimate from the images: the monocular
+  model's or, for a frame which the multi-view engine placed, that engine's, brought to the map's
+  metres. Its **raw depth** is the monocular model's, in the model's own metres, or, for a frame
+  which the multi-view engine placed, its depth divided by k (Scale, below).
 * **Scale.** A map's first update fixes its scale for good, with `scale_source` and
-  `scale_sigma_rel`: no later update changes any of them. The scale comes from the first available,
+  `scale_sigma_rel`: no later update changes any of them. The metres come from the first available,
   among the frames which that update registers, of:
-  1. depth images (`scale_source: depth`);
-  2. camera heights above the floor, per frame or per camera (`camera_height`). A frame the
-     floor check did not judge (`floor_not_judged`) gives no such evidence from its own depth
-     or floor plane (§2, Floor check);
-  3. monocular depth (`monocular`).
+  1. camera heights above the floor, sent per frame or per camera (`camera_height`). A frame gives
+     this evidence when it has a sent height and its own depth shows the floor (Pooled heights,
+     below), unless it ends `floor_not_judged` (§2, Floor check);
+  2. the monocular model's own metres (`monocular`).
 
-  The map's monocular depth scale k (raw monocular depth to map metres) is fixed for good by the
-  first update that registers a frame without a depth image, from the first available, among the
-  frames which that update registers, of:
-  1. camera heights;
-  2. on a `depth` map, the map's own metres: the median, over the matches of the frames without a
-     depth image to map points that a depth image lifted, each an inlier of its frame's pose
-     whatever engine gave it, of the depth the pose predicts for the point over the frame's raw
-     monocular depth. It needs at least the registration minimum (§2, Match graph) of such matches;
-  3. the monocular model's own metres: k is 1.
-
-  **Later metres.** What a later update measures is brought to the map's metres, never the map to
-  it:
-  * A depth image, on a map whose `scale_source` is not `depth`, is multiplied by its frame's
-    measured ratio wherever it is used with the map, locate's query depth (api.md §6) included. The
-    ratio is the median, over the inliers of the frame's image pose that carry both depths, of the
-    depth the pose predicts for the map point over the image's own. With fewer such inliers than the
-    registration minimum (§2, Match graph) the depth image is not used, and the frame is one without
-    depth.
-  * A sent camera height is used as sent on a `depth` or `camera_height` map. On a `monocular` map,
-    whose metres are the model's, no rule uses one, in the first update either: only
-    `quality.scale_check` (api.md §4) compares it.
-
-  `scale_sigma_rel` is estimated from the residuals of the source, from registered frames
-  only (§2), and never from the depth of a `floor_not_judged` keyframe, whether as the frame's
-  own evidence or as a reference's for a later frame (§2). For `camera_height`, it never falls
-  below the median of the sent heights' relative sigmas over the frames that anchor it, since
-  residuals cannot reveal an error common to them all. For `monocular`, it is
-  a constant measured against truth and recorded in `README.md` with its evidence, one sigma of the
-  scale's natural logarithm, that never shrinks with the number of frames, since a scene's frames
-  share the model's error; the monocular scale bound of the floor check is a separate constant. A
-  `monocular` scale stored with another sigma reads with that constant too, in every response.
-  It is one sigma: the relative error of any horizontal distance, in every
-  direction, stays within 3 × `scale_sigma_rel`.
+  * **k**, the map's depth scale (raw depth to map metres), is fixed with it: by the camera heights,
+    or 1 on a `monocular` map.
+  * **Pooled heights.** Each frame with a sent height whose depth shows the floor has one ratio: that
+    height over its camera's height above the floor in its raw depth. Its floor is the large
+    horizontal plane (§2, Floor check) below the camera whose ratio agrees, within a constant in
+    `README.md`, with those of the most frames of the same camera; a frame without such a plane has
+    no ratio.
+    * A camera's height error counts as constant: the same in all its images, it does not average
+      out. So each camera has one value, the median of its frames' ratios, and one relative sigma,
+      the median of its sent `height_sigma_m` over the height.
+    * k is the weighted mean of the cameras' values. A camera's weight is 1 / (σ² + s² / n): σ its
+      relative sigma, n the number of its frames, s the spread of single frames' ratios. So the
+      camera whose height is known best decides most, however many images the others send.
+      `README.md` has the exact estimator.
+    * k is first pooled from every frame that has a ratio. The floor check judges each frame once,
+      against that k, and k is then pooled again without the frames it did not judge.
+  * **Sent heights.** On a `camera_height` map a sent camera height is used as sent. On a
+    `monocular` map, whose metres are the model's, no rule uses one, in the first update either:
+    only `quality.scale_check` (api.md §4) compares it.
+  * **`scale_sigma_rel`** is one sigma: the relative error of any horizontal distance, in every
+    direction, stays within 3 × `scale_sigma_rel`.
+    * For `camera_height` it never falls below the mean of the cameras' height sigmas, with the
+      weights of k: so neither more images nor more cameras bring it below the sigma of the camera
+      known best, since the residuals cannot reveal an error common to them all. The spread of the
+      frames' ratios and their difference between viewing directions add to it (`README.md`).
+    * For `monocular` it is a constant measured against truth and recorded in `README.md` with its
+      evidence, one sigma of the scale's natural logarithm. It never shrinks with the number of
+      frames, since a scene's frames share the model's error.
 
 ## 2. Map state (O2)
 
@@ -223,146 +157,85 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     `O3` itself is claimed, §3) or `fused`. Their camera poses are internal
     (high_level_spec.md §5, Camera poses);
   * the cloud and its free-space fusion;
-  * **What a frame contributes.** Occupancy, heights (the `height_m` layer and object
-    heights), the cloud, object records and all scale evidence (depth, camera height) come only
-    from registered frames.
-    * **Content withheld, pose trusted.** A registered frame whose content is withheld still counts
-      for free-by-rule cells (§6: its stand and near blind disc), and its pose counts like any
-      registered frame's for everything that uses poses. These are a sensor-depth frame excluded by
-      the floor check or the height gate, and a monocular frame the floor check did not judge
-      (`floor_not_judged`); what each withholds is stated with its rule, below.
-  * **Height gate.** When frames carry `height_above_floor_m` and `height_sigma_m`, a frame
-    whose committed camera height disagrees with it by more than
-    3 × sqrt(height_sigma² + σ_z²) (σ_z = `sigma_pos_m` / √3, its committed position sigma
-    being 3-D RMS) contributes
-    nothing to occupancy, heights or objects. Its registration status is unchanged (its pose
-    is trusted: What a frame contributes, above), and
-    `quality.height_inconsistent` lists it by name. The gate is evaluated on the frame's
-    image-only pose, before the height term of the registration below, so that it still
-    measures a disagreement; where the frame has no such term, on the committed pose.
+  * **What a frame contributes.** Its **content** is its cloud points, its grid evidence (occupancy,
+    free space from its depth, the `height_m` layer) and its objects. Content and scale evidence
+    come only from registered frames.
+    * **Content withheld, pose trusted.** The height gate and the floor check (below) can withhold a
+      registered frame's content. Its status, pose and sigmas are unchanged, it stays a registration
+      reference, and it still counts for free-by-rule cells (§6: its stand and near blind disc).
   * **Sent height in registration.** When a frame sends `height_above_floor_m` with
     `height_sigma_m` and the map has a floor (§6: `floor_z_m` from a camera height or the base
     state), the height is a z measurement in the pose refinement: the camera's z is the floor + the
     height, weighted by hypot(`height_sigma_m`, the floor's own sigma). On a first update whose frame
     is fixed with a camera height the floor is z = 0 with sigma 0; otherwise it is the base state's
-    `floor_z_m` with `floor_sigma_m`, which, when that plane is measured on monocular depth,
-    also carries `scale_sigma_rel` × the height (root sum of squares). The term adds to the frame's
-    image evidence, and its effect shows in the committed pose and sigmas, which stay calibrated
-    (api.md §4).
-  * **Floor check.** A frame with a sent `height_above_floor_m` whose own depth,
-    at its committed pose, holds a measurable floor plane (among the large horizontal planes below the camera holding
-    at least a minimum share of the frame's depth points, a constant in `README.md`, the one
-    nearest the expected height within the floor check's bound, the monocular scale bound for a
-    monocular frame; when none is that near, the widest whose implied scale is plausible, a range
-    in `README.md`). The same rule, with the same minimum share, defines a "large" plane
-    wherever this document uses the word, at map level too (§6) has its own camera height h_f above that plane.
-    With H the sent height and `height_sigma_m` its sigma:
-    * a frame with a sensor depth image whose |h_f − H| exceeds
-      3 × sqrt(height_sigma² + (σ_depth · H)² + σ_z²) contributes no content: no cloud points, no
-      grid evidence (no occupancy, no free space from its depth, no heights) and no objects.
-      Its pose is trusted (What a frame contributes, above). σ_z is the gate's; σ_depth, the
-      relative depth sigma, is a constant in `README.md`;
-    * a monocular frame gets its own depth scale, k · H / h_f, with k the map's monocular depth
-      scale, in place of k for its cloud points, its grid evidence and its objects. If that
-      scale differs from k by more than the monocular scale bound (a constant in `README.md`,
-      the relative bound on one monocular frame's depth scale), the frame is not judged for
-      registration and pose: it keeps k, is never rejected for it and is not listed in
-      `quality.floor_inconsistent`. Its content is excluded all the same: no cloud
-      points, no grid evidence (no occupancy, no free space from its depth, no `height_m`) and
-      no objects, since its depth has no scale it can be placed with. Its input status carries
-      no `depth_scale` and has `detail` `floor_not_judged`. Its pose is trusted (What a frame
-      contributes, above). Its depth gives no scale evidence: it does not enter the monocular
-      depth scale k. Its sent height constrains only its own camera pose (the height term of
-      the registration above and the height gate): it is never combined with the frame's own
-      depth or floor plane into a scale estimate, neither camera-height evidence (§1) nor k,
-      because that depth is the out-of-bound part. The height may still count where
-      camera-height evidence is formed from poses and other frames' floor. What its depth gives
-      a later frame is in the references bullet below (A `floor_not_judged` keyframe as a
-      reference).
+    `floor_z_m`, whose sigma is the root sum of squares of `floor_sigma_m` and
+    `scale_sigma_rel` × the height. The term adds to the frame's image evidence, and its effect
+    shows in the committed pose and sigmas, which stay calibrated (api.md §4).
+  * **Height gate.** A frame that sends `height_above_floor_m` and `height_sigma_m`, and whose
+    camera height disagrees with it by more than 3 × sqrt(height_sigma² + σ_z²) (σ_z = `sigma_pos_m`
+    / √3, its position sigma being 3-D RMS), gives no content, and `quality.height_inconsistent`
+    lists it by name. The gate is evaluated on the frame's image-only pose, before the height term
+    above, so that it still measures a disagreement; where the frame has no such term, on the
+    committed pose.
+  * **Floor check.** On a map with a floor, the floor that a frame's own depth shows judges the
+    scale of that depth. h_f is the height of the camera, at its committed pose, above that floor,
+    and H its sent `height_above_floor_m`.
+    * **Which plane.** Of the large horizontal planes below the camera, the one nearest H within the
+      monocular scale bound (below); when none is that near, the widest whose implied scale is
+      plausible (a range in `README.md`). A plane is **large**, here and wherever this document uses
+      the word, at map level too (§6), when it holds at least a minimum share of the depth points (a
+      constant in `README.md`).
+    * **Its own scale.** The frame gets the depth scale k · H / h_f, in place of k, for its content
+      alone, and its input status reports it as `depth_scale`.
+    * **Not judged.** When that scale differs from k by more than the monocular scale bound (a
+      constant in `README.md`, relative), its depth has no scale it can be placed with. The frame
+      keeps k, its content is withheld, and its input status has `detail` `floor_not_judged` and no
+      `depth_scale`.
+    * **Not checked.** A frame without a measurable floor plane or without a sent height keeps k.
 
-    A frame excluded by the floor check (sensor depth) is listed in `quality.floor_inconsistent`,
-    by name. A monocular frame is never listed: one whose own scale was applied reports that
-    scale as `depth_scale` in its input status. A frame without a measurable floor plane,
-    without a sent height, or without a map floor is not checked; a monocular one keeps k.
-    Excluded frames are still registered: their status, pose and sigmas are unchanged, and only
-    their content is withheld. The check comes before the floor estimate (§6), which is made
-    from the frames it did not exclude.
-  * Only registered keyframes are registration references for new frames. Within a job, a job frame
-    counts as an edge once it is registered (match graph, below). A keyframe marked suspect by the
-    depth-consistency limit (§4) is no reference either, from the round of the job that marks it on:
-    not for new frames, the pose-duplicate pass, the multi-view engine's anchors, the standpoint
-    joins or the rotation check's stored pairs (§1, §4). Its pose and content stay (§4).
-  * **A `floor_not_judged` keyframe as a reference.** A keyframe whose
-    `detail` is `floor_not_judged` (its own depth scale lay beyond the monocular scale bound,
-    above) stays a registration reference for image matching and pose. Its pose is trusted, its
-    depth is the out-of-bound part. That depth, at the map's scale k as any
-    monocular keyframe's, lifts the matches of a later frame's points fit (its pose only: the
-    texture-aliasing guards and the reference depth scale of the refinement bound what a wrong
-    scale can do). It gives nothing else:
-    * no alignment of a frame registered against it (its lifted points are no alignment residual);
-    * no depth confirmation (§1, Measurable pair; step 2 of the match graph below) of a
-      candidate pose against it;
-    * no scale evidence for any later frame: not the alignment residual, not camera-height
-      evidence, not the monocular depth scale k (§1, Scale).
-
-    A frame whose only references that carry depth are `floor_not_judged` ones gets no depth
-    confirmation and no scale evidence from those references, and a first update's scale source is
-    chosen from the evidence that remains (§1, Scale). Locate uses such a keyframe's features
-    without its depth (api.md §6).
+    The check comes before the floor estimate (§6), which is made from the frames whose content is
+    not withheld.
+  * **References.** Only registered keyframes are registration references for new frames. Within a
+    job, a job frame is one once it is registered (Match graph, below). A `floor_not_judged`
+    keyframe is one for image matching and pose: its depth, at the map's k, lifts the matches of a
+    later frame's points fit. Locate uses its features without its depth (api.md §6).
   * **Texture-aliasing guards.** Repeated texture (floor planks, tiles, carpet, a
     wood-grain panel) matches a frame to the wrong place with hundreds of inliers. Two guards
     apply to every points fit (PnP) of a frame against the map's lifted points, the registration of
-    a new frame and its retries; a rotation-only fit is exempt. A pose that a guard leaves without a
-    fit is no image pose: the frame is `rejected` `no_overlap`.
-    1. **Depth consistency.** When the frame has its own depth (a depth image; else its
-       monocular depth at the map's scale k: every update keyframe has one), each inlier is
-       compared with the depth the fitted pose predicts for its map point: r = ln(own /
-       predicted). Its bound is 3 × sqrt(σ_own² + σ_ref² + σ_point²): σ_own and σ_ref the scale
-       sigmas of the frame's and of the inlier's reference keyframe's depth (a depth image's
-       `SENSOR_SCALE_SIGMA_REL`; a monocular depth's: the map's `scale_sigma_rel` once a source
-       other than `monocular` measured it, else the monocular registration sigma, `README.md`),
-       σ_point a per-point floor (`README.md`). An inlier beyond its bound is no inlier. When at
-       least the registration minimum of inliers carry both depths and |median r| exceeds the
-       median of their bounds, the whole fit is inconsistent and is no pose. A fit with fewer
-       than the registration minimum of inliers, before this guard or after it, is no pose
-       either. A monocular frame's own depth scale is not tested here: the floor check judges it (a
-       frame beyond the monocular scale bound keeps its pose, `floor_not_judged`), nor is a depth
-       image's on a map whose `scale_source` is not `depth` (§1, Later metres): r is then taken
-       about its median (the depth's shape is tested, not its scale) and the median test does not
-       apply. A locate query is not tested
-       here, even one that sends a depth image: its depth tests whole pose hypotheses instead
-       (api.md §6, Query depth).
+    a new frame and its retries; a rotation-only fit is exempt. A frame that they leave without a
+    fit gets no pose from the geometric engine.
+    1. **Depth shape.** Each inlier's depth in the frame is compared with the depth the fitted pose
+       predicts for its map point: r = ln(own / predicted), taken about its median over the inliers,
+       so that the shape of the frame's depth is tested and not its scale, which the floor check
+       judges. An inlier beyond 3 × sqrt(2 σ_depth² + σ_point²) is no inlier: σ_depth is the scale
+       sigma of each of the two depths, the frame's and the reference keyframe's (the map's
+       `scale_sigma_rel` once camera heights measured it, else the monocular registration sigma,
+       `README.md`), σ_point a per-point floor (`README.md`). A fit with fewer than the registration
+       minimum of inliers, before this guard or after it, is no pose.
     2. **Floor points.** With a map floor (`floor_z_m` from a camera height or the base state, §6;
        on a first update without one, none), a map point is a floor point when it lies within
        max(0.06 m, 3 × hypot(the floor's sigma, the point's height sigma)) of the floor as its
-       reference keyframe's lifted depth places it. The point's height sigma is its depth's relative
-       sigma (its scale sigma, as in guard 1, once a source other than `monocular` measured the
-       scale, since an unmeasured scale places no floor, and a per-point noise: the per-point floor
-       σ_point for monocular depth, the depth noise of `README.md` for a depth image) times that
-       reference camera's height above the floor. A monocular reference whose floor check gave it
-       its own depth scale (Floor check, above) has its points lifted at the map's scale k
-       (registration keeps k), so its floor lies lower or higher by the ratio of the two scales: the
-       floor height used for its points is moved by that ratio (z = c_z + (floor − c_z) × ratio, c_z
-       its camera height, ratio the lifting scale over its own scale), and its point height sigma
+       reference keyframe's lifted depth places it. The point's height sigma is hypot(the map's
+       `scale_sigma_rel` once camera heights measured it, σ_point) times that reference camera's
+       height above the floor. The points of a reference whose floor check gave it its own depth
+       scale are still lifted at k, so the floor height used for them is moved by the ratio of k to
+       that scale (z = c_z + (floor − c_z) × ratio, c_z its camera height), and their height sigma
        grows by it too. A pose's support for acceptance counts its off-floor inliers only: a fit
        whose off-floor inliers are fewer than the registration minimum is no pose. The fit is then
-       made again on the off-floor correspondences alone (the floor points left out), and that fit,
-       with the same guards, is the frame's candidate; when it has none the frame has no image pose.
-       A translational twin picked over a fit by the depth confirmation (§1) is a candidate only
-       when it passes both guards itself; it is not refitted. A map without a floor has no floor
-       points, and this guard does not apply. The input status's `inlier_floor_share` (api.md §4) is
-       the share of the committed image pose's inliers that are floor points (null without a points
-       fit or without a map floor).
+       made again on the off-floor correspondences alone, and that fit, with the same guards, is the
+       frame's candidate; when it has none the frame has no image pose. The input status's
+       `inlier_floor_share` (api.md §4) is the share of the committed image pose's inliers that are
+       floor points (null without a points fit or without a map floor).
   * **Reference sigma.** An image pose is measured relative to its references, so their own error is
     part of its error in the map frame: a pose resting on a reference of σ 0.4 m does not claim
     0.02 m. A registered frame's committed and reported sigmas are hypot(σ_fused, σ_refs), position
     and rotation separately: σ_fused the fusion's (image and sent height), σ_refs the root of the
     inlier-weighted mean of its references' committed variances. This holds for the geometric
     engine's points fits, and for multi-view and standpoint placements. The composed sigmas are the
-    committed ones: the frame's reported `sigma_*`, a later frame's reference sigma, the
-    depth-consistency margin (§4), `low_confidence_share`. The frame's own sigmas (the image
-    pose's calibrated ones and their fusion with the sent height) stay what weighs the frame against
-    its own measurements: the fusion weights, the height gate and the floor check.
+    committed ones: the frame's reported `sigma_*`, a later frame's reference sigma and
+    `low_confidence_share`. The frame's own sigmas (the image pose's calibrated ones and their
+    fusion with the sent height) stay what weighs the frame against its own measurements: the fusion
+    weights and the height gate.
   * **Match graph.** A job's registration is order-independent and runs over the job's match
     graph. Where an order is still needed, frames are taken in **canonical name order**, the natural
     order of their names: a run of digits compares as a number and comes before any other character,
@@ -370,40 +243,30 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     order (`f2`, `f02`) go by the codes of all their characters.
     1. An edge joins two frames of the job, or a new frame and a stored keyframe.
        Each edge needs at least the registration minimum of inliers: the implementation
-       constant in `README.md` behind `few_features` (api.md §6). The 100-inlier
-       measurable-pair threshold (§1) stays for the rotation check and the other pair
-       limits.
-    2. A frame is placed by its matches to stored keyframes and to frames of the job already
-       registered. A points fit is a placement only with at least the acceptance minimum of inliers
-       and the acceptance share of the frame's matches (constants in `README.md`). A candidate pose
-       of a frame that carries depth images, against a reference that carries them (not a
-       `floor_not_judged` one, whose depth is not used: above), is placed only if it passes the
-       depth confirmation of §1 (Measurable pair); a candidate failing it is not a placement. A
-       points fit is a candidate only once it passes the texture-aliasing guards (above). It is a
-       placement only with **support**: one pair of the frame and a reference with at least the
-       measurable-pair count of inliers (§1) agrees with it, or two pairs with different references
-       do. Each pair is fitted alone, lifted by the depth image of the frame or of the reference; with
-       depth images on both sides it passes the depth confirmation, and with none the fits lifted
-       from either side agree within a constant in `README.md`. A pair agrees when the two poses
-       differ by at most 3 × their combined sigmas. A rotation-only fit is a placement only against a
-       reference with which the frame forms one standpoint group (§1), whose centre it takes. The
-       geometric engine leaves a frame without a placement to the multi-view engine (item 7). When two
-       distinct candidate poses of a frame against one reference both pass it (§1, Symmetric
-       scenes), the pair is ambiguous and that reference alone places the frame in neither, unless
-       the parallax separates them. Two that share the rotation but lie far apart (§1, Translational
-       twins), and two whose rotations are at least 10° apart (§1, Symmetric scenes), are separated
-       by their parallax first: the one whose predicted parallax matches the measured parallax of
-       the pair's matches is placed, the second case only when that measured parallax is plausible
-       for the pair (§1, Symmetric scenes). The pair is ambiguous only when the parallax cannot
-       separate them or, for rotations at least 10° apart, is implausible.
+       constant in `README.md` behind `few_features` (api.md §6).
+    2. The geometric engine places a frame by its matches to stored keyframes and to frames of the
+       job already registered, in one of two ways:
+       * by a points fit that passes the texture-aliasing guards (above) with at least the
+         acceptance minimum of inliers and the acceptance share of the frame's matches (constants in
+         `README.md`), and that has **support**: one strong pair of the frame and a reference agrees
+         with it, or two pairs with different references do. Each pair is fitted alone, once lifted
+         by the depth of the frame and once by the depth of the reference, each time with at least
+         the registration minimum of inliers. A pair that lacks one of the two fits, or whose two
+         fits differ in rotation by more than a constant in `README.md`, supports nothing. The fit
+         lifted by the reference, as the points fit is, decides the rest: the pair agrees with the
+         points fit when the two differ by at most 3 × their combined sigmas, in position and in
+         rotation, and it is strong when that fit has at least as many inliers as a measurable pair
+         needs (§1);
+       * by a rotation-only fit, only against a reference with which the frame forms one standpoint
+         group (§1), whose centre it takes.
     3. Registration repeats until no further frame can be placed: a frame that only another frame
        of the job ties to the map registers through it. What is left is `rejected`, reason
        `no_overlap`, whatever ties those frames to each other: on a first update every frame not
        tied to the one that fixes the map frame (§1), on a later one every group that shares
        nothing with the map.
-    4. A removal (a pose duplicate, below; Depth consistency and Repair, §4) leaves registered
-       only what is still tied to the map without the removed frame: on a first update, to the
-       frame that then fixes the map frame (§1).
+    4. A removal (a pose duplicate, below; Repair, §4) leaves registered only what is still tied to
+       the map without the removed frame: on a first update, to the frame that then fixes the map
+       frame (§1).
     5. **Pose duplicates.** After the registration fixed point, one pose-duplicate pass covers
        every frame registered in the job, in canonical name order; of a pair, the later-named
        frame is the duplicate (api.md §4). If a frame the pass rejects served as a reference for
@@ -413,19 +276,18 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
          without a further run;
        * a frame rejected as a duplicate keeps its first `duplicate_of`, even if its partner
          ends differently in the second run.
-    6. The outcome does not depend on the order of frames in the request. A dry run applies
-       the same procedure and predicts the same statuses, except for monocular frames and frames
-       the geometric engine leaves unplaced (item 7), which a job may place with the multi-view
-       engine: it predicts them with geometric registration, so their statuses and poses, and the
-       `rotation_pairs` they enter, can differ. Flag those predictions as uncertain
-       (api.md §4): even the update's acceptance can change.
-    7. **Engine order in a job.** Frames carrying depth images register with the geometric engine
-       first, as a dry run does. The multi-view engine takes monocular frames and those the
-       geometric engine leaves unplaced. `README.md` specifies the default engine. If a selected
-       external engine is missing, fails verification or fails to answer after any retries,
-       automatically use MapAnything for the remaining work, except on cancellation or shutdown. A
-       rejected placement is an answer. Use the supplied camera calibration for lifting depth and
-       checking poses throughout (api.md §4, `focal_warnings`).
+    6. The outcome does not depend on the order of frames in the request. A dry run applies the same
+       procedure with the geometric engine alone. It predicts the job's statuses, but a frame which
+       that engine leaves unplaced may be placed by the job (item 7): its status and pose, the
+       `rotation_pairs` it enters and, through Repair (§4), other frames' statuses and the update's
+       acceptance can then differ. Flag those predictions as uncertain (api.md §4).
+    7. **Engine order in a job.** The geometric engine registers first, and the multi-view engine
+       takes the frames it leaves unplaced. `README.md` specifies the default multi-view engine and
+       the rule by which a frame it places is accepted. If a selected external engine is missing,
+       fails verification or fails to answer after any retries, automatically use MapAnything for
+       the remaining work, except on cancellation or shutdown. A rejected placement is an answer.
+       Use the supplied camera calibration for lifting depth and checking poses throughout (api.md
+       §4, `focal_warnings`).
 
        Calibrate position and rotation noise floors for the engine that supplied the pose.
        Separate unposed and posed calls and single-anchor cases: a single anchor gives no
@@ -447,15 +309,14 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   contributes nothing anywhere, on every engine, in every use. The list is examples, not the
   whole set: no keypoints or matches, no depth points, no occupancy, free-space or floor
   evidence, no detections or votes, no cloud points, and also none to the frame quality checks
-  (`plain`, `blur`), the `too_close` scene distance, scale evidence (depth residuals, monocular
-  depth) or the camera-height check. A detection is dropped when its share in the
-  ignored region exceeds `IGNORED_DETECTION_MAX_SHARE` (`README.md`, 0.5): the share of its
-  mask, or of its box when it has no mask. On every engine, a view where the object lies mostly
-  in ignored pixels, by that same share, is not a view of it (§5, Ignored pixels).
-  Every model (monocular depth, multi-view registration, detection, segmentation) gets the image unaltered
-  on its ignored pixels, rectified only; their outputs on those pixels are dropped after
-  inference, and so is any image-level comparison of them (thumbnails). The image is never
-  filled or painted over before a model sees it. Only keypoint extraction may see them filled,
+  (`plain`, `blur`), the `too_close` scene distance, scale evidence or the camera-height check. A
+  detection is dropped when its share in the ignored region exceeds `IGNORED_DETECTION_MAX_SHARE`
+  (`README.md`, 0.5): the share of its mask, or of its box when it has no mask. On every engine, a
+  view where the object lies mostly in ignored pixels, by that same share, is not a view of it (§5,
+  Ignored pixels). Every model (monocular depth, multi-view registration, detection, segmentation)
+  gets the image unaltered on its ignored pixels, rectified only; their outputs on those pixels are
+  dropped after inference, and so is any image-level comparison of them (thumbnails). The image is
+  never filled or painted over before a model sees it. Only keypoint extraction may see them filled,
   so that no keypoint lies on the outline of the robot's body. The ignored region's border is
   an occlusion edge for the range scan's beam support (api.md §7, Unsupported beams).
 * **Glass.** Apply normal depth and fusion rules without automatically masking windows.
@@ -526,11 +387,10 @@ becomes a job with a `job_id`. A job goes through these states:
     sigmas and the effect of `scale_sigma_rel` on the depth difference. A common map scale cancels in a same-scale
     visibility comparison; only differential scale uncertainty widens the tolerance.
     On the geometric engine a new surface beyond that tolerance clears earlier free
-    evidence at its voxel, including for monocular depth. Within a contributing camera's
-    full blind disc (at least one horizontal voxel in radius), retain that evidence and
-    let surface votes compete by count. This fusion exception is independent of the
-    requested `blind_disc`; §6 still governs free-by-rule cells and drops.
-    Sensor noise or voxel rounding alone is no change. Where later and earlier views
+    evidence at its voxel. Within a contributing camera's full blind disc (at least one
+    horizontal voxel in radius), retain that evidence and let surface votes compete by count. This
+    fusion exception is independent of the requested `blind_disc`; §6 still governs free-by-rule
+    cells and drops. Depth noise or voxel rounding alone is no change. Where later and earlier views
     agree within that tolerance on the same surface or object, cloud fusion **may and should
     combine or average the agreeing samples** and grid fusion **accumulate agreeing
     observations** to reduce noise; replacing the earlier observation does not mean discarding
@@ -554,39 +414,14 @@ becomes a job with a `job_id`. A job goes through these states:
     the update's registered new frames, between the committed pose and the image-only pose, as §1
     (New-frame displacement) defines; null when there is no such frame. A frame unconstrained in
     translation contributes to `max_displacement_deg` only;
-  * `height_inconsistent`: the names of the frames the height gate (§2) excluded from content;
+  * `height_inconsistent`: the names of the frames whose content the height gate (§2) withheld;
     empty when none;
-  * `floor_inconsistent`: the names of the frames the floor check (§2) excluded from
-    content, by the sent height against the frame's own floor (frames with a sensor depth image
-    only; a monocular frame is rescaled or not judged, never listed here, though a frame not
-    judged gives no content too); empty when none. A frame may be in both lists;
   * `rotation_pairs`: every measurable pair (§1) the final rotation check evaluated, on dry runs as
     on jobs, each `{a, b, inliers, overlap, measured_deg, committed_deg, difference_deg}`: the
     frame names in canonical order, the pair's epipolar inliers, its 8 × 8 overlap, the
     image-measured and the committed relative rotation angles, and the angle between those two
     rotations. Empty unless the check ran on at least one measurable pair; it shows which pairs
     drove `rotation_inconsistent`;
-  * `depth_pairs`: every pair the depth-consistency limit (below) evaluated, on dry
-    runs as on jobs, each `{a, b, agree_ratio_ab, agree_ratio_ba, fails}`: the frame names in
-    canonical order; the share of points that agree among those that agree or contradict, in
-    each direction (a's depth points mapped into b, then b's into a), null for a direction with
-    fewer than the depth confirmation's minimum count of such points; and whether the pair
-    failed the limit. Empty when the limit evaluated no pair (no sensor depth). On a
-    `depth_inconsistent` rejection it shows which frames contradict each other, so a client can drop
-    or retake them. It lists every pair of every round of the resolution (below; a
-    pair evaluated in several rounds as last evaluated), the pairs of frames rejected
-    `depth_inconsistent` included, and each row carries `outcome`: null for a pair that passes;
-    `frame_rejected` (a frame of it was rejected `depth_inconsistent`, or no longer registered after
-    a re-run), `keyframe_suspect` (it involves a keyframe this job marked suspect) or
-    `update_rejected` (the hard limit rejected the update) for a failing pair; `applied: false`
-    (optional) on the rows of a round that was not applied (below, Resolution step 6);
-  * `suspect_keyframes`: one `{name, contradicted_by}` per stored keyframe the job
-    marked suspect (below, Depth consistency), `contradicted_by` the frames that supported the
-    mark, each `{name, agree_ratio_keyframe, agree_ratio_frame}`: the agreeing share of the
-    keyframe's depth points seen by the frame and of the frame's seen by the keyframe (as
-    `depth_pairs`' ratios, null below the minimum count), and `applied: false` (optional) for
-    a mark decided by a round that was not applied (the update is then rejected). Empty when
-    none; a dry run predicts it;
   * `previous_residuals`: the residuals of the earlier keyframes against the base state (§1),
     median and max, in m and deg;
   * `rejected_share`: inputs rejected over inputs sent;
@@ -609,17 +444,12 @@ becomes a job with a `job_id`. A job goes through these states:
     that would make the map inconsistent. An update that registers no frame is rejected,
     `failed_checks` holding `hard_limit`.
   * **Rotation consistency**: a hard limit rejects the update, `failed_checks` holding
-    `rotation_inconsistent`, when the committed relative rotations between overlapping neighbours
-    disagree with their image-measured relative rotations by more than 3° in median over the pairs,
-    or by more than 10° on any single pair.
-    * Overlapping neighbours: pairs whose overlap (§1, Overlap) is at least 10 %.
-    * Image-measured: each pair's own two-view relative rotation: the measurement is never seeded
-      from, nor refined toward, the committed poses. It uses the pair's images, its depth images, of both frames or of the one that carries one,
-      and the cycle-consistency rule (§1, Measurable pair), nothing else.
-    * **Repair.** After depth resolution, unless it rejects the whole update,
-      the geometric and multi-view engines together check all registered frames of the
-      update, whatever engine placed them. A dry run predicts this with its geometric poses.
-      A median over 3° rejects immediately.
+    `rotation_inconsistent`, when the committed relative rotations of its registered frames, with
+    each other and with stored keyframes, disagree with the image-measured ones by more than 3° in
+    median over the measurable pairs (§1), or by more than 10° on any single one. With no measurable
+    pair the limit passes.
+    * **Repair.** The check covers all registered frames of the update, whatever engine placed
+      them. A dry run predicts it with its geometric poses. A median over 3° rejects immediately.
       Start repair only if a measurable pair exceeds 10°.
       1. Among new registered frames touching a pair over 10°, drop the one with the
          largest fraction of its measurable pairs over 10°. Break ties by more such failing
@@ -631,121 +461,15 @@ becomes a job with a `job_id`. A job goes through these states:
          frames. Repeat this connectivity check on every subsequent round and on the final poses,
          even with no failing pair.
       3. Force all drops to `rejected`, reason `rotation_inconsistent`, and register again
-         from the job's start, including depth resolution. Allow at most three such re-runs.
+         from the job's start. Allow at most three such re-runs.
          Cumulative drops from steps 1–2 including the proposed round may not exceed half the
          sum of currently registered new frames and previous drops from those steps. If either
          limit would be exceeded, reject the update without applying that round.
       The final committed poses must still pass both angular limits and, after repair,
       connectivity. Any unresolved failure rejects the update with `rotation_inconsistent`.
-      These checks do not verify translation. A multi-view placement may
-      commit with correct rotation and a gross position error. Its reported position sigma
-      estimates uncertainty; it does not bound the error.
-  * **Depth consistency** (every update whose frames carry sensor depth images): two committed
-    views must not contradict each other's depth images. A contradiction rejects the new
-    frames that cause it (`rejected`, reason `depth_inconsistent`, api.md §4), or marks a
-    stored keyframe suspect, and the rest of the update commits; the hard limit rejects the
-    whole update, `failed_checks` holding `depth_inconsistent`, only where no consistent part
-    of it remains (Resolution, below). A dry run predicts all of it, as it does the other
-    limits.
-    * The pairs: the update's registered frames with each other and with the
-      stored keyframes, where both carry sensor depth images and the two can
-      share a view under their committed poses (the test is in `README.md`). A stored keyframe
-      marked suspect by an earlier update (below) is not paired.
-    * Each view's depth points are mapped into the other under the pair's **committed**
-      relative pose (§1, Depth agreement). A point is a contradiction only when the other view
-      would see through it by more than the depth tolerance of the depth confirmation (a
-      constant in `README.md`) plus three times the two frames' combined committed position
-      sigma (with their references' sigma composed in, §2 Reference sigma).
-    * A pair fails under the depth confirmation's minimum count and agreement threshold (§1,
-      Measurable pair), in either direction: at least that minimum of points agree or contradict,
-      and fewer than that threshold of them agree. The contradiction must also be supported: fewer
-      than a clear share of them agree (a constant in `README.md`, below the agreement threshold),
-      or at least a minimum number of points contradict (a constant in `README.md`). The depth
-      tolerance and the committed poses are fixed: there is no pose search and no window lookup.
-    * It uses the committed poses and the depth images only, never the pairs' image
-      measurements, so it catches a sequence registered through a lattice pose, which agrees
-      pair by pair but contradicts the frames it was never measured against.
-    * Sensor depth only: a pair with a monocular frame is not tested, as its depth scale is
-      estimated, not measured.
-    * A scene that is symmetric as a whole, where the committed depths agree everywhere,
-      remains the accepted degenerate case.
-    * It applies to every engine.
-    * **Resolution.** The pairs are evaluated at the job's registration fixed point
-      (both engines' frames placed, before the job's fusion), in rounds; a pair that involves
-      a keyframe marked suspect in this job (below) counts for no rejection. One round:
-      1. The suspect test (below) runs on every stored keyframe.
-      2. A failing pair of a new frame with a stored keyframe rejects that new frame. Only in a
-         round with no such pair, every failing pair of two new frames rejects both: a
-         lattice-registered sequence must not survive by discarding its only anchor.
-      3. A new frame of any depth kind (a monocular one too, which is never paired) whose
-         registration references (the keyframes its image pose rests on) are all frames
-         rejected in this step or step 2 depends on them: it is rejected too, repeatedly until
-         none is left.
-      4. Each frame rejected in steps 2-3 is `rejected`, reason `depth_inconsistent`, naming in
-         `depth_inconsistent_with` the frames it contradicts or depends on (api.md §4).
-      5. When a round rejected a frame or changed a mark, the job's registration runs again
-         from the job's start (as a pose-duplicate re-run does, §2 Match graph step 5), the
-         rejected frames forced to their rejection and the keyframes marked suspect left out of
-         the references, and the next round evaluates its result: removing frames can change
-         the others' poses. A round that changes nothing ends the resolution.
-      Every decision is a function of the set of pairs and of each frame's references, frames
-      named in canonical order, so the outcome does not depend on the request's order. At most
-      `DEPTH_RESOLVE_RUNS` re-runs (`README.md`) follow the first registration.
-      6. A round whose decision would leave no consistent part (below: the share crossed, or a
-         decision pending when the run limit is reached) is not applied: the update is rejected
-         whole, and the report shows what that round decided, flagged `applied: false` on its
-         `depth_pairs` rows (`outcome` `frame_rejected` or `keyframe_suspect`) and on its
-         `suspect_keyframes` entries; the frames it would have rejected keep their status.
-    * **Whole-update rejection.** No consistent part of the update remains, and the hard limit
-      rejects it (`failed_checks` `depth_inconsistent`, nothing committed, every frame keeping
-      its status as resolved), when:
-      * the frames rejected `depth_inconsistent` (over all rounds, in step 2 for a
-        contradiction and in step 3 as dependents, of any depth kind) are more than
-        `DEPTH_REJECT_MAX_SHARE` (`README.md`: half) of the update's frames registered in its
-        first registration, of any depth kind (one population, top and bottom): a sequence
-        registered through a lattice pose is most of its update, the frames contradicting the
-        first view and those registered through them, and what remains of it would be the
-        lattice pose's own frames; or
-      * the run limit is reached with a decision still pending (a contradiction remains), or a
-        failing pair that involves no suspect keyframe remains on the committed poses at the
-        job's end.
-      A one-frame update whose frame fails is rejected whole: the empty set is its only
-      consistent part. Frames rejected in an update that commits are not stored.
-    * **Suspect stored keyframes.** A stored keyframe with a sensor depth image is marked **suspect**
-      instead of rejecting the new frames that contradict it when at least
-      `SUSPECT_MIN_FRAMES` (`README.md`: 3) of the update's frames each:
-      * fail their pair with it;
-      * are anchored in the stored map: one of their registration references is another stored
-        keyframe (not suspect) whose pair with the frame agrees;
-      * agree with a stored keyframe they were never measured against: another stored keyframe
-        (not suspect) that is not among their registration references, whose pair with the
-        frame agrees. A sequence registered through a lattice pose agrees with the references
-        it was measured against and contradicts the frames it was not (above): this is the
-        agreement it cannot give, so floating or lattice-registered frames cannot outvote a
-        true keyframe;
-      * fail no pair with any other stored keyframe that is not suspect;
-      and no two of those frames fail their pair with each other. A pair *agrees* when it does
-      not fail and at least the minimum count of points agree or contradict in one direction.
-      Several stored keyframes may be marked in one round; a frame that fails pairs with two of
-      them supports neither. A keyframe marked in an earlier round of the job whose test no
-      longer holds is unmarked and is not marked again in that job, so the rounds end.
-      * Its pairs in this job reject nothing (`quality.depth_pairs` `outcome`
-        `keyframe_suspect`); the job reports it in `quality.suspect_keyframes` with the
-        frames that contradicted it (api.md §4).
-      * The mark is part of the job's commit. It is never removed by a later update, and the
-        keyframe is never deleted.
-      * From then on the keyframe is not paired by the depth-consistency limit, and it is no
-        registration reference: not for new frames, the pose-duplicate pass, the multi-view engine's
-        anchors, the standpoint joins and the rotation check's stored pairs (§1), nor locate
-        (api.md §6).
-      * Its pose, sigmas and content stay: its cloud points, grid evidence, heights, objects
-        and detection votes. The new frames that contradicted it commit, and their newer
-        content enters the fusion beside it under the usual rules (free space seen through,
-        objects moved or struck, §5, §6). A retaken view is never a pose duplicate of a suspect
-        keyframe.
-  * Image-based pair limits, including rotation consistency, are measured on registered
-    frames only, over measurable pairs (§1, Measurable pair). With no measurable pair these
-    limits pass. Depth consistency still runs on its own pairs as defined above.
+      These checks do not verify translation: a frame may commit with a correct rotation and a gross
+      position error. Its reported position sigma estimates uncertainty; it does not bound the
+      error.
 
 ## 5. Objects (O8)
 
@@ -773,10 +497,9 @@ where its row allows omission.
 evidence, never a hard-coded `confirmed` and never invented geometry. No move leaves
 two records with one id.
 * An object is seen gone when, of the images added after the last one that detected it, more show
-  its place without it than still show it there: at least two, or one with a depth image. These
-  images may belong to different updates. An object that depth sees through (glass, `README.md`) is
-  judged by its detection alone, and always needs two. An object that is only out of view, or
-  hidden, keeps its state.
+  its place without it than still show it there, and at least two do. These images may belong to
+  different updates. An object that depth sees through (glass, `README.md`) is judged by its
+  detection alone. An object that is only out of view, or hidden, keeps its state.
 * An object seen gone is `moved`, and keeps its id, when a like object (label, size and colour,
   `README.md`) is first detected in the update that would strike it. A like object that an earlier
   update detected keeps its own id, and the old record is `struck`.
@@ -793,10 +516,8 @@ api.md §11 has an example.
 
 `Objects` also lists `surfaces[]`: the horizontal support planes estimated from the fused
 points, such as the floor, table tops, counters and shelves. Each has `id`, `height_m`,
-`polygon_m` and `area_m2`, and, on every new estimate, `sigma_height_m` and
-`sigma_polygon_m`. A stored estimate that lacks these two is read without them: its uncertainty is unknown
-and a discretisation floor cannot replace it. A surface `id` is a positive integer (§2, Ids). An
-arm descends to and places on these heights.
+`polygon_m`, `area_m2`, `sigma_height_m` and `sigma_polygon_m`. A surface `id` is a positive integer
+(§2, Ids). An arm descends to and places on these heights.
 * `sigma_height_m` is the 1-σ standard deviation of `height_m` in map metres: it combines the
   plane points' robust height spread and sample size (median standard error) with the
   common-mode vertical terms from observing keyframes' committed position/height sigmas and the
@@ -952,15 +673,12 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
   side of it, is floor: it never makes an occupied cell or defines a passage, whatever `z_min`
   is. The band classifies by the height of the surface, the height of the points that make it,
   never by the centre of the voxel that holds them: the result does not depend on where the
-  floor falls in the grid's voxels. Existing volumes stored without surface
-  heights retain their voxel-centre approximation on reads. Rebuild from frames
-  before extending such a volume for a new update.
+  floor falls in the grid's voxels.
 
   **Floor sigma.** `floor_sigma_m` is a robust standard deviation of the heights of
   the points under the robot at the floor's level (within a tolerance in `README.md`), for example
   1.4826 × the median absolute deviation, not a half-width of a histogram peak. The points are those
-  of the registered frames, after the floor check (§2): a frame the check excluded, or did not judge
-  (`floor_not_judged`), adds none.
+  of the registered frames whose content is not withheld (§2).
 * Optional `footprint_radius_m`: the robot's radius.
 * Optional `blind_disc`: `full` (default), `footprint` or `none` (Blind disc extent
   above). Echoed in the header.
@@ -1024,9 +742,9 @@ frontier ids are assigned when a state's grid is first computed, whoever asks fo
   * `leaves[]`: the door leaves found at the passage, each `{polygon_m, intrudes, object_id}`:
     the leaf's footprint, whether it intrudes into the gap, and its object id (§5). Empty when
     none;
-  * `leaf`: deprecated, `leaves[0]` or null;
+  * `leaf`: `leaves[0]`, or null when there is none;
   * `kind`: `door` when a leaf (a door object) is found, so `leaves` is not empty; else
-    `opening`. (`narrow` is a field, not a kind: see below.)
+    `opening`;
   * `narrow`: true when `width_m` is below 2 × `footprint_radius_m`, false when not, null when
     that parameter is not given.
   * `sigma_centre_m`, `sigma_width_m` and `sigma_jambs_m`:

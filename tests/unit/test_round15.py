@@ -1,9 +1,9 @@
-"""Round 15 (spec P25a, P27, P28, P28a, P28b): the label choice never takes a label without a share;
-the cycle rule on every pair, depth-confirmed ones included, with stored-to-stored pairs measured
-from the stored images; frames whose pairs have no chain outside the pair limits; translational
-twins separated by their parallax; the PnP refinement kept on its hypothesis (map.md §1, §2, §4,
-§5). The scene: an empty rectilinear room whose walls repeat every metre (``Room(walls=
-"periodic")``), seen by the client's narrow camera (52 deg) turning in place in 26.5 deg steps."""
+"""Round 15: the label choice never takes a label without a share; the cycle rule on every pair,
+depth-confirmed ones included, with stored-to-stored pairs measured from the stored images;
+frames whose pairs have no chain outside the pair limits; translational twins separated by their
+parallax; the PnP refinement kept on its hypothesis (map.md §1, §2, §4, §5). The scene: an empty
+rectilinear room whose walls repeat every metre (``Room(walls="periodic")``), seen by the
+client's narrow camera (52 deg) turning in place in 26.5 deg steps."""
 
 from __future__ import annotations
 
@@ -22,11 +22,11 @@ from tests.fakes.service import state
 from tests.synth.room import Room, base_pose, render
 from tests.unit.test_service_prior_first import client  # noqa: F401
 
-# -- P25a: the label choice ---------------------------------------------------------------------
+# -- the label choice ---------------------------------------------------------------------
 
 
 def test_a_label_without_a_share_is_never_chosen() -> None:
-    """map.md §5 "Label choice" (P25a): the engine's own choice stays (it need not be the best
+    """map.md §5 "Label choice": the engine's own choice stays (it need not be the best
     share), but one with no share (share 0, or no entry) gives way to the best-share label, on
     every update; then the client-label rule applies; the first ``label_scores`` entry always
     has a score above 0."""
@@ -40,7 +40,7 @@ def test_a_label_without_a_share_is_never_chosen() -> None:
     assert chosen_label({"label": "box", "detection_votes": []}, ["box"]) == "box"  # no votes
     # E replaced by L, then a client label within the margin of L's share wins
     assert chosen_label({"label": "jar", "detection_votes": votes}, ["Mug"]) == "mug"
-    # a client label the engine chose stays, even far behind the best share (P25a as written)
+    # a client label the engine chose stays, even far behind the best share
     far = [{"label": "cup", "share": 0.9}, {"label": "mug", "share": 0.1}]
     assert chosen_label({"label": "mug", "detection_votes": far}, ["mug"]) == "mug"
     # a client label with no share is never chosen either
@@ -122,7 +122,7 @@ def _copy(pairs: sp.Pairs) -> sp.Pairs:
 
 
 def test_a_symmetric_room_confirms_the_lattice_pose_by_depth() -> None:
-    """The root cause (map.md §1 "Cycle consistency", P28): each view sees the floor and one
+    """The root cause (map.md §1 "Cycle consistency"): each view sees the floor and one
     flat wall, so the 53 deg pair's largest consensus, a pose turned by 90 deg and shifted,
     agrees with both depth images exactly (nothing seen through), while the true pose shares no
     view (fewer than ``MIN_AGREEING`` points either way): the depth test alone measures it."""
@@ -140,7 +140,7 @@ def test_a_symmetric_room_confirms_the_lattice_pose_by_depth() -> None:
 
 
 def test_the_cycle_rule_judges_depth_confirmed_pairs() -> None:
-    """map.md §1 "Cycle consistency" (P28): the cycle rule applies to depth-confirmed pairs
+    """map.md §1 "Cycle consistency": the cycle rule applies to depth-confirmed pairs
     too, so the room's lattice pair leaves the rotation check (90 deg off its chain of adjacent
     pairs) and the true rotations pass; a frame committed 15 or 90 deg off is still
     ``rotation_inconsistent``."""
@@ -153,7 +153,7 @@ def test_the_cycle_rule_judges_depth_confirmed_pairs() -> None:
         assert bad and max(r["difference_deg"] for r in rows) > 10.0
 
 
-# -- P28a, P28b: frames whose pairs have no chain---------------------------------------------------
+# -- frames whose pairs have no chain ---------------------------------------------------
 
 
 def _tv(inliers: int, deg: float, depth: bool = True) -> sp.TwoView:
@@ -183,7 +183,7 @@ def _adjacent(n: int, fits: dict[tuple[str, str], sp.TwoView] | None = None
 
 
 def test_a_pair_is_outside_the_limits_only_when_both_frames_put_it_there() -> None:
-    """map.md §1 "Cycle consistency" (P28a, P28b): each frame of a pair gives it a verdict; a
+    """map.md §1 "Cycle consistency": each frame of a pair gives it a verdict; a
     frame with two or more measurable pairs none of which has a chain puts them outside, a
     frame whose only pair has none (either frame of a two-frame job) or with a chained pair
     keeps its pairs; a pair is outside the pair limits only when both its frames put it there.
@@ -215,7 +215,7 @@ def test_a_pair_is_outside_the_limits_only_when_both_frames_put_it_there() -> No
     assert not bad and len(rows) == 3
 
 
-# -- translational twins (P28) -------------------------------------------------------------------
+# -- translational twins -------------------------------------------------------------------
 
 
 def _twins(monkeypatch: pytest.MonkeyPatch, poses: list[np.ndarray]) -> sp.TwoView | None:
@@ -235,7 +235,7 @@ def _twins(monkeypatch: pytest.MonkeyPatch, poses: list[np.ndarray]) -> sp.TwoVi
 
 def test_translational_twins_are_separated_by_their_parallax(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §1 "Translational twins" (P28): two depth-confirmed hypotheses sharing the
+    """map.md §1 "Translational twins": two depth-confirmed hypotheses sharing the
     rotation, 1 m apart (a shift along the plain wall): the pair takes the one whose predicted
     two-view parallax matches its measured one — the turn in place, whichever comes first;
     when the parallax cannot separate them, the pair is ambiguous; two at one position are one
@@ -264,8 +264,8 @@ def test_the_twin_rules_pieces() -> None:
     """``predicted_parallax``: about 0 for a turn in place, tens of pixels for a 1 m shift
     across a wall 2-3 m away (the rotation-only fit absorbs most of a sideways shift in front
     of a plane), 0 without translation, None with fewer than three points in front;
-    ``parallax_matches`` (README "Translational twins": 2 x (1 px + 25 %)); ``twin_pick``,
-    ``prior_pick`` and ``one_position``."""
+    ``parallax_matches`` (README "Translational twins": 2 x (1 px + 25 %)); ``twin_pick``
+    and ``one_position``."""
     a = _view(0)
     e = an.epipolar(a.feats, a.K, _view(1).feats, K)
     assert e is not None
@@ -290,15 +290,11 @@ def test_the_twin_rules_pieces() -> None:
     assert an.twin_pick(300.0, [1.2, 300.0, 290.0], c) == 1  # two at one position
     assert an.twin_pick(1.0, [1.2, 1.5, None], c) is None  # both match
     assert an.twin_pick(1.0, [300.0, 300.0, None], c) is None  # none matches
-    assert an.prior_pick(c, np.array([0.02, 0.0, 0.0]), 0.02) == 0
-    assert an.prior_pick(c, np.array([1.05, 0.0, 0.0]), 0.05) == 1
-    assert an.prior_pick(c, np.array([0.5, 0.0, 0.0]), 0.5) is None  # its sigma takes both
-    assert an.prior_pick(c, np.array([5.0, 0.0, 0.0]), 0.1) is None
     assert an.one_position([], c) is None
 
 
 def test_mapanythings_gate_takes_the_twin_the_parallax_picks() -> None:
-    """``standpoint.places`` (map.md §2 step 2, P28): a candidate pose that the reference's
+    """``standpoint.places`` (map.md §2 step 2): a candidate pose that the reference's
     depth confirmed is placed by it unless the pair is ambiguous, or the pair's confirmed fit
     shares its rotation ``TWIN_MIN_M`` or more away and the parallax picks the fit (or cannot
     separate the two); another rotation is the symmetric-scene rule's, and a pair without a fit
@@ -316,7 +312,7 @@ def test_mapanythings_gate_takes_the_twin_the_parallax_picks() -> None:
     assert not sp.places(a, b, far, pairs)  # the parallax picks the pair's fit
     turned = far.copy()
     turned[:3, :3] = an.exp_so3(np.array([0.0, np.radians(90.0), 0.0])) @ true[:3, :3]
-    assert not sp.places(a, b, turned, pairs)  # P30: the parallax picks the pair's fit
+    assert not sp.places(a, b, turned, pairs)  # the parallax picks the pair's fit
     key = ("f0", "f1")
     pairs.fits[key] = dataclasses.replace(tv, t_m=far[:3, 3].copy(), predicted_px=400.0)
     assert sp.places(a, b, true, pairs)  # the fit is the twin: the candidate is picked
@@ -335,57 +331,48 @@ def test_mapanythings_gate_takes_the_twin_the_parallax_picks() -> None:
 
 def test_the_geometric_gate_separates_translational_twins(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``AnchoredMap.depth_confirms`` (map.md §2 step 2, P28): a candidate pose that a
-    reference confirms with a twin sharing its rotation 1 m away: a prior sent for the frame
-    decides first, else the parallax (``_twin_parallax``); the pose picked is placed, a twin
+    """``AnchoredMap.depth_confirms`` (map.md §2 step 2): a candidate pose that a
+    reference confirms with a twin sharing its rotation 1 m away: the parallax decides
+    (``_twin_parallax``); the pose picked is placed, a twin
     picked over it replaces it once refined on all the frame's correspondences (when it holds),
     and nothing separating them places it in neither. Each test is logged (L4)."""
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(20.0), p=None)])
+    am.update([frame("a", base_pose(0.0)), frame("b", base_pose(20.0))])
     shift = np.array([0.0, 1.0, 0.0])
 
     def amb(self: Any, f: Any, T: Any, own: Any, corr: Any, cands: Any, j: int, ref: Any,
-            twin: Any = None, turned: Any = None) -> float | None:
-        if twin is not None:
-            twin.append(an.Solve(T[:3, :3].copy(), T[:3, 3] + shift, np.eye(6) * 1e-6,
-                                 np.ones(len(corr.uv), bool), 0.5))
+            twin: Any, turned: Any) -> float | None:
+        twin.append(an.Solve(T[:3, :3].copy(), T[:3, 3] + shift, np.eye(6) * 1e-6,
+                             np.ones(len(corr.uv), bool)))
         return None
 
     picks = {"m": 0.5, "p": [0.5, 300.0]}
     monkeypatch.setattr(an.AnchoredMap, "_ambiguous", amb)
     monkeypatch.setattr(an.AnchoredMap, "_twin_parallax",
                         lambda self, *x: (picks["m"], list(picks["p"])))
-    pl = am.update([frame("c", base_pose(10.0), p=None)])[0]
+    pl = am.update([frame("c", base_pose(10.0))])[0]
     assert pl.status == "registered"
     picks["p"] = [0.5, 0.5]  # nothing separates them
-    assert am.update([frame("d", base_pose(5.0), p=None)])[0].status == "rejected"
+    assert am.update([frame("d", base_pose(5.0))])[0].status == "rejected"
     picks["p"] = [300.0, 0.5]  # the twin: refined on all the matches it does not hold
-    assert am.update([frame("e", base_pose(15.0), p=None)])[0].status == "rejected"
+    assert am.update([frame("e", base_pose(15.0))])[0].status == "rejected"
     picks["m"] = None  # type: ignore[assignment]  # no fit to measure: in neither
-    assert am.update([frame("h", base_pose(7.0), p=None)])[0].status == "rejected"
-    # with priors (in the map's frame): the prior at the true pose decides before the parallax
-    # (which would pick the twin)
-    picks["m"], picks["p"] = 0.5, [300.0, 0.5]
-    pm = new_map(tmp_path / "p")
-    pm.update([frame("a", base_pose(0.0)), frame("b", base_pose(20.0))])
-    pl = pm.update([frame("g", base_pose(12.0))])[0]
-    assert pl.status == "registered" and pl.T is not None
-    assert float(np.linalg.norm(pl.T[:3, 3] - base_pose(12.0)[:3, 3])) < 0.1
+    assert am.update([frame("h", base_pose(7.0))])[0].status == "rejected"
 
 
 def test_a_twin_picked_over_the_pose_replaces_it(tmp_path: Any,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    """``AnchoredMap._twin``: the twin the parallax picks is refined on all the frame's
+    """``AnchoredMap._separated``: the twin the parallax picks is refined on all the frame's
     correspondences and placed when it stays that twin; one the refinement moves away, or the
     depth rejects, is no placement; ``_twin_parallax`` measures the frame's pair with the
-    reference (None without features or a fit)."""
+    reference (None without a fit)."""
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None)])
-    f = frame("c", base_pose(10.0), p=None)
+    am.update([frame("a", base_pose(0.0))])
+    f = frame("c", base_pose(10.0))
     own = an.depth_image(f)
     assert own is not None
     cands = list(am.keyframes)
@@ -398,24 +385,23 @@ def test_a_twin_picked_over_the_pose_replaces_it(tmp_path: Any,
     def solve(c: np.ndarray, k: int = n) -> an.Solve:
         inl = np.zeros(n, bool)
         inl[:k] = True
-        return an.Solve(T[:3, :3].copy(), c, np.eye(6) * 1e-6, inl, 0.5)
+        return an.Solve(T[:3, :3].copy(), c, np.eye(6) * 1e-6, inl)
 
+    feats = an.features(f.rgb)
     s, twin = solve(T[:3, 3].copy()), solve(T[:3, 3] + np.array([1.0, 0.0, 0.0]))
     monkeypatch.setattr(an.AnchoredMap, "_twin_parallax", lambda self, *x: (0.5, [300.0, 0.5]))
     got = {"r": twin}
     monkeypatch.setattr(an, "refine_pose", lambda *x, **k: (got["r"], None))
     monkeypatch.setattr(an, "depth_confirmed", lambda *x, **k: True)
-    out = am._twin(f, s, [twin], own, 0, ref, corr, cands, None, None)
+    out = am._separated(f, s, [twin], own, 0, ref, corr, cands, feats)
     assert out is not None and out[0] is twin and out[1] is not None and len(out[1][0]) == n
     got["r"] = solve(T[:3, 3].copy())  # back at the pose: not that twin
-    assert am._twin(f, s, [twin], own, 0, ref, corr, cands, None, None) is None
+    assert am._separated(f, s, [twin], own, 0, ref, corr, cands, feats) is None
     got["r"] = solve(twin.c, 3)  # too few inliers
-    assert am._twin(f, s, [twin], own, 0, ref, corr, cands, None, None) is None
+    assert am._separated(f, s, [twin], own, 0, ref, corr, cands, feats) is None
     monkeypatch.undo()
-    feats = an.features(f.rgb)
     m, preds = am._twin_parallax(f, feats, cands[0], own, [s, twin])
     assert m is not None and len(preds) == 2
-    assert am._twin_parallax(f, None, cands[0], own, [s]) == (None, [])
     empty = an.Features(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.float32))
     assert am._twin_parallax(f, empty, cands[0], own, [s]) == (None, [])
 
@@ -424,13 +410,13 @@ def test_the_geometric_engine_collects_its_twin_candidates(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """``AnchoredMap._ambiguous``: a sequential PnP pose within ``SYMMETRIC_MIN_DEG`` of the
     pose but ``TWIN_MIN_M`` or more from it that the depth confirms is a translational twin
-    (collected, not ambiguous); only collected when asked for."""
+    (collected, not ambiguous)."""
     from tests.unit.test_anchored import frame, new_map
     from tests.unit.test_round13 import _cloud
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None)])
-    f = frame("c", base_pose(10.0), p=None)
+    am.update([frame("a", base_pose(0.0))])
+    f = frame("c", base_pose(10.0))
     T = base_pose(10.0)
     moved = T.copy()
     moved[:3, 3] += np.array([0.0, 1.0, 0.0])
@@ -446,16 +432,15 @@ def test_the_geometric_engine_collects_its_twin_candidates(
     monkeypatch.setattr(an, "depth_confirmed", lambda *x, **k: True)
     both = corr(_cloud(T, 80, 0, f.K), _cloud(moved, 80, 1, f.K))
     twin: list[an.Solve] = []
-    assert am._ambiguous(f, T, own, both, list(am.keyframes), 0, ref, twin) is None
+    assert am._ambiguous(f, T, own, both, list(am.keyframes), 0, ref, twin, []) is None
     assert len(twin) == 1 and float(np.linalg.norm(twin[0].c - moved[:3, 3])) < 0.05
-    assert am._ambiguous(f, T, own, both, list(am.keyframes), 0, ref) is None
 
 
-# -- P27: stored-to-stored pairs -------------------------------------------------------------------
+# -- stored-to-stored pairs -------------------------------------------------------------------
 
 
 def test_stored_pairs_are_measured_from_their_images_and_cached(tmp_path: Any) -> None:
-    """map.md §1 "Stored-to-stored pairs" (P27): a stored pair a chain needs is measured from
+    """map.md §1 "Stored-to-stored pairs": a stored pair a chain needs is measured from
     the two keyframes' own features and depth (``Pairs.stored``, timed in ``stored_s``) and
     kept in the map's cache by keyframe and content: another job's ``Pairs`` reuses it without
     measuring; changed content is measured again. The map saves the cache with itself, only for
@@ -487,7 +472,7 @@ def test_stored_pairs_are_measured_from_their_images_and_cached(tmp_path: Any) -
     assert none.stored(s1, sp.View("x", K, _shot(0)[0], np.eye(3), np.zeros(3), True)) is None
     # the map's cache
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(20.0), p=None)])
+    am.update([frame("a", base_pose(0.0)), frame("b", base_pose(20.0))])
     ids = [k.id for k in am.keyframes]
     am.pair_cache[f"{ids[0]}:x|{ids[1]}:y"] = tv.to_json()
     am.pair_cache[f"{ids[0]}:x|gone:y"] = None
@@ -583,7 +568,7 @@ def test_two_view_logs_every_depth_hypothesis(caplog: pytest.LogCaptureFixture,
 
 
 def test_the_w2_structure_is_rejected_never_committed_wrong() -> None:
-    """The client's W2 structure (map.md §1, P28b): frame 2's adjacent pairs unconfirmed, its
+    """The client's W2 structure (map.md §1): frame 2's adjacent pairs unconfirmed, its
     only measurable pair is the lattice pair f0-f2, which has no chain of stronger pairs and so
     survives the cycle rule; frame 0 (two pairs without a chain) puts it outside, but frame 2
     keeps it (its only pair), so it is judged: ``rotation_inconsistent`` (a false lattice pair
@@ -621,14 +606,14 @@ def _room_frames(c: Any, idx: list[int]) -> tuple[list[dict[str, Any]], dict[str
     return frames, files, cam
 
 
-def test_a_symmetric_room_turn_without_priors_commits(
+def test_a_symmetric_room_turn_commits(
         client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """The client's turn in an empty rectilinear room with walls repeating every metre (W2-like:
-    f 655.8, 640 x 480, camera 0.5 m high, 26.5 deg steps), without priors: the job and its dry
+    f 655.8, 640 x 480, camera 0.5 m high, 26.5 deg steps): the job and its dry
     run commit (never ``rotation_inconsistent``), every frame they register at its true
     relative rotation, every rotation pair within the pair limit and the lattice pair out of
-    the check (P28), the same pairs on both, and the job reports ``timings_s.stored_pairs``
-    (oms/2.4). (The registration places few of these frames, as before: their PnP consensus is
+    the check, the same pairs on both, and the job reports ``timings_s.stored_pairs``. (The
+    registration places few of these frames, as before: their PnP consensus is
     the walls' lattice, whose reference the depth gate rejects or finds ambiguous; the pair-level
     tests above check the whole turn.)"""
     from oh_my_slam.service import prior_first
@@ -655,8 +640,8 @@ def test_a_symmetric_room_turn_without_priors_commits(
 
 def test_a_job_measures_the_stored_pairs_its_chains_need(
         client: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """map.md §1 "Stored-to-stored pairs" (P27), api.md §4 (oms/2.4): a second update without
-    priors joining frames between stored keyframes measures the stored pairs their chains need
+    """map.md §1 "Stored-to-stored pairs", api.md §4: a second update
+    joining frames between stored keyframes measures the stored pairs their chains need
     from the stored images, reports the seconds as ``timings_s.stored_pairs`` (part of
     ``register``), and commits them with the map (``stored_pairs.json``) for the next jobs; a
     first update has none to measure (0)."""
@@ -699,9 +684,8 @@ def _cam() -> dict[str, Any]:
 
 
 def test_a_twin_the_gate_picks_is_placed(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The callers of the gate (map.md §2 step 2, P28): a twin it picks over the image pose is
-    the pose placed, with its correspondences (the frame's ``place``, and the hypothesis near a
-    prior, ``_near_prior``); a hypothesis near the prior that the gate rejects is none."""
+    """The callers of the gate (map.md §2 step 2): a twin it picks over the image pose is
+    the pose placed, with its correspondences; a pose the gate rejects is no placement."""
     from tests.unit.test_anchored import frame, new_map
 
     m = new_map(tmp_path)
@@ -713,7 +697,7 @@ def test_a_twin_the_gate_picks_is_placed(tmp_path: Any, monkeypatch: pytest.Monk
         got = real(self, f, s, *a, **k)
         if not got:
             return got
-        t = an.Solve(s.R, s.c + np.array([0.0, 0.0, 0.01]), s.cov, s.inliers, s.rms_px)
+        t = an.Solve(s.R, s.c + np.array([0.0, 0.0, 0.01]), s.cov, s.inliers)
         moved.append(t)
         n = len(s.inliers)  # every ray along the first reference's optical axis
         return t, (np.zeros((n, 2)), np.zeros((n, 3)), np.tile(a[1][0].T[:3, 2], (n, 1)),
@@ -722,45 +706,34 @@ def test_a_twin_the_gate_picks_is_placed(tmp_path: Any, monkeypatch: pytest.Monk
     monkeypatch.setattr(an.AnchoredMap, "depth_confirms", twin)
     # (this fake twin has no geometry: the guards on a twin are tested in test_texture_aliasing)
     monkeypatch.setattr(an.AnchoredMap, "_guarded", lambda self, f, s, *a: s)
-    T = base_pose(15)
-    f = frame("n", T)
+    f = frame("n", base_pose(15))
     feats = an.features(f.rgb)
-    cands = m._candidates(f, T, None)
-    corr = m._correspondences(feats, cands, (T, 0.02, 1.0), K_ANCH)
-    got = m._near_prior(f, corr, cands, T, 0.02, 1.0, 10)
-    assert got is not None and got[0] is moved[-1] and len(got[2][0]) == len(moved[-1].inliers)
-    pl = m.place(f, feats, None)
+    cands = m.candidates_for(None)
+    pl = m.place(f, feats, cands)
     assert pl.status == "registered" and pl.align_T is not None
     assert np.allclose(pl.align_T[:3, 3], moved[-1].c)
     monkeypatch.setattr(an.AnchoredMap, "depth_confirms", lambda *a, **k: None)
-    assert m._near_prior(f, corr, cands, T, 0.02, 1.0, 10) is None
-
-
-def _k_anch() -> Intrinsics:
-    from tests.unit.test_anchored import K as KA
-
-    return KA
-
-
-K_ANCH = _k_anch()
+    assert m.place(f, feats, cands).reason == "no_overlap"
 
 
 def test_gate_edges(tmp_path: Any) -> None:
-    """Edges: the geometric gate without correspondences takes the confirmed pose as it is (no
-    other candidate to ask); a depth agreement nothing counts in has ratio 0 (and logs its counts)."""
-    from tests.unit.test_anchored import frame, new_map
+    """Edges: a pose the depth confirms is placed as it is, a monocular frame's without a test; a
+    depth agreement nothing counts in has ratio 0 (and logs its counts)."""
+    from tests.unit.test_anchored import frame, in_map, new_map
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0))])  # (a prior: the map frame is the poses')
-    f = frame("c", base_pose(5.0), p=None)
-    s = an.Solve(base_pose(5.0)[:3, :3], base_pose(5.0)[:3, 3], np.eye(6) * 1e-6,
-                 np.ones(40, bool), 0.5)
-    got = am.depth_confirms(f, s, np.zeros(40, np.intp), list(am.keyframes))
-    # its pose, with the fewer agreeing points of the confirmation (oms/2.19)
-    assert got is not None and got[1] is None and got[0].T.tobytes() == s.T.tobytes()
-    assert got[0].confirmed is not None and got[0].confirmed >= an.MIN_AGREEING
-    mono = frame("m", base_pose(5.0), p=None, depth=False)
-    assert am.depth_confirms(mono, s, np.zeros(40, np.intp), list(am.keyframes)) == (s, None)
+    am.update([frame("a", base_pose(0.0))])
+    T = in_map(am, base_pose(0.0), base_pose(5.0))
+    f = frame("c", base_pose(5.0))
+    feats = an.features(f.rgb)
+    cands = list(am.keyframes)
+    corr = am._correspondences(feats, cands)
+    assert corr is not None
+    s = an.Solve(T[:3, :3], T[:3, 3], np.eye(6) * 1e-6, np.ones(40, bool))
+    ref_of = np.zeros(40, np.intp)
+    assert am.depth_confirms(f, s, ref_of, cands, corr, feats) == (s, None)
+    mono = frame("m", base_pose(5.0), depth=False)
+    assert am.depth_confirms(mono, s, ref_of, cands, corr, feats) == (s, None)
     c = an.DepthCounts(10, 0, 0, 0, 10)
     assert c.ratio == 0.0 and not c.passes and c.text().endswith("of 10 = 0.000")
 

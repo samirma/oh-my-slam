@@ -76,7 +76,7 @@ export class UpdateForm extends ImageForm {
         const step = percent < 100 ? this.t('step_sending', { percent }) : this.t('step_checking');
         if (step !== this.step) this.tell(step);
       } });
-      this.check = { edits, dry, isNew: this.isNew, priors: g.posed, of: parts.length, count: parts[0].items.length };
+      this.check = { edits, dry, isNew: this.isNew, of: parts.length, count: parts[0].items.length };
     } catch (exc) {
       this.check = exc && exc.name === 'AbortError' ? null : { edits, error: exc };
     }
@@ -97,7 +97,7 @@ export class UpdateForm extends ImageForm {
       this.step = '';
       this.last = 'run';
       this.check = null; // the job's own result replaces the prediction, which could contradict it
-      this.app.startRun({ map: g.target, isNew: this.isNew, parts, priors: g.posed, committed: (part) => this.sentPart(g.target, part) });
+      this.app.startRun({ map: g.target, isNew: this.isNew, parts, committed: (part) => this.sentPart(g.target, part) });
     } catch (exc) {
       this.last = 'check';
       this.check = exc && exc.name === 'AbortError' ? null : { edits: this.edits, error: exc };
@@ -148,7 +148,7 @@ export class UpdateForm extends ImageForm {
   build() {
     const t = (k, v) => this.t(k, v);
     const part = (props = {}) => h('div', props);
-    this.el = { outcome: part(), status: part({ class: 'dialog-status', id: 'form-status', role: 'status', 'aria-live': 'polite' }), name: part(), note: part(), list: part({ class: 'images' }), cameras: part(), priors: part({ role: 'status' }), jobs: part(), problems: part(), result: part(), actions: part({ class: 'dialog-actions' }) };
+    this.el = { outcome: part(), status: part({ class: 'dialog-status', id: 'form-status', role: 'status', 'aria-live': 'polite' }), name: part(), note: part(), list: part({ class: 'images' }), cameras: part(), share: part(), jobs: part(), problems: part(), result: part(), actions: part({ class: 'dialog-actions' }) };
     this.nameField = this.field('name', { autocapitalize: 'off', maxlength: '64' });
     const order = h('select', { 'data-key': 'form-order', onchange: (e) => { this.reversed = e.target.value === 'reversed'; this.sort(); } },
       h('option', { value: 'natural' }, t('order_natural')), h('option', { value: 'reversed' }, t('order_reversed')));
@@ -164,11 +164,9 @@ export class UpdateForm extends ImageForm {
     fill(this.modal.body, this.el.outcome,
       this.isNew ? h('section', {}, h('label', {}, t('name_label'), ' ', this.nameField), h('p', { class: 'muted' }, t('name_help')), this.el.name) : null,
       h('section', {}, h('h3', {}, t('images_title')), h('label', { class: 'drop' }, t('images_label'), ' ', this.imagePicker({ multiple: true })),
-        h('label', {}, t('order_label'), ' ', order), h('p', { class: 'muted' }, t('order_help')), this.el.note, this.el.result, this.el.list),
+        h('label', {}, t('order_label'), ' ', order), h('p', { class: 'muted' }, t('order_help')), this.el.share, this.el.note, this.el.result, this.el.list),
       h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('camera_help')), this.el.cameras,
         this.heightPart(t('height_title'), t('height_help'))),
-      h('section', {}, h('h3', {}, t('priors_title')), h('p', {}, t('priors_turning')), h('p', { class: 'muted' }, t('priors_help')),
-        this.priorsPicker(), this.el.priors),
       h('section', {}, h('label', {}, t('labels_label'), this.field('labels', { rows: '2' })), h('p', { class: 'muted' }, t('labels_help'))),
       this.el.jobs, this.el.problems);
   }
@@ -180,7 +178,7 @@ export class UpdateForm extends ImageForm {
     const run = app.run && app.run.map === g.target ? app.run : null;
     const sending = Boolean(app.run && app.run.phase === 'sending');
     fill(this.modal.title, this.isNew ? this.t('title_new') : this.t('title_add', { map: this.map }));
-    const told = run && run.phase !== 'done' ? runLine(app.texts, run, app.maps, run.priors) : null;
+    const told = run && run.phase !== 'done' ? runLine(app.texts, run, app.maps) : null;
     redraw(el.outcome, told, () => (told ? [h('p', { class: told.tone === 'bad' ? 'error' : '' }, told.text), adviceList(app.texts, told.advice)] : []));
     this.bar.hidden = !sending;
     this.bar.value = sending ? app.run.sent : 0;
@@ -189,9 +187,9 @@ export class UpdateForm extends ImageForm {
     redraw(el.name, [nameBad, nameBad ? this.text.name : '', there], () => (nameBad ? [h('p', { class: 'error' }, this.t(nameBad, { name: this.text.name })),
       there ? button(this.t('name_add_instead', { name: there }), () => this.addInstead(there), { 'data-key': 'form-add-instead' }) : null] : []));
     this.nameField.setAttribute('aria-invalid', String(Boolean(nameBad)));
+    redraw(el.share, this.isNew, () => h('p', {}, this.t('images_share'), this.isNew ? ` ${this.t('images_share_new')}` : ''));
     this.refreshImages(g);
     this.refreshCameras(el.cameras, g);
-    this.refreshPriors(el.priors, g, this.t('priors_some'));
     this.refreshJobs(el.jobs, g.target);
     const update = this.reason('update', g), check = this.reason('check', g);
     this.refreshProblems(el.problems, g);
@@ -254,7 +252,7 @@ export class UpdateForm extends ImageForm {
       this.uprightNote(g)]);
     const status = this.current() && this.check.dry ? new Map(checkSummary(app.texts, this.check.dry, this.check).rows.map((r) => [r.name, r])) : new Map();
     // a name being typed redraws nothing: its field has it already
-    redraw(el.list, [this.items.map((i, k) => [i.url, g.given[k]]), g.turned, g.prior.map((p) => p && p.trust), [...status.values()], busy], () => (this.items.length
+    redraw(el.list, [this.items.map((i, k) => [i.url, g.given[k]]), g.turned, [...status.values()], busy], () => (this.items.length
       ? h('ol', {}, this.items.map((item, k) => this.imageRow(item, k, g, busy, status.get(g.names[k])))) : []));
   }
 

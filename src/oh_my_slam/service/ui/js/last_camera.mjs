@@ -27,17 +27,11 @@ export function lastUpdate(jobs, created = null) {
 }
 
 // The lens of the camera that took an image of a job (ui.md §15), from the map summary's `cameras`:
-// the one its camera_id names; for a job without camera_id the map's only camera; null when these
-// give none.
+// the one its camera_id names, or null when these give none.
 export function lensOf(input, cameras) {
-  const all = cameras ?? {};
-  const ids = has(input, 'camera_id') ? [input.camera_id] : Object.keys(all);
-  const lens = ids.length === 1 && has(all, ids[0]) ? all[ids[0]] : null;
+  const lens = has(cameras, input.camera_id) ? cameras[input.camera_id] : null;
   return lens && ['fx', 'fy', 'cx', 'cy', 'width', 'height'].every((k) => Number.isFinite(lens[k])) ? lens : null;
 }
-
-// The camera that took an image of a job; those of a job without camera_id count as one's (null).
-const cameraOf = (input) => input.camera_id ?? null;
 
 export class LastCameras {
   constructor() {
@@ -83,9 +77,9 @@ export class LastCameras {
     return listOf(this.job, 'inputs').map((input, i) => ({ id: `${this.job.job_id}/${i}`, input, pose: placed(input) ? poseOf(input, this.job.updated_at) : null }));
   }
 
-  // The image drawn of each camera, by cameraOf: its newest placed one, the last in request order.
+  // The image drawn of each camera, by camera_id: its newest placed one, the last in request order.
   get newest() {
-    return new Map(this.items.filter((i) => i.pose).map((i) => [cameraOf(i.input), i]));
+    return new Map(this.items.filter((i) => i.pose).map((i) => [i.input.camera_id, i]));
   }
 
   // The image whose part the panel shows for the selection `id`: the only one, or the one chosen.
@@ -109,7 +103,7 @@ export class LastCameras {
     return shown.map(({ id, input, pose }) => {
       const lens = lensOf(input, cameras);
       return { kind: LAST, id, name: input.name, pose, camera: lens ?? NOMINAL_LENS, lensKnown: lens !== null,
-        stale, uncertain: input.status === 'kept_at_prior', alone: shown.length === 1 };
+        stale, alone: shown.length === 1 };
     });
   }
 
@@ -152,9 +146,9 @@ export function lastPartLines(texts, last, { id, input, pose }, marks) {
   const lines = [{ tone: input.status === 'registered' ? 'info' : 'warn', text: statusWords(texts, input) }];
   if (!pose) return lines;
   const add = (tone, key, vars) => lines.push({ tone, text: say(texts, key, vars) });
-  const drawn = last.newest.get(cameraOf(input));
+  const drawn = last.newest.get(input.camera_id);
   if (drawn.id !== id) add('info', 'last_newer', { name: drawn.input.name });
-  else if (last.items.filter((i) => cameraOf(i.input) === cameraOf(input)).at(-1).id !== id) add('warn', 'last_newer_rejected');
+  else if (last.items.filter((i) => i.input.camera_id === input.camera_id).at(-1).id !== id) add('warn', 'last_newer_rejected');
   if (marks.some((m) => m.id === drawn.id && !m.lensKnown)) add('warn', 'lens_unknown');
   return lines;
 }
@@ -162,9 +156,8 @@ export function lastPartLines(texts, last, { id, input, pose }, marks) {
 // -- every camera of a view, either one ------------------------------------------------------------
 
 // Its name there, its state in words beside the dash of its frustum.
-export function cameraLabel({ name, stale, uncertain }) {
-  const more = [uncertain ? 'not confirmed' : null, stale ? 'stale' : null].filter(Boolean).join(', ');
-  return more ? `${name} (${more})` : name;
+export function cameraLabel({ name, stale }) {
+  return stale ? `${name} (stale)` : name;
 }
 
 // The rank of its name among the labels (ui.md §4, §14 Names; geom.mjs placeLabels), or null when
@@ -193,14 +186,12 @@ export const frustumWords = () => `camera frustum: ${metres(FRUSTUM_M)} deep`;
 
 // One camera of each look, for a legend: cameras drawn alike share an entry.
 export function drawnAlike(cameras) {
-  const look = (c) => [c.kind, c.stale, c.uncertain, c.lensKnown].join();
+  const look = (c) => [c.kind, c.stale, c.lensKnown].join();
   return cameras.filter((c, i) => cameras.findIndex((d) => look(d) === look(c)) === i);
 }
 
 // A camera in a legend: what it is and how its frustum is drawn, with why.
-export function cameraWords({ kind, stale, uncertain, lensKnown }) {
-  const dash = stale && uncertain ? 'dash-dotted' : stale ? 'dashed' : uncertain ? 'dotted' : null;
-  const why = [uncertain ? 'its pose not confirmed by the images' : null, stale ? 'stale: the map has changed since' : null].filter(Boolean).join('; ');
+export function cameraWords({ kind, stale, lensKnown }) {
   return [kind === LAST ? "last camera, at its newest placed image of the map's last update: its frustum, filled" : 'input image: the frustum of its camera, edges only',
-    dash ? `${dash}: ${why}` : null, lensKnown ? null : 'its lens is not known, a nominal one is drawn'].filter(Boolean).join('; ');
+    stale ? 'dashed: stale: the map has changed since' : null, lensKnown ? null : 'its lens is not known, a nominal one is drawn'].filter(Boolean).join('; ');
 }

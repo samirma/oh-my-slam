@@ -7,7 +7,7 @@ import pytest
 
 from oh_my_slam.core.geometry import angle_between_deg
 from oh_my_slam.core.types import Intrinsics, Pose
-from oh_my_slam.reconstruction.api import reconstruct_image
+from oh_my_slam.reconstruction.api import level_up, reconstruct_image
 from oh_my_slam.reconstruction.multiview import run_multiview
 from tests.fakes.client import FakeClient, FakeFrame
 from tests.synth.scene import default_room, look_at, render
@@ -36,6 +36,25 @@ def test_reconstruct_image_model_intrinsics_and_gravity(scene) -> None:  # type:
     assert angle_between_deg(f.gravity.up_cam, true_up) < 1.0
     assert f.descriptor is not None
     assert client.calls["geometry"] == 1 and client.calls["gravity"] == 1
+
+
+def test_the_floor_of_a_depth_refines_the_images_gravity(tmp_path: Path) -> None:
+    """The image's own gravity, 1.5 degrees off here, is kept beside the one its floor refines; a
+    depth image of the same view refines it alike, one without a value leaves it."""
+    pose = look_at(np.array([2.5, 2.0, 1.5]), np.array([0.0, 0.0, 0.4]))
+    r = render(default_room(), pose, K)
+    true_up = pose.R.T @ np.array([0.0, 0.0, 1.0])
+    a = np.radians(1.5)
+    image_up = np.array([[1.0, 0.0, 0.0], [0.0, np.cos(a), -np.sin(a)],
+                         [0.0, np.sin(a), np.cos(a)]]) @ true_up
+    client = FakeClient()
+    f = reconstruct_image(client.add(tmp_path / "a.png", r.rgb, FakeFrame(r.depth, K, image_up)),
+                          client=client)
+    assert f.image_gravity is not None and f.image_gravity.source == "geocalib"
+    assert np.allclose(f.image_gravity.up_cam, image_up)
+    assert f.gravity is not None and angle_between_deg(f.gravity.up_cam, true_up) < 0.5
+    assert angle_between_deg(level_up(r.depth, K, image_up), true_up) < 0.5
+    assert np.allclose(level_up(np.zeros_like(r.depth), K, image_up), image_up)
 
 
 def test_given_intrinsics_are_passed_as_fov_and_kept(scene) -> None:  # type: ignore[no-untyped-def]

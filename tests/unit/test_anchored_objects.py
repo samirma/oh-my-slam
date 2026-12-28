@@ -195,10 +195,6 @@ def test_the_images_that_see_an_object_gone_may_come_in_different_updates(tmp_pa
     assert [c.frames for c in om.cleared] == [["c", "d"]]
     om.update([gone["e"]], 0.0)
     assert _states(om) == []
-    # an old image confirmed again after it does not bring the object back
-    om.update([view("a", EYES[0], BOX)], 0.0, order={"a": 0, "b": 1, "c": 2, "d": 3, "e": 4},
-              recall=saw)
-    assert _states(om) == [] and om.objects == []
     # its place, with no witness left to look through it, is not carved
     assert not om.carve([ao.Struck(struck[0].box, [])], np.array([struck[0].box.centre])).any()
 
@@ -210,103 +206,24 @@ def test_the_images_that_see_an_object_gone_may_come_in_different_updates(tmp_pa
     assert om.update([gone["d"]], 0.0) == [] and _states(om) == [(1, "confirmed")]
 
 
-def test_a_re_registered_image_counts_where_it_was_added(tmp_path: Path) -> None:
-    """map.md §3 Order of addition: an old image that shows the object, confirmed in the update
-    whose new images show it gone, is no later sighting of it."""
-    om = ObjectMap(tmp_path)
-    om.update([view("b", EYES[1], BOX), view("c", EYES[2], BOX)], 0.0)
-    order = {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4}
-    struck = om.update([_mono(view("d", EYES[0], EMPTY)), _mono(view("e", EYES[1], EMPTY)),
-                        view("a", EYES[3], BOX)], 0.0, order=order)
-    assert _states(om) == [(1, "struck")] and om.objects[0].contradicted == 0
-    assert len(struck) == 1 and om.cleared[0].frames == ["d", "e"]
-
-
-def test_an_older_image_without_the_object_says_nothing_of_it(tmp_path: Path) -> None:
-    """map.md §5: only the images added after the last one that detected it judge it, so old
-    ones confirmed again that show its place before it was put there strike nothing: neither one
-    with a depth image nor two without, nor together with a later one that sees it gone."""
+def test_the_order_of_addition_judges_an_object(tmp_path: Path) -> None:
+    """map.md §3 Order of addition, §5: only the images added after the last one that detected an
+    object judge it, whatever order their views come in: two that see it gone strike it when
+    they are later, and say nothing when they are earlier (nor does the detection after them
+    contradict one: nothing saw through it)."""
     order = {k: i for i, k in enumerate("abcde")}
-    away = {"target": (0.6, 8.0, 0.75)}
-
-    def known(name: str) -> ObjectMap:
-        om = ObjectMap(tmp_path / name)
-        om.update([view("c", EYES[2], BOX), view("d", EYES[3], BOX)], 0.0, order=order)
-        return _reloaded(om)
-
-    sensor = view("a", EYES[0], EMPTY)
-    sensor.depth_rel = ao.SENSOR_DEPTH_REL
-    two = [_mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("ab")]
-    for name, old in {"one": [sensor], "two": two}.items():
-        om = known(name)
-        assert om.update([view("e", EYES[1], EMPTY, **away), *old], 0.0, order=order) == []
-        assert _states(om) == [(1, "confirmed")] and om.objects[0].since == []
-        assert om.objects[0].misses == 0
-    om = known("late")
-    assert om.update([two[0], _mono(view("e", EYES[1], EMPTY))], 0.0, order=order) == []
-    assert [v.kid for v in om.objects[0].since] == ["e"]
-    # nor does the detection after them contradict one: nothing saw through it
-    om = known("again")
-    om.update([*two, view("e", EYES[1], BOX)], 0.0, order=order)
-    assert om.objects[0].contradicted == 0
-
-
-def test_what_only_an_old_image_shows_is_judged_by_the_later_ones(tmp_path: Path) -> None:
-    """map.md §3, §5: an object that a re-registered image alone shows, while the stored ones
-    added after it show its place empty, is not in the map, and its place is cleared."""
-    order = {k: i for i, k in enumerate("abcdefg")}
-    kept = {k: _mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("cde", 1)}
-    kept["g"] = view("g", EYES[0], EMPTY, target=(0.6, -8.0, 0.75))  # new, looking elsewhere
-    cameras = [(k, v.T, v.K, None) for k, v in kept.items()]
-    asked: list[str] = []
-
-    def saw(kid: str) -> View | None:
-        asked.append(kid)
-        return kept.get(kid)
-
-    def shown(name: str, old: str, **more: Any) -> tuple[ObjectMap, list[ao.Struck]]:
-        om = ObjectMap(tmp_path / name)
-        om.update([kept[k] for k in "cde"], 0.0, order=order)
-        return om, om.update([kept["g"], *(view(k, EYES[i], BOX) for i, k in enumerate(old))],
-                             0.0, order=order, recall=saw, **more)
-
-    om, places = shown("one", "a")
-    assert om.objects == [] and [w.kid for w in places[0].witnesses] == ["c", "d", "e"]
-    assert [(c.frames, list(c.seen)) for c in om.cleared] == [(["c", "d", "e"], ["a"])]
-    assert "f" in asked  # a stored keyframe of which nothing is left says nothing
-    om, places = shown("two", "ab")  # nor as struck: it was never in the map
-    assert _states(om) == [] and om.objects == [] and len(places) == 1
-    # only those that have the place in view are asked
-    asked.clear()
-    away = [*cameras, ("f", kept["g"].T, K_TABLE, None)]
-    om, places = shown("cameras", "a", cameras=away)
-    assert om.objects == [] and len(places) == 1 and "f" not in asked
-    # still there in the stored ones after it (not detected): it is in the map
-    kept |= {k: _mono(view(k, EYES[i], BOX, detect=False)) for i, k in enumerate("cde", 1)}
-    om, places = shown("there", "ab")
-    assert places == [] and _states(om) == [(1, "confirmed")] and om.objects[0].misses == 3
-    # also in a place cleared of something else, which its witnesses show it did not leave with
-    om = ObjectMap(tmp_path / "among")
-    om.update([kept[k] for k in "cde"], 0.0, order=order)
-    box = by_label(shown("there", "ab")[0].records())["box"]
-    om.cleared = [ao.Clearing(Box(np.array(box["centre_m"]), np.array([0.5, 0.5, 0.5]), 0.0),
-                              ["d", "e"])]
-    om.update([kept["g"], *(view(k, EYES[i], BOX) for i, k in enumerate("ab"))], 0.0, order=order,
-              recall=saw)
-    assert _states(om) == [(1, "confirmed")]
-
-
-def test_a_cleared_place_moves_with_the_keyframes_that_saw_it() -> None:
-    """map.md §1 Re-placement: the box follows the keyframes that detected the thing, not a
-    keyframe that is gone from the map, nor when none is left."""
-    c = ao.Clearing(Box(np.array([1.0, 2.0, 0.5]), np.array([0.2, 0.1, 0.1]), 30.0), ["c"],
-                    {"a": [0.0, 0.0, 1.0], "b": [1.0, 0.0, 1.0]})
-    back = ao.Clearing.from_json(c.to_json())
-    assert (back.frames, back.seen) == (c.frames, c.seen)
-    at = {"a": np.array([0.1, 0.0, 1.0]), "c": np.array([9.0, 9.0, 9.0])}
-    assert np.allclose(back.place(at).centre, [1.1, 2.0, 0.5])
-    assert np.allclose(back.place({**at, "b": np.array([1.3, 0.0, 1.0])}).centre, [1.2, 2.0, 0.5])
-    assert back.place({}) is back.box
+    late = ObjectMap(tmp_path / "late")
+    struck = late.update([*(_mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("de")),
+                          view("b", EYES[1], BOX), view("c", EYES[2], BOX)], 0.0, order=order)
+    assert _states(late) == [(1, "struck")] and late.objects[0].contradicted == 0
+    assert len(struck) == 1 and late.cleared[0].frames == ["d", "e"]
+    early = ObjectMap(tmp_path / "early")
+    assert early.update([view("c", EYES[2], BOX), view("d", EYES[3], BOX),
+                         *(_mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("ab"))], 0.0,
+                        order=order) == []
+    o = early.objects[0]
+    assert _states(early) == [(1, "confirmed")] and o.since == []
+    assert (o.misses, o.contradicted) == (0, 0)
 
 
 def test_an_object_found_elsewhere_by_an_earlier_update_keeps_its_id(tmp_path: Path) -> None:
@@ -648,7 +565,6 @@ def test_summaries_without_sightings() -> None:
     assert ao.extent_seen(o)["z"] == "full"
     o.sightings = [s]
     assert Sighting.from_json(s.to_json()) == s
-    assert Sighting.from_json({**s.to_json(), "version": 3}) == s  # stored before oms/3.0
     back = Sighting("k2", [0, 0, 0], 1.0, 100, [True, False, False, False], [0.0, -1.0, 0.0],
                     [0, 1, 0], 0.01, [1.0, 2.0, 3.0], "x", 0.5)
     o.sightings = [s, back]

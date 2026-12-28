@@ -1,7 +1,7 @@
-"""The references' sigma (map.md §2 "Reference sigma", oms/2.18) on the two registered-frame
-paths that do not go through a points fit's ``_composed``: a MapAnything placement (its call's
-anchors) and a frame without a prior joined to a stored keyframe's standpoint (that keyframe's
-centre). Also the floor band of ``InputStatus.inlier_floor_share`` (api.schema.json, oms/2.13)."""
+"""The references' sigma (map.md §2 "Reference sigma") on the two registered-frame paths that do
+not go through a points fit's ``_composed``: a MapAnything placement (its call's anchors) and a
+frame joined to a stored keyframe's standpoint (that keyframe's centre). Also the floor band of
+``InputStatus.inlier_floor_share`` (api.schema.json)."""
 
 from __future__ import annotations
 
@@ -16,17 +16,27 @@ import pytest
 from oh_my_slam.core import constants
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import sigmas, standpoint
-from tests.unit.test_anchored import K, frame, new_map, prior
-from tests.unit.test_prior_scale import walk
+from tests.synth.room import base_pose
+from tests.unit.test_anchored import K, frame, new_map
 
 
 def _map_with_two(tmp_path: Path) -> Any:
     m = new_map(tmp_path)
-    truth = walk(3)
-    m.update([frame("w0", truth[0], p=prior(truth[0], "drifting", 0.02))])
-    m.update([frame("w1", truth[1], p=prior(truth[1], "drifting", 0.02))])
+    m.update([frame("w0", base_pose(0))])
+    m.update([frame("w1", base_pose(5, 0.2, 0.05))])
     assert len(m.keyframes) == 2
     return m
+
+
+def test_a_pose_on_a_loose_reference_reports_its_looseness(tmp_path: Path) -> None:
+    m = new_map(tmp_path)
+    m.update([frame("w0", base_pose(0))])
+    m.keyframes[0].sigma_pos_m, m.keyframes[0].sigma_rot_deg = 0.42, 3.0
+    p = m.update([frame("w1", base_pose(5, 0.2, 0.05))])[0]
+    assert p.status == "registered" and p.own_sigmas is not None
+    assert p.own_sigmas[0] < 0.1 and p.sigma_pos_m is not None and p.sigma_pos_m > 0.3
+    assert m.keyframes[-1].sigma_pos_m == p.sigma_pos_m
+    assert p.own_sigma_pos() == p.own_sigmas[0]
 
 
 def test_a_mapanything_placement_composes_its_anchors_sigmas(tmp_path: Path) -> None:
@@ -37,7 +47,7 @@ def test_a_mapanything_placement_composes_its_anchors_sigmas(tmp_path: Path) -> 
     pl = an.Placement("x", "registered", None, np.eye(4), 0.01, 0.2, 0, "mapanything",
                       refs=(a.id, b.id))
     got = m.composed_with_refs(pl)
-    # no feature inliers: the anchors weigh alike, no prior: its share 0
+    # no feature inliers: the anchors weigh alike
     assert got.sigma_pos_m == pytest.approx(math.hypot(0.01, math.sqrt((0.16 + 0.04) / 2)),
                                             abs=1e-4)
     assert got.sigma_rot_deg == pytest.approx(math.hypot(0.2, math.sqrt((9.0 + 1.0) / 2)),
@@ -45,15 +55,11 @@ def test_a_mapanything_placement_composes_its_anchors_sigmas(tmp_path: Path) -> 
     assert got.own_sigmas == (0.01, 0.2)
 
 
-def test_a_mapanything_placement_without_known_or_unseeded_anchors_is_unchanged(
+def test_a_mapanything_placement_without_known_anchors_is_unchanged(
         tmp_path: Path) -> None:
     m = _map_with_two(tmp_path)
     pl = an.Placement("x", "registered", None, np.eye(4), 0.01, 0.2, 0, "mapanything",
                       refs=("nope",))
-    assert m.composed_with_refs(pl).sigma_pos_m == 0.01 and pl.own_sigmas is None
-    for k in m.keyframes:  # a seeded component: left to the seed floor
-        k.seed, k.seed_sigma = m.keyframes[0].id, (0.3, 2.0)
-    pl.refs = tuple(k.id for k in m.keyframes)
     assert m.composed_with_refs(pl).sigma_pos_m == 0.01 and pl.own_sigmas is None
 
 
@@ -79,7 +85,7 @@ def test_a_joined_standpoint_keeps_its_references_sigma(
     k = m.keyframes[0]
     # the image pose rests on a 0.4 m reference: its composed sigma 0.4005 over its own 0.02
     got = _joined(m, monkeypatch, 0.4005, (0.02, 0.3))
-    spread = sigmas.calibrated(0.03, 0.0, False, None)[0]
+    spread = sigmas.calibrated(0.03, 0.0, False)[0]
     assert got.method == "rotation" and np.allclose(got.T[:3, 3], k.centre)
     # the references' term stays: a centimetre spread on a 0.4 m reference is 0.4 m
     ref = math.sqrt(0.4005 ** 2 - 0.02 ** 2)
@@ -91,11 +97,11 @@ def test_a_joined_standpoint_keeps_its_references_sigma(
 
 def test_a_joined_standpoint_without_composed_references_has_its_spread(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """References all in a seeded component compose nothing (the seed floor's): the joined
-    pose's position sigma is its calibrated spread."""
+    """An image pose of no reference's sigma: the joined pose's position sigma is its calibrated
+    spread."""
     m = _map_with_two(tmp_path)
     got = _joined(m, monkeypatch, 0.05, None)
-    spread = round(sigmas.calibrated(0.03, 0.0, False, None)[0], 4)
+    spread = round(sigmas.calibrated(0.03, 0.0, False)[0], 4)
     assert got.sigma_pos_m == spread and got.own_sigmas == (spread, 0.4)
 
 

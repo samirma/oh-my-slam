@@ -1,4 +1,4 @@
-"""oms/2.17: a locate frame's own depth image (api.md §6 "Query depth"; ``relocalize``,
+"""A locate frame's own depth image (api.md §6 "Query depth"; ``relocalize``,
 ``nav``, ``derived``).
 
 The locate scenes are synthetic: a box room whose walls, floor and ceiling carry points with
@@ -325,11 +325,11 @@ def test_the_query_depth_is_read_with_the_camera_s_scale_and_emptied_by_the_mask
     depth = np.full((240, 320), 1000, np.uint16)
     mask = np.zeros((240, 320), bool)
     mask[:, :100] = True
-    fr = nav_mod.LocateFrame("q", cam, rgb, mask, None, None, None, depth)
+    fr = nav_mod.LocateFrame("q", cam, rgb, mask, None, None, depth)
     q, _ = nav_mod._query(fr, 0.0)
     assert q.depth is not None and q.depth.shape == (240, 320)
     assert np.all(q.depth[:, :100] == 0.0) and np.allclose(q.depth[:, 100:], 2.0)
-    q, _ = nav_mod._query(nav_mod.LocateFrame("q", cam, rgb, None, None, None, None), 0.0)
+    q, _ = nav_mod._query(nav_mod.LocateFrame("q", cam, rgb, None, None, None), 0.0)
     assert q.depth is None
 
 
@@ -369,9 +369,8 @@ def _sensor_map(app: Nav) -> State:
     return now
 
 
-def test_the_index_keeps_the_sensor_depth_and_reads_an_older_index_from_the_mapper(
-        room_map: tuple[Nav, Any, Any],  # noqa: F811
-        monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_index_keeps_the_sensor_depth(
+        room_map: tuple[Nav, Any, Any]) -> None:  # noqa: F811
     app, _, _ = room_map
     now, store = _sensor_map(app), app.service.store
     derived = Derived(store, app.backend.read)
@@ -384,23 +383,7 @@ def test_the_index_keeps_the_sensor_depth_and_reads_an_older_index_from_the_mapp
     assert k.sensor_K[0, 2] == pytest.approx(k.sensor.shape[1] / 2.0)
     path = now.derived / "locate.npz"
     z = np.load(path)
-    assert "sensor" in z.files and "s0" in z.files
-    # an index written before oms/2.17: the grids from the state's mapper map
-    kept = {name: z[name] for name in z.files if not name.startswith("s")}
-    np.savez(path, **kept)
-    again = Derived(store, app.backend.read)
-    idx2 = again.index(again.get(now))
-    assert all(k.sensor is not None for k in idx2.keyframes)
-    assert np.allclose(idx2.keyframes[0].sensor, k.sensor, atol=0.01)
-    from oh_my_slam.service import derived as derived_mod
-
-    with monkeypatch.context() as m:  # a keyframe without one there keeps none
-        m.setattr(derived_mod, "sensor_grid", lambda f, internal, sim: None)
-        fourth = Derived(store, app.backend.read)
-        assert all(k.sensor is None for k in fourth.index(fourth.get(now)).keyframes)
-    # ... and none when that map cannot be read
-    third = Derived(store, lambda p: (_ for _ in ()).throw(OSError("unreadable (test)")))
-    assert all(k.sensor is None for k in third.index(third.get(now)).keyframes)
+    assert "s0" in z.files
 
 
 def test_a_rival_planted_at_another_depth_through_the_service_index(
@@ -420,44 +403,3 @@ def test_a_rival_planted_at_another_depth_through_the_service_index(
     res = app.locate("room", {"frames": [f]}, files)["frames"][0]
     assert res["status"] == "located" and res["depth_check"]["pose"] == "confirmed"
     assert math.isfinite(res["sigma_pos_m"])
-
-
-# -- outside the prior (api.md §6 "Ambiguity", oms/2.17) -------------------------------------------
-
-
-def _prior(q: rl.Query, pos: float, rot: float) -> rl.Query:
-    q.prior = TRUTH.copy()
-    q.prior_sigma_pos_m, q.prior_sigma_rot_deg = pos, rot
-    return q
-
-
-def test_each_rival_says_whether_the_prior_s_conflict_bound_excludes_it() -> None:
-    P, D = scene()
-    idx = index(P, D, BOX)
-    bare = rl.locate(query(P, D, AHEAD, None), idx)
-    assert bare.rivals and all("outside_prior" not in r for r in bare.rivals)
-    assert bare.ambiguity is not None and "outside_prior" not in bare.ambiguity
-    tight = rl.locate(_prior(query(P, D, AHEAD, None), 0.01, 1.0), idx)
-    assert tight.located and _near(tight, TRUTH)
-    assert [r["outside_prior"] for r in tight.rivals] == [True] * len(tight.rivals)
-    assert tight.ambiguity is not None and tight.ambiguity["outside_prior"] is True
-    assert set(tight.ambiguity) == {"pos_m", "rot_deg", "outside_prior"}
-    # the rivals are the same, only flagged; a prior wide enough holds the rival within its bound
-    assert [(r["pos_m"], r["support"]) for r in tight.rivals] == [
-        (r["pos_m"], r["support"]) for r in bare.rivals]
-    wide = rl.locate(_prior(query(P, D, AHEAD, None), 1.0, 30.0), idx)
-    assert wide.rivals and wide.rivals[0]["outside_prior"] is False
-
-
-def test_outside_prior_is_the_conflict_bound_and_rivals_of_carries_it() -> None:
-    q = rl.Query(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8), K, W, H)
-    assert rl.outside_prior(q, [TRUTH], [(0.01, 0.1)]) is None
-    _prior(q, 0.05, 2.0)
-    far = _shifted(TRUTH, np.array([0.3, 0.0, 0.0]))
-    near = _shifted(TRUTH, np.array([0.12, 0.0, 0.0]))
-    # 3 x hypot(0.05, 0.02) = 0.16 m: 0.12 m within, 0.3 m outside; the rival's own sigma widens it
-    assert rl.outside_prior(q, [near, far, far], [(0.02, 0.1), (0.02, 0.1), (0.2, 0.1)]) == [
-        False, True, False]
-    got = rl.rivals_of(TRUTH, [near, far], [10, 8], 10, [False, True])
-    assert [r["outside_prior"] for r in got] == [False, True]
-    assert "outside_prior" not in rl.rivals_of(TRUTH, [far], [8], 10)[0]

@@ -28,6 +28,7 @@ from tests.fakes.service import (
     FakeInference,
     multipart,
     named,
+    placed_at_truth,
     plain,
     png16,
     pose,
@@ -96,7 +97,8 @@ class Client:
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[Client]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
+    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
@@ -115,23 +117,13 @@ WORLD = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.
          pose(80, 1.0, 1.0), pose(100, 1.1, 1.4)]
 
 
-def metric(i: int, T: np.ndarray) -> dict[str, Any]:
-    """A metric prior at the frame's true pose."""
-    return {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.02, "sigma_rot_deg": 1.0}
-
-
-def frames_of(c: Client, n: int, start: int = 0, prior: Any = metric, seed: int = 0
+def frames_of(c: Client, n: int, start: int = 0, seed: int = 0
               ) -> tuple[list[dict[str, Any]], dict[str, bytes], list[np.ndarray]]:
     frames, files, truth = [], {}, []
     for i in range(start, start + n):
         img = c.backend.add(textured(seed * 100 + i), WORLD[i % len(WORLD)])
         files[f"img{i}"] = img
-        f: dict[str, Any] = {"name": f"f{seed}_{i}", "image": f"img{i}", "camera_id": "cam"}
-        if prior is not None:
-            p = prior(i, WORLD[i % len(WORLD)])
-            if p is not None:
-                f["prior"] = p
-        frames.append(f)
+        frames.append({"name": f"f{seed}_{i}", "image": f"img{i}", "camera_id": "cam"})
         truth.append(WORLD[i % len(WORLD)])
     return frames, files, truth
 
@@ -220,9 +212,8 @@ def test_a_rejected_job_records_no_camera(client: Client) -> None:
     # a rejected job records no camera: the same id with other values is no camera_conflict
     assert client.service.store.names() == set()
     known = client.backend.add(textured(43), WORLD[0])
-    job = client.update("m", [{"name": "a", "image": "a", "camera_id": "cam",
-                               "prior": metric(0, WORLD[0])}], {"a": known},
-                        {"cam": CAMERA})
+    job = client.update("m", [{"name": "a", "image": "a", "camera_id": "cam"}],
+                        {"a": known}, {"cam": CAMERA})
     assert job["state"] == "committed"
     assert client.get("/api/maps/m", "MapSummary")["cameras"] == {"cam": CAMERA}
 
@@ -244,12 +235,11 @@ def test_each_input_has_a_status_and_a_reason(client: Client) -> None:
     ok, enc = cv2.imencode(".jpg", cv2.GaussianBlur(arr, (0, 0), 4))
     files["blur"] = enc.tobytes()
     frames.append({"name": "blur", "image": "blur", "camera_id": "cam"})
-    files["wn"] = plain()  # plain and too close: too_close, without a prior
+    files["wn"] = plain()  # plain and too close: too_close comes first
     frames.append({"name": "wallnear", "image": "wn", "camera_id": "cam", "depth": "nd"})
     files["dup"] = files["img0"]
     # after f0_0 in canonical name order: the pose duplicate's later frame (api.md §4)
-    frames.append({"name": "zdup", "image": "dup", "camera_id": "cam",
-                   "prior": metric(0, WORLD[0])})
+    frames.append({"name": "zdup", "image": "dup", "camera_id": "cam"})
     job = client.update("m", frames, files, {"cam": CAMERA})
     reasons = {i["name"]: (i["status"], i["reason"]) for i in job["inputs"]}
     assert reasons["f0_0"] == ("registered", None)
@@ -262,19 +252,19 @@ def test_each_input_has_a_status_and_a_reason(client: Client) -> None:
     assert reasons["zdup"] == ("rejected", "duplicate")
     wall = next(i for i in job["inputs"] if i["name"] == "wall")
     assert wall["T_map_cam"] is None and wall["inliers"] == 0
-    assert wall["prior_residual_m"] is None
+    assert wall["camera_id"] == "cam" and wall["sigma_pos_m"] is None
     assert job["quality"]["rejected_share"] == pytest.approx(5 / 8, abs=1e-3)
 
 
-def test_a_later_job_rejected_before_the_mapper_reports_scale_ratio_1(client: Client) -> None:
-    """map.md §4: null on a map's first update only; a later job that changes no scale reports
-    1, one rejected before any frame reached the engine included."""
+def test_a_later_job_rejected_before_the_mapper_reports_no_gauge_shift(client: Client) -> None:
+    """map.md §4: ``gauge_shift`` is null on a map's first update only."""
     frames, files, _ = frames_of(client, 3)
-    assert client.update("m", frames, files, {"cam": CAMERA})["state"] == "committed"
+    first = client.update("m", frames, files, {"cam": CAMERA})
+    assert first["state"] == "committed" and first["quality"]["gauge_shift"] is None
     job = client.update("m", [{"name": "w", "image": "w", "camera_id": "cam"}], {"w": plain()},
                         {"cam": CAMERA})
     assert job["state"] == "rejected" and job["inputs"][0]["reason"] == "plain"
-    assert job["quality"]["scale_ratio_vs_prev"] == 1.0
+    assert job["quality"]["gauge_shift"] == {"translation_m": 0.0, "rotation_deg": 0.0}
 
 
 def test_a_job_without_a_usable_frame_is_rejected_and_makes_no_map(client: Client) -> None:
@@ -297,9 +287,8 @@ def test_later_updates_keep_the_frame_and_report_no_gauge_shift(client: Client) 
     job = client.update("m", frames, files)  # the camera is known: omitted
     assert job["state"] == "committed" and job["updated_at"] > first["updated_at"]
     g = job["quality"]["gauge_shift"]
-    assert g["translation_m"] < 1e-6 and g["rotation_deg"] < 1e-3 and g["scale_ratio"] == 1.0
+    assert g["translation_m"] < 1e-6 and g["rotation_deg"] < 1e-3
     assert job["quality"]["previous_residuals"]["count"] == 3
-    assert job["quality"]["scale_ratio_vs_prev"] == 1.0
     fr = client.record("m")
     assert len(fr["frames"]) == 6 and fr["updated_at"] == job["updated_at"]
     assert np.allclose(fr["frames"][0]["T_map_cam"], first["inputs"][0]["T_map_cam"], atol=1e-5)
@@ -312,7 +301,7 @@ def test_a_name_or_an_image_already_in_the_map_is_a_duplicate(client: Client) ->
     frames, files, _ = frames_of(client, 2)
     client.update("m", frames, files, {"cam": CAMERA})
     again = [{"name": "f0_0", "image": "x", "camera_id": "cam"},
-             {"name": "new", "image": "img0", "camera_id": "cam", "prior": metric(0, WORLD[0])}]
+             {"name": "new", "image": "img0", "camera_id": "cam"}]
     job = client.update("m", again, {"x": textured(999), "img0": files["img0"]})
     assert [i["reason"] for i in job["inputs"]] == ["duplicate", "duplicate"]
     assert job["state"] == "rejected"
@@ -358,14 +347,17 @@ def one(**f: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(("request_", "files", "field"), [
     ({"frames": []}, {}, "frames"),
     (one(extra=1), {"a": b""}, "frames[0].extra"),
-    (one(prior={"trust": "metric"}), {}, "frames[0].prior.T_map_cam"),
+    # no request says where a camera is, nor how it moved or sits on the robot (api.md §3)
+    (one(prior={"trust": "metric"}), {"a": b""}, "frames[0].prior"),
+    (one(T_map_cam=np.eye(4).tolist()), {"a": b""}, "frames[0].T_map_cam"),
+    ({**one(), "motion": {}}, {"a": b""}, "motion"),
+    ({**one(), "cameras": {"cam": {**CAMERA, "body_mount": {}}}}, {"a": b""},
+     "cameras.cam.body_mount"),
     (one(), {}, "frames[0].image"),
     ({**one(), "cameras": {}}, {"a": b"x"}, "frames[0].camera_id"),
     (one(depth="d"), {"a": textured(1), "d": textured(2)}, "frames[0].depth"),
     (one(depth="d"), {"a": textured(1), "d": png16(np.zeros((10, 10)))}, "frames[0].depth"),
     (one(depth="d"), {"a": textured(1), "d": b"junk"}, "frames[0].depth"),
-    (one(prior={"trust": "metric", "T_map_cam": (2 * np.eye(4)).tolist()}), {"a": textured(1)},
-     "frames[0].prior.T_map_cam"),
     ({**one(), "cameras": {"cam": {**CAMERA, "ignore_mask": "m"}}}, {"a": textured(1)},
      "cameras.cam.ignore_mask"),
     ({**one(), "cameras": {"cam": {**CAMERA, "ignore_mask": "m"}}},
@@ -582,10 +574,7 @@ def test_delete_removes_a_map(client: Client) -> None:
     assert r.status_code == 404 and client.check(r, None)["error"]["code"] == "map_not_found"
 
 
-# -- scale sources at their edges ----------------------------------------------------------------
-
-
-# -- oms/2.1: capabilities, expected durations, per-frame masks ----------------------------------
+# -- capabilities, expected durations, per-frame masks ----------------------------------
 
 
 def test_health_lists_capabilities_and_default_then_measured_timings(client: Client) -> None:
@@ -606,7 +595,7 @@ def test_eta_counts_the_queue_ahead_and_the_job_s_own_frames(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
-    client.service.jobs.predict = lambda n, camera_only, *_: 10.0 * n
+    client.service.jobs.predict = lambda n, *_: 10.0 * n
     gate = threading.Event()
     real = client.backend.infer
 
@@ -665,17 +654,9 @@ def test_a_frame_mask_is_combined_with_the_camera_s(client: Client) -> None:
     assert doc["error"]["details"]["field"] == "frames[0].ignore_mask"
 
 
-# -- the main path: a cold start with metric priors, then drifting or none --------------------
-
-
-# -- camera heights without the mapper's floor; masks reach the mapper --------------------------
-
-
-def test_depth_images_outrank_drifting_priors_for_the_scale(client: Client) -> None:
-    """map.md §1 Scale: drifting priors fix the frame, depth images the scale (only metric
-    priors come before depth images)."""
-    frames, files, truth = frames_of(client, 3, prior=lambda i, T: {
-        "trust": "drifting", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05, "sigma_rot_deg": 2.0})
+def test_depth_images_give_the_map_its_scale(client: Client) -> None:
+    """map.md §1 "Scale": depth images come first."""
+    frames, files, _ = frames_of(client, 3)
     for i, f in enumerate(frames):
         files[f"d{i}"] = png16(np.full((240, 320), 2000))
         f["depth"] = f"d{i}"

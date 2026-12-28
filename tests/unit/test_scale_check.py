@@ -1,16 +1,18 @@
-"""``quality.scale_check`` (api.md §4, oms/2.8): the camera heights a job's frames sent against
-the frames' own floor heights in their raw depth, in jobs and dry runs, and the helpers behind it and behind frame analysis's ``scale_check``
-(api.md §7: ``tests/unit/test_service_analyse.py``). Every body is checked against the schema."""
+"""``quality.scale_check`` (api.md §4): the camera heights a job's frames sent against
+the frames' own floor heights in their raw depth, in jobs and dry runs, and the helpers behind it
+and behind frame analysis's ``scale_check`` (api.md §7). Every body is checked against the schema."""
 
 from __future__ import annotations
 
 import hashlib
+import io
 from typing import Any
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from oh_my_slam.mapping import analysis
+from oh_my_slam.mapping import analysis, quality
 from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping.quality import scale_check
 from tests.fakes.service import named
@@ -87,22 +89,18 @@ def test_a_job_without_a_sent_height_or_without_a_floor_has_no_scale_check(
     assert dry(client, "m", fr[:1], named(fr[:1], files))["quality"]["scale_check"] is None
     # a height, but a depth with no floor plane in it: nothing to compare with
     fr, files = frames_for(client, [base_pose(60.0)], tag="b", height_above_floor_m=H)
-    for name, blob in list(files.items()):
-        if name.endswith("d"):
-            files[name] = _flat(blob)
+    files["b0d"] = _above(files["b0d"])
     job = client.update("m", fr, files)
     assert job["state"] == "committed" and _check(job) is None
 
 
-def _flat(depth_png: bytes) -> bytes:
-    """A depth image of the same size holding a frontal wall 2 m ahead: no floor plane."""
-    import io
-
-    from PIL import Image
-
-    arr = np.asarray(Image.open(io.BytesIO(depth_png)))
+def _above(depth_png: bytes) -> bytes:
+    """The depth image of a level camera without its lower half: nothing below the camera, so no
+    floor plane."""
+    arr = np.asarray(Image.open(io.BytesIO(depth_png))).copy()
+    arr[arr.shape[0] // 2:] = 0
     out = io.BytesIO()
-    Image.fromarray(np.full_like(arr, 2000)).save(out, format="PNG")
+    Image.fromarray(arr).save(out, format="PNG")
     return out.getvalue()
 
 
@@ -115,7 +113,7 @@ def _mono_job(c: Client, name: str, scale: float, odd: float = 1.0
     key = hashlib.sha256(files["a0"]).hexdigest()
     c.backend.mono_depth[key] = c.backend.mono_depth[key] * scale
     assert c.update(name, fr, files, cameras={"cam": CAM_H})["state"] == "committed"
-    fr, files = frames_for(c, [base_pose(15.0 + 30.0 * k) for k in range(5)], tag="s",
+    fr, files = frames_for(c, [base_pose(15.0 * k) for k in range(1, 6)], tag="s",
                            depth=False)
     for k in range(5):
         key = hashlib.sha256(files[f"s{k}"]).hexdigest()
@@ -168,6 +166,17 @@ def test_floor_ratios_skip_a_frame_without_a_height_a_depth_or_a_floor_plane(
     assert len(m._added) == 4
 
 
+@pytest.mark.parametrize("key", ["max_residual_m", "max_gauge_shift_m", "max_displacement_m",
+                                 "max_displacement_deg", "max_rejected_share"])
+def test_each_acceptance_limit_checks_its_own_value(key: str) -> None:
+    """map.md §4: an update fails exactly the ``accept_if`` limits its report exceeds."""
+    q = {"previous_residuals": {"max_m": 0.2}, "gauge_shift": {"translation_m": 0.2},
+         "max_displacement_m": 0.2, "max_displacement_deg": 0.2, "rejected_share": 0.2}
+    got = quality.gate(dict(q), True, {key: 0.1})
+    assert not got["accepted"] and got["failed_checks"] == [key]
+    assert quality.gate(dict(q), True, {key: 0.2})["accepted"]
+
+
 def test_an_own_floor_plane_and_its_inlier_share() -> None:
     z, Kg, T = _floor_points(0.5)
     R = T[:3, :3]
@@ -178,4 +187,5 @@ def test_an_own_floor_plane_and_its_inlier_share() -> None:
     assert 0.0 < share < 1.0
     assert an.floor_share(np.zeros_like(z), Kg, R, 0.5, got[1]) == 0.0
     assert an.own_floor_plane(np.zeros_like(z), Kg, R, 0.5, 0.06) is None
-    assert analysis.scale_check(z, Kg, R, 0.5, "sensor")["ratio"] == pytest.approx(1.0, abs=0.03)
+    checked = analysis.checked(got, z, Kg, R, 0.5, "sensor")
+    assert checked["ratio"] == pytest.approx(1.0, abs=0.03)

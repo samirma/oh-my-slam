@@ -145,9 +145,9 @@ def test_a_cancelled_update_commits_nothing(ui: Console, monkeypatch: pytest.Mon
     assert ui.service.store.require("m")["updated_at"] == first["updated_at"]
 
 
-def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
+def test_a_cancel_after_the_fusion_ends_a_job_with_its_quality(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """api.md §4, map.md §4 on the prior-first engine: a cancel that arrives as the job fuses
+    """api.md §4, map.md §4: a cancel that arrives as the job fuses
     ends it at the very next checkpoint it reaches, none skipped, and that one is its last, so
     the job, whose registration completed, reports its quality."""
     from starlette.testclient import TestClient

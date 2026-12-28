@@ -168,7 +168,23 @@ it; one with no file before it (§1, Pruning) is of `high_level_spec.md`.
 | oms/3.2 | Optional `camera_id` on a job's inputs, for the console (§1, Pruning). No new shape: the console draws the cameras of all the images of the last update, and every camera as a frustum fixed in the map | api.md §4; ui.md §14, §15 |
 | oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
 | oms/3.4 | No new shape: when both frames of a pair carry depth, every reading of its matches takes the depth confirmation, and one that explains clearly fewer of them than another is dropped; `rotation_pairs` and `rotation_inconsistent` follow | map.md §1, §4 |
-| oms/4.0 | Removed: every pose, motion and mount in a request, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input is required. A place stays where it was written. Maps and jobs of earlier versions are not read | high_level_spec.md §3–§5; api.md §3, §4, §6, §7, §12; map.md §1, §2, §4 |
+| oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
+
+### Removed features
+
+No row of the client contract (high_level_spec.md §2) needs these, so they were removed:
+
+* the shell entry points `reconstruct.sh`, `segment.sh`, `mapper.sh`, `view.sh` and
+  `start_inference_server.sh`, with the rule that the HTTP API mirrors the command line;
+* the web application and 3D viewer with routes and actions of its own; the operator console is a
+  page over the public API;
+* video input and frame sampling (`-fps`);
+* the PLY and PNG variants of update and locate, and the bird's-eye layers option;
+* map versions: their list, reads of a past one, comparison, retention and revert;
+* the map list as a call of the skill, `agent_skill.md`, and the rule to ask the user before
+  updating a map;
+* the examples `street2.mp4` and `restaurant.jpg`;
+* OpenLABEL output, and one colour per object across all artefacts.
 
 ### Map state (O2)
 
@@ -234,11 +250,10 @@ until the first write: commits leave it, and a deletion removes it with the map'
 ### Update jobs (minimal until O3)
 
 `POST /api/maps/{name}/updates` validates the request synchronously (schema; every part present;
-depth 16-bit PNGs of the camera's size; masks 8-bit PNGs; cameras not
-redefined, `camera_conflict`). A frame whose image does not decode as an 8-bit JPEG/PNG of its
-camera's size, or whose name is repeated, is no error: it is the input `rejected`
-`unusable_image` or `duplicate` (`duplicate_of` the name). It refuses
-with `inference_unavailable` when the inference server is not ready, and
+masks 8-bit PNGs of the camera's size; cameras not redefined, `camera_conflict`). A frame whose
+image does not decode as an 8-bit JPEG/PNG of its camera's size, or whose name is repeated, is no
+error: it is the input `rejected` `unusable_image` or `duplicate` (`duplicate_of` the name). It
+refuses with `inference_unavailable` when the inference server is not ready, and
 answers `202` with the job (`queued`, `Location: /api/jobs/{id}`). One worker runs the jobs one at
 a time, in arrival order: `queued` → `registering` → `committed`, or `rejected` (the gate or a
 hard limit: nothing committed), `cancelled` or `failed` (`error`). A job commits once, and its
@@ -299,14 +314,13 @@ the new state. A rejected or failed job leaves the map as it was.
     dry-run frame) takes none there; the locate index
     extracts its keyframes' features without them (`InternalMap.ignore`, the mask in the feature
     cache key), as locate's own frames do;
-  * **depth, cloud, occupancy, free space and floor**: a depth image is zero there
-    (`cameras.mapper_depth`), so is the monocular depth (`prior_first._waiter`: no scale
-    evidence or scene distance either; `prior_first.without_ignored`, the dry run's too) and
-    MapAnything's depth of every view of a call, anchors included (`register_ma.
-    _without_ignored`: no scale, agreement or fusion); a geometric engine's keyframe stores its depth
-    grid with them zeroed and its mask as `kf/<id>.ignore.png` (`AnchoredMap.ignore_of`), so the
-    cloud, the derived occupancy volume (no ray: neither occupied nor free evidence) and the
-    floor estimates never see them;
+  * **depth, cloud, occupancy, free space and floor**: the monocular depth is zero there
+    (`prior_first._waiter`: no scale evidence or scene distance either;
+    `prior_first.without_ignored`, the dry run's too) and MapAnything's depth of every view of a
+    call, anchors included (`register_ma. _without_ignored`: no scale, agreement or fusion); a
+    geometric engine's keyframe stores its depth grid with them zeroed and its mask as
+    `kf/<id>.ignore.png` (`AnchoredMap.ignore_of`), so the cloud, the derived occupancy volume (no
+    ray: neither occupied nor free evidence) and the floor estimates never see them;
   * **detections and votes**: a detection with more than **`IGNORED_DETECTION_MAX_SHARE` = 0.5**
     of its mask (its box when the mask is empty) on the ignored pixels is dropped
     (`anchored_objects.unignored`); the others lose those pixels
@@ -341,23 +355,15 @@ the new state. A rejected or failed job leaves the map as it was.
   rendered house; the same photo asked twice gives an up direction 0–4.5° apart (8 photos, median
   0.1°). A first update of one photo has only that one.
 * **Scale source** (`scale_source`, `scale_sigma_rel` on the job, the summary and the frames;
-  `AnchoredMap.scale_summary`): `depth` with a depth image (camera `depth_scale_m`, default 1 mm) on a
-  keyframe; else `camera_height` or `monocular` (`σ = 0.65`, one sigma of ln scale, the
-  measured constant of *Monocular scale sigma* below). The map's first update fixes them; k is fixed
-  by the first update that registers a frame without a depth image (map.md §1, Scale). Stored
-  cameras never move, so with a later k the walls would leave the cameras that saw them, and the
-  sigma of a later, better source would not hold for the distances between cameras placed before it:
-  those keep the first scale, up to 3.5 × off on a `monocular` map, and a residual's spread does not
-  show an error common to them all. The price: a map begun without depth images, and without a floor
-  in view under a known camera height, stays `monocular`; the client deletes it and sends its images
-  again with them. On such a map a sent height is not used: in metres so far off, the floor check
-  would withhold the content of nearly every frame that shows the floor. A depth image still gives
-  its shape, scaled by its frame's ratio.
-  On a `depth` map without camera heights, k comes from the matches of the monocular frames to points
-  that depth images lifted, because the model's own metres are up to 3.5 × off: the walls a colour
-  camera sees would stand at a wrong range in a map that states about 1 %. One k serves every
-  monocular frame, so a single frame's content can still be off by the model's frame-to-frame spread
-  (*Monocular scale sigma*).
+  `AnchoredMap.scale_summary`): `camera_height`, else `monocular` (`σ = 0.65`, one sigma of ln
+  scale, the measured constant of *Monocular scale sigma* below). The map's first update fixes them,
+  with k (map.md §1, Scale). Stored cameras never move, so with a later k the walls would leave the
+  cameras that saw them, and the sigma of a later, better source would not hold for the distances
+  between cameras placed before it: those keep the first scale, up to 3.5 × off on a `monocular`
+  map, and a residual's spread does not show an error common to them all. The price: a map begun
+  without a floor in view under a known camera height stays `monocular`; the client deletes it and
+  sends its images again with one. On such a map a sent height is not used: in metres so far off,
+  the floor check would withhold the content of nearly every frame that shows the floor.
 * **Quality** (map.md §4): `gauge_shift` is the median movement of the stored frames against the
   base state, the one the job started from, null on a first update; `previous_residuals` are the
   stored frames against that state.
@@ -374,7 +380,7 @@ feature count.
 | --- | --- |
 | `unusable_image` | The image does not decode as an 8-bit JPEG/PNG, or is not its camera's size. |
 | `duplicate` | A name the map or the request already holds (whatever the image; `duplicate_of` that name), or, after registration, a *pose duplicate*: a registered pose within 0.02 m and 2° of a stored keyframe or of another frame registered in the same job (one pass after the registration fixed point, in canonical name order: of a pair the later-named frame is the duplicate), of the same camera, whose image agrees with that frame's (`duplicate_of` that frame; `mapping.anchored.duplicate_among`, one test for every engine and the dry run). The image agrees when at least 90 % of its SIFT features re-match in that frame's (`DUPLICATE_REMATCH`, ratio test, `images_agree`); no detection is run for it. A view whose scene changed re-matches less (on the synthetic room a 0.2° turn already re-matches 64 %). A pose duplicate whose image does not agree is `registered`: the later observation wins (map.md §3). A frame that does not register is a duplicate by name only; a duplicate is always `rejected`. The limits are `OH_MY_SLAM_DUPLICATE_M` (default 0.02) and `OH_MY_SLAM_DUPLICATE_DEG` (default 2): each may be raised up to, not reaching, 0.05 m and 5° (a value outside (0, cap) fails the job's registration with a `ValueError`). |
-| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`): from the depth PNG, the monocular depth model for a *suspicious* frame (< 150 SIFT features or texture < 0.05), or the depth the engine places it with — unless the frame registers with ≥ 300 image feature inliers (`TOO_CLOSE_INLIERS`; depth-alignment correspondences never count, so depth never overrides `too_close`): decided after registration. A frame known to be that close that also fails a quality check is rejected `too_close` before mapping. |
+| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`): from the monocular depth model for a *suspicious* frame (< 150 SIFT features or texture < 0.05), or the depth the engine places it with — unless the frame registers with ≥ 300 image feature inliers (`TOO_CLOSE_INLIERS`): decided after registration. A frame known to be that close that also fails a quality check is rejected `too_close` before mapping. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer SIFT keypoints at ≤ 1024 px than the registration minimum, 15 (`core.constants.REGISTRATION_MIN`: one constant for the check, registration and locate): the checks' verdict only (api.md §4), never given after registration. |
@@ -398,9 +404,8 @@ only when given:
 | `max_displacement_m`, `max_displacement_deg` | `quality.max_displacement_m` / `_deg` exceeds it (map.md §1 "New-frame displacement": a frame's committed pose against its image-only pose); null (no measurable frame) passes. |
 | `max_rejected_share` | `rejected_share` (rejected over sent) exceeds it. |
 
-`failed_checks` also lists `hard_limit` (nothing registered), `rotation_inconsistent` and
-`depth_inconsistent` (map.md §4, *Two-view fits* and *Depth consistency* below). Pair limits are
-measured on registered frames only; with no measurable pair every pair limit passes.
+`failed_checks` also lists `hard_limit` (nothing registered) and `rotation_inconsistent` (map.md §4,
+*Two-view fits* below), measured on registered frames only; with no measurable pair it passes.
 
 **Overlap** (map.md §1, `mapping.anchored.coverage`). The one overlap measure: the 8 × 8
 inlier-cell coverage of a reference image, the share of its 64 cells holding at least one
@@ -415,30 +420,21 @@ are 3-D error norms; the evaluator compares each sigma with the error's norm.
 
 **Calibrated sigmas** (api.md §4 "Pose sigmas", §6; `mapping.sigmas`). A registration's own
 covariance is far tighter than its real error: the client measured, on replay truth, a reported
-1.7 mm / 0.24° against an actual 7.2 mm / 1.06° with depth images, and a reported 0.031° against
-an actual 2.1° without. Every image pose's sigma (update and locate, every engine) is therefore
-`hypot(SIGMA_SCALE × covariance sigma, noise floor)`, the floor the image-registration noise of
-its data kind:
-
-| Data kind | Floor |
-| --- | --- |
-| `depth` | 12 mm, 1.25° (the client measured 1.06°) |
-| `nodepth` | 0.15 m, 2.1° (api.md §6: the measured 2.1°; 0.15 m, the median monocular position error, 0.08–0.22 m) |
-
-*Depth* is a depth image on the references the pose was measured against (most of its inliers on
-depth keyframes; for locate, the state records each keyframe's `depth_kind`). A located pose's sigma
-is σ_rel = hypot(scale × covariance σ, floor[depth kind]) (api.md §6 "Locate sigmas"). Combining σ_rel with the
-reference keyframes' map sigmas (their inlier-weighted RMS) is a switch,
+0.031° against an actual 2.1°. Every image pose's sigma (update and locate, every engine) is
+therefore `hypot(SIGMA_SCALE × covariance sigma, noise floor)`, the floor the image-registration
+noise: 0.15 m (the median monocular position error, 0.08–0.22 m) and 2.1° (measured).
+A located pose's sigma is σ_rel, the same expression (api.md §6 "Locate sigmas"). Combining σ_rel
+with the reference keyframes' map sigmas (their inlier-weighted RMS) is a switch,
 `OH_MY_SLAM_LOCATE_MAP_SIGMA`, a process-wide deployment switch (`1`/`true`/`yes`/`on`; unset,
 `0`/`false`/`no`/`off`: off, the default; anything else a configuration error at the first
 locate). On, σ_rel (after its reference-scale term) becomes hypot(σ_rel, that RMS) for position
 and rotation; off, σ_rel alone. The operator turns it on only after a replay run with it on
 passes `locate.sigma_containment` and `locate.sigma_tightness_bound` (`pos` and `rot`, thresholds
-from `examples/targets.json`) for the deployment's maps, scale sources and sensors, and off again
+from `examples/targets.json`) for the deployment's maps, scale sources and cameras, and off again
 (then re-verifies) after a failing replay; the service never reads a report, nor switches it
-per frame, request or map. The floors are a documented model from that evidence, tunable without code:
-`OH_MY_SLAM_SIGMA_FLOORS` (JSON `{"depth": [m, deg], ...}`) and `OH_MY_SLAM_SIGMA_SCALE`
-(default 1). They are calibrated against the client's measurements only: whether
+per frame, request or map. The floor is a documented model from that evidence, tunable without code:
+`OH_MY_SLAM_SIGMA_FLOORS` (JSON `[m, deg]`) and `OH_MY_SLAM_SIGMA_SCALE`
+(default 1). It is calibrated against the client's measurements only: whether
 `update.sigma_containment` / `locate.sigma_containment` ≥ 0.99 and the tightness bounds
 (`*.sigma_tightness_bound`, median error / σ in [0.3, 1.5]) hold is measured by the replay
 evaluator, not offline.
@@ -449,46 +445,43 @@ evaluator, not offline.
   (`mapping.register_ma`, MapAnything), `geometric` (`mapping.anchored`, no multi-view engine) or an
   external engine in MapAnything's place (*External multi-view engines*). Unset: LoopMap where it
   is installed, else MapAnything. What follows says MapAnything for either.
-  *Engine order* (map.md §2 Match graph step 7): every frame carrying a depth image is registered
-  by the geometric engine first, as a dry run registers them; MapAnything takes the monocular
-  frames and those the geometric engine leaves `no_overlap` (`prior_first.run_anchored`), against
-  the map's keyframes (a new map's origin is the geometric engine's: the first-camera
-  rule). The client's wheeled turns (W1-W3, 803cc9a) showed why: MapAnything committed
-  rotations 3-18° off where PnP on the depth-lifted points was within 0.3°, and rejected frames
-  the geometric engine registered. *Single-anchor floor*: a MapAnything call with a single
-  anchor (the origin of a first update) has no anchor residual to estimate its rotation noise
-  from, so its frames report `sigma_rot_deg` no tighter than
-  `register_ma.SigmaFloors.single_anchor_rot_deg` = 6°, whatever pass refines them (a standpoint's tree sigma included,
-  `Placement.sigma_rot_floor`). Calibration for `update.sigma_containment` (error ≤ 3 σ): the
-  largest committed rotation error the client measured on such calls was 17.7° (W2; 10.0° W1,
-  7.0° W3, ≤ 1.9° on the walker), and 3 × 6° = 18° covers it; the former floor (1.5°, 1.25°
-  calibrated) was 5-10× overconfident, which dropped `update.sigma_containment` from 0.77 to
-  0.719. The noise floor of `mapping.sigmas` is added in quadrature on top. This internal order is free (map.md §3): the objects and the cloud are fused in request order after
-  every frame is placed (`AnchoredMap.job_order`), so a later observation still wins. One MapAnything call per 4 new frames with up to 4 anchors (the most similar keyframes by
-  thumbnail among the 60 most recent); anchors closer than 0.30 m leave a call without depth images
-  unposed (a turn in place). Its output is aligned rigidly on the anchors and scaled by the frames'
-  depth images on a map whose `scale_source` is `depth`, else by the anchors' stored depth: the
-  map's own depth scale, whose camera-height vote (`ScaleState`, `floor_candidates`) each frame the
-  first update registers feeds as a monocular keyframe does — never MapAnything's metres. A frame is
-  registered where its depth agrees with the anchors' (`mapping.anchored.agreement`: ≥ 10 % of its
-  points seen, ≥ 75 % of those within 10 % for depth images, 15 % between MapAnything's own depths),
-  else `no_overlap`; `too_close` under 0.30 m median scene depth whatever its depth agreement:
-  MapAnything gives no image feature inliers, so none count toward the 300-inlier exemption (depth
-  never overrides `too_close`, api.md §4). Out of memory halves the new frames per call, then keeps
-  2 anchors. Order-independent (map.md §2): the frames go to MapAnything in canonical order (natural
-  order of their names), and the ones no reference confirmed (`no_overlap`) are tried again against
-  what the others added, until a pass adds nothing (`prior_first._MaRun`).
+  *Engine order* (map.md §2 Match graph step 7): every frame goes to the geometric engine
+  first, as in a dry run; MapAnything takes those it leaves `no_overlap`
+  (`prior_first.run_anchored`), against the map's keyframes (the geometric engine registers a new
+  map's origin: *Origin*, below). The client's wheeled turns (W1-W3, 803cc9a) showed why:
+  MapAnything committed rotations 3-18° off and rejected frames the geometric engine registered.
+  *Single-anchor floor*: a MapAnything call with a single anchor (the origin of a first update) has
+  no anchor residual to estimate its rotation noise from, so its frames report `sigma_rot_deg` no
+  tighter than `register_ma.SigmaFloors.single_anchor_rot_deg` = 6°, whatever pass refines them (a
+  standpoint's tree sigma included, `register_ma.Placement.sigma_rot_floor`). Calibration for
+  `update.sigma_containment` (error ≤ 3 σ): the largest committed rotation error the client measured
+  on such calls was 17.7° (W2; 10.0° W1, 7.0° W3, ≤ 1.9° on the walker), and 3 × 6° = 18° covers it;
+  the former floor (1.5°, 1.25° calibrated) was 5-10× overconfident, which dropped
+  `update.sigma_containment` from 0.77 to 0.719. The noise floor of `mapping.sigmas` is added in
+  quadrature on top. This internal order is free (map.md §3): the objects and the cloud are fused in
+  request order after every frame is placed (`AnchoredMap.job_order`), so a later observation still
+  wins. One MapAnything call per 4 new frames with up to 4 anchors (the most similar keyframes by
+  thumbnail among the 60 most recent); anchors closer than 0.30 m leave a call unposed (a turn in
+  place). Its output is aligned rigidly on the anchors and scaled by their stored depth: the map's
+  own depth scale, whose camera-height vote (`ScaleState`, `floor_candidates`) each frame the first
+  update registers feeds — never MapAnything's metres. A frame is registered where its depth agrees
+  with the anchors' (`mapping.anchored.agreement`: ≥ 10 % of its points seen, ≥ 75 % of those within
+  15 %), else `no_overlap`; `too_close` under 0.30 m median scene depth whatever its depth
+  agreement: MapAnything gives no image feature inliers, so none count toward the 300-inlier
+  exemption. Out of memory halves the new frames per call, then keeps 2 anchors. Order-independent
+  (map.md §2): the frames go to MapAnything in canonical order (natural order of their names), and
+  the ones no reference confirmed (`no_overlap`) are tried again against what the others added,
+  until a pass adds nothing (`prior_first._MaRun`).
 * **Match graph** (map.md §2, api.md §4 "Choosing a status"; `AnchoredMap._register_job`). A
   job's registration depends on its frames, not on their order in the request:
   * *Canonical order.* Wherever an order matters (the origin, the rounds, the pose-duplicate
     pass, the scale evidence) the frames go in the
     natural order of their names (`anchored.natural_key`: digit runs as numbers, so `f2` before
     `f10` and a capture's numbered frames in capture order; map.md §2). That includes the
-    origin (map.md §1: the first *registered* frame; an origin that any step rejects, on either
-    engine, hands over to the next frame in canonical order when the registration runs again) and
-    the pose-duplicate pass (step 5, `AnchoredMap._job_duplicates`: after the fixed point of both
-    engines, every frame the job registered, against the stored keyframes and the job's frames named
-    before it, the later-named frame of a pair the duplicate, its keyframe dropped; `begin_job`
+    origin (map.md §1; when *Repair* rejects it, the registration that runs again judges the groups
+    anew without it) and the pose-duplicate pass (step 5, `AnchoredMap._job_duplicates`: after the
+    fixed point of both engines, every frame the job registered, against the stored keyframes and
+    the job's frames named before it, the later-named frame of a pair the duplicate, its keyframe dropped; `begin_job`
     marks the stored ones). When a duplicate served the job — a reference of another placement or
     scale evidence (`_evidence_from`) — the job's registration runs once more from its start without
     the duplicates (`plan_rerun`: they are forced `duplicate`), so none of its effects remain; the
@@ -496,12 +489,18 @@ evaluator, not offline.
     again (`prior_first.run_anchored`, `job_start`/`job_restart`). The later-wins content rule and
     `inputs[]` stay in request order.
   * *Edges and rounds.* A points fit registers a frame on at least 15 image inliers (`MIN_INLIERS`,
-    `NO_PRIOR_MIN_INLIERS`) that are at least **15 %** of its matches (`NO_PRIOR_MIN_RATIO` = 0.15):
+    `ACCEPT_MIN_INLIERS`) that are at least **15 %** of its matches (`ACCEPT_MIN_RATIO` = 0.15):
     the acceptance minimum and share of map.md §2. Only then is the frame a reference. Rounds place
     every frame not yet registered against the keyframes as they stand, in canonical order, each one
     that registers becoming a reference at once; a frame that fails is placed again in the next
     round against what registered since (only when its candidate keyframes changed), until a round
     registers nothing.
+  * *Support* (map.md §2 step 2). Each pair of the frame and a reference is fitted alone, once
+    lifted by either one's depth. The rotations of the two fits must agree within **3°**, else the
+    pair supports nothing; their positions may differ, as the two depths differ in scale. The fit
+    lifted by the reference is the one compared with the points fit, and its inliers are the ones
+    counted. The points fit registers the frame only with one agreeing pair of at least 100 of
+    them (the measurable-pair count), or two agreeing pairs with different references.
   * *Groups the map does not reach* are `no_overlap`, as is a frame with no edge
     (map.md §2 step 3). The service keeps one connected map because two parts have no
     known relation: one drawn beside the other would be a guess, and a robot could be sent through
@@ -511,46 +510,38 @@ evaluator, not offline.
     map from another one exposed at the same instant, so by no image of its own, and the images
     alone place a frame. Two cameras of one robot are therefore tied only by what their images
     share.
-  * *The largest group decides.* A first update's map is its largest group of images tied to each
-    other (map.md §1), not the group of its first photo: a first photo that nothing overlaps would
-    make a map of one photo and lose all others.
+  * *The largest group decides.* The frame that fixes a first update's map frame comes from the
+    largest group of images (map.md §1), it is not simply the first photo: a first photo that
+    nothing overlaps would make a map of one photo and lose all others.
   * *One centre.* When a first update's standpoint group holds the origin, its centre is the origin's
     own, so the origin stays where it defines the frame (map.md §1).
   * *Fusion at the end.* Keyframes are fused into the cloud once the job's statuses are final
     (a frame a re-run leaves out was registered in an earlier pass).
-  * *Both engines, one fixed point* (map.md §2, `prior_first._late`). The frames MapAnything
-    registers come after the geometric engine's; then the frames the geometric engine left
-    `no_overlap` are placed again against the keyframes MapAnything added (`AnchoredMap.retry_kept`:
-    when one is among their candidates, repeated until a pass registers nothing new, so a frame
-    linked only through one registered later in the same pass registers too), and the frames
-    MapAnything left `no_overlap` are tried again against those, until neither adds a frame. The job
-    is held open over both engines (`update(hold=True)`): the pose-duplicate pass and the fusion run
-    once at its end (`end_job`). MapAnything takes the keyframes `retry_kept` registered as anchors
-    too (`Registration.add_anchors`): a frame still unplaced is inferred again once per growth of
-    the anchor pool (`_MaRun.more`).
-* **A not-judged keyframe as a reference** (map.md §2 "A `floor_not_judged` keyframe as a
-  reference"; `Keyframe.lifts`). Its depth lifts a later frame's points fit, at the map's k, for the
-  pose only: the depth confirmation and MapAnything's depth evidence never take its grid
-  (`depth_confirms`, `depth_residual`), and MapAnything's anchors take its image and pose without
-  depth (`prior_first._anchor_depth`). Without that lifting, the frames of a lap whose references
-  are such keyframes had only the start look's floor to match and were placed on the start spot (1
-  of 31 frames registered, 12 with it). Locate takes no depth from it: its state row carries
-  `depth_unused: true`, and `service.derived` builds its locate keyframe without depth points
-  (triangulated from the other keyframes' poses where it can be, never lifted by its depth); a frame
-  located through such keyframes alone has the without-depth noise floor (0.15 m), never the depth
-  one.
-* **Valid depth range.** Depth points come only from a depth image's values inside **0.05–6 m**
-  (`DEPTH_VALID_RANGE_M`, `valid_depth`; finite), and every fused depth image is clipped to it (a
-  multi-view engine's depth reaches further: *Fusion range*).
-* **`too_close`.** The scene distance is the depth image's median, or for a suspicious frame its
-  monocular depth's at the map's scale; below 0.30 m, a frame is placed as any other and then,
-  unless it has ≥ 300 image feature inliers (depth never overrides `too_close`), rejected
-  `too_close`.
-* **Origin** (map.md §1). While the map has no keyframe, the first frame in canonical order (*Match
-  graph*) that passes the checks and is not too close is registered (method `origin`,
-  `first_camera`): with a camera height (`height_m`, else the camera's), and a scale that is not
-  `monocular`, the origin is the floor
-  straight below it and the frame stands at that height.
+  * *Both engines, one fixed point* (map.md §2, `prior_first._late`). MapAnything takes the
+    frames the geometric engine left `no_overlap` after the geometric engine is done, against every
+    keyframe the map then has. The frames it leaves unconfirmed are tested again against what
+    registered since (`Registration.recheck`), and one still unplaced is inferred again once per
+    growth of the anchor pool (`Registration.retry`), until a pass adds nothing. The job is held
+    open over both engines (`update(hold=True)`): the pose-duplicate pass and the fusion run once at
+    its end (`end_job`).
+* **A not-judged keyframe as a reference** (map.md §2 "References"; `Keyframe.lifts`). Its depth
+  lifts a later frame's points fit, at the map's k, for the pose only: it gives no scale evidence,
+  and MapAnything's anchors take its image and pose without depth (`prior_first._anchor_depth`).
+  Without that lifting, the frames of a lap whose references are such keyframes had only the start
+  look's floor to match and were placed on the start spot (1 of 31 frames registered, 12 with it).
+  Locate takes no depth from it: its state row carries `depth_unused: true`, and `service.derived`
+  builds its locate keyframe without depth points (triangulated from the other keyframes' poses
+  where it can be, never lifted by its depth).
+* **Valid depth range.** Depth points come only from finite depths inside **0.05–6 m**
+  (`DEPTH_VALID_RANGE_M`, `valid_depth`), and every fused depth is clipped to it (a multi-view
+  engine's reaches further: *Fusion range*).
+* **`too_close`.** The scene distance is, for a suspicious frame, the median of its monocular depth
+  at the map's scale; below 0.30 m, a frame is placed as any other and then, unless it has ≥ 300
+  image feature inliers, rejected `too_close`.
+* **Origin** (map.md §1). While the map has no keyframe, the first frame by name of the largest group
+  is registered as the origin (method `origin`, `first_camera`): with a camera height (`height_m`,
+  else the camera's), and a scale that is not `monocular`, the origin is the floor straight below it
+  and the frame stands at that height.
 * **Duplicates.** After the job's registration fixed point, one pass in canonical name order
   (`AnchoredMap._job_duplicates`): a registered frame within the duplicate limits
   (`duplicate_limits`, *Per-input status*) of a keyframe of its camera, stored
@@ -601,138 +592,33 @@ evaluator, not offline.
   and the keyframes they neighbour, the angle between committed and image-measured
   relative rotations; a median above 3° or a pair above 10° rejects the job
   (`rotation_inconsistent`); a pair is measurable with ≥ 100 epipolar inliers
-  (`CHECK_MIN_INLIERS`: a weakly overlapping pair's two-view rotation is 4–8° off on 50 inliers),
-  depth-confirmed where both frames carry depth and kept by the cycle rule (*Cycle rule*), and
+  (`CHECK_MIN_INLIERS`: a weakly overlapping pair's two-view rotation is 4–8° off on 50 inliers)
+  and kept by the cycle rule (*Cycle rule*), and
   a pair both of whose frames have two or more pairs without a chain is outside the limits
   (P28b);
   no measurable pair passes (`standpoint.rotation_check`).
-  *Repair* (map.md §4 "Repair", oms/2.22; `standpoint.rotation_plan`): after the depth
-  resolution, a median above 3° rejects the update at once (the pose set as a whole is wrong);
-  while a pair is above 10°, the frames that explain those pairs are left out (`rejected`,
-  `rotation_inconsistent`; `contradicted`) and the job registers again from its start. With them
-  go the frames that no chain of pairs within 10° then joins to the stored keyframes of the
-  check, or without any to the largest group (`standpoint.loose`), in every later round and in
-  the final check too. (Measured on the 57-frame rendered house: leaving out the
-  contradicted frames alone committed a group of 7 turned by 175°, which only they had joined to
-  the rest.) A round beyond `ROTATION_RUNS` = 3 re-runs or `ROTATION_MAX_SHARE` = 0.5 of the
-  registered frames is not applied and rejects the update (`AnchoredMap.rotation_whole`),
-  whatever its poses then measure. It reads committed poses and two-view rotations only,
-  whatever engine placed the frames.
+  *Repair* (map.md §4 "Repair", oms/2.22; `standpoint.rotation_plan`): a median above 3° rejects the
+  update at once (the pose set as a whole is wrong); while a pair is above 10°, the frames that
+  explain those pairs are left out (`rejected`, `rotation_inconsistent`; `contradicted`) and the job
+  registers again from its start. With them go the frames that no chain of pairs within 10° then
+  joins to the stored keyframes of the check, or without any to the largest group
+  (`standpoint.loose`), in every later round and in the final check too. (Measured on the 57-frame
+  rendered house: leaving out the contradicted frames alone committed a group of 7 turned by 175°,
+  which only they had joined to the rest.) A round beyond `ROTATION_RUNS` = 3 re-runs or
+  `ROTATION_MAX_SHARE` = 0.5 of the registered frames is not applied and rejects the update
+  (`AnchoredMap.rotation_whole`), whatever its poses then measure. It reads committed poses and
+  two-view rotations only, whatever engine placed the frames.
   *Documented limit* (map.md §4): nothing here verifies translation, so a
   multi-view placement can commit with a right rotation and a gross position error. Reprojecting
   the epipolar inliers with freely triangulated points at the fixed poses does not reveal it and
   was removed: the best pair's median error over the image width was 0.0137 for a frame 1.13 m
   off, and 0.0040 and 0.0064 for frames 3.4 and 1.5 m off, against up to 0.0155 for frames within
   0.3 m (a free point hides any error along the epipolar planes; no threshold separates them).
-* **Depth consistency** (map.md §4, oms/2.6 P30, P30a; `standpoint.depth_consistency`). Every
-  update with sensor depth, after the job's registration (`AnchoredMap.end_job`), on the job
-  and on its dry run. *Pairs*: each registered keyframe of the update
-  with every other one and with each stored
-  keyframe, both `depth_kind` `sensor` (a monocular depth is estimated: not tested), that can
-  share a view under their committed poses: `standpoint.close`, the registration candidates'
-  test (centres within `CANDIDATE_MAX_DIST_M` = 5 m, optical axes within
-  `CANDIDATE_MAX_ANGLE_DEG` = 100°). *Test*: each one's stored depth grid (`backproject`, 64 per
-  side) at its committed pose, seen by the other (`anchored.depth_counts`): a point is a
-  contradiction when it lies in front of the other's surface by more than `SENSOR_DEPTH_TOL` =
-  10 % of that depth plus `K_SIGMA` = 3 × the two frames' combined committed position sigma
-  (`hypot`, the margin `margin_m`: a standpoint join's by-design spread, 0.10 m on the turn of
-  `test_a_job_measures_the_stored_pairs_its_chains_need`, never fires; the rotation sigma is not
-  in it, since the 1.25° floor × 3 × 3 m swallows the near-exact lattice's contradictions). A
-  pair fails when in either direction at least `MIN_AGREEING` = 40 points agree or contradict
-  and fewer than `DEPTH_CONFIRM_AGREEMENT` = 0.90 of them agree; until oms/2.16 one failing
-  pair rejected the update `depth_inconsistent` (since then: *Depth-consistency resolution*,
-  below). Each pair is logged (`depth consistency a-b: a>b agree … through
-  … (margin m): ok | fails`) and listed in `quality.depth_pairs` (`agree_ratio_ab`/`_ba` null
-  in a direction under 40 counted points). *Evidence* (diag-lattice, the empty room with walls
-  repeating every 2 or 2.5 m whose turn the registration locked 90° off): the lattice commits'
-  pairs agree at 0.19-0.80 (f0 against f3/f4/f6/f7), every correct commit tested (furnished and
-  textured rooms, a moving base, round 11's tiled turn, the service-test turns) at ≥ 0.98 with no
-  fire, so 302 offline tests passed unchanged under the
-  prototype. *Cost*: 13-18 ms for 28 pairs of 8 frames (numpy), reported as
-  `timings_s.depth_consistency` (part of `register`). *Limit*: a scene symmetric as a whole for
-  the narrow camera, where the committed depths agree everywhere (two frames locked by the
-  lattice; the room's 2 m translational twins of a whole sub-sequence, every view of which sees
-  one flat wall and the floor) still passes: the accepted degenerate case.
-* **Depth-consistency resolution** (map.md §4 "Resolution", "Whole-update rejection",
-  "Suspect stored keyframes", oms/2.16; `standpoint.depth_resolve`, `standpoint.depth_plan`,
-  `AnchoredMap.plan_depth_rerun`). *Why*: an RGB-D wheeled robot lost a 17-view look into its map
-  to a few contradicting views, and a one-frame probe
-  to one stored keyframe at 0.887 against 0.90 (*Replay*, below). *Where*: the pairs are
-  evaluated at the job's registration fixed point (after both engines, before `end_job`'s
-  fusion) as one more re-run planner beside the pose-duplicate one
-  (`update`'s loop; `prior_first`'s held loop), and again on the committed poses
-  (`standpoint.depth_consistency`, the hard limit and `quality.depth_pairs`). *A round*: (1)
-  the suspect test on every stored keyframe (`AnchoredMap.job_stored`); (2) failing pairs that
-  involve no keyframe marked suspect in the job: a new frame's with a stored keyframe
-  rejects that frame; only in a round without any, a pair of two new frames rejects both, also
-  where one bad frame faces several good ones: nothing tells the two ends of a pair apart;
-  (3) a new frame of any depth kind (monocular ones too, `others` of `depth_resolve`: never
-  paired) whose `Placement.refs` all belong to rejected frames goes with them (transitively); rejected frames become `_exclude` placements (`depth_inconsistent`,
-  `Placement.depth_with`), and when anything changed the job registers again from its start.
-  Monotone (rejections and withdrawn marks only grow; a withdrawn mark is never made again in
-  the job, `depth_vetoed`), at most `DEPTH_RESOLVE_RUNS` = 3 re-runs; a failing pair left after
-  them, or on the committed poses, rejects the update. *Whole update*: rejected when the frames
-  rejected `depth_inconsistent` (step 2's contradictions and step 3's dependents, any depth
-  kind, cumulative `depth_rejected`) exceed `DEPTH_REJECT_MAX_SHARE` = 0.5 of the job's frames
-  registered in the first registration, any depth kind (`depth_first`: one population top and
-  bottom), or when the run limit is reached with a decision pending. That round applies nothing (`depth_whole`) but is reported as decided: its
-  `frame_rejected` / `keyframe_suspect` rows carry `applied: false`, its marks appear in
-  `suspect_keyframes` with `applied: false` (`depth_pending`). A suspect keyframe is also left out of
-  `standpoint.stored_views` (standpoint joins, rotation-check pairs): a lattice-registered sequence is most of its
-  update, and a single failing frame is its whole update. The diag-lattice turn
-  (`test_a_lattice_locked_turn_is_depth_inconsistent`): f0, f3 and f4 fail their pairs, f1, f2,
-  f5 and f6 rested only on them: 7 of the 7 frames registered in its first registration (f7
-  registers only in a re-run), rejected whole. Counting the
-  contradictions alone over the paired frames (3 of 7, tried in the audit) committed f7 alone
-  out of an 8-frame lattice look, a worse signal to a client than a clear rejection: the share
-  is the lattice detector, so dependents count, over all registered frames. *Suspect*: at least `SUSPECT_MIN_FRAMES` = 3 new frames,
-  each failing its pair with the keyframe, anchored (a stored keyframe among its references,
-  not suspect, agrees with it: `DepthPair.agrees`, not failing and at least `MIN_AGREEING`
-  counted points one way), agreeing with a stored keyframe that is not among its references
-  (the one test a lattice pose fails, by P30's premise), failing no pair with another sound
-  stored keyframe, and no two of them failing their pair with each other (an unevaluated pair
-  counts as agreement). Three, not two: on the client's
-  look `ab8c78` two independent views contradicted keyframe 020449553_0014, which agrees with
-  every other stored view (yaw scan, below): two would have marked a sound keyframe. *Mark*:
-  `Keyframe.suspect` (`{contradicted_by}`, the mapper map's `state.json`) and the state's frame row
-  `depth_suspect {contradicted_by}` (copied forward by later commits; no
-  read returns it); `Keyframe.reference()` leaves it out of `_candidates`, the
-  pose-duplicate candidates, MapAnything's anchors
-  and the locate index (`derived`), and the limit no longer pairs it. Its content stays (map.md
-  §4 gives the reasons: fused while consistent, partial causes, the newer views fuse beside it).
-  Per job only: votes do not accumulate across jobs, so a probe sent alone never marks a
-  keyframe (a client sends a look). *Reports*: `inputs[].depth_inconsistent_with`,
-  `quality.suspect_keyframes`, `quality.depth_pairs[].outcome` over every round (a pair as last
-  evaluated; an earlier round's failing pair the commit no longer pairs is `frame_rejected`).
-  *Cost*: one more registration of the job per round that changes something (none on a
-  consistent update).
-  *Replay* (a recorded RGB-D wheeled robot): the 0.887 pair came from a pose about 0.5° off,
-  within its sigmas, on thin structures (desk and chair legs, door frames), not from glass or a
-  change of the scene: turning that keyframe by 0.5° took its agreement with the other views to
-  1.000. The first round's rule, applied to the logged pairs of the client's rejected jobs, keeps
-  a part of eight of them and still rejects whole those where most frames contradict (12 of 17, 9 of
-  17, 12 of 16, and the one-frame probe). Two views contradicted one sound keyframe, hence three for a mark.
-  *A rotation-aware check: tried, refused.* The contradiction margin holds the committed
-  position sigmas only, so a rotation within its sigma (k000014's 0.5°) moves a thin structure
-  across a depth edge and reads as a see-through. Trial (uncommitted): a see-through point
-  counted neither way (like occlusion) unless the other view's nearest valid surface within
-  r = 3 × hypot(σ_rot,a, σ_rot,b) × focal (committed 3-D RMS sigmas; 47-58 px on rev8) lies
-  behind it too. It cleared every thin-structure contradiction (k000014 against the second
-  look 0.93-0.96 → 1.000; all 131 stored pairs ≥ 0.928 → 1.000; `rev8_wheeled`'s fifth look
-  rejects 3 frames instead of the whole look), but it also forgave turns beyond its own 3σ
-  (k000014 turned ±5° passes) and it excused the lattice: in a rectilinear room turned 90° the
-  walls agree by period and the contradictions sit at the corners, which are depth edges
-  (`test_a_lattice_locked_turn_is_depth_inconsistent`: f0-f3 0.80 → 0.973, 474 of 534
-  see-through points excused; that job was then refused by the rotation check only). A plain lateral term z × 3σ_rot in the margin was not measured: it is
-  the same filter, weaker, on the same corners. *Future work*: excuse only points on a thin
-  foreground structure of their own view (a narrow blob in front of a far background), or a
-  per-pixel reach from the point's own depth geometry instead of a fixed window, so the planar
-  corner contradictions of a lattice still count.
 * **Two-view parallax on repeating textures** (map.md §1 "Two-view parallax";
   `standpoint.turn_parallax`). A turn in place satisfies every essential matrix, so on a
   repeating wall texture the largest epipolar consensus of an adjacent turn takes the walls'
   period-shifted matches with it (they lie on the horizontal epipolar lines of a baseline along
-  the wall: a translational twin's geometry) and its median measured them: 365-591 px on the
+  the wall) and its median measured them: 365-591 px on the
   empty 2 m room's f1-f2 / f5-f6 where the true pose predicts 0.3-0.7 px. The epipolar inliers
   of the zero-baseline pose are then the rotation-only fit's own consensus (its residual within
   twice the epipolar threshold): when that consensus holds at least `CHECK_MIN_INLIERS` = 100
@@ -741,173 +627,30 @@ evaluator, not offline.
   the pair's parallax (0.4-0.7 px there). It never fires on a moving base (0.25 m steps: the
   rotation-only consensus holds 3-20 % of the inliers at 6-15 px) nor on any pair whose whole
   consensus is already below 1 px.
-* **Depth confirmation** (map.md §1 "Measurable pair", §2 step 2, oms/2.4 P20). Repetitive,
-  square-symmetric texture (floor tiles, parquet) makes the largest epipolar consensus of two
-  frames turned by about 90° a false geometry: the lattice looks the same after a quarter turn
-  plus a shift, SIFT is rotation-invariant, and the consensus is a valid, floor-preserving
-  essential matrix. Every bad pair of the client's wheeled turns read |true − 90°| (a 55° pair
-  35°, an 84° pair 5°), with 135-395 inliers (measurable). When both frames carry depth images,
-  `standpoint.two_view` runs up to 3 sequential RANSAC hypotheses (`EPIPOLAR_HYPOTHESES`,
-  `anchored.epipolar_hypotheses`: the largest consensus, then the largest among the matches it
-  left), in support order and only while a hypothesis keeps ≥ 100 inliers; each is refined as
-  before, given a metric translation from its inliers' depths (median of P_a − R P_b), then
-  refined by PnP (RANSAC at the registration threshold, seeded there) of a's depth-lifted inliers
-  onto b's pixels (`standpoint.depth_pose`), and every one of them is tested (oms/2.4 P24: not
-  only up to the first confirmed). The PnP stays on its hypothesis: on lattice-ambiguous lifted
-  points its RANSAC can lock onto another consensus (the empty periodic room's 53° pair f1-f3:
-  Sampson 52.0°, PnP RANSAC 133.7° and 4.7 m, rejected, so a true pair failed its confirmation).
-  When the RANSAC's rotation lies more than `PNP_MAX_STEP_DEG` = 5° from the hypothesis's
-  Sampson rotation, the seed (that rotation, the median translation) is refined locally instead
-  (`cv2.solvePnPRefineLM` on the lifted inliers within the registration threshold of the seed),
-  and when that still moves more than 5° the seed itself is judged; a refinement never replaces
-  the hypothesis with another (spec-neutral: map.md fixes neither the PnP nor its RANSAC).
-  *Logging* (logger `oh_my_slam.mapping.standpoint`, INFO, the service log): one line per
-  depth-tested hypothesis (`two-view a-b hyp k/K: inliers, overlap, sampson, pnp (its inliers of
-  the lifted, and `local`/`seed from` the RANSAC's angle when it was kept on the hypothesis), t
-  and |t|, a>b and b>a agree / through / occluded / outside of points = ratio: confirmed |
-  rejected agreement | rejected agreeing | rejected no pnp | skipped overlap`), one verdict per
-  pair (`chose hyp k`, `none confirmed`, `ambiguous hyp k1 / hyp k2`, translational twins; a
-  hypothesis of several readings has one line for each, its verdict followed by `holds n of m
-  matches`, and the choice names the readings left beside it: `or x deg`), one
-  rotation check line per pair (measured and committed angles, inliers, overlap, parallax, the
-  hypothesis, |t|, the agreement, the angle to its chain, and whether it is outside the pair
-  limits), the cycle rule's removals, and on the geometric engine one line per registration gate
-  test (`image pose against k (n inliers on it) |dt|: agreement a/t/o = r, a/t/o = r:
-  confirmed | fails`, |dt| the distance to that keyframe: a turn in place with |dt| about 1 m is
-  a translational twin) and per translation test (`translation test against k: parallax`). The
-  first that the pair's depth images confirm is the pair's fit: its inliers and overlap make the
-  pair measurable and its PnP rotation, at the reading that holds the most matches (*Readings and
-  depth*, below), is the image-measured one (0.02-0.16° off on the tiled test room where the
-  Sampson rotation was 0.2-3.9° off). With no confirmed hypothesis the pair carries no measurement (`TwoView.confirmed`
-  false: not measurable). *Symmetric scenes* (map.md §1, P24): when a second confirmed
-  hypothesis lies at least `SYMMETRIC_MIN_DEG` = 10° (`anchored`) from the first, the scene
-  itself is symmetric (its depths agree with both). Since P30 the pair takes the one whose
-  predicted parallax matches the measured one (as for translational twins, below:
-  `anchored.rotated_pick`), when those matching are one geometry and the measured parallax is
-  plausible: not above `PARALLAX_PLAUSIBLE_MARGIN` = 2 × the largest parallax the hypotheses
-  predict (`anchored.parallax_plausible`; a false consensus of the 2 m room measured 437 px
-  where its lattice hypothesis predicted 130 px, the turn in place 0.5 px; the turn in place
-  measures 0.7 px). Otherwise the pair is ambiguous (`TwoView.ambiguous`): not measurable. On
-  the empty 2 m room this keeps the turn's true pose where P24 left f0-f1 ambiguous (0.7 px
-  measured, 0.5 / 130 px predicted) and let the registration lock the whole turn 90° off. The
-  registration gate applies it the same way (`AnchoredMap._ambiguous` collects every confirmed
-  candidate ≥ 10° away, `AnchoredMap._separated`; MapAnything's `standpoint.places`). The bound is its own constant, not `CYCLE_MAX_DEG`: it
-  separates two geometries (a lattice turn is about 90°) from one geometry measured twice
-  (sequential RANSAC's leftovers of one geometry give a rotation within about a degree of it),
-  and 10° is the pair limit beyond which a rotation counts as another. *The test*
-  (`anchored.depth_confirmed`), computed after the PnP
-  refinement: each frame's depth grid (`backproject`, 64 per side) at the relative pose is seen
-  by the other (`anchored.seen_through`, map.md §1 "Depth agreement"); of its points the other's
-  depth sees, those within
-  10 % agree (`SENSOR_DEPTH_TOL`) and those in front of the other's surface by more than that
-  contradict it (the other would see through them; a point behind the surface is occluded and
-  tells nothing — frames around a table see each other's backs; a point outside the other's
-  image, behind it, or where the other measures no depth inside `DEPTH_VALID_RANGE_M` =
-  0.05-6 m counts neither way); at least
-  `DEPTH_CONFIRM_AGREEMENT` = 0.90 of agreeing plus contradicting must agree (and at least 40
-  agree), both ways. Calibration (`tests/synth/room.py` `Room(floor="tiles")`, 28° steps, 640 ×
-  480): true poses agree at 0.999-1.000; the lattice poses (90° off) of the furnished tiled room
-  at 0.52-0.86, every 84° and 112° pair rejected; the diagnosis's measure before PnP found true
-  weak pairs at 0.80-0.88 (Sampson rotations 2-5° off), which PnP brings to 1.00. Counting
-  occluded points as conflicts (`anchored.agreement`) failed true poses of the table scene's
-  frames around a table, hence the seen-through count. The same test gates every engine's
-  candidate poses of a frame carrying a depth image: the geometric engine's image pose against
-  the depth reference that holds most of its inliers (≥ 15; ties to the lowest keyframe id;
-  `AnchoredMap.depth_confirms`), MapAnything's against the
-  reference carrying a depth image that sees most of its points agree (`register_ma.confirms`);
-  a candidate failing it is no placement (`no_overlap`). The gate applies the symmetric-scene rule the same way (map.md §2 step 2,
-  P24): once a reference confirms a candidate pose, the engine's other candidate poses against
-  that reference are tested too. On the geometric engine (`AnchoredMap._ambiguous`) they are
-  sequential PnP hypotheses on the frame's lifted matches to that reference that the poses
-  before leave unexplained (beyond twice the registration threshold), up to
-  `EPIPOLAR_HYPOTHESES` poses in all, each on at least 15 inliers and refined as the candidate
-  is (`refine_pose`); MapAnything gives one pose per call, so its gate takes the pair's two-view
-  hypotheses (`standpoint.ambiguous` through the job's `Pairs`: `Registration.ambiguous`, which
-  the service answers from the frames' and keyframes' features, `prior_first._MaRun._ambiguous`).
-  When another candidate at least `SYMMETRIC_MIN_DEG` away passes the depth confirmation, that
-  reference alone places the frame in neither pose, and the next reference in the same order
-  must confirm it, else the pose is no placement. A pose a reference rejects stays no placement
-  (the ambiguity only removes placements). The PnP hypotheses reuse the frame's matches, so the
-  check costs a PnP RANSAC per confirmed pose (and a refinement and a depth test only when a
-  far pose has a consensus), not a two-view fit. A scene that is itself symmetric under the lattice's motion (an
-  empty, nearly square room tiled throughout) agrees with the false pose too (0.97-0.98 on two
-  pairs of the empty test room): the symmetric-scene rule then leaves the pair unmeasured when
-  RANSAC offers both hypotheses (it offers at most `EPIPOLAR_HYPOTHESES`, each of at least 100
-  inliers). *Cost* (M3 Pro, heavy lock, 640 × 480, 4000 features, the furnished tiled room's 22
-  pairs): 62 ms a pair without depth (matching, one RANSAC, the fit); a pair whose first
-  hypothesis the depth confirms adds 3.5 ms (PnP 2.9 ms, the two-way test 0.6 ms); one whose
-  first hypothesis it rejects adds about 100 ms (the later RANSACs on the leftover matches, run
-  only while at least 100 remain: a low inlier share runs RANSAC's full 1000 iterations), so 92
-  ms a pair on that room, where 7 of 22 pairs are lattice pairs. Testing every hypothesis
-  (P24: the symmetric-scene rule) runs the later RANSACs on confirmed pairs too: 136.7 ms a
-  pair on the same room and run (2026-11-12; 91.6 ms before), the pairs' fits unchanged. Every
-  update runs the rotation check, and the fits are shared with the standpoints
-  (`Pairs`).
-  Round 15 (P27, P28, the PnP kept on its hypothesis, the logging; 2026-11-12, same machine,
-  heavy lock, the same script on both trees): 138.1 ms a pair with depth on the furnished tiled
-  room (136.7 ms before), 122.4 ms on the empty periodic room's 18 pairs (116.3 ms before: the
-  local refinements, the twins' predicted parallax, the log lines).
-* **Translational twins** (map.md §1, §2 step 2, P28). On a plain wall and floor a pose with the
-  true rotation and a shifted position agrees with both depth images as well as the true one
-  (the empty periodic room: true rotation, |t| 1-3 m, 0 contradicting points). Two
-  depth-confirmed hypotheses of a pair (or candidate poses of a frame against one reference)
-  whose rotations differ by less than `SYMMETRIC_MIN_DEG` = 10° but whose positions lie at least
-  `TWIN_MIN_M` = 0.3 m apart (`anchored`) are twins: sequential RANSAC's leftovers of one
-  geometry lie within centimetres of it (a turn in place with the camera 4 cm off its axis moves
-  it 2 cm a step), the twins of the empty test room 1-3 m away. *The parallax test* (`anchored.twin_pick`): each
-  twin's *predicted* two-view parallax (`anchored.predicted_parallax`: the pair's matches — a's
-  pixels of its largest consensus — lifted by a's depth, moved by the twin's metric relative
-  pose, and run through the measured parallax's formula, the rotation-only residual of the best
-  rotation over max(sin, 0.3)) is compared with the pair's *measured* two-view parallax (that
-  consensus's, map.md §1). *Noise model*: a prediction matches when it lies within
-  `PARALLAX_K` × (`PARALLAX_NOISE_PX` + `PARALLAX_NOISE_REL` × measured) = 2 × (1 px + 0.25 ×
-  measured) of it: the 1 px floor is the pixel noise of a turn in place (the empty room's
-  adjacent turns measure 0.9-1.4 px, their depth poses predict 0.3-0.9 px), the 25 % the
-  rotation-only fit's absorption of a translation, which differs between the measured rays
-  (RANSAC) and the predicted ones (least squares). A sideways shift in front of a plane is
-  mostly absorbed (a 1 m twin of the turn in place predicts 34 px there), still far outside
-  the noise of a 1 px measurement. The first twin whose
-  prediction matches is taken when those that match share one position; otherwise (none or
-  twins match) the pair is ambiguous: no measurable pair, and no placement by that reference
-  alone. *Where*: `standpoint.two_view` (the pair's fit: the twin picked, else ambiguous);
-  the geometric engine's gate (`AnchoredMap._ambiguous` also returns the confirmed sequential
-  PnP poses within 10° but ≥ 0.3 m away, `AnchoredMap._twin` picks one, measured by the
-  frame's two-view fit with that reference; a twin picked over the pose replaces it after a
-  refinement on all the frame's correspondences that must stay within 0.3 m, 10°, 15 inliers
-  and the depth confirmation, else no placement); MapAnything's gate (`standpoint.places`
-  through `Registration.ambiguous`: its candidate pose against the pair's confirmed fit, a twin
-  of it the parallax does not pick, or cannot separate, keeps that reference from placing it).
-  The parallax cannot separate a twin whose matches dominate the pair (its own consensus is
-  the measured one): with no other evidence its rotation is still right (the rotation check
-  passes) and only its position is off, as before.
 * **A second registration reuses the first** (map.md §2 step 5, P16). A pose duplicate that
   served the job makes it register once more from its start; that run used to measure
   everything again. It now keeps the job's caches (`AnchoredMap.begin_job` while `reran`): the
   frames as measured (`_preps`: features and static content, by the frames, the static pass
-  and the depth scale), the epipolar fits by feature sets (`_epi`), and the placements
-  (`_placed`, keyed by the frame, the depth scale and all `place` reads of each
-  candidate, `_kf_state`: identity, pose, state, depth kind and scale, and the content digests
-  of its features, keypoint depths and depth grid). The scale evidence a placement carries
-  takes its reference keyframe's centre and depth kind at placement. So the second run
+  and the depth scale) and the placements (`_placed`, keyed by the frame, the depth scale and all
+  `place` reads of each candidate, `_kf_state`: identity, pose, depth scale, and the
+  content digests of its features, keypoint depths and depth grid). The scale evidence a placement carries
+  takes its reference keyframe's centre at placement. So the second run
   redoes only what the removed duplicate touched, and its result is a full re-run's
   (`tests/unit/test_round13.py` compares them).
 * **Cycle rule** (map.md §1 "Cycle consistency", P20, P28: every pair). A pair whose two-view
   rotation disagrees by more than `CYCLE_MAX_DEG` = 10° with the chain of stronger measured pairs
-  is not measurable (`standpoint.consistent`). Where both frames carry depth images it applies
-  after the depth confirmation: an empty rectilinear room seen by a narrow camera (52°, the
-  client's) makes a pose turned by 90° and shifted agree with both depth images exactly
-  (`tests/synth/room.py` `Room(walls="periodic")`: 2189/0/0 and 2600/0/0 points agree / see
-  through / occluded on the 53° pair), while the true pose of a pair turned by more than the field
-  of view shares no view. Over the pairs evaluated together (each new view with every view it
+  is not measurable (`standpoint.consistent`). Repetitive, square-symmetric texture (floor tiles,
+  parquet) makes the largest epipolar consensus of two frames turned by about 90° a false geometry,
+  a valid, floor-preserving essential matrix: the lattice looks the same after a quarter turn plus a
+  shift. Over the pairs evaluated together (each new view with every view it
   can share a view with, `standpoint.judged`, which the standpoints, the joins and the rotation
   check share), strongest first: a pair is judged against the pairs already kept that have
   strictly more inliers, composing their two-view rotations along the path of their maximum
   spanning forest (ties to the canonical names), so it depends on the pairs' inliers and names,
   never on the request order or any pose (no joint solve, no committed seed). A pair with no
   stronger chain passes, as does a lattice geometry consistent around a whole cycle: the
-  accepted degenerate case. On the tiled test room without depth it leaves out every lattice pair
-  (85-93° off their chains); on the empty room with depth, the 53° lattice pair (90° off its
-  chain of adjacent pairs). Each kept pair records the angle to its chain (`Judged.chain_deg`,
+  accepted degenerate case. On the tiled test room it leaves out every lattice pair
+  (85-93° off their chains). Each kept pair records the angle to its chain (`Judged.chain_deg`,
   None without a chain), logged on its rotation check line.
   * *Two readings of a turn* (`standpoint.two_readings`, `standpoint._reading`). The matches of a
     camera that turned in place also fit, almost exactly, a camera that turned about twice as far
@@ -922,8 +665,7 @@ evaluator, not offline.
     5° from its refined pose, and the cycle rule's chain of strictly stronger pairs chooses: the
     pair takes the reading nearest to it, and the rule then judges it as any pair. Without such a
     chain the pair's own images leave it ambiguous: it is not measurable, whatever weaker pairs
-    say (map.md §1 "Several readings"). No committed or joint pose enters and no limit moves;
-    with depth images on both sides the depth drops readings first (*Readings and depth*, below).
+    say (map.md §1 "Several readings"). No committed or joint pose enters and no limit moves.
     *Measured*: on the
     36 photos of `camera` the check now measures 83 pairs instead of 71, the largest 5.0° off
     their consistent rotations instead of 32.4°; four photos alone still blame exactly the one
@@ -948,67 +690,18 @@ evaluator, not offline.
     times as much. The chain of stronger pairs chooses between the readings by the same rule as for
     a turn, never a committed pose, and no limit moves. Of 391 measurable pairs of that street three
     have such a reading (`tests/unit/test_plane_reading.py`).
-  * *Readings and depth* (map.md §1 "Several readings", oms/3.4; `standpoint.two_view`). With depth
-    images on both sides, every reading of a hypothesis (the refined pose, the turn, the plane's
-    other pose) gets its own depth pose (`depth_pose`) and depth confirmation. Before, only the
-    refined pose was tested, and once confirmed it dropped the others untested: a turn of 30.75°
-    before a plain wall was measured as 14.55° with a slide of 0.60 m, agreeing at 0.997 / 0.959
-    with the depth images, and that one pair past the 10° limit rejected a correct six-frame
-    update. What tells the readings apart is the matches: of the hypothesis's inliers with depth on
-    both sides (the same for each of its readings), those whose point in a, moved by the reading's
-    depth pose, falls within the registration threshold (`REPROJ_PX`) of b's pixel. The confirmed
-    reading that holds the most is the hypothesis's; another confirmed one stays beside it when it
-    holds at least `READING_RIVAL_SHARE` = 0.7 of that count and its rotation lies at least
-    `PLANE_READING_MIN_DEG` = 2° away (nearer, it is the same reading, whatever its position). On
-    that turn the client counted 199 of 204 for the turn and 66 for the slide. The chain then
-    chooses as for a turn; when it takes another reading than the one holding the most, the pair
-    carries no depth position, agreement or predicted parallax (they were that one's).
-    MapAnything's gate (`standpoint.places`) compares a candidate with the reading that holds the
-    most, whether or not others are left: the pair is then not measurable but not `ambiguous`.
-    *Measured* on random synthetic pairs (640 × 480, a wall with or without panels and floor, turns
-    in place and moves of 0.1-1 m, a third of them with 30 % false matches; the pair's rotation
-    against the truth). Near-exact lens (focal within 2 %, radial term within 0.02), 2564 pairs, 780 with
-    several readings:
-
-    | Rule, on the 780 | Below 3° | 3-10° | Above 10° | Undecided | None confirmed |
-    | --- | --- | --- | --- | --- | --- |
-    | Refined pose only (before) | 572 | 81 | 24 | 0 | 103 |
-    | Every reading, depth confirmation alone | 525 | 13 | 2 | 226 | 14 |
-    | Every reading, the parallax rules of hypotheses | 635 | 51 | 8 | 72 | 14 |
-    | Matches held, share 0.5 | 658 | 15 | 3 | 90 | 14 |
-    | Matches held, share 0.7 | 723 | 16 | 3 | 24 | 14 |
-    | Matches held, share 0.9 | 738 | 17 | 4 | 7 | 14 |
-
-    The parallax rules are not used between readings: they call two readings less than 10° and
-    0.3 m apart one geometry and take the first (32 times the worse one by 2° or more), and where
-    they do compare they took the worse one 14 times; the matches held at 0.7 did once. On a bad
-    lens (focal 6 % off, radial term up to 0.1; 930 pairs with several readings) the matches chose
-    a reading at least 2° worse 26 times and left 95 undecided, against 12 and 157 at 0.5: a lens
-    error can make the false reading fit better, and the share cannot repair a wrong calibration.
-    The whole fit (`two_view`, every hypothesis) on 2958 near-exact pairs drawn the same way, before
-    and after: below 3° 2570 and 2738, 3-10° 157 and 83, above 10° 35 and 11, not confirmed 196 and
-    98, undecided 0 and 28.
-    *Accepted cases*: 15 of those 2570 pairs measured right before are undecided, and without a
-    chain the rotation check loses them. Of the 11 pairs still above 10° (the camera moved in all,
-    and 10 have their matches in a band of at most 120 px) 8 have only one reading, the wrong one
-    (up to 22° off), 2 had the true one rejected by the depth images, and in 1 the false one held
-    more of 26 matches. The matches held are a's points in b's image, so on hard pairs (a narrow
-    band of matches) the fit can differ with which frame comes first, as it did before. Cost:
-    1-2 ms on a pair of 51 ms.
-    Tests: `tests/unit/test_depth_readings.py`.
   * *Stored-to-stored pairs* (P27). When a pair evaluated involves stored keyframes, the pairs
     among the stored keyframes that are ends of such pairs and can share a view (`close`) join
     the rule's candidates (`standpoint.stored_pairs`), so a chain may pass through them; a
     standpoint join (`join_standpoint`) goes through the same rule. Each is measured from the two
-    keyframes' own features and depth grids (`two_view`, the depth confirmation where both carry
-    depth, never their poses) and judged by the rule like any pair; it is not itself a pair of
-    the rotation check. A chain through a stored keyframe that is not an end of an evaluated
-    pair is not looked for (it would need every stored pair near the frames: 435 pairs for 30
-    keyframes): such a pair is the degenerate case. The fits are cached with the map
+    keyframes' own features (`two_view`, never their poses) and judged by the rule like any pair; it
+    is not itself a pair of the rotation check. A chain through a stored keyframe that is not an end
+    of an evaluated pair is not looked for (it would need every stored pair near the frames: 435
+    pairs for 30 keyframes): such a pair is the degenerate case. The fits are cached with the map
     (`AnchoredMap.pair_cache`, `stored_pairs.json` in the mapper's folder, saved with each
     commit, reused across jobs), keyed by keyframe id and a digest of each
-    view's keypoints, descriptors, intrinsics and depth presence and of the measuring rules'
-    revision (`MEASURING_RULES`, `View.digest`: a fit cached before oms/3.4 is measured again), and
+    view's keypoints, descriptors and intrinsics and of the measuring rules'
+    revision (`MEASURING_RULES`, `View.digest`), and
     pruned to the keyframes the map still holds (a fit of older rules, about 0.7 kB, goes with
     them); a dry run reads it and writes nothing. The seconds of the
     fits not found there are the job's `timings_s.stored_pairs`.
@@ -1017,35 +710,52 @@ evaluator, not offline.
     keyframes too, the stored-to-stored pairs a chain needed are no pair of the check): a frame
     with two or more, none of which has a chain, puts them outside; a frame whose only pair has
     no chain, or with some chained pairs, keeps its pairs. A pair is outside the pair limits only
-    when both its frames put it outside, depth-confirmed or not: it is logged (`outside the pair
+    when both its frames put it outside: it is logged (`outside the pair
     limits`) but neither in `rotation_pairs` nor in the limits. So a sequence measured by its
     adjacent pairs only stays judged (its end frames keep their only pairs, and an interior
     pair is outside only when both its frames' pairs all lack a chain), a two-frame job's single
     pair is judged, and a false lattice pair kept this way can cause a rejection; a whole
-    sequence locked on a lattice pose is left to the depth-consistency limit (P30).
+    sequence locked on a lattice pose is not detected (*Known limitations*).
+* **Pooled camera heights** (map.md §1, Scale). The frames that anchor the scale are the first
+  update's registered frames with a sent height H and a floor of their own, `floor_not_judged` ones
+  left out. A frame offers the ratio H / h of every large horizontal plane below its camera, h the
+  camera's height above it in the raw depth; the ratio that most frames of the same camera agree on
+  picks the floor of each of them (the vote, `HEIGHT_VOTE_BIN` = 0.03 and `HEIGHT_VOTE_TOL` = 0.15
+  in ln), and a frame without a plane near it anchors nothing. Each camera votes alone because the
+  errors of two heights can set their ratios further apart than that tolerance: in one vote over all
+  cameras, the one with the most images would leave the others without evidence. When ratios tie (such as
+  one frame that shows two planes), the camera takes the one nearest the m_c (below) of the camera
+  with the smallest σ_c among those without a tie; when every camera ties, the smallest ratio, that of its
+  lowest plane. Then, per camera c:
+  * m_c is the median of ln(H / h) over its n_c anchoring frames; σ_c the median of their
+    `height_sigma_m` / H (0.02 m where no sigma, or 0, is sent: `DEFAULT_HEIGHT_SIGMA_M`);
+  * τ, one number for all cameras, is 1.4826 × the median of |ln(H / h) − m_c| over all anchoring
+    frames, each against its own camera's m_c;
+  * w_c = 1 / (σ_c² + τ² / n_c), divided by the sum of these over the cameras;
+  * **k = exp(Σ w_c m_c)**, held within `SCALE_RANGE` (0.2–5).
+
+  A camera's height error is one constant in all its frames, so it is weighed once per camera, never
+  per frame: else 50 images of a camera known to 9 % would outvote 2 of one known to 2 %. With one
+  camera, k is the median of its frames' scales. Example: the client's cameras, 0.4956 ± 0.01 m
+  (2.0 %), 0.3867 ± 0.02 m (5.2 %) and 0.338 ± 0.03 m (8.9 %), with many frames each, weigh 0.83,
+  0.13 and 0.04, and the heights' part of `scale_sigma_rel` (below) is 2.7 %.
 * **Camera-height scale in every direction** (map.md §1). `scale_sigma_rel` is one sigma that
   must hold for a horizontal distance in any direction (3 σ). The camera heights measure the
   monocular depth's scale along each frame's view, so each height's frame records its viewing
   yaw (`ScaleState.height_yaws`); the per-frame log scales are binned in 4 yaw sectors and the
   standard deviation of the sectors' medians (`direction_spread`) is added in quadrature to the
-  heights' sigma, never averaged over the frames. A map stored before this records no yaws and
-  adds nothing. The sent heights' own relative sigma (the median of `height_sigma_m` / height)
-  is not averaged either: a camera's height is one number sent with every frame, its error
-  common to them all, so `scale_sigma_rel` = sqrt(that sigma² + the frames' robust spread² / n
-  + `direction_spread`²) and never falls below the sent sigma (`ScaleState.estimate`). Before,
+  heights' sigma, never averaged over the frames. The heights' own sigma is not averaged either:
+  with the weights, σ_c, n_c and τ of *Pooled camera heights*, `scale_sigma_rel` =
+  sqrt((Σ w_c σ_c)² + τ² Σ (w_c² / n_c) + `direction_spread`²), at least `MIN_SCALE_SIGMA_REL` = 0.002
+  (`ScaleState.estimate`). Σ w_c σ_c counts the cameras' errors as common to them all, so neither
+  more frames nor more cameras bring it below the best camera's σ_c. Before,
   the sent sigma was divided by √n with the spread: 17 frames sent 0.37 ± 0.03 m (0.081) gave
   0.039, where the height itself was 4 % off (true 0.355 m) and the client's ranges 12 %.
-* **`scale_sigma_rel` from the source's residuals** (map.md §1), those of the first update. Depth
-  images: each registered depth keyframe's factor onto the map's lifted points (`depth_alignment`)
-  is a residual (`ScaleState.depth_residuals`); a MapAnything keyframe with a depth image,
-  registered without lifted points, records its depth's median ratio to the keyframes' depth near
-  its committed pose (`AnchoredMap.depth_residual`); the sigma is the robust spread of their logs
-  combined with a sensor scale error of 0.5 % (`DEPTH_SENSOR_SIGMA_REL`), the documented 1 % before
-  3 of them. Monocular (oms/2.12): `MONOCULAR_SIGMA_REL` = **0.65**, one sigma of the scale's
+* **`scale_sigma_rel` from the source's residuals** (map.md §1), those of the first update.
+  Monocular (oms/2.12): `MONOCULAR_SIGMA_REL` = **0.65**, one sigma of the scale's
   natural logarithm measured against truth (*Monocular scale sigma*, below), a constant: never
   divided by √n nor combined with the keyframes' alignment spread, since a scene's frames share the
-  model's error (before: the nominal 10 % with that spread). A map stored with the nominal value
-  reads as the constant (`anchored.recorded_scale_sigma`). Camera heights: as above.
+  model's error (before: the nominal 10 % with that spread). Camera heights: as above.
 * **The new frames' displacement** (`quality.max_displacement_m/deg`, map.md §1 "New-frame
   displacement", `mapping.quality.displacements`): a registered frame's committed pose against
   its image-only pose (PnP, a rotation fit, MapAnything), only its rotation when that pose is
@@ -1070,18 +780,15 @@ evaluator, not offline.
 * **Fusion of image and height** (oms/2.4 P26, oms/2.5 P29; `anchored.fuse_measures`,
   `with_height`). A frame's committed pose is its image pose, or with a sent camera height the
   information-weighted mean of the two about the image pose: the image pose at its calibrated
-  sigmas, isotropic on monocular references (the covariance's shape does not describe monocular
-  error) and by the shape of its own covariance on depth-image references (the height-pitch trade
-  of a camera turning in place). The reported sigmas are the real covariances of the inputs
-  carried through the weights (the RMS over the axes).
+  sigmas, isotropic (the covariance's shape does not describe monocular error). The reported sigmas
+  are the real covariances of the inputs carried through the weights (the RMS over the axes).
 * **Sent height in registration** (map.md §2, oms/2.4 P26, oms/2.5 P29; `AnchoredMap._height_z`,
   `map_floor`). With `height_above_floor_m` and `height_sigma_m` sent and a map floor, the camera's z
   is measured as the floor plus the height, weighted by
   hypot(`height_sigma_m`, the floor's own sigma). On a first update whose origin has a camera height
   the floor is z 0, sigma 0; else it is the base state's
-  `floor_z_m` with its `floor_sigma_m`, and when that is an observed plane
-  measured on monocular depth (more contributing keyframes monocular than with depth
-  images) also the map's `scale_sigma_rel` × the height (root sum of squares). Before oms/2.5 the
+  `floor_z_m`, its sigma the root sum of squares of `floor_sigma_m` and the map's
+  `scale_sigma_rel` × the height. Before oms/2.5 the
   target was the cloud's plane nearest z 0 at
   `height_sigma_m`: a monocular cloud's plane, biased by the depth's scale and bend (+0.06 m in
   the diagnosis's replay), lifted every frame and, through the covariance's z–xy correlation,
@@ -1114,8 +821,7 @@ evaluator, not offline.
   distance rejected the narrow floor strips a 64 × 48 grid keeps after its depth-edge filter.) Before, a horizontal
   slice of a wall (singular values 0.645 / 0.009 / 0.004 m against 0.612 / 0.478 / 0.0015 m for a
   real floor) passed on depth noise, so a frame with no floor in view was judged on a wall
-  ribbon (a depth image excluded, a monocular frame given an arbitrary own scale); now it is
-  not checked.
+  ribbon and given an arbitrary own scale; now it is not checked.
   * *Which plane* (`anchored.own_floor_plane`; the client's AiNex maps and the worktop scene,
     2026-11-14). A plane's support is every point of the frame on it
     (`horizontal_plane`: within the fit's tolerance of the plane, wherever along it), never the
@@ -1126,8 +832,8 @@ evaluator, not offline.
     within `FLOOR_TILT_DEG` in the frame its rotation levels, and 0.4–0.7 % in the 7 frames
     where it was not; wall slabs that a plane crosses held up to 1.6 % in the table scene).
     Among those: the one nearest the sent height when one lies near it (`floor_band`: the
-    floor check's bound, 3 × sqrt(height_sigma² + (σ_depth H)² + σ_z²); for a monocular depth
-    at least the monocular scale bound, 0.30 × H), so a robot on a worktop that sees wider
+    monocular scale bound, 0.30 × H; for a frame analysis's depth image,
+    3 × sqrt(height_sigma² + (σ_depth H)²), σ_depth = 0.01), so a robot on a worktop that sees wider
     counters 0.2 m lower takes the worktop; when none is near, the widest whose height is
     plausible (the scale it implies within 0.2–5, `SCALE_RANGE`), because a monocular depth's
     metres are the model's (on the client's 0.355 m camera MoGe-2's floor lay at 1.1–3.2 × the
@@ -1136,72 +842,62 @@ evaluator, not offline.
     scale lies outside `SCALE_RANGE` gives way to the next widest; without a height (frame
     analysis), the lowest. The band is always the caller's `floor_band` (there is no default
     band: before, frame analysis's own floor took a fixed 0.06 m, `OWN_FLOOR_BAND_M`, while its
-    scale took `floor_band`, so a sensor frame sent with a 0.1 m height sigma could take one
-    plane for its scale check and another for its floor). Before, the candidate nearest the sent height was taken among
-    the planes with 25 % of the best one's sampled count: on 31 of the client's 97 keyframes
-    (`dev_ainex_1/2/3/loop1/loop2/loop4`) another plane than the widest, holding a median 0.6 %
-    of the frame against the widest's 30 %, whose height was about the sent one by
-    construction, so `scale_check` read about 1 and the frame's content took that ratio for
+    scale took `floor_band`, so a frame sent with a depth image and a 0.1 m height sigma could take
+    one plane for its scale check and another for its floor). Before, the candidate nearest the sent
+    height was taken among the planes with 25 % of the best one's sampled count: on 31 of the
+    client's 97 keyframes (`dev_ainex_1/2/3/loop1/loop2/loop4`) another plane than the widest,
+    holding a median 0.6 % of the frame against the widest's 30 %, whose height was about the sent
+    one by construction, so `scale_check` read about 1 and the frame's content took that ratio for
     its own scale (`dev_ainex_loop4` `k000021`: 0.93 where its floor, 8.9 % of the frame, gives
     0.35). With the rule 90 of the 97 have a floor, in every one the widest plane (or, in 3, a
-    second fit of the same peak within 2 % of it), and 7 none. Frame analysis (`analysis.height_factor`, `scale_check`,
+    second fit of the same peak within 2 % of it), and 7 none. Frame analysis (`analysis.height_factor`, `checked`,
     `own_floor_z`), `quality.scale_check` (`AnchoredMap.floor_ratios`) use the same function. The camera-height vote (`add_height_evidence`) is offered the
     planes with that share only.
-  * A depth image whose |h_f − H| exceeds 3 × sqrt(height_sigma² + (σ_depth · H)² + σ_z²)
-    (σ_depth `FLOOR_DEPTH_SIGMA_REL` = 0.01, the depth images' relative sigma; σ_z = the
-    committed `sigma_pos_m` / √3) gives no content.
-  * A monocular depth takes its own scale, k · H / h_f (its stored depth grid's factor H / h_f,
+  * A frame's depth takes its own scale, k · H / h_f (its stored depth grid's factor H / h_f,
     fixed for good: `Keyframe.floor_factor`), for its
     content only: its cloud points, grid evidence (`AnchoredMap.content_depth`) and objects
     (`content_grid`). Its stored grid and keypoint depths stay at k, and registration lifting,
-    depth confirmation, `depth_of` (MapAnything's anchors) and scale evidence use k (P26-2,
-    `_depth_factor(k, content=False)`): before, the own scale reached the references' lifted
+    `depth_of` (MapAnything's anchors) and scale evidence use k (P26-2,
+    `_depth_factor`): before, the own scale reached the references' lifted
     keypoints, spreading their scales by up to ±30 %. Its input status reports it as
-    `depth_scale` (raw monocular depth to map metres). An own scale more than
+    `depth_scale` (raw depth to map metres). An own scale more than
     `MONO_FLOOR_BOUND_REL` = 0.30 (the monocular scale bound, its own constant since oms/2.12:
     no longer 3 × `MONOCULAR_SIGMA_REL`, which would now be 1.95) from k,
     relative, is not judged (oms/2.5): the frame keeps k, its registration and its pose, is
-    never rejected for it and is not listed in `floor_inconsistent`, has no `depth_scale`, and
-    its registered input status has `detail` `floor_not_judged` (`Keyframe.floor_unjudged`). Since P29b its content is excluded all the same, as an excluded frame's
+    never rejected for it, has no `depth_scale`, and its registered input status has `detail`
+    `floor_not_judged` (`Keyframe.floor_unjudged`). Since P29b its content is withheld
     (`Keyframe.floor_withheld`: no cloud points, no occupancy, free space from its depth or
-    `height_m`, no objects), because its depth has no scale it can be placed with: the client
-    sees the detail and can retake the view. Its depth is no scale evidence either (the evidence
-    it recorded is taken back: `AnchoredMap.refine_scale`, judged against the scale its own
-    evidence refined, so a first frame defines it), which follows the content exclusion. It
-    still counts for the free-by-rule cells (stand, near blind disc): its pose is
-    trusted. On the 0.15-0.22 m raised-floor frames of the client's `task_map` (synthetic copy,
+    `height_m`, no objects), because its depth has no scale it can be placed with: the client sees
+    the detail and can retake the view. Its depth is no scale evidence either: it is judged
+    against the k pooled from every frame with a ratio, and k is then pooled again without it (map.md
+    §1, Pooled heights). It still counts for the free-by-rule cells (stand, near
+    blind disc): its pose is trusted. On the 0.15-0.22 m raised-floor frames of the client's
+    `task_map` (synthetic copy,
     `test_monocular_keyframes_with_a_raised_floor_lose_their_phantom_floor`) the occupied cells
-    within 1 m of the cameras went from 158 (P29a: kept at k) to 0. Only depth images are
-    excluded (listed).
-  * A frame the check excludes keeps its status, pose, sigmas and reference role; it is not fused,
-    its state row has `floor_inconsistent: true` (no occupancy, free space or heights from its
-    depth, `service.derived`), it gives no objects (`Keyframe.detects`), and
-    `quality.floor_inconsistent` lists it (a frame may also be in `height_inconsistent`). The
-    cloud holds only frames the check did not exclude, so the floor estimate and `floor_sigma_m`
-    (below) come from them.
+    within 1 m of the cameras went from 158 (P29a: kept at k) to 0.
+  * The cloud holds only frames whose content is not withheld, so the floor estimate and
+    `floor_sigma_m` (below) come from them.
   * **`quality.scale_check`** (oms/2.8, api.md §4) reports what the check measures, for every
     job and dry run, as pure report fields (nothing in registration, content, objects or grid
     reads them). h_f is `anchored.own_floor` (the rule above), measured again at the end of the
-    job (`AnchoredMap.floor_ratios`, before `save` forgets the job's keyframes: a keyframe
-    retried after `add` is read at its final pose, and a pose duplicate the job
-    dropped is gone) on each keyframe the job added with a sent height H (per frame, else its
-    camera's, as the floor check takes it) and a depth: its stored grid, which is the raw sensor
-    depth, or, for a monocular keyframe, the grid over its `grid_scale`, the model's own metres
-    before the map's k and before its own `depth_scale`. It counts whether the floor check judged
-    the frame or not, and whether the map has a floor convention (the check itself does not run
-    without one); a frame rejected or
+    job (`AnchoredMap.floor_ratios`, before `save` forgets the job's keyframes; a pose duplicate the job dropped is
+    gone) on each keyframe the job added with a sent height H (per frame, else its
+    camera's, as the floor check takes it): its raw depth (map.md §1), which is its stored grid over
+    its `grid_scale`. It counts whether the floor check
+    judged the frame or not, and whether the map has a floor convention (the check itself does not
+    run without one); a frame rejected or
     given no keyframe does not. `median_ratio`, `spread` and `frames` are
     `mapping.quality.scale_check` (the median of H / h_f; 1.4826 × MAD over the median; their
     count; rounded to 5 decimals); null with no qualifying frame. The stored keyframes of earlier
     updates are not the job's frames.
     The dry run reports the engine's own: the same measure on its prediction.
-  * On the client's stored map `task_map` (45 monocular keyframes, camera 0.339 m):
-    look008/009/039–041, whose monocular depth is about half the map's in one sector, land
-    their floor 0.15–0.22 m high; they are excluded, the frames whose floor is within the bound
-    are rescaled; the grid rebuilt from its stored keyframes (half resolution) has 4 occupied
-    cells within 1 m of the cameras on the empty floor instead of 244, and the SD of its flat
-    floor points' heights within 0.25 m of the floor falls from 0.061 to 0.028 m (their robust SD
-    stays 0.030 m: the sheets were outliers to it) (`tests/unit/test_round14.py`, measured on a
+  * On the client's stored map `task_map` (45 keyframes, camera 0.339 m):
+    look008/009/039–041, whose depth is about half the map's in one sector, land their floor
+    0.15–0.22 m high; their content is withheld, the frames whose floor is within the bound are
+    rescaled; the grid rebuilt from its stored keyframes (half resolution) has 4 occupied cells
+    within 1 m of the cameras on the empty floor instead of 244, and the SD of its flat floor
+    points' heights within 0.25 m of the floor falls from 0.061 to 0.028 m (their robust SD stays
+    0.030 m: the sheets were outliers to it) (`tests/unit/test_round14.py`, measured on a
     copy, 2026-11-12).
 * **Static image content** (map.md §1, `anchored.static_content`). Before registration, a feature
   whose image position stays within 2 px (`STATIC_PX`; its RootSIFT descriptor within 0.25,
@@ -1219,60 +915,39 @@ evaluator, not offline.
   ends (*Map state*), so it never mixes two states and never
   waits for a running job; the jobs run one at a time and each reads the state current when
   it starts (`test_a_look_in_two_halves_with_a_dry_run_between`).
-* **Guided matching** is vectorised (one pass over all candidate pairs) and skipped for a keyframe
-  that already has 300 ratio-test matches.
 * **Dry run** (map.md §2 step 6). The dry run runs the job's own registration on the state it reads
   (`dry_run._engine`: `AnchoredMap.update` over every frame the checks keep — the match graph,
   the distance limit, pose duplicates, the height gate), then
   discards it, so its statuses are the update's; a frame's monocular depth is asked only when the
-  engine needs it (interactive). A job registers the frames carrying depth images with the
-  geometric engine as the dry run does (*Engines*), and the new map's
-  origin is taken in canonical order by both, so for those frames the dry run's statuses,
-  poses and `rotation_pairs` are the job's (`tests/unit/test_round11.py`). The monocular frames
-  that the update gives MapAnything, and a frame with depth that the geometric
-  engine leaves unplaced and MapAnything then places, are predicted by the geometric
-  registration (running MapAnything would make a dry run as slow as a job): on such frames the
-  prediction can differ — the documented limit of api.md §4 and map.md §2 step 6 — and each
-  carries `prediction_uncertain` (oms/2.22): every monocular frame that the
-  checks keep, but the ones a job offers as a new map's origin, which it places itself (the
-  first in canonical order, with or without depth; when it is too close to be it, the next);
-  with such a frame in the request also those with depth, which the job registers
-  before it and so may leave to MapAnything; else a frame with depth the prediction leaves
-  unplaced. The console marks them and warns beside the overall prediction. `map_inliers`
-  is null on a new map (the
-  schema). Its predicted `quality` is the registration phase's, without fusion: `gauge_shift`, the
-  residuals,
-  `max_displacement_*` and `height_inconsistent` as the
-  engine computed them, `rotation_inconsistent` on its committed poses. Dry-run frames carry no
-  `detail`. Its features
-  are extracted 6 frames at a time (`dry_run.DRY_THREADS`). Its `scale_source` / `scale_sigma_rel`: the
-  engine's (`AnchoredMap.scale_summary`).
+  engine needs it (interactive). Both choose a new map's origin by the same rule (*Origin*), and a
+  frame the prediction places has the job's pose (`tests/unit/test_round11.py`). A frame that the
+  checks keep and the geometric engine leaves unplaced may be placed by MapAnything in the job
+  (running it would make a dry run as slow as a job): the documented limit of api.md §4 and map.md
+  §2 step 6, which through *Repair* can reach other frames too. It carries `prediction_uncertain`
+  (oms/2.22). The console marks them and warns beside the overall prediction. `map_inliers` is null
+  on a new map (the schema). Its predicted `quality` is the registration phase's, without fusion:
+  `gauge_shift`, the residuals, `max_displacement_*` and `height_inconsistent` as the engine
+  computed them, `rotation_inconsistent` on its committed poses. Dry-run frames carry no `detail`.
+  Its features are extracted 6 frames at a time (`dry_run.DRY_THREADS`). Its `scale_source` /
+  `scale_sigma_rel`: the engine's (`AnchoredMap.scale_summary`).
 
 ### Texture-aliasing guards (oms/2.13)
 
 Repeated texture (floor planks, tiles, carpet, a wood-grain panel) matches a frame to the wrong
-place with hundreds of inliers. map.md §1-§2 and api.md §6 define three guards; their constants:
+place with hundreds of inliers. map.md §1-§2 and api.md §6 define the guards; their constants:
 
-* **Depth consistency** (map.md §2, `anchored.depth_consistency`, `AnchoredMap._depth_guard`).
+* **Depth shape** (map.md §2, `anchored.depth_consistency`, `AnchoredMap._depth_guard`).
   Each inlier of a points fit: r = ln(own depth / depth the fitted pose predicts for its map
-  point), bound 3 × sqrt(σ_own² + σ_ref² + σ_point²). σ_own, σ_ref: a depth image's
-  `SENSOR_SCALE_SIGMA_REL` = 0.03; a monocular depth's: the map's `scale_sigma_rel` (at least
-  0.03) once a source other than `monocular` measured it, else
+  point), taken about its median, bound 3 × sqrt(2 σ_depth² + σ_point²). σ_depth: the
+  map's `scale_sigma_rel` (at least 0.03) once camera heights measured it, else
   `MONOCULAR_REGISTRATION_SIGMA_REL` = 0.30. σ_point = `DEPTH_POINT_SIGMA_REL` = **0.10**
-  (`core.constants`). With a depth image, on a `depth` map, |median r| beyond the
-  median bound (over at least the registration minimum, 15) is no pose. A monocular frame's own
-  scale is free (the floor check judges it; a `floor_not_judged` frame keeps its pose, oms/2.5), and
-  so is a depth image's on any other map, where its frame's own ratio takes it to the map's metres
-  (map.md §1, Later metres); r is then taken
-  about the median: its depth's shape is tested, not its scale. Applies to new frames and their
-  retries, not to rotation-only fits or MapAnything.
+  (`core.constants`). The depth's shape is tested, not its scale, which the floor check judges.
+  Applies to new frames and their retries, not to rotation-only fits or MapAnything.
 * **Floor points** (map.md §2, `anchored.floor_points`, `AnchoredMap._on_floor`;
   `relocalize.floor_points`). Band max(`FLOOR_BAND_MIN_M` 0.06 m, `FLOOR_BAND_SIGMAS` 3 ×
   hypot(floor sigma, the point's height sigma)), the point's height sigma being its depth's
-  relative sigma (the measured scale sigma, none for a `monocular` scale, and per-point noise:
-  `DEPTH_POINT_SIGMA_REL` for monocular depth,
-  `DEPTH_NOISE_REL` = 0.02 for a depth image in registration, `relocalize.DEPTH_SIGMA_REL` = 0.05
-  in locate) times its reference camera's height above the floor. A monocular reference lifted
+  relative sigma (the measured scale sigma, none for a `monocular` scale, and the per-point noise
+  `DEPTH_POINT_SIGMA_REL`) times its reference camera's height above the floor. A reference lifted
   at the map's k while the floor check gave it its own scale (`floor_factor`) has its floor at
   c_z + (floor − c_z) × (k / k_used) / floor_factor (`AnchoredMap._floor_ratio`). A fit with fewer
   than 15 off-floor inliers is fitted again on the off-floor correspondences; locate adds that
@@ -1289,83 +964,17 @@ place with hundreds of inliers. map.md §1-§2 and api.md §6 define three guard
   * `_depth_guard` leaves the contradicted inliers out of the inlier set without refitting the
     pose (the robust refinement already down-weighted them); the off-floor refit, by contrast,
     fits again. A fit below the registration minimum after refinement is no pose.
-  * A translational twin picked by the depth confirmation passes both guards itself (no
-    refit).
   * Locate needs no per-keyframe floor ratio: its index lifts each keyframe's content depth
-    (`AnchoredMap.content_depth`: a monocular keyframe's own floor-check scale), so its floor is
+    (`AnchoredMap.content_depth`: its own floor-check scale), so its floor is
     the map floor (`tests/unit/test_texture_aliasing.py`).
   * The image check counts SIFT keypoints at registration's contrast (`checks.SIFT_CONTRAST` 0.01;
     the `suspicious` too-close test keeps OpenCV's default count, `Measures.strong`).
-* **The scale of a monocular reference** (measured by replay, 2026-11-15). A reference whose floor check
+* **The scale of a reference** (measured by replay, 2026-11-15). A reference whose floor check
   gave it another scale than k (1.3–2.1 ×) moves the frames placed on it 0.9–1.1 m along their view
   when the camera only turned, and two groups of references at different scales give one view two
-  places 0.45–1.23 m apart, which locate reports as rivals. Lifting each monocular
+  places 0.45–1.23 m apart, which locate reports as rivals. Lifting each
   reference at its own floor-check scale registered 9 / 8 / 10 / 33 / 17 frames of five recorded tours
   against 11 / 2 / 10 / 32 / 19 at k, so registration keeps k.
-
-### Contradiction support (oms/2.19)
-
-* **Contradiction support** (map.md §4 "Depth consistency"; `standpoint.DepthPair.fails`,
-  `CONTRADICTION_CLEAR` = 0.75, `CONTRADICTION_MIN_POINTS` = 100). A direction of a depth pair
-  agreeing below `DEPTH_CONFIRM_AGREEMENT` (0.90, over at least `MIN_AGREEING` counted points)
-  fails only when fewer than 0.75 of its counted points agree or at least 100 of them are seen
-  through. The registration gate (`depth_confirmed`) and locate's depth check are unchanged.
-  *Why*: correct views were rejected `depth_inconsistent` on a few scattered see-through points.
-  `smoke_777f678_base` (a cold 17-view turn in place, the base fixed by the client's truth):
-  `_0011`-`_0013`, both correct, failed at 0.876/0.917 on 22 and 13 points of ~2500 (two new
-  frames: both rejected), and three frames registered through the re-run contradicted others:
-  5 of 17 rejected, 4 of them false. `rev9_x3_b`: arc views placed within a few cm (client's truth)
-  failed against 8 stored keyframes each at 0.79-0.91 on 9-78 points; in the 2.18 replay the
-  frames 07:42:43, 07:44:01, 07:44:33 failed at 0.84-0.89 on 15-87 points (two
-  whole jobs and one frame). *Measured* (each pair's counts under each candidate, replay with a
-  measuring hook; the client's truth used for diagnosis only):
-  | pairs | see-through points | agreement | label |
-  | --- | --- | --- | --- |
-  | lattice turn f0-f3, f0-f4 (`test_a_lattice_locked_turn_is_depth_inconsistent`) | 534, 496 | 0.80, 0.58 | wrong (90°) |
-  | smoke `_0008`-`_0010`, `_0009`-`_0010` (logged) | 154, 154 | 0.64, 0.90 | wrong (inherited) |
-  | rev9_x3_b later frames (2.18 replay) | 15-87 | 0.84-0.89 | correct |
-  | rev9_x3_b arc views (logged) | 9-78 | 0.79-0.91 | correct |
-  | smoke `_0011`-`_0013` (logged) | 22, 13 | 0.88, 0.92 | correct |
-  | rev8_wheeled v5 look (replay; rejected since 2.16) | 74-1677 | 0.38-0.90 | rejected, kept so |
-  | rev8_wheeled pre-heading-fix `12e6e9`, `fc947b` (logged) | 11-251 | 0.10-0.90 | wrong |
-  Every correct pair lies at or above 0.75 with at most 87 points (3 % of a view's 3071); the
-  wrong views keep failing pairs below 0.75 or at 154 points or more (single pairs of the
-  pre-heading-fix looks at 0.81-0.89 on 11-94 points no longer fail, their frames still fail
-  others). A clear contradiction on few points still fails
-  (rev9_x3_a `3f6ba6` at 0.00-0.01 on 68-141 points; rev8_wheeled2 `00c7a1` at 0.00 on 55).
-  *Refused candidates*, each measured where the frames are stored:
-  * a range- and rotation-aware tolerance, margin + 3 σ_rot × depth (committed rotation sigmas
-    combined): it clears the 2.18 pairs of rev9_x3_b's later frames (0.84-0.89 → 0.94-0.98; σ_rot
-    4.0-4.3° combined) but also the lattice turn (0.80 → 1.000, 0.58 → 1.000 at σ_rot 1.7-2.1°): the
-    lattice's contradictions lie within 10-20 % of depth, so any depth band of that size excuses
-    them;
-  * a rigid search for a relative pose within 3 σ (rotation and position) that makes the pair
-    agree: the lattice pairs agree at 1.000 after 4.5° and 6.2° (inside 3 σ), so it excuses them
-    too. With the 2.16 refused window (README "Depth-consistency resolution"), every
-    sigma-scaled tolerance tried excuses the synthetic lattice: its evidence is the count;
-  * excluding depth-edge and mixed pixels (`edge_free`) from the counts: 0-9 % fewer see-through
-    points on those pairs (87 → 79, 54 → 51, 26 → 25, 15 → 15), none passes;
-    lattice unchanged (534). No benefit measured; not adopted;
-  * support in both directions: the lattice pairs fail one way only (1.000 a→b), so it would
-    commit the lattice;
-  * blaming the new frame that fails more pairs instead of both: the lattice turn's first frame
-    fails two pairs (f3, f4), each of those one, so it would reject the true first frame and
-    commit the lattice frames (from the test's pairs; not run as a variant). Not adopted: the
-    support rule removes the smoke case's need for it (no failing pair is left in its first
-    round);
-  * more support at far range: those pairs' see-through points lie at 1.2-2.0 m (median),
-    not far; the count rule covers both.
-  *Offline on every logged job's first round* (dependents not modelled): the arc jobs 07:42:36 and
-  07:43:54 reject 0 of 3 (2.18: 2), the smoke job 0 of 17 (2.18: 2), the 2.16 probe `b70236` 0
-  of 1 (2.18: 1); rev8_wheeled `12e6e9` still 11 of 16 and `fc947b` 12 of 16 contradict (whole
-  rejection kept); rev8_wheeled2 `3f4cb8` 5 of 17 (2.18: 9), `ab8c78` 8 of 17 (2.18: 12); the
-  rev9_x3_a job at 06:24:27 (10 points at 0.87/0.88, against a misplaced stored region) now
-  commits: 10 points cannot tell it from the arc views. *Cost*: no time (a count); a wrong view
-  that overlaps the others little contradicts few points: in the test room
-  (`test_depth_consistency_pairs_registered_sensor_frames_only`) a committed view turned 10-45°
-  still fails (0.51-0.87), turned 60° it overlaps them on ~600 points with 72 seen through (0.88)
-  and passes, where 2.18 failed it. The registration gate, which this rule leaves unchanged,
-  is what keeps such a pose from being registered.
 
 ### Objects, surfaces and relations (O8)
 
@@ -1455,7 +1064,7 @@ called by `service.prior_first` after the engine placed and fused the update's k
   (`standpoint.turned`: a measurable pair whose rotation lies within `PAIR_MAX_DEG` of the
   committed one), and that rotation alone carries one view's mask into the other's image, without
   depth, scale or pose (its pixels are taken through the intrinsics of the depth grid its points
-  were lifted on, `Turn.G_a`: grids stored before oms/2.23 have MapAnything's own focal length). Two objects no keyframe detected both, of colours within 60 sRGB and seen
+  were lifted on, `Turn.G_a`). Two objects no keyframe detected both, of colours within 60 sRGB and seen
   with monocular depth only, are one when their masks cover each other (each sample within
   `TURN_NEAR_PX` = 4 px or two sample spacings) in the median over the pairs of views that can
   tell: by `MERGE_SHARE` (0.5) for labels that go together, `MATCH_ANY` (0.7) for others. A pair
@@ -1469,33 +1078,29 @@ called by `service.prior_first` after the engine placed and fused the update's k
   (hidden ones and the bottom quarter, the support, tell nothing). After the object's last
   sighting, in the order the images were added and whatever updates they came in (an image added
   before that sighting says nothing; each object keeps
-  these verdicts, `MapObject.since`; an object stored before oms/3.1 starts with none), more keyframes seeing it gone than in place strike it (one alone must see 70 %
-  through, from a depth image; monocular views need two): `state: struck` until the next update removes it, and the cloud voxels
-  in its box that the witnesses see through are carved, as are the grid's hits there (a voxel's
-  horizontal half diagonal beside the box: `service.derived`). The place a moved object left is
-  cleared the same way. Each cleared place is kept with the map (`Clearing`: its box, its
-  witnesses, the cameras that detected the thing; the record's
-  `cleared`). A witness clears only what keyframes added before it put there: what one added
-  after it shows stays, also when both came in one update (in the cloud, the voxels within 2 cm of
-  a sample of the later keyframe's depth, `AnchoredMap.shown_after`; in the grid's volume, those
-  its depth has a surface in). So no earlier keyframe adds a
-  point there again, not when the cloud is
-  fused again (`_refuse`). The
-  grid's volume is cleared by each witness right after that witness's own frame.
-  *Measured* on `office_sequence`, photos 1-9, then 10-13 one per update (2026-12-27):
+  these verdicts, `MapObject.since`), more keyframes seeing it gone than in place strike it (at
+  least two): `state: struck` until the next update removes it, and the cloud voxels in its box that
+  the witnesses see through are carved, as are the grid's hits there (a voxel's horizontal half
+  diagonal beside the box: `service.derived`). The place a moved object left is cleared the same
+  way. Each cleared place is kept with the map (`Clearing`: its box and its witnesses; the record's
+  `cleared`). A witness clears only what keyframes added before it put there: what one added after
+  it shows stays, also when both came in one update (in the cloud, the voxels within 2 cm of a
+  sample of the later keyframe's depth, `AnchoredMap.shown_after`; in the grid's volume, those its
+  depth has a surface in). The grid's volume is cleared by each witness right after that witness's
+  own frame. *Measured* on `office_sequence`, photos 1-9, then 10-13 one per update (2026-12-27):
   the cup is `struck` by the update of photo 13 (witnesses 12 and 13), with no cloud point and no
-  occupied voxel left in its box above the sill; before, one photo per update never removed it.
-  A new object of a compatible label,
-  similar size (×1.6) and colour (60 sRGB) appearing in the same update, and not seen gone in it
-  too, is that object moved: `moved`, `moved_from_m`. An object is listed from two detections, or one within that range
-  that no later keyframe contradicted by seeing its place, in place or gone, without detecting
-  it, and only once its name is trusted. One detection beyond that range has no surface in the
-  cloud and no second view: it waits for one (nor is an object seen gone moved to it).
-  *Measured* on `street2` (151 frames of a street, not in the repository, in four updates, by
-  eye, each movable object's box drawn in the frames before and after): of 177 listed objects 80 were passing cars and
-  people; 116 are listed now, 22 of them passing (mostly two cars or people matched at one
-  place), and boxes with fewer than 20 cloud points went from 80 to 26. Eight of 89 standing
-  objects, each seen once, seven of them 23-81 m away, wait for a second view.
+  occupied voxel left in its box above the sill; before, one photo per update never removed it. A
+  new object of a compatible label, similar size (×1.6) and colour (60 sRGB) appearing in the same
+  update, and not seen gone in it too, is that object moved: `moved`, `moved_from_m`. An object is
+  listed from two detections, or one within that range that no later keyframe contradicted by seeing
+  its place, in place or gone, without detecting it, and only once its name is trusted. One
+  detection beyond that range has no surface in the cloud and no second view: it waits for one (nor
+  is an object seen gone moved to it). *Measured* on `street2` (151 frames of a street, not in the
+  repository, in four updates, by eye, each movable object's box drawn in the frames before and
+  after): of 177 listed objects 80 were passing cars and people; 116 are listed now, 22 of them
+  passing (mostly two cars or people matched at one place), and boxes with fewer than 20 cloud
+  points went from 80 to 26. Eight of 89 standing objects, each seen once, seven of them 23-81 m
+  away, wait for a second view.
 * **Trusted names** (`MapObject.trust`). Detections are kept from a score of 0.2, and two weak
   views agreed on a wrong name as easily as on a right one, so an object is listed only once one
   view scored its label `TRUSTED_SCORE` (0.5), or at least `AGREED_VIEWS` (3) all gave it that
@@ -1522,15 +1127,13 @@ called by `service.prior_first` after the engine placed and fused the update's k
   person carves nothing) by more than `CARVE_SIGMAS` (3) × (depth noise
   × that depth + its position sigma; the map's common scale cancels in a comparison at one scale,
   so `scale_sigma_rel` is not in it), never less than `CARVE_MIN_VOXELS` (3) voxels of 2 cm;
-  the depth noise is 1 % on a depth image, 5 % on monocular depth, combined with the relative
+  the depth noise is 5 %, combined with the relative
   sigma of the frame's own measured scale where its content takes it (`Keyframe.content_rel`).
   Voxels at its surface are
   averaged with its samples, those behind it (occluded) or outside its view stay.
   "Later" is the order of addition (map.md §3), not the canonical registration order:
   `end_job` fuses a job's keyframes in request order (`AnchoredMap.job_order`, given by the
-  service over both engines' frames), and each keyframe keeps its place (`Keyframe.order`), which
-  a re-fusion of the whole map follows (`_refuse`; a map stored before it was kept: its list's
-  order).
+  service over both engines' frames), and each keyframe keeps its place (`Keyframe.order`).
 * **Latest wins in the grid** (map.md §3 "What a later observation does";
   `navgrid.Volume._change`, called by `Volume.integrate` before a frame's own evidence is added).
   Beyond `CHANGE_SIGMAS` (3) × (depth noise × depth + position sigma), never less than a voxel's
@@ -1548,11 +1151,10 @@ called by `service.prior_first` after the engine placed and fused the update's k
   until rays through it counted four times its hits, so a moved object could stay an obstacle.
   Evidence that agrees within the tolerance accumulates as before. Frames are integrated in the
   order of addition; the histogram of flat heights that proposes a floor is not reduced.
-* **See-through objects.** Monocular depth looks past glass and foliage, and per detection it
+* **See-through objects.** The depth looks past glass and foliage, and per detection it
   shows no sign of it (the depth inside a globe's or a window's mask matched its own points within
   1-7 % on `office_sequence`). So an object is treated as see-through by its history: a keyframe
-  detected it after another keyframe's depth had seen it gone, or (with depth images) the depth
-  inside its masks lies beyond its points in several views. It is then judged by its detection
+  detected it after another keyframe's depth had seen it gone. It is then judged by its detection
   only (a keyframe that has its place in view, unhidden, at ≥ 200 px and does not detect it), and
   no keyframe judges any object on depth where one of its detections of a comparable size (≤ 4×)
   covers the object's place. On `office_sequence` (640 px in 4 + 4, 1280 px in 13 and 4 + 9) only
@@ -1600,8 +1202,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
   credit card, besides the produce and tableware it had).
 * **Fields.** `mean_rgb`: the pixel-weighted mean of the robust mean colours (inner mask, 10-90 %
   luminance) of the 3 sightings that saw it best (uncut masks first, then largest). `color`: the
-  id's display colour. `sigma_centre_m`: the sightings' pose sigma and depth noise (1 % sensor,
-  5 % monocular, of the distance) over their number, plus the spread of their centres while an
+  id's display colour. `sigma_centre_m`: the sightings' pose sigma and depth noise (5 % of the
+  distance) over their number, plus the spread of their centres while an
   axis is only partly seen, or where the centres seen from one place (cameras within 15 cm of
   their mean) spread more than that noise (depths that disagree); a masked view's sighting counts in neither (map.md §5 "Ignored
   pixels"), unless every sighting is masked. `extent_seen`: an axis is `full` when an uncut sighting sees it across
@@ -1626,8 +1228,8 @@ called by `service.prior_first` after the engine placed and fused the update's k
   are the state's registered keyframes whose image holds the surface's outline or centre
   in front of the camera (all of them when none does). With σ_p² the mean of their
   committed `sigma_pos_m`² over 3 (per axis: a 3-D RMS over √3) and D² the mean of (depth noise ×
-  distance to the surface's centre)² over the observers, divided by their number (depth noise 1 %
-  for a depth image, 5 % monocular, `SENSOR_DEPTH_REL` / `MONO_DEPTH_REL`):
+  distance to the surface's centre)² over the observers, divided by their number (depth noise 5 %,
+  `MONO_DEPTH_REL`):
   * `sigma_height_m` = max(0.005 m, √(SE² + σ_p² + D² + (s × |height_m − floor_z_m|)²)): SE the
     plane points' median standard error, 1.2533 × 1.4826 × MAD / √n (`MEDIAN_SE`, `MAD_SIGMA`),
     and s the map's `scale_sigma_rel` (as the mapper map reports it when the objects are
@@ -1668,9 +1270,10 @@ called by `service.prior_first` after the engine placed and fused the update's k
 * **Arm's view from above** (`e053_evidence`, a rendered kitchen worktop: an arm-mounted
   RGB-D camera at 640 × 360 looking straight down from 0.35 m, 10 keyframes in
   3 updates). The objects were replayed offline from the map's stored keyframes (images, depth,
-  poses) with the shared inference server, 2026-11-10. Label agreement counts a label the same
-  as or compatible with the true one; the centre error is the horizontal distance to the true
-  base position:
+  poses) with the shared inference server, 2026-11-10. Those keyframes held measured depth, which an
+  update no longer takes: on estimated depth these figures are still to be measured. Label
+  agreement counts a label the same as or compatible with the true one; the centre error is the
+  horizontal distance to the true base position:
 
   | object | main build (served) | + O8 merge | + views from above, evidence, fit |
   |---|---|---|---|
@@ -1731,7 +1334,7 @@ update before locate runs and queued as an ordinary update once it has answered 
   triangulation measured that keyframe's scale: `relocalize.triangulated`, `l<i>` beside
   `p<i>`; an index written before oms/2.12 has no marks and counts every point lifted), and each
   keyframe carries the scale sigma of its depth (`Keyframe.scale_sigma_rel`): the map's
-  `scale_sigma_rel` (`monocular` read as 0.65), or a monocular keyframe's own when the floor check
+  `scale_sigma_rel` (`monocular` read as 0.65), or the keyframe's own when the floor check
   gave it its own depth scale (`depth_scale`): the sent height's relative sigma, `height_sigma_m`
   (default 0.02 m) over the height, at least 0.2 % (`anchored.Keyframe.own_scale_sigma`, state
   row key `depth_scale_sigma_rel`).
@@ -1793,9 +1396,9 @@ update before locate runs and queued as an ordinary update once it has answered 
     every hypothesis is hypot(σ_rel, s × d): s the mean over its inlier correspondences of their
     keyframe's depth scale sigma (*Map points*; 0 for a triangulated or rescaled point, so a pose on
     triangulated points only has no such term), d the median distance from the located camera to its
-    inlier points. Before, a monocular map's pose had only the 0.15 m floor without depth, whatever
+    inlier points. Before, a pose had only the 0.15 m floor, whatever
     its references' depth scale: the client saw two locates of a standing robot 0.9 m apart, both
-    0.15 m and without ambiguity, on a camera-height map of monocular keyframes. The camera-height
+    0.15 m and without ambiguity, on a camera-height map. The camera-height
     scale's term (above) is added after it.
 * **Rivals and ambiguity.** A rival is any other plausible hypothesis farther than **0.10 m** or
   **5°** from the reported pose (`RIVAL_POS_M`, `RIVAL_ROT_DEG`) with support ≥ 0.25, whatever
@@ -1807,58 +1410,6 @@ update before locate runs and queued as an ordinary update once it has answered 
   ranked by the same rules.
 * **`inlier_ratio`**: query keypoints the pose explains over those with a correspondence (turn
   fits: inlier rays over matched rays).
-* **Query depth** (api.md §6, oms/2.17; `relocalize.depth_verdicts`). A locate frame may send
-  `depth` as an update frame does: a 16-bit PNG of the image's size, registered to it, read with
-  the camera's `depth_scale_m` (default 1 mm), 0 no value, rectified with the image (nearest) and
-  emptied on the ignored pixels of both masks (`cameras.mapper_depth`); another size or a part
-  that is not a 16-bit PNG is `invalid_request` with `details.field` `frames[i].depth`, as in an
-  update. Decisions:
-  * **What is tested.** Every plausible hypothesis, against the references carrying a sensor
-    depth image (`depth_kind` `sensor`, not `depth_unused`) that hold ≥ 15 (`MIN_INLIERS`) of
-    its inlier correspondences, most first, as the registration gate takes them
-    (`AnchoredMap.depth_confirms`). Each pair maps the query's depth points (`anchored.backproject`,
-    ≤ 64 per side) at the hypothesis into the reference's view and back (`anchored.depth_counts`:
-    `SENSOR_DEPTH_TOL` = 0.10 relative, a point behind the other surface occluded, outside the
-    image or the 0.05–`FUSE_MAX_DEPTH_M` range uncounted). The first pair failing either way
-    (≥ `MIN_AGREEING` = 40 agree or contradict, < `DEPTH_CONFIRM_AGREEMENT` = 0.90 agree: the
-    failing pair of map.md §4) refuses; the first passing both ways (`DepthCounts.passes`)
-    confirms; one measuring fewer than 40 either way hands over to the next; none left: untested.
-    A contradiction refuses, a pair too thin to measure does not (unlike the registration gate,
-    where a candidate pose without a confirmation is no placement): a locate answer is read-only,
-    and "untested" is reported.
-  * **Twins.** Between the confirmed hypotheses, each is measured again against every reference
-    that confirmed one of them (only references that decided a *confirmed* hypothesis; an
-    untested or refused one contributes none), `agreement_over`: the lowest ratio over the
-    pairs' ways measuring ≥ 40 points (agree + contradict). A way measuring fewer is left out, so
-    a reference that measures neither way of a hypothesis is out of that hypothesis's score,
-    which is over the references that do measure it; a hypothesis that no reference measures has
-    no score and is kept. One more than **`DEPTH_AGREEMENT_MARGIN` = 0.05** below the best score
-    is refused. Measured on `smoke_9ca6a86_base` (below): a twin shifted one wall tile (1 m) agrees
-    at 0.90–0.93 with the reference that sees the doorway beside the wall, the true pose at 1.00
-    with every reference; the registration threshold alone (0.90) left those twins standing.
-    The rule relies on the map's references agreeing with each other's depth (map.md §4, the
-    depth-consistency limit and suspect keyframes).
-  * **Refused** hypotheses are dropped before the floor rule and the choice: not reported, not
-    rivals, not the support's base. All refused: `depth_inconsistent`. `depth_check.refused`
-    counts them as distinct poses at the rival tolerance (`relocalize.distinct`: within 0.10 m
-    and 5° of an earlier counted one, the same pose again). A turn fit (reached only when no
-    points fit was made, so nothing was refused) counts none.
-  * **Not done in oms/2.17.** Monocular references are not tested and the query depth measures
-    no reference's scale (a monocular depth's scale is estimated, and the depth-consistency limit
-    tests sensor pairs only for that reason). The located pose,
-    its sigmas (calibrated by `locate.sigma_containment` without query
-    depth), the floor-points rule (no per-inlier depth guard: it would change inlier counts and
-    the sigmas' calibration) and turn fits (`untested`) are unchanged. Each would need its own
-    calibration on real RGB-D locates.
-  * **Index.** `locate.npz` keeps each sensor keyframe's depth on a grid of ≤ 160 per side
-    (`relocalize.SENSOR_SIDE`, every s-th pixel; float16 metres, `s<i>`, with the marker
-    `sensor`); an index written before oms/2.17 takes it from the state's mapper map
-    (`Derived._sensor_grids`). The sampled
-    pixel lies up to half a full-resolution pixel off its block's centre, at most 0.1 reduced
-    pixel at a stride of 4 to 5, against `K` resized to the grid: negligible next to the 10 %
-    depth tolerance.
-  * `depth_check` `{pose, refused}` is answered only for a frame that sent depth, so a frame
-    without one gets the same fields and values as before, `schema` aside (checked on `arch_e305` and `arch_e205`).
 * **Index.** Each state's locate index, its nearest-neighbour
   index of every keyframe descriptor included (`Index.prepare`), is built before the commit takes
   effect; no locate waits for it. Concurrent locates share it under a lock (built once).
@@ -2169,14 +1720,14 @@ update before locate runs and queued as an ordinary update once it has answered 
   counts as an obstacle and the jambs stay on the wall line. Its ends, moved half a cell outward (a jamb's face lies inside the cell the chord ends on), are `jambs_m`, their distance `width_m`, its midpoint
   `centre_m`, `normal_deg` perpendicular to it from `regions[0]` to `regions[1]`. `kind`:
   `door` when a door object shaped as a leaf (below) lies within 0.6 m of its jamb segment,
-  so `leaves` is not empty; else `opening` (`narrow` is no longer a kind). `narrow`: true when
+  so `leaves` is not empty; else `opening`. `narrow`: true when
   `width_m < 2 × footprint_radius_m`, false when not, null without `footprint_radius_m`.
   `leaves[]` (largest first), one per such door object, with its `object_id`: the open leaf the
   grid shows nearest the object's centre (within 0.5 m, `LEAF_MATCH_M`) — the occupied cells
   within the gap's width of the jamb line (off it by > 0.15 m), along it within 0.15 m of the
   gap, in a connected piece spanning ≥ 0.3 m — as its rectangle, else the object's box
   footprint; `intrudes` when it reaches between the jambs. An open leaf the grid shows that no
-  door object names is no leaf. `leaf` (deprecated) is `leaves[0]` or null.
+  door object names is no leaf. `leaf` is `leaves[0]` or null.
 * **Passage sigmas** (oms/2.20, map.md §6; `navgrid.passage_sigmas`). Each jamb's covariance is
   an own part, independent between the jambs, plus two correlated parts. *Own*, per axis: c² / 12
   (c the answer's `cell_m`, at least the 5 cm the features are computed on) + D² / (2 n) +, when
@@ -2186,9 +1737,8 @@ update before locate runs and queued as an ordinary update once it has answered 
   `observations` count of the occupied cells within one cell of it. *Common* (both jambs, fully
   correlated): σ_p², the mean of the observers' committed `sigma_pos_m`² over 3. *Scale*: s² a aᵀ,
   s the map's `scale_sigma_rel` and a the jamb's offset from the map origin (rank one,
-  correlated between the jambs). The observers are the state's frames with depth (no
-  `depth_kind` recorded: counted, as monocular), every frame when none has;
-  depth noise 1 % for `sensor`, 5 % otherwise. `sigma_jambs_m` is the larger jamb √trace;
+  correlated between the jambs). The observers are the state's registered frames whose content is not
+  withheld; the depth noise is 5 %. `sigma_jambs_m` is the larger jamb √trace;
   `sigma_centre_m` √trace of (Σ₁₁ + Σ₂₂ + Σ₁₂ + Σ₂₁) / 4; `sigma_width_m` √(uᵀ(Σ₁₁ + Σ₂₂ − Σ₁₂ −
   Σ₂₁)u), u along the gap from jamb to jamb: the common part cancels, the scale's gives
   s × the jamb distance.
@@ -2243,7 +1793,7 @@ It is an update's own code on one frame, kept nowhere.
   give nothing (as in a map). A canonical JPEG without ignored pixels reaches the models as sent,
   so its detections are an update's of the same frame. An image, depth image or mask that is not
   the camera's size is `invalid_request`: there is no input status here.
-* **Depth.** The depth image, read with the camera's `depth_scale_m`, when it holds a value;
+* **Depth.** The depth image, read with the request's `depth_scale_m`, when it holds a value;
   else the monocular model's on its 640 px grid (`MONO_GRID_SIDE`).
 * **Frame of the outputs.** The level camera frame (api.md §7): the camera at the origin, z up along
   the gravity the model sees (GeoCalib, refined by the floor plane), x the camera's heading
@@ -2268,7 +1818,7 @@ It is an update's own code on one frame, kept nowhere.
 * **Scale check** (oms/2.8, api.md §7). With the camera's
   `height_above_floor_m`, the response's `scale_check` is measured on the frame's raw depth: the
   depth image's, else the monocular model's own metres, taken before `height_factor` rescales it
-  (`analysis.scale_check`). The floor plane is the floor check's rule, `anchored.own_floor_plane`
+  (`analysis.checked`). The floor plane is the floor check's rule, `anchored.own_floor_plane`
   (`own_floor`'s plane and its unit normal: the plane nearest the sent height among the large
   horizontal planes below the camera), so the check and the scale agree on which plane is the
   floor. `floor_inlier_share` is the share of the frame's valid depth pixels (finite and above 0:
@@ -2358,7 +1908,7 @@ It is an update's own code on one frame, kept nowhere.
   an edge does not; the table scene's and the humanoid's walls hold 30–900 (the smoke test
   above: median support 24–879 a frame).
 * **Depth output.** The schema's `Binary` (`uint16`, the image's rows × columns, 0 = no value)
-  in millimetres (metres = value × 0.001, fixed, whatever the camera's `depth_scale_m`, with
+  in millimetres (metres = value × 0.001, fixed, whatever the request's `depth_scale_m`, with
   which the input is read; a non-finite value is 0, beyond 65.535 m it saturates), at the outputs' scale, on the pixels of the image
   as sent (nearest); a monocular depth is resampled from its grid.
 * **Depth sigma** (oms/2.11, output `depth_sigma`). σ(ln z) per pixel of `depth`, `uint16`,
@@ -2479,44 +2029,6 @@ median `sigma_pos_m` 0.173 → 0.180 m, median error 0.070 m (p90 0.169) unchang
 the term stays well below 0.65 × d. On the synthetic scenes of `tests/unit/test_reference_scale.py`
 (a 1.4 × depth error in one group of keyframes from one spot) the reference groups add the rival
 the subsets of one group missed, and the term covers the biased pose's 0.2 m error within 3 σ.
-
-### Locate query depth measured (oms/2.17, 2026-11-17, M3 Pro, in process)
-
-**The ~1 m same-rotation rivals** of the RGB-D smoke maps (`smoke_7cc680c_base`,
-`smoke_9ca6a86_base`: a 17-view turn in place, every reference with sensor depth;
-four live locates from the start spot each reported a rival at 0.995–1.010 m, 0.07–0.19°, support
-0.57–0.82) are not a lifting bug. Every reference point of those maps is lifted from its sensor
-depth as stored (all keypoints `lifted`, distances 1.5–4 m; nothing is triangulated on a turn in
-place, so no monocular k or grid rescale enters). The rivals are wall-texture aliases: the
-simulated bathroom's walls carry one marble tile texture repeated every 1 m, so the keypoints of
-a wall seen at 2.2 m also match the next tile, and the hypotheses solved on one keyframe's
-correspondences or on the pooled fit's leftovers (the second fit) land one tile to the side, at
-the same rotation, moved along the wall (not along the optical axis), on both sides (±0.99 m);
-the 90° rivals at 0.9–1.4 m are the same lattice turned. The constant 1.0 m is the tile period.
-`PLAUSIBLE_BOUNDS_M` = 1.0 lets them through only because the period is just under it (the
-keyframes' centres span 8 cm; a
-2 m alias would be cut). A leave-one-out locate of the start keyframe reproduces the live rival
-exactly (0.996 m, 0.11°, support 0.86).
-
-**Replay.** Leave-one-out on read-only copies: each keyframe's stored image (and its
-stored sensor depth, as a mm PNG) located against the map's locate index without it, through
-the service's query path; error against the map's own pose of the keyframe.
-
-| Map (keyframes) | Located without / with depth | Ambiguous frames without → with | Rivals without → with | Same-rotation ~1 m rivals | Hypotheses refused |
-| --- | --- | --- | --- | --- | --- |
-| `smoke_9ca6a86_base` (17) | 17 / 17 | 13 → 4 | 21 → 4 | 12 → 2 | 28 |
-| `smoke_7cc680c_base` (17) | 15 / 15 | 13 → 4 | 30 → 5 | 13 → 2 | 31 |
-| `rev8_wheeled_depth` v5 (39) | 39 / 39 | 29 → 13 | 76 → 17 | 14 → 2 | 93 |
-| `rev8_wheeled2_depth` v5 (31) | 27 / 27 | 12 → 10 | 29 → 12 | 1 → 0 | 33 |
-
-No reported pose was refused (every located frame `confirmed`, none `depth_inconsistent`); the
-reported pose changed on 3 of 104 frames (errors 0.032 → 0.030 m, 0.145 → 0.186 m, 0.398 →
-0.274 m). The registration test alone (no twin comparison) took `smoke_9ca6a86_base` from 13 to
-11 ambiguous frames; with the comparison, 4. The rivals left are twins that agree with every
-reference's depth (a tile shift along a plain wall whose references never see its end; 90° turns
-of the square room): the accepted degenerate case. Monocular maps without depth, against the
-oms/2.16 code: `arch_e305` (6 queries) and `arch_e205` (3 queries) answered identically (poses,
-sigmas, rivals, reasons).
 
 ### Monocular scale sigma (oms/2.12, measured 2026-11-13, M3 Pro)
 
@@ -2771,20 +2283,18 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 measured 2026-11-10 on the M3 Pro at 640x480; `examples/ainex-captures` by MapAnything, objects
 fused): registration
 0.6 per frame (a placeholder until a job measures it), MapAnything's 1.9, checks 0.02 per frame, job overhead
-0.4; fusion per frame 6.0, by class 6.0 (depth image) and 8.5 (monocular: the client measured
-5.8–11.2 s); commit and derivation 0.01 per keyframe of the committed map; locate 2.0 per
-frame and grid read 0.5 (the
+0.4; fusion 8.5 per frame (the client measured 5.8–11.2 s); commit and derivation 0.01 per keyframe
+of the committed map; locate 2.0 per frame and grid read 0.5 (the
 targets: measured values replace them as soon as the service has run them); frame analysis 1.5
 per frame (measured 1.3–1.7 s, *Frame analysis*); objects read 0.1 is a placeholder until its
 group measures it. Each kind
 keeps its last 50 measurements in `<data>/oms/timings.json`; a job records its frames' mean.
 A prediction adds up a job's phases, each measured as run (`Timings.predict_phases`):
 `job_overhead` (per job: clone, save, commit) + `checks_per_frame` × frames sent +
-`registration_per_frame` × frames the geometric engine gets +
-`registration_multiview_per_frame` × monocular frames the multi-view engine gets +
-`fusion_per_frame_<class>` × frames kept of each class (`timings.fusion_class`: `depth` or
-`mono`; each measured as the engine's fusion over its kept frames plus the objects and
-the save over every kept frame) + `commit_per_keyframe` × keyframes of the committed map (the
+`registration_per_frame` × frames the checks keep +
+`registration_multiview_per_frame` × frames the geometric engine leaves to the multi-view engine +
+`fusion_per_frame` × frames kept (measured as the engine's fusion plus the objects and the save
+over them) + `commit_per_keyframe` × keyframes of the committed map (the
 commit and its derivation grow with the map). `job_overhead` is what a job costs beyond those.
 `eta_s` = the remaining predicted time of the jobs ahead + the job's own (every frame counted as
 kept, the map's keyframes when it was queued); a dry run's `predicted_s` uses its own predicted
@@ -2801,7 +2311,7 @@ The state's `mapper/` is the engine's own folder:
 
 | Path | Contents |
 |---|---|
-| `state.json` | The keyframes (pose, sigmas, reason, depth kind and scales), the map's monocular scale, and the floor. |
+| `state.json` | The keyframes (pose, sigmas, reason, depth scales), the map's monocular scale, and the floor. |
 | `kf/<id>.jpg`, `kf/<id>.depth.npy`, `kf/<id>.ignore.png`, `kf/<id>.npz` | Per keyframe: its canonical image, depth grid, ignored pixels and features. |
 | `cloud.npz` | The map cloud. |
 | `objects.json` | Object state (evidence, votes, ids). |
@@ -2892,6 +2402,11 @@ not in this repository:
   it or a busy server. A process that cannot be started or read (its environment removed or
   replaced since the server verified it) is a failed call, so MapAnything takes over; an image
   that does not exist stays the request's error.
+* *Loading LoopMap* (`run_loopmap.load`). With its own `from_checkpoint` loading takes 16-19 s of
+  every call: on the CPU of the serving machine 7.6 s to draw random weights and 6.1 s to copy the
+  checkpoint over them. The runner draws none and gives the model the file's own tensors, mapped: 0.1 s for
+  both. Every weight and buffer is the same bit for bit. Importing torch (1.6 s) and moving the
+  weights to the device stay.
 * *Turns* (`server/turns.py`). The server's queue gives interactive requests the device first, but
   not before another process: the GPU shares its time between the two, and a dry run beside a call
   took 6.3 s at worst (2.2 s alone), all of the extra time in its one depth request. So the server
@@ -2919,8 +2434,8 @@ not in this repository:
   undisturbed runs differ as much as a disturbed one from them (12 mm, one tilt of 0.09 deg).
 * *Windows* (`register_ma.Joint`). MapAnything's scheme with larger calls: at most `overlap` (6)
   anchors, then the new frames in canonical order, no
-  poses given. Each call is aligned on its anchors by one similarity and scaled by depth images,
-  else by the anchors' stored depth; the calls overlap through the frames registered before. The
+  poses given. Each call is aligned on its anchors by one similarity and scaled by the
+  anchors' stored depth; the calls overlap through the frames registered before. The
   engine's metres and focal lengths place nothing: its depth is lifted with the camera's own
   intrinsics, `scale_source` and `scale_sigma_rel` come from where they came before, and the same
   depth agreement, `too_close` and map-consistency checks decide on every frame.
@@ -2933,14 +2448,14 @@ not in this repository:
   anchor residuals up to 1.8 in map units, the call's first photo 2.1 units behind the one before
   it, three photos rejected `no_overlap`. With linked anchors all 50 photos of that job register.
   Measured once per pair and job, 25 ms a pair on six threads.
-* *Fusion range* (`anchored.fusion_range_m`). A depth image counts from 0.05 to 6 m, and so does
-  one view's monocular depth. The same 6 m cut on a multi-view engine's depth left out 69 % of the
+* *Fusion range* (`anchored.fusion_range_m`). One view's monocular depth counts from 0.05 to
+  6 m. The same 6 m cut on a multi-view engine's depth left out 69 % of the
   wall pixels of that street (over 95 % in the photos of a facade 12 m away), although such depth
   does not get worse with range: two views of one surface differ by a median of 0.8-2.1 % in every
   bin from 0-3 m to 50-200 m. 6 m is also no fixed distance in a map whose scale is known to 65 %.
   So a keyframe placed by such an engine (`Keyframe.multi_view`, stored with it) is fused to 2.5
   times its median depth, at least 6 m and at most 30 m: the limit follows the scene, not the
-  scale. A keyframe stored before keeps the 6 m it was fused with: build such a map again. The
+  scale. The
   occupancy grid keeps its own range (`tests/unit/test_fusion_range.py`). Past the depth where
   every second pixel of its grid would lie more than `SPARSE_VOXELS` = 4 voxels apart, every pixel
   is fused: a facade 20 m away fell into dots. The same holds along the one image axis on which a
@@ -3028,7 +2543,6 @@ not in this repository:
   .on_full_image`). MapAnything predicts a focal length of its own even when given one (756 px for
   a camera of 1392 on `examples/camera`); its grids kept it, so a reader that projects a pixel onto
   the grid (`sample_depth`, the anchors' depth) took the depth of another one.
-  A keyframe stored before keeps its grid as it was fused: build such a map again.
   MapAnything places fewer frames since, and places them better: the rendered house
   28 of 57 (41 before), median error 0.08 m (0.25), largest 0.23 m (0.55), but 353 dangerous free
   cells (198); `examples/camera` 3 of 36 (16; the job is rejected either way); `ainex` 69 of 79
@@ -3062,14 +2576,14 @@ not in this repository:
 * *Order and scale.* The shape does not depend on the order of the photos (above), the metres do:
   the true size is 0.81, 0.97, 0.97 and 1.30 times the map's in the four orders of the house
   (stated `scale_sigma_rel` 0.65), because the scale comes from monocular depth and not from the
-  engine. Send a depth image or a camera height where metres matter.
+  engine. Send a camera height, with the floor in view, where metres matter.
 * *Failure.* Out of memory halves the new frames of a call, down to 4. After that, or when the
   engine is missing, not the pinned one, or fails, MapAnything takes the job's frames left; never
   after a cancel or a stop, and a rejected frame is an answer, not a failure. It is never silent: a
   warning in the service's log, `timings_s` of the job (`multiview_<engine>`, the seconds of every
   call by engine, failed ones and retries included: `multiview_mapanything` appears when it took
   over) and the `method` of the frame in the stored state.
-* *Known limits, LoopMap, maps without depth images.* Do not drive on such a map alone. On the rendered
+* *Known limits, maps placed by LoopMap.* Do not drive on such a map alone. On the rendered
   house 3.7 % of the obstacle cells are called free (1.5 % with a camera height; the target is
   1 %), and 0.85 m² of them lie over 10 cm from any blocked cell (MapAnything 0.46 m², which
   also blocks 5-7 m² where nothing stands). True depth and true poses give 0.89 m², so most of
@@ -3162,22 +2676,22 @@ commit and with nothing else.
   whose hello block gives its extent (`worktop.bounds`); the reference run reports it
   `not_measured` (`tools/replay_eval/README.md`). `analysis.label_match` is measured by the
   replay only: keyframes are analysed with the truth labels of the objects in view.
-* **Targets of oms/4.0.** Without poses in the requests, these metrics are removed, new or restated.
-  `examples/targets.json` still holds the old entries; it follows with the code.
+* **Targets of oms/4.0.** Without poses in the requests, and without the depth images of updates and
+  locates, these metrics are removed or restated.
   * *Removed*, since what they measured does not exist: `scale.error_metric` (≤ 0.03; maps scaled by
-    `metric` priors, with the replay run that sent such priors), `grid.unconfirmed_occupancy` (0;
-    the content of frames kept at a prior) and `update.sigma_containment_kept` (information; the
-    sigmas of those frames).
-  * *New*: `scale.error_depth`, which takes over the ≤ 0.03 of `scale.error_metric`: 3 × the 1 %
-    sigma of a depth image's scale.
+    `metric` priors, with the replay run that sent such priors): no other metric takes that threshold
+    over, since maps are no longer scaled by depth images either, and the best scale target left is
+    `scale.error_camera_height`, ≤ 0.10;
+    `grid.unconfirmed_occupancy` (0; the content of frames kept at a prior) and
+    `update.sigma_containment_kept` (information; the sigmas of those frames).
   * *Restated, threshold kept*: `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an
     update warps by the poses its job answers, not by the priors sent, and is rejected by
     `accept_if` or by a hard limit. `max_displacement_m` / `_deg` no longer detect a wrong
     placement: they compare a pose with the frame's own images, not with the robot's odometry.
     `max_residual_m` and `max_gauge_shift_m` read about 0. What is left to reject a warping update
-    is `rotation_inconsistent`, `depth_inconsistent` and `max_rejected_share`; nothing detects a
-    slip that the rotations and the depth images agree with, nor one of frames without depth that
-    keeps their rotations right. So 1.0 may not be met, and C6 is open to that extent.
+    is `rotation_inconsistent` and `max_rejected_share`; nothing detects a slip that keeps the
+    rotations right, nor a whole sequence placed through a repeating texture. So 1.0 may not be met,
+    and C6 is open to that extent.
   * *Restated, threshold kept*: `analysis.range_scan_error` and `analysis.label_match`, placed
     through `T_level_cam` and the truth pose, so they measure the analysis's own levelling too;
     `grid.floor_height` and `scale.error_by_direction`, whose floor is the first camera's where a
@@ -3187,6 +2701,46 @@ commit and with nothing else.
     transform fitted on the answered poses, once the registered cameras span 0.5 m
     (evaluation.md). An episode that never spans it (one image, only turns on the spot) no longer
     measures them; before, the known start frame aligned such an episode.
+  * *Missed by the measurements on record*, threshold kept, until a new measurement shows otherwise:
+    * C3: `fusion.time_per_frame` (≤ 3.0 s): the client measured 5.8–11.2 s for a frame without a
+      depth image (*Expected durations*), and now every frame is one.
+    * C3: `update.readable_latency` (≤ 2.0 s): with `O3-jobs` the one commit follows that fusion.
+    * C8: `locate.median_pos_error` (≤ max(2 cm, 1 % of the scene depth)): the median monocular
+      position error is 0.08–0.22 m (*Calibrated sigmas*).
+    * C8: `locate.sigma_right_median` (< 0.10 m): every located pose carries the noise floor of
+      0.15 m (*Calibrated sigmas*).
+  * *At risk, threshold kept*, since a map's depth is now always estimated from the images (noise
+    about 5 % of the distance, 1 % with a depth image), and its metres come from a camera height or
+    the monocular model:
+    * C1: a placement through a repeating texture commits when its rotations agree with each other
+      (*Known limitations*): `update.sigma_containment`, `frame.shift`.
+    * C2: `scale.error_by_direction` (≤ 0.10); an episode without a camera height and the floor in
+      view is `monocular` (σ 0.65). `scale.error_camera_height` (≤ 0.10) on a map scaled only by a
+      camera whose height sigma is near 9 % (0.338 ± 0.03 m): the error of that height alone passes
+      10 % about one time in four.
+    * C4: `inputs.reason_agreement` (≥ 0.8). The distance behind `too_close` is estimated, and
+      before a frame is placed only a *suspicious* one's (*Per-input status*): a textured frame that
+      is too close and that nothing places is reported `no_overlap`. On a `monocular` map the
+      distance is as far off as the scale (σ 0.65).
+    * C4, C8: the lower bound 0.3 of `update.sigma_tightness_bound` and
+      `locate.sigma_tightness_bound`, against floors of 0.15 m and 2.1°.
+    * C7, which has no metric of its own: a dry run does not ask the multi-view engine, so the
+      prediction for each frame that only this engine can place is uncertain
+      (`prediction_uncertain`), and more frames are such.
+    * C8: `locate.recall` and `locate.ambiguity_flagged`; more answers are ambiguous: on a
+      turn in place in a tiled room 13 of 17 located frames were.
+      `locate.sigma_containment` (≥ 0.99): without the frame's own depth to contradict it, nothing
+      refuses a wrong place whose image matches agree with each other (a repeating texture); it is
+      answered `located`, with a sigma of about 0.15 m.
+    * C9: `grid.floor_height` (≤ 0.02 m), `grid.floor_observed` (≥ 0.9; 0.60 on the wheeled-base
+      bench, *O5 and O6 measured*), `grid.floor_plan_agreement`, `grid.band_occupied`,
+      `grid.floor_false_obstacles`, `grid.drops`, `grid.camera_cells_free`,
+      `passages.door_recall`, `passages.geometry`.
+    * C10: `objects.support_height` (≤ 0.02 m), `objects.centre_error` (≤ 0.10 m),
+      `objects.id_stability`, `objects.relations`.
+    * C12: `interactive.latency_under_load` (≤ 3.0 s and ≤ 2 × idle): every frame of a dry run may
+      need the monocular model, on the device that the update's models use too.
+    * C13: one image never strikes an object; two must show it gone.
   * *Same definition, other maps*: every other metric of a replay is measured on maps made
     without priors only; before, each episode also ran with its `metric` priors.
 * **Machines.** Both evaluators take `--machine NAME`: `serving` (the default) is the serving
@@ -3320,19 +2874,14 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
     confusions, below). On `office_sequence` 11 % of the objects are listed twice and 75 % of
     those a person listed from the photos are found. On the street, parked and moving cars and
     people walking by are listed as objects, and about a quarter of the boxes hold few points.
-* **A lattice geometry in a symmetric scene.** The depth confirmation cannot reject a false
-  geometry the scene's own shape repeats (an empty, nearly square room tiled throughout: 0.97 on
-  the test room; an empty rectilinear room seen by a narrow camera: 1.00); the symmetric-scene
-  rule (`SYMMETRIC_MIN_DEG`) catches it only when RANSAC also offers the true hypothesis among
-  the pair's sequential ones, and the cycle rule (every pair, P28) when a chain of stronger
-  pairs exists. It cannot reject one consistent around a whole cycle or a pair with no stronger
-  chain (map.md §1, the accepted degenerate case); a pair both of whose frames have two or more
-  measurable pairs that all lack a chain is outside the pair limits (P28b), any other is judged.
-  A whole sequence registered through a lattice pose, which every measured pair agrees with, is
-  left to the depth-consistency limit (P30: rejected `depth_inconsistent` when its views
-  contradict the frames they were never measured against); one whose committed depths agree
-  everywhere (the empty 2 m room's translational twins of a sub-sequence, 2 m off along the
-  wall) still commits wrong.
+* **A lattice geometry in a symmetric scene.** A scene that repeats itself (an empty room tiled
+  throughout, a row of equal doors) fits a false geometry as well as the true one. Only the cycle
+  rule (every pair, P28) detects it, and only when a chain of stronger pairs exists: not a geometry
+  consistent around a whole cycle, nor a pair with no stronger chain (map.md §1, the accepted
+  degenerate case). A pair both of whose frames have two or more measurable pairs that all lack a
+  chain is outside the rotation check (P28b), any other is judged. A whole sequence registered
+  through a lattice pose, which every measured pair agrees with, commits wrong, as does a shift
+  along a repeating wall that keeps the rotations right.
 
 * **Labels come from an open-vocabulary detector (YOLOE with text prompts) and inherit its
   confusions.** On the rendered `ainex-captures` kitchen, prompting each label alone on the

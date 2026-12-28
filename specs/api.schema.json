@@ -90,11 +90,10 @@
     },
     "ScaleSource": {
       "enum": [
-        "depth",
         "camera_height",
         "monocular"
       ],
-      "description": "What gives the metric scale, the first available in this order: depth images, cameras' heights above the floor, the monocular depth model. A map's first update fixes it for good (map.md section 1, Scale; for a frame analysis, api.md section 7, Scale)."
+      "description": "What gives a map its metric scale, the first available in this order: the cameras' heights above the floor, the monocular depth model. The map's first update fixes it for good (map.md section 1, Scale)."
     },
     "Scale": {
       "type": "object",
@@ -176,19 +175,14 @@
           "$ref": "#/$defs/PartName",
           "description": "8-bit PNG of the image size; non-zero pixels are ignored (e.g. the robot's own body). Pixels in it (or in a frame's own mask) contribute nothing anywhere, on every engine."
         },
-        "depth_scale_m": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "default": 0.001,
-          "description": "Metres per unit of this camera's 16-bit depth PNGs."
-        },
         "height_above_floor_m": {
           "type": "number",
           "description": "Height of the optical centre above the floor, when known (scale anchor)."
         },
         "height_sigma_m": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         }
       }
     },
@@ -213,20 +207,18 @@
           "type": "string",
           "minLength": 1
         },
-        "depth": {
-          "$ref": "#/$defs/PartName"
-        },
         "height_above_floor_m": {
           "type": "number",
           "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's. A scale and floor anchor."
         },
         "height_sigma_m": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
-          "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask. Combined with the camera's mask; a pixel in the union contributes nothing anywhere (no keypoints, matches, depth, occupancy, free-space or floor evidence, detections, votes or cloud points), on every engine."
+          "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask: a pixel in the union contributes nothing anywhere (no keypoints, matches, depth, occupancy, free-space or floor evidence, detections, votes or cloud points), on every engine."
         }
       }
     },
@@ -304,10 +296,9 @@
         "blur",
         "duplicate",
         "unusable_image",
-        "depth_inconsistent",
         "rotation_inconsistent"
       ],
-      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image does not decode or its size is not the camera's. duplicate: a name the map or request already holds, or a pose duplicate whose image also agrees; duplicate_of names that frame. too_close, plain, blur, few_features: a failed check, the first in that order. no_overlap: nothing ties the images of the frame to the map. depth_inconsistent: the frame's committed view contradicts the sensor depth of other frames, or its registration rested only on frames rejected so (map.md section 4, Depth consistency); depth_inconsistent_with names the frames. rotation_inconsistent: rotation repair dropped the frame for contradictory rotations or loss of a verified connection (map.md section 4, Repair)."
+      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image does not decode or its size is not the camera's. duplicate: a name the map or request already holds, or a pose duplicate whose image also agrees; duplicate_of names that frame. too_close, plain, blur, few_features: a failed check, the first in that order. no_overlap: nothing ties the images of the frame to the map. rotation_inconsistent: rotation repair dropped the frame for contradictory rotations or loss of a verified connection (map.md section 4, Repair)."
     },
     "InputStatus": {
       "type": "object",
@@ -391,7 +382,7 @@
         "depth_scale": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "description": "The factor applied to a monocular frame's raw depth for its content in place of the map's k: the floor check's scale, k x H / h_f (map.md section 2, Floor check). Absent otherwise, including detail floor_not_judged."
+          "description": "The factor applied to the frame's raw depth for its content in place of the map's k: the floor check's scale, k x H / h_f (map.md section 2, Floor check). Absent otherwise, including detail floor_not_judged."
         },
         "min_distance_m": {
           "type": "number",
@@ -407,19 +398,12 @@
           "type": "string",
           "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
         },
-        "depth_inconsistent_with": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "With reason depth_inconsistent only: the frames whose sensor depth this frame's committed view contradicts (failing depth pairs), or, for a frame whose registration references were all rejected depth_inconsistent, those frames; in canonical order."
-        },
         "detail": {
           "enum": [
             "floor_not_judged",
             null
           ],
-          "description": "floor_not_judged, only on a registered or provisional monocular frame: the floor check did not judge it; it has no depth_scale, keeps its pose, and its content is excluded (map.md section 2, Floor check). Null for every other frame."
+          "description": "floor_not_judged, only on a registered or provisional frame: the floor check did not judge it; it has no depth_scale, keeps its pose, and its content is withheld (map.md section 2, Floor check). Null for every other frame."
         }
       },
       "allOf": [
@@ -498,23 +482,6 @@
               "duplicate_of"
             ]
           }
-        },
-        {
-          "if": {
-            "properties": {
-              "reason": {
-                "const": "depth_inconsistent"
-              }
-            },
-            "required": [
-              "reason"
-            ]
-          },
-          "then": {
-            "required": [
-              "depth_inconsistent_with"
-            ]
-          }
         }
       ]
     },
@@ -572,9 +539,7 @@
         "accepted",
         "failed_checks",
         "height_inconsistent",
-        "floor_inconsistent",
-        "rotation_pairs",
-        "depth_pairs"
+        "rotation_pairs"
       ],
       "properties": {
         "gauge_shift": {
@@ -638,25 +603,17 @@
               "max_displacement_deg",
               "max_rejected_share",
               "hard_limit",
-              "rotation_inconsistent",
-              "depth_inconsistent"
+              "rotation_inconsistent"
             ]
           },
-          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing. rotation_inconsistent: the committed rotations contradict the images' (map.md section 4, Rotation consistency). depth_inconsistent: committed views contradict each other's sensor depth and no consistent part of the update remains (map.md section 4, Depth consistency)."
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing. rotation_inconsistent: the committed rotations contradict the images' (map.md section 4, Rotation consistency)."
         },
         "height_inconsistent": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Names of frames whose committed camera height disagrees with their height_above_floor_m by more than 3 x sqrt(height_sigma^2 + sigma_z^2), sigma_z = sigma_pos_m / sqrt(3); they contribute nothing to occupancy, heights or objects, and their status is unchanged. Empty when none. The gate is evaluated on the image-only pose where the sent height is also a registration measurement."
-        },
-        "floor_inconsistent": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Names of the sensor-depth frames the floor check excluded from content (map.md section 2, Floor check); their status, pose and sigmas are unchanged. A monocular frame is never listed: its input status has depth_scale, or detail floor_not_judged. Empty when none."
+          "description": "Names of frames whose committed camera height disagrees with their height_above_floor_m by more than 3 x sqrt(height_sigma^2 + sigma_z^2), sigma_z = sigma_pos_m / sqrt(3); their content is withheld (map.md section 2, Height gate) and their status is unchanged. Empty when none. The gate is evaluated on the image-only pose where the sent height is also a registration measurement."
         },
         "rotation_pairs": {
           "type": "array",
@@ -710,122 +667,6 @@
           },
           "description": "Every measurable pair the final rotation check evaluated (jobs and dry runs); empty unless it ran on at least one measurable pair. Shows which pairs drove rotation_inconsistent."
         },
-        "depth_pairs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "a",
-              "b",
-              "agree_ratio_ab",
-              "agree_ratio_ba",
-              "fails"
-            ],
-            "properties": {
-              "a": {
-                "type": "string",
-                "description": "Frame name, first in canonical order."
-              },
-              "b": {
-                "type": "string",
-                "description": "Frame name, second in canonical order."
-              },
-              "agree_ratio_ab": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "minimum": 0,
-                "maximum": 1,
-                "description": "agree / (agree + see-through) for a's depth points mapped into b under the committed relative pose; null when fewer than the depth confirmation's minimum count of points agreed or contradicted in that direction."
-              },
-              "agree_ratio_ba": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "minimum": 0,
-                "maximum": 1,
-                "description": "The same for b's depth points mapped into a."
-              },
-              "fails": {
-                "type": "boolean",
-                "description": "Whether the pair failed the depth-consistency limit: in some direction, at least the minimum count of points agreed or contradicted and fewer than the agreement threshold of them agreed, the contradiction supported (fewer than the clear share of them agreed, or at least the minimum number of points contradicted; map.md section 4)."
-              },
-              "outcome": {
-                "enum": [
-                  "frame_rejected",
-                  "keyframe_suspect",
-                  "update_rejected",
-                  null
-                ],
-                "description": "What the pair did: null when it passes; for a failing pair, frame_rejected (a frame of it was rejected depth_inconsistent, or no longer registered after a re-run), keyframe_suspect (it involves a keyframe this job marked suspect: it rejects nothing) or update_rejected (the hard limit rejected the update)."
-              },
-              "applied": {
-                "const": false,
-                "description": "Present (false) only on a row of a round that was not applied: its decision would have left no consistent part (more than half of the depth frames contradicting, or the run limit reached), so the update was rejected whole and the outcome shows what that round decided."
-              }
-            }
-          },
-          "description": "Every pair the depth-consistency limit evaluated (map.md section 4), jobs and dry runs; empty when it evaluated no pair (no sensor depth). On a depth_inconsistent rejection it shows which frames contradict each other, so a client can drop or retake them. It lists every round of the resolution (a pair as last evaluated), the pairs of frames rejected depth_inconsistent included."
-        },
-        "suspect_keyframes": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "contradicted_by"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "description": "The stored keyframe's frame name."
-              },
-              "contradicted_by": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "name",
-                    "agree_ratio_keyframe",
-                    "agree_ratio_frame"
-                  ],
-                  "properties": {
-                    "name": {
-                      "type": "string",
-                      "description": "A new frame of the job."
-                    },
-                    "agree_ratio_keyframe": {
-                      "type": [
-                        "number",
-                        "null"
-                      ],
-                      "minimum": 0,
-                      "maximum": 1,
-                      "description": "Agreeing share of the keyframe's depth points seen by the frame; null below the minimum count."
-                    },
-                    "agree_ratio_frame": {
-                      "type": [
-                        "number",
-                        "null"
-                      ],
-                      "minimum": 0,
-                      "maximum": 1,
-                      "description": "Agreeing share of the frame's depth points seen by the keyframe; null below the minimum count."
-                    }
-                  }
-                },
-                "description": "The frames that supported the mark, in canonical order."
-              },
-              "applied": {
-                "const": false,
-                "description": "Present (false) only for a mark decided by a round that was not applied (the update was rejected whole)."
-              }
-            }
-          },
-          "description": "The stored keyframes this job marked suspect (map.md section 4, Depth consistency, Suspect stored keyframes). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the job's commit. Empty when none; dry runs predict it."
-        },
         "scale_check": {
           "type": [
             "object",
@@ -837,7 +678,7 @@
             "frames"
           ],
           "additionalProperties": false,
-          "description": "Sent camera heights against the frames' own floor heights in their raw depth (sensor metres or the monocular model's own metres): ratio H / h_f per frame with a sent height and a measurable own floor plane, judged or not. Null when no frame qualifies.",
+          "description": "Sent camera heights against the frames' own floor heights in their raw depth (map.md section 1, Depth of a keyframe): ratio H / h_f per frame with a sent height and a measurable own floor plane, judged or not. Null when no frame qualifies.",
           "properties": {
             "median_ratio": {
               "type": "number",
@@ -1074,7 +915,7 @@
         },
         "prediction_uncertain": {
           "const": true,
-          "description": "Present when the job may use the multi-view engine for this frame but the dry run uses geometry alone. The frame status and update acceptance may change."
+          "description": "Present on a frame that passes the checks but that the geometric engine leaves unplaced: the job may place it with the multi-view engine. The frame's status and the update's acceptance may change (map.md section 2, Match graph)."
         },
         "predicted_status": {
           "enum": [
@@ -1105,13 +946,6 @@
         "duplicate_of": {
           "type": "string",
           "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
-        },
-        "depth_inconsistent_with": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "With predicted_reason depth_inconsistent: as in inputs[]."
         }
       },
       "allOf": [
@@ -1185,23 +1019,6 @@
           "then": {
             "required": [
               "duplicate_of"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "predicted_reason": {
-                "const": "depth_inconsistent"
-              }
-            },
-            "required": [
-              "predicted_reason"
-            ]
-          },
-          "then": {
-            "required": [
-              "depth_inconsistent_with"
             ]
           }
         }
@@ -1419,7 +1236,7 @@
         "sigma_centre_m": {
           "type": "number",
           "minimum": 0,
-          "description": "One-sigma uncertainty of the centre; when the bounding views were never recorded, from the formula documented in README.md."
+          "description": "One-sigma uncertainty of the centre; its formula is in README.md."
         },
         "extent_seen": {
           "type": "object",
@@ -1439,7 +1256,7 @@
               "$ref": "#/$defs/Extent"
             }
           },
-          "description": "full or partial per box axis, from the views that bound it; a view of the top seen uncut with a support plane measured under the footprint makes z full; partial on every axis when the map's builder never recorded those views."
+          "description": "full or partial per box axis, from the views that bound it; a view of the top seen uncut with a support plane measured under the footprint makes z full."
         },
         "mean_rgb": {
           "type": "array",
@@ -1761,10 +1578,9 @@
         "kind": {
           "enum": [
             "door",
-            "opening",
-            "narrow"
+            "opening"
           ],
-          "description": "door when a leaf (door object) is found, so leaves is not empty; else opening. narrow: deprecated, never produced; see the narrow field."
+          "description": "door when a leaf (door object) is found, so leaves is not empty; else opening."
         },
         "jambs_m": {
           "type": "array",
@@ -1815,7 +1631,7 @@
               }
             }
           ],
-          "description": "Deprecated: leaves[0], or null when leaves is empty."
+          "description": "leaves[0], or null when leaves is empty."
         },
         "leaves": {
           "type": "array",
@@ -2083,10 +1899,6 @@
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
           "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask."
-        },
-        "depth": {
-          "$ref": "#/$defs/PartName",
-          "description": "The frame's own depth image, as an update frame's: 16-bit single-channel PNG of the colour image's size, pixel-aligned with it (registered depth); value x the camera's depth_scale_m (default 0.001) = metres along the optical axis, 0 = no value. Pixels in the camera's or the frame's ignore mask carry none. Each pose hypothesis is tested against the sensor depth of its references (api.md section 6, Query depth): one the depths contradict is no hypothesis, neither reported nor a rival. Another size, or a part that is not a 16-bit PNG, is invalid_request (details.field frames[i].depth)."
         }
       }
     },
@@ -2148,15 +1960,14 @@
                 "no_overlap",
                 "few_features",
                 "plain",
-                "blur",
-                "depth_inconsistent"
+                "blur"
               ]
             },
             {
               "type": "null"
             }
           ],
-          "description": "depth_inconsistent (only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave. few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists). See api.md section 6."
+          "description": "few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists). See api.md section 6."
         },
         "T_map_cam": {
           "oneOf": [
@@ -2255,36 +2066,6 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Share of the located pose's inliers that are floor points (api.md section 6, Floor points); null for a turn fit, without a pose or without a map floor."
-        },
-        "depth_check": {
-          "type": "object",
-          "required": [
-            "pose",
-            "refused"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "pose": {
-              "oneOf": [
-                {
-                  "enum": [
-                    "confirmed",
-                    "untested"
-                  ]
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The reported pose against its references' sensor depth: confirmed (the depth agreement passed), untested (no reference with a depth image held enough of its inliers and measured enough points, all references monocular, or a turn fit); null without a pose."
-            },
-            "refused": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "How many distinct pose hypotheses (those within 0.10 m and 5 deg of each other counted once) the frame's depth refused: they are neither the reported pose nor rivals, nor the base of support."
-            }
-          },
-          "description": "Present only when the frame sent depth: what its depth did (api.md section 6, Query depth). Absent for a frame without depth."
         }
       }
     },
@@ -2345,7 +2126,14 @@
           "description": "With camera_id: take the camera from this map, with the height stored there. With an inline camera: optional, for its labels alone. Its label vocabulary joins the prompts. The outputs neither are in the map's frame nor use its scale or objects."
         },
         "depth": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "The frame's depth image: 16-bit single-channel PNG of the colour image's size, pixel-aligned with it (registered depth); value x depth_scale_m = metres along the optical axis, 0 = no value. Pixels in either ignore mask carry none."
+        },
+        "depth_scale_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.001,
+          "description": "Metres per unit of depth."
         },
         "outputs": {
           "type": "array",
@@ -2471,7 +2259,12 @@
           "description": "The pose of the camera's optical frame in the level camera frame, the frame of the outputs: its translation is 0. With the pose T_map_cam that locate gives for the image, T_map_cam x inverse(T_level_cam) takes an output into the map frame. The error of its up axis is in no sigma of the answer (api.md section 7, Frame of the outputs)."
         },
         "scale_source": {
-          "$ref": "#/$defs/ScaleSource"
+          "enum": [
+            "depth",
+            "camera_height",
+            "monocular"
+          ],
+          "description": "What gives the analysis its metric scale, the first available in this order: the frame's depth image, the camera's height above the floor, the monocular depth model (api.md section 7, Scale)."
         },
         "scale_sigma_rel": {
           "type": "number"
@@ -2921,7 +2714,9 @@
         "id",
         "height_m",
         "polygon_m",
-        "area_m2"
+        "area_m2",
+        "sigma_height_m",
+        "sigma_polygon_m"
       ],
       "properties": {
         "id": {
@@ -2940,12 +2735,12 @@
         "sigma_height_m": {
           "type": "number",
           "minimum": 0,
-          "description": "One-sigma standard deviation of height_m in map metres (plane median uncertainty including point spread, observing pose/depth and scale systematic terms; model in README.md). Required on every new estimate; a stored estimate may lack it."
+          "description": "One-sigma standard deviation of height_m in map metres (plane median uncertainty including point spread, observing pose/depth and scale systematic terms; model in README.md)."
         },
         "sigma_polygon_m": {
           "type": "number",
           "minimum": 0,
-          "description": "Largest horizontal 2-D RMS position sigma (sqrt of trace of xy covariance, metres) among polygon_m vertices, including point/pose/scale terms and contour cell discretisation floor; bounds each vertex. Required on every new estimate; a stored estimate may lack it."
+          "description": "Largest horizontal 2-D RMS position sigma (sqrt of trace of xy covariance, metres) among polygon_m vertices, including point/pose/scale terms and contour cell discretisation floor; bounds each vertex."
         }
       }
     },

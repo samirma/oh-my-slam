@@ -1,4 +1,4 @@
-"""The MapAnything engine of an anchored map's camera-only frames (``mapping.register_ma``,
+"""The MapAnything engine of a job's monocular frames (``mapping.register_ma``,
 ``OH_MY_SLAM_NONE_ENGINE=mapanything``): end to end through the Starlette app on the ray-cast
 room (``tests.synth.room``), MapAnything played by ``FakeBackend.geometry_views`` (true relative
 poses at ``mv_scale``), and its edges on ``Registration`` itself."""
@@ -21,9 +21,9 @@ from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
 from oh_my_slam.service.update import FrameWork, UpdateWork
 from tests.fakes.service import FakeBackend, state
-from tests.synth.room import base_pose
+from tests.synth.room import base_pose, png_depth
 from tests.unit.test_service_api import Client
-from tests.unit.test_service_prior_first import CAM, frames_for, shot
+from tests.unit.test_service_prior_first import CAM, dry, frames_for, room_to_map, shot
 from tests.unit.test_service_prior_first import client as _client  # noqa: F401
 
 K = Intrinsics(160.0, 160.0, 160.0, 120.0, 320, 240)
@@ -44,29 +44,30 @@ def ma_frames(c: Client, poses: list[np.ndarray], **kw: Any
     return fr, files
 
 
-def test_engine_switch_and_camera_only_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_engine_switch_and_monocular_counts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(prior_first.NONE_ENGINE_ENV, raising=False)
     assert prior_first.none_engine() == "mapanything"  # no external engine here (conftest)
     w = UpdateWork("m", [FrameWork(0, "a", "cam", b""),
-                         FrameWork(1, "b", "cam", b"", prior={"trust": "metric"}),
-                         FrameWork(2, "c", "cam", b"", prior={"trust": "none"})])
+                         FrameWork(1, "b", "cam", b"", depth=b"png"),
+                         FrameWork(2, "c", "cam", b"")])
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "MapAnything")
-    assert prior_first.camera_only(w) == 2
+    assert prior_first.monocular(w) == 2
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "geometric")
-    assert prior_first.camera_only(w) == 0
+    assert prior_first.monocular(w) == 0
+    assert prior_first.classes(w) == {"mono": 2, "depth": 1}
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "other")
     with pytest.raises(ValueError, match="expected one of"):
         prior_first.none_engine()
 
 
-def test_a_camera_only_map_turning_in_place(client: Client) -> None:
-    """The origin by the prior-first engine, the turn by unposed MapAnything calls aligned on
+def test_a_map_turning_in_place(client: Client) -> None:
+    """The origin by the geometric engine, the turn by unposed MapAnything calls aligned on
     the map's keyframes: its metres are not the map's (``mv_scale``). One standpoint: the frames
     are registered as a pure rotation about the origin's centre (map.md §1), MapAnything's
     centres (moved 4 cm) snapped to it, its rotations kept."""
     client.backend.mv_scale = 3.0
     poses = [base_pose(25.0 * k, offset=0.0) for k in range(6)]
-    fr, files = ma_frames(client, poses, trust=None, depth=False, height_above_floor_m=0.5)
+    fr, files = ma_frames(client, poses, depth=False, height_above_floor_m=0.5)
     for T in poses[1:]:  # MapAnything places them off the standpoint
         bad = T.copy()
         bad[:3, 3] += np.array([0.04, 0.0, 0.0])
@@ -94,39 +95,38 @@ def test_a_camera_only_map_turning_in_place(client: Client) -> None:
     assert h["checks_per_frame"]["source"] == "measured"
 
 
-def test_camera_only_frames_on_a_map_with_priors(client: Client) -> None:
-    """Posed calls (the anchors spread) on a map anchored by metric priors and depth: the
-    camera-only frames land at their true poses at the map's scale, with or without a depth
-    image; one MapAnything misplaces is not confirmed by the map's depth."""
+def test_monocular_frames_on_a_map_with_depth(client: Client) -> None:
+    """Posed calls (the anchors spread) on a map with depth images: the monocular frames
+    land at their true poses at the map's scale; one MapAnything misplaces is not confirmed by the map's depth."""
     client.backend.mv_scale = 2.5
     fr, files = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.0), base_pose(0, 0.6)],
                           tag="a")
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
     poses = [base_pose(0, -0.3), base_pose(0, 0.3)]
-    nf, nfiles = ma_frames(client, poses, tag="n", trust=None, depth=False)
-    df, dfiles = ma_frames(client, [base_pose(5, 0.1)], tag="d", trust=None)
-    bad, bfiles = frames_for(client, [base_pose(0, 0.2)], tag="x", trust=None, depth=False)
+    nf, nfiles = ma_frames(client, poses, tag="n", depth=False)
+    df, dfiles = ma_frames(client, [base_pose(5, 0.1)], tag="d")
+    bad, bfiles = frames_for(client, [base_pose(0, 0.2)], tag="x", depth=False)
     wrong = base_pose(180, 0.2)
     client.backend.mv_pose[hashlib.sha256(bfiles["x0"]).hexdigest()] = wrong
     job = client.update("m", nf + df + bad, {**nfiles, **dfiles, **bfiles})
     assert job["state"] == "committed", job
     st = [(i["status"], i["reason"]) for i in job["inputs"]]
     assert st == [("registered", None)] * 3 + [("rejected", "no_overlap")]
+    M = room_to_map(base_pose(0, -0.6))
     for i, T in zip(job["inputs"][:3], [*poses, base_pose(5, 0.1)], strict=True):
-        assert np.linalg.norm(np.array(i["T_map_cam"])[:3, 3] - T[:3, 3]) < 0.03
-        assert i["prior_residual_m"] is None
-    assert job["scale_source"] == "priors"  # the metric priors span 1.2 m
+        assert np.linalg.norm(np.array(i["T_map_cam"])[:3, 3] - (M @ T)[:3, 3]) < 0.03
+    assert job["scale_source"] == "depth"
     # MapAnything frames carry a displacement (0: committed at their image-only pose)
     assert job["quality"]["max_displacement_m"] == 0.0
     assert job["quality"]["max_displacement_deg"] == 0.0
     # their depth meets the cloud at the solve's error against the map, not at the sigma to its
-    # origin (map.md §3); a frame registered on its prior and depth, at its own sigma
+    # origin (map.md §3); a frame registered on its depth, at its own sigma
     from oh_my_slam.mapping.anchored import AnchoredMap
 
     kfs = {k.name: k for k in AnchoredMap.load(state(client.service.store).mapper).keyframes}
     assert kfs["n0"].multi_view and kfs["n0"].sigma_pos_m >= 0.15
-    assert (kfs["n0"].placed or {})["solve"] < 0.01
-    assert 0 < (kfs["a1"].placed or {})["solve"] <= kfs["a1"].sigma_pos_m
+    assert kfs["n0"].solve_m < 0.01
+    assert 0 < kfs["a1"].solve_m <= kfs["a1"].sigma_pos_m
 
 
 def test_a_solve_s_error_is_its_anchors_residual(tmp_path: Path) -> None:
@@ -147,8 +147,7 @@ def test_a_solve_s_error_is_its_anchors_residual(tmp_path: Path) -> None:
 
 def test_a_mapanything_pose_unconstrained_in_translation_counts_its_rotation(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §1 "New-frame displacement": a frame without a prior whose image-only pose its
-    anchors leave unconstrained in translation (below 1 px of two-view parallax against every
+    """map.md §1 "New-frame displacement": a frame whose image-only pose its anchors leave unconstrained in translation (below 1 px of two-view parallax against every
     one, ``AnchoredMap.unconstrained_against``) counts only its rotation, outside a standpoint
     too; with no keyframe for a reference, the reference constrains it."""
     from oh_my_slam.mapping.anchored import AnchoredMap
@@ -165,7 +164,7 @@ def test_a_mapanything_pose_unconstrained_in_translation_counts_its_rotation(
         return True
 
     monkeypatch.setattr(AnchoredMap, "unconstrained_against", free)
-    nf, nfiles = ma_frames(client, [base_pose(0, -0.3)], tag="n", trust=None, depth=False)
+    nf, nfiles = ma_frames(client, [base_pose(0, -0.3)], tag="n", depth=False)
     job = client.update("m", nf, nfiles)
     assert job["state"] == "committed" and job["inputs"][0]["status"] == "registered"
     assert asked and all(k is not None for k in asked[0])  # its anchors, keyframes
@@ -173,14 +172,14 @@ def test_a_mapanything_pose_unconstrained_in_translation_counts_its_rotation(
     assert job["quality"]["max_displacement_deg"] == 0.0
 
 
-def test_camera_only_maps_record_depth_residuals(client: Client) -> None:
-    """map.md §2: a camera-only map with depth images registered by MapAnything records each
-    depth keyframe's residual against the map, so its scale_sigma_rel is no constant."""
+def test_frames_with_depth_record_their_residuals(client: Client) -> None:
+    """map.md §2: each keyframe with a depth image records its residual against the map, so the
+    map's scale_sigma_rel is no constant."""
     from oh_my_slam.mapping.anchored import AnchoredMap
 
-    fr, files = ma_frames(client, [base_pose(0, 0.0)], tag="a", trust=None)
+    fr, files = ma_frames(client, [base_pose(0, 0.0)], tag="a")
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "committed"
-    nf, nfiles = ma_frames(client, [base_pose(0, -0.3), base_pose(0, 0.3)], tag="n", trust=None)
+    nf, nfiles = ma_frames(client, [base_pose(0, -0.3), base_pose(0, 0.3)], tag="n")
     job = client.update("m", nf, nfiles)
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 2
     am = AnchoredMap.load(state(client.service.store).mapper)
@@ -190,12 +189,12 @@ def test_camera_only_maps_record_depth_residuals(client: Client) -> None:
 def test_too_close_and_a_new_map_without_origin(client: Client, tmp_path: Path) -> None:
     fr, files = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.6)], tag="a")
     client.update("m", fr, files, cameras={"cam": CAM})
-    nf, nfiles = ma_frames(client, [base_pose(0, 0.0)], tag="n", trust=None, depth=False)
+    nf, nfiles = ma_frames(client, [base_pose(0, 0.0)], tag="n", depth=False)
     h = hashlib.sha256(nfiles["n0"]).hexdigest()
     client.backend.mono_depth[h] = np.full_like(client.backend.mono_depth[h], 0.1)
     job = client.update("m", nf, nfiles)
     assert (job["inputs"][0]["status"], job["inputs"][0]["reason"]) == ("rejected", "too_close")
-    # nothing confirmed to register against: every camera-only frame is no_overlap
+    # nothing confirmed to register against: every frame is no_overlap
     from oh_my_slam.mapping.anchored import AnchoredMap
 
     am = AnchoredMap(tmp_path / "am")
@@ -212,13 +211,13 @@ def test_out_of_memory_shrinks_the_calls(client: Client) -> None:
     fr, files = ma_frames(client, [base_pose(0, x) for x in (-0.9, -0.3, 0.3, 0.9)], tag="a")
     client.update("m", fr, files, cameras={"cam": CAM})
     client.backend.mv_oom = 4  # 4 anchors + 2, then + 1, then 2 anchors + 1
-    nf, nfiles = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.6)], tag="n", trust=None,
+    nf, nfiles = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.6)], tag="n",
                            depth=False)
     job = client.update("m", nf, nfiles)
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 2
     assert [len(c) for c in client.backend.mv_calls] == [6, 5, 3, 3]
     client.backend.mv_oom = 2  # no call fits
-    nf, nfiles = ma_frames(client, [base_pose(0, 0.0)], tag="z", trust=None, depth=False)
+    nf, nfiles = ma_frames(client, [base_pose(0, 0.0)], tag="z", depth=False)
     job = client.update("m", nf, nfiles)
     assert job["state"] == "failed" and job["error"]["code"] == "out_of_memory"
 
@@ -263,11 +262,12 @@ def test_registration_edges(tmp_path: Path) -> None:
     # few_features is only the checks' verdict (api.md §4): unplaced, no_overlap
     assert (res.placements[1].status, res.placements[1].reason) == ("rejected", "no_overlap")
     assert res.calls == 1 and res.views == 4
-    # tested again from its first output, never inferred again: nothing new confirms it; a
-    # reference that sees its depth where it put it does (another engine's keyframe)
+    # tested again from its first output, never inferred again: nothing new confirms it; a view
+    # registered since that sees its depth where it put it does
     assert reg.recheck() == [] and set(reg.waiting) == {1}
     _, T, _, depth, Kd, _ = reg.waiting[1]
-    assert reg.recheck([register_ma.Ref(T, depth, Kd)]) == [1]
+    reg.pool.append(register_ma._Posed("k", new[1].image, K, T, 9, lambda: (depth, Kd)))
+    assert reg.recheck() == [1]
     assert reg.placements[1].status == "registered" and not reg.waiting and reg.calls == 1
 
     def down(images: list[Path], Ks: list[Intrinsics], poses: list[Any]) -> Any:
@@ -289,13 +289,13 @@ def test_registration_edges(tmp_path: Path) -> None:
     assert register_ma.baseline([np.eye(4)]) == 0.0
 
 
-def test_camera_only_rotations_that_disagree_with_the_images_fail_the_hard_limit(
+def test_rotations_that_disagree_with_the_images_fail_the_hard_limit(
         client: Client) -> None:
-    """map.md §4 rotation_inconsistent: an update without priors whose committed relative
+    """map.md §4 rotation_inconsistent: an update whose committed relative
     rotations of overlapping neighbours disagree with their two-view rotations (MapAnything
     turns frames that moved, not one standpoint) is rejected by the hard limit."""
     poses = [base_pose(0, 0.25 * k - 0.5, 0.0) for k in range(4)]
-    fr, files = ma_frames(client, poses, trust=None, depth=False, height_above_floor_m=0.5)
+    fr, files = ma_frames(client, poses, depth=False, height_above_floor_m=0.5)
     for k, T in enumerate(poses[1:], 1):
         bad = T.copy()
         bad[:3, :3] = cv2.Rodrigues(np.array([0.0, 0.0, 0.3 * (-1) ** k]))[0] @ T[:3, :3]
@@ -303,3 +303,17 @@ def test_camera_only_rotations_that_disagree_with_the_images_fail_the_hard_limit
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "rejected", job
     assert job["quality"]["failed_checks"] == ["rotation_inconsistent"]
+
+
+def test_a_dry_run_whose_every_image_is_too_close_is_certain(client: Client) -> None:
+    """Each image is offered as the new map's origin in turn, never to the multi-view engine: the
+    job rejects them all as the dry run says."""
+    fr, files = ma_frames(client, [base_pose(0, -0.6), base_pose(0, 0.6)])
+    for f in fr:
+        files[f["depth"]] = png_depth(np.full((240, 320), 0.15, np.float32))
+    rows = dry(client, "m", fr, files, cameras={"cam": CAM})["frames"]
+    assert [r["predicted_reason"] for r in rows] == ["too_close"] * 2
+    assert not any("prediction_uncertain" in r for r in rows)
+    job = client.update("m", fr, files, cameras={"cam": CAM})
+    assert job["state"] == "rejected" and [i["reason"] for i in job["inputs"]] == ["too_close"] * 2
+    assert not client.backend.mv_calls

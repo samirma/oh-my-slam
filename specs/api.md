@@ -24,11 +24,11 @@ server.sh --status | --stop
   * Requests that carry images (`updates`, `locate` and `analyse`, dry runs included) are
     `multipart/form-data`. A part named `request` holds the JSON body, and every other part is a
     file, referenced from the JSON by its part name. Every part other than `request` must be
-    referenced by at least one file field of that JSON (`PartName` fields: `image`, `depth` or
-    `ignore_mask`); an unreferenced part is `invalid_request` with `details.field` equal to that
-    part's name (the first unreferenced part in multipart order), on updates (`dry_run` 0 or 1),
-    locate and analyse alike, once `request` and the parts it references have been checked.
-    Parts are identified by their multipart `name`: a `filename` parameter in
+    referenced by at least one file field of that JSON (`PartName` fields: `image`, `ignore_mask`
+    and a frame analysis's `depth`); an unreferenced part is `invalid_request` with `details.field`
+    equal to that part's name (the first unreferenced part in multipart order), on updates
+    (`dry_run` 0 or 1), locate and analyse alike, once `request` and the parts it references have
+    been checked. Parts are identified by their multipart `name`: a `filename` parameter in
     `Content-Disposition` is not required on a file part and, when present, is transport metadata
     whose value need not equal the part name; the `request` part needs no `filename` either.
   * All other requests are `application/json`.
@@ -114,22 +114,24 @@ error code `invalid_request` (§9).
   map's first job on) and by locate (§6). The map frame, the map's scale and the cameras placed
   never change afterwards (map.md §1); the content does, where later images show something else
   (map.md §3). What a place says (§12) is a client's note, used for no pose.
-* **The first update fixes the scale**, `scale_source` and `scale_sigma_rel` (map.md §1, Scale).
-  Depth images, or a camera height with the floor in view, belong in it: sent later they do not
-  correct the map. A map that answers `monocular` and must be driven on is deleted (§5) and made
-  again with them.
+* **The first update fixes the scale**, `scale_source` and `scale_sigma_rel` (map.md §1, Scale). A
+  camera height with the floor in view belongs in it: sent later it does not correct the map. The
+  heights of several cameras are pooled by their sigmas (map.md §1, Pooled heights). A map
+  that answers `monocular` and must be driven on is deleted (§5) and made again with it.
 * **`frames[]`** — each [`FrameInput`] has:
   * `name`, unique within the map: a name the map or the request already holds is rejected
     `duplicate`, whatever the image;
   * `image`, a part name;
   * `camera_id`;
-  * an optional `height_above_floor_m` with `height_sigma_m`, overriding the camera's;
-  * an optional `depth`, a part name: a 16-bit single-channel PNG of the colour image's size,
-    pixel-aligned with it (registered depth); a value times the camera's `depth_scale_m` (default
-    0.001) is metres along the optical axis (z-depth), 0 no value. Another size, or a part that
-    is not a 16-bit PNG, refuses the request with `invalid_request` (`details.field`
-    `frames[i].depth`). The ignore masks remove its pixels as they remove the image's. A locate
-    frame may carry one too (§6, Query depth);
+  * an optional `height_above_floor_m` with `height_sigma_m`, overriding the camera's. For a height
+    sent without a sigma, or with 0, a camera's too, the scale takes the default in `README.md`, that
+    of a height known well: a client less sure of a height sends its sigma. The floor is
+    the surface the robot stands on, for an arm on a table the table top. A map has one floor, and
+    every height sent for it is above that surface. A room's floor below the table is then a lower
+    surface, and the cells past the table's edge that show it are drops (map.md §6). This holds
+    where a height fixed z = 0 (map.md §1); on any other map the floor is the lowest large plane
+    near the cameras, which for that arm may be the room's. So a first update sends a height for
+    each of its cameras: any of its images may be the one that fixes the map frame;
   * an optional `ignore_mask`, a part name, combined with the camera's mask: a pixel in the
     union of the two masks contributes nothing anywhere (map.md §2, Ignored pixels).
 * **`labels`** (update requests, optional) — text prompts added to the map's label
@@ -202,15 +204,14 @@ With `O3-jobs` a job commits once, after fusion.
   | `name` | The frame's name. |
   | `camera_id` | The `camera_id` the request gave for the frame, whatever the frame's `status`. Once the job has committed, it is the camera of that id in the map summary's `cameras`. |
   | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state) or `rejected` (Choosing a status, below). A `rejected` frame is no part of the map. |
-  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate`, `unusable_image`, `depth_inconsistent` (Depth consistency, below) or `rotation_inconsistent` (map.md §4, Repair). |
+  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate`, `unusable_image` or `rotation_inconsistent` (map.md §4, Repair). |
   | `inliers` | Number of inliers. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. In a job that ends `rejected` (map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
-  | `depth_scale` | Optional. The factor applied to a monocular frame's raw depth for its content in place of the map's k: the floor check's scale (map.md §2, Floor check). Absent otherwise, including `detail` `floor_not_judged`. |
+  | `depth_scale` | Optional. The factor applied to the frame's raw depth for its content in place of the map's k: the floor check's scale (map.md §2, Floor check). Absent otherwise, including `detail` `floor_not_judged`. |
   | `inlier_floor_share` | Optional. The share of the inliers of the frame's pose that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no pose, a rotation-only fit) or the map has no floor. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
-  | `depth_inconsistent_with` | With reason `depth_inconsistent` only: the names of the frames whose sensor depth its committed view contradicts (failing pairs, map.md §4), or, for a frame rejected because its registration rested only on rejected frames, the names of those frames; in canonical order. |
-  | `detail` | `floor_not_judged` for a `registered` or `provisional` monocular frame the floor check did not judge (map.md §2, Floor check): it has no `depth_scale` and keeps its pose, and its content is withheld. Null for every other frame. |
+  | `detail` | `floor_not_judged` for a `registered` or `provisional` frame the floor check did not judge (map.md §2, Floor check): it has no `depth_scale` and keeps its pose, and its content is withheld. Null for every other frame. |
 
   **Choosing a status.** Registration runs over the job's match graph (map.md §2, Match graph),
   which gives each frame its fitted pose, or none. The outcome does not depend on frame order,
@@ -218,12 +219,12 @@ With `O3-jobs` a job commits once, after fusion.
   alone place a frame: one they do not place is `rejected`, never put at a guessed place. These
   rules give the status:
   * `registered`: the frame passes the checks below, and its images tie it to the map, directly or
-    through other frames of the job (map.md §2). On a map's first update the largest group
-    of images tied to each other becomes the map, and its first frame by name fixes the map frame
-    (map.md §1). The order of the request plays no part in this.
+    through other frames of the job (map.md §2). On a map's first update, the map is the frame
+    that fixes the map frame, chosen from the largest group of images (map.md §1), and all that
+    registration ties to it. The order of the request plays no part in this.
   * `no_overlap`: the frame passes the checks, but nothing ties its images to the map. So end
-    * the frames of a first update outside its largest group, even when they are tied to each
-      other;
+    * the frames of a first update that registration does not tie to the frame that fixes the map
+      frame, even when they are tied to each other;
     * every frame of a later update that shows nothing the map holds;
     * the frames of one of a robot's cameras while they share nothing with the map, whatever its
       other cameras see.
@@ -234,9 +235,9 @@ With `O3-jobs` a job commits once, after fusion.
     image of the map. The client then goes back to what the map holds and sends images that
     overlap from there on.
   * A camera that turns on the spot is placed by its rotation, at one common centre (map.md §1),
-    in a first update too. The metres of such an update come, as any first update's, from the depth
-    images, else from the sent camera heights, else from the monocular model with its wide
-    `scale_sigma_rel` (map.md §1, Scale).
+    in a first update too. The metres of such an update come, as any first update's, from the sent
+    camera heights, else from the monocular model with its wide `scale_sigma_rel` (map.md §1,
+    Scale).
   * `unusable_image`: the image does not decode, or its size is not the camera's.
   * `too_close`, `plain`, `blur`, `few_features`: the frame fails a check; the reason is the first
     that fails in this order. `few_features` is fewer keypoints than the registration minimum (§6);
@@ -244,7 +245,6 @@ With `O3-jobs` a job commits once, after fusion.
   * `rotation_inconsistent`: repair dropped the frame for contradictory rotation measurements or
     loss of connectivity during repair (map.md §4). Only failure of the update's combined repair or
     final check puts this reason in `quality.failed_checks`.
-  * `depth_inconsistent`: Depth consistency, below.
   * The job of an update that registers no frame is `rejected`, `quality.failed_checks` holding
     `hard_limit` (map.md §4); when it was the map's first, no map is created.
   * `duplicate`: a name duplicate, or a pose duplicate whose image agrees. `duplicate_of` names
@@ -270,9 +270,8 @@ With `O3-jobs` a job commits once, after fusion.
       and 5°, so a frame 0.05 m or 5° away is never a duplicate. A view the map already has,
       beyond those limits, is `registered`.
   * `too_close` is only the camera-to-scene distance limit, with `min_distance_m` and
-    `scene_distance_m`. Depth never overrides it.
-  * A frame with at least 300 image feature inliers to neighbouring keyframes is never rejected
-    for distance alone. Depth correspondences never count toward these 300.
+    `scene_distance_m`. A frame with at least 300 image feature inliers to neighbouring keyframes is
+    never rejected for distance alone; nothing else overrides the limit.
 
   **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`) include the
   image-registration noise, calibrated so that the containment targets
@@ -285,26 +284,14 @@ With `O3-jobs` a job commits once, after fusion.
   sent height (`height_above_floor_m`, per frame or per camera) and show a measurable floor plane of
   their own (map.md §2), whether or not the floor check judged them: the `registered` and
   `provisional` frames of the job. A frame's ratio is H / h_f: its sent height over its own floor
-  height in its raw depth (the sensor depth's metres, or the monocular model's own metres, before
-  any map scale or per-frame `depth_scale`). `median_ratio` is their median, `spread` 1.4826 × their
-  median absolute deviation over `median_ratio`, `frames` their count. Null when no frame qualifies.
-  A ratio far from 1 means the sent height and the depth disagree: a wrong height, or a wrong depth
-  scale.
+  height in its raw depth (map.md §1, Depth of a keyframe). `median_ratio` is their median, `spread`
+  1.4826 × their median absolute deviation over `median_ratio`, `frames` their count. Null when no
+  frame qualifies.
+  A ratio far from 1 means the sent height and the depth disagree: a wrong height, or the model's
+  scale error.
 
 * **Gate.** `accept_if` ([`AcceptIf`]) gates the job. The quality report and the gate are
   defined in map.md §4.
-* **Depth consistency.** The rules are in map.md §4 (Depth consistency). A client
-  sees them as:
-  * a frame `rejected` with reason `depth_inconsistent`, its `depth_inconsistent_with` naming
-    the frames it contradicts or depended on;
-  * `quality.suspect_keyframes[]`, `{name, contradicted_by[{name, agree_ratio_keyframe,
-    agree_ratio_frame}]}`: the stored keyframes the job marked suspect;
-  * `quality.depth_pairs[]`, `{a, b, agree_ratio_ab, agree_ratio_ba, fails, outcome}`, on jobs
-    and dry runs: `outcome` is `frame_rejected`, `keyframe_suspect` or `update_rejected` for a
-    failing pair, and null for a pair that passes;
-  * `failed_checks` holding `depth_inconsistent` when the whole update is rejected. The last
-    round's decision is then reported with `applied: false` on its `depth_pairs` rows and
-    `suspect_keyframes` entries.
 * **Dry run.** `?dry_run=1` answers synchronously with a [`DryRun`] and writes nothing. It never
   waits behind fusion: it runs on the interactive lane (required once `O3` is claimed), or ahead of
   fusion on a single worker before `O3` (inference.md). It predicts with the procedure of map.md §2
@@ -314,15 +301,13 @@ With `O3-jobs` a job commits once, after fusion.
   * `features`;
   * the predicted link to the map: `map_inliers`, `predicted_status` (`registered` or
     `rejected`), `predicted_reason`;
-  * `prediction_uncertain: true` whenever the job may use the multi-view engine for
-    this frame but the dry run uses geometry alone (map.md §2, Match graph).
-    Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
-    predicted acceptance may change;
+  * `prediction_uncertain: true` for a frame that passes the checks but that the geometric engine
+    leaves unplaced, since the job may place it with the multi-view engine (map.md §2, Match graph).
+    Omit otherwise. The update's predicted acceptance may change with it and, through Repair
+    (map.md §4), the status of other frames;
   * the predicted links to its neighbours in the request: `neighbour_inliers[]`;
   * the flags `plain` and `too_close`;
   * with `predicted_reason` `duplicate`: `duplicate_of`, as in `inputs[]`;
-  * with `predicted_reason` `depth_inconsistent`: `depth_inconsistent_with`, as in
-    `inputs[]`;
   * with `predicted_reason` `too_close`: `min_distance_m` and `scene_distance_m`, as in
     `inputs[]`.
 
@@ -342,10 +327,9 @@ With `O3-jobs` a job commits once, after fusion.
 
 * **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, update_map?}` registers each frame
   against the map's current state. The map does not change unless `update_map` is true (Adding the
-  frames to the map, below). A locate frame may carry a `depth` part, with the conventions and
-  validation of an update frame's (§3): see Query depth, below. Unlike an update, locate answers
-  `invalid_request` for a frame whose image does not decode or is not its camera's size
-  (`details.field` `frames[i].image`), and for a `name` repeated in the request (`frames[i].name`).
+  frames to the map, below). Unlike an update, locate answers `invalid_request` for a frame whose
+  image does not decode or is not its camera's size (`details.field` `frames[i].image`), and for a
+  `name` repeated in the request (`frames[i].name`).
 * **Response.** [`Locate`] gives `updated_at`, `scale_source`, `scale_sigma_rel`, and one entry
   per frame, in request order:
 
@@ -353,14 +337,13 @@ With `O3-jobs` a job commits once, after fusion.
   | --- | --- |
   | `name` | The frame's name. |
   | `status` | `located` or `rejected`. |
-  | `reason` | When rejected: `no_overlap`, `few_features`, `plain` or `blur`; also `depth_inconsistent`, for a frame that sent depth (Query depth, below); otherwise null. |
+  | `reason` | When rejected: `no_overlap`, `few_features`, `plain` or `blur`; otherwise null. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. The sigmas describe the chosen hypothesis only, not the spread of rivals; they include the image-registration noise, calibrated so that `locate.sigma_containment` (evaluation.md) is met. |
   | `inlier_ratio` | The share of inliers. |
   | `ambiguity` | `{pos_m, rot_deg}` of the strongest supported rival, or null; see below. |
   | `rivals` | `[{pos_m, rot_deg, support}]`, every supported rival; empty when none. |
   | `height_consistent` | With a camera-height scale (see below): whether the located camera height agrees with the expected one within 3 sigma; null otherwise. |
   | `inlier_floor_share` | Optional. The share of the located pose's inliers that are floor points (Floor points, below); null for a turn fit, without a pose or without a map floor. |
-  | `depth_check` | Optional. Present only when the frame sent `depth`: `{pose, refused}` (Query depth, below). `pose` is `confirmed` or `untested` for the reported pose, null without a pose; `refused` counts the distinct hypotheses the depth refused, those within the rival tolerance (0.10 m and 5°) of each other counting once. Absent for a frame without depth. |
 
 * **The reported pose** is the hypothesis with the most support (Ambiguity, below), one that
   disagrees with the expected camera height ranking below every supported one that agrees
@@ -370,12 +353,13 @@ With `O3-jobs` a job commits once, after fusion.
 * **Locate sigmas.** A located pose's sigmas come from the images, the map and, on a `camera_height`
   map, the camera height, never from an estimate of where the camera is, so a client may fuse the
   answer with its own.
-  * σ_rel = hypot(scale × covariance σ, floor[depth kind]), for position and rotation
-    separately: the registration covariance sigma in map metres, and the noise floor below.
+  * σ_rel = hypot(scale × covariance σ, noise floor), for position and rotation separately: the
+    registration covariance sigma in map metres, and a noise floor of 0.15 m / 2.1° (defaults,
+    tunable in `README.md`).
   * **Reference scale.** When the located pose rests on points lifted from stored
     depth, the position sigma also holds the reference depth's scale error: hypot(σ_rel,
-    s × d), with s the `scale_sigma_rel` of the depth those points came from (the map's, or a
-    monocular keyframe's own; over the pose's inliers, the mean, a triangulated point or a depth
+    s × d), with s the `scale_sigma_rel` of the depth those points came from (the map's, or the
+    keyframe's own; over the pose's inliers, the mean, a triangulated point or a depth
     point rescaled to triangulated ones counting 0) and d the median distance from the located
     camera to its inlier points. A pose on triangulated points only has no such term. After this
     bullet and the map-sigma bullet below, σ_rel denotes the updated position and rotation
@@ -391,7 +375,7 @@ With `O3-jobs` a job commits once, after fusion.
     * The operator turns it on only after the replay evaluator, run with the switch on, passes
       both `locate.sigma_containment` and `locate.sigma_tightness_bound` (both `pos` and `rot`
       parts, evaluation.md's monocular lower-bound exemption applied, thresholds from
-      `examples/targets.json`) for the deployment's maps, scale sources and sensor setup. When
+      `examples/targets.json`) for the deployment's maps, scale sources and cameras. When
       those metrics have not been shown to pass, or a later replay fails them, the operator
       sets the switch off (`σ_rel` alone) and re-verifies before enabling it again.
     * The service never reads replay or evaluation report files (no per-map or per-machine
@@ -418,54 +402,11 @@ With `O3-jobs` a job commits once, after fusion.
          `sigma_pos_m` / √3;
       4. else the default recorded in `README.md`.
     * Such a hypothesis ranks below any height-consistent rival.
-  * Noise floors, position / rotation. These are defaults, tunable in `README.md`:
-
-    | Depth | Floor |
-    | --- | --- |
-    | with depth | 12 mm / 1.25° |
-    | without depth | 0.15 m / 2.1° |
-* **Query depth.** A frame that sends `depth` (§3) has every pose hypothesis tested, in the map's
-  metres (map.md §1, Scale), against its references' sensor depth images, with registration's depth
-  confirmation (map.md §1, Measurable pair and Depth agreement: `SENSOR_DEPTH_TOL`, `MIN_AGREEING`,
-  `DEPTH_CONFIRM_AGREEMENT`, the occlusion rule):
-  * the references taken, in order, are those carrying a sensor depth image that hold at least
-    the registration minimum of the hypothesis's inliers, most inliers first, as the
-    registration gate takes them (map.md §2, Match graph). The query's depth points at
-    the hypothesis are mapped into the reference's view and the reference's into the query's.
-    The first reference whose pair fails in either direction (at least `MIN_AGREEING` points
-    agree or contradict, fewer than `DEPTH_CONFIRM_AGREEMENT` of them agree: the failing pair of
-    map.md §4) refuses the hypothesis; the first whose pair passes both ways confirms it; a pair
-    measuring too few points either way passes the decision to the next reference. With none
-    left the hypothesis is untested;
-  * between confirmed hypotheses the depth tells which pose the scene is, as the parallax does
-    for translational twins in registration (map.md §1): each is measured against every
-    reference that decided (confirmed) one of the confirmed hypotheses, its agreement the lowest
-    ratio over the pairs' ways that measure at least `MIN_AGREEING` points (agreeing or
-    contradicting; a way measuring fewer is left out, so a reference that measures neither way
-    of the hypothesis is out of its score, which is over the references that do measure it; with
-    none it has no score and is kept), and one whose agreement falls short of the best score by more
-    than a margin (`README.md`, 0.05) is refused too;
-  * a refused hypothesis is no hypothesis: it is neither the reported pose nor a rival, nor the
-    best hypothesis that support is counted against. When every hypothesis is refused the frame
-    is `rejected` with `depth_inconsistent`: its depth contradicts the map at every pose its
-    images give;
-  * a reference without a sensor depth image (a monocular keyframe, whose depth scale is
-    estimated) tests nothing: the query depth measures no reference's scale. A scene symmetric in
-    depth too (a translational twin along a plain wall that agrees with every reference's depth,
-    a symmetric room's flip) keeps its rival: it is the accepted degenerate case of map.md §4;
-  * the query depth does not change the located pose, its sigmas (they keep the noise floors above
-    and the calibration of `locate.sigma_containment`), the floor points rule below or a turn
-    fit (placed at its keyframes' own centre, reported `untested`): it only tests hypotheses;
-  * `depth_check` reports it.
-* **Floor points.** The depth-consistency guard of registration (map.md §2,
-  Texture-aliasing guards: each inlier against the frame's own depth) does not apply to a locate
-  frame, even one that sends depth (Query depth tests whole hypotheses instead); the floor guard
-  does. With a map floor (`floor_z_m`, when the map has one), a map point
-  within max(0.06 m, 3 × hypot(`floor_sigma_m`, its height sigma)) of it is a floor point (its
-  height sigma: its depth's relative sigma, the map's `scale_sigma_rel` unless that is
-  `monocular` and a per-point noise, `README.md`, times its keyframe camera's height above the
-  floor), and
-  repeated floor texture (planks, tiles, carpet) must not place a frame alone:
+* **Floor points.** Of registration's texture-aliasing guards (map.md §2) only the floor guard
+  applies to a locate frame. With a map floor (`floor_z_m`, when the map has one), a map point
+  within max(0.06 m, 3 × hypot(`floor_sigma_m`, its height sigma)) of it is a floor point, its
+  height sigma as registration takes it. Repeated floor texture (planks, tiles, carpet) must not
+  place a frame alone:
   * the hypotheses also include a fit on the off-floor correspondences alone;
   * only a hypothesis with at least the registration minimum of off-floor inliers can be the
     reported pose; support is as below, counted against the best such hypothesis;
@@ -476,9 +417,8 @@ With `O3-jobs` a job commits once, after fusion.
     `no_overlap`.
 
   Without a map floor there are no floor points and this rule does not apply. The locate
-  index's points are lifted from each keyframe's content depth, the depth at its own scale
-  (map.md §2, Floor check: a monocular keyframe's own scale when the floor check gave it one),
-  so its floor lies at the map floor: unlike registration, which lifts at the map's k, no
+  index's points are lifted from each keyframe's depth at the scale of its content (map.md §2, Floor
+  check), so its floor lies at the map floor: unlike registration, which lifts at the map's k, no
   per-keyframe floor ratio remains.
 * **Ambiguity.** `ambiguity` is non-null whenever a supported rival hypothesis exists.
   * A rival is a pose hypothesis, other than the reported one, farther than 0.10 m or 5° from
@@ -493,7 +433,6 @@ With `O3-jobs` a job commits once, after fusion.
     `ambiguity` repeats its first entry. Rivals within 0.10 m and 5° of each other are one
     rival: only the strongest of them is listed.
 * **Reasons.**
-  * `depth_inconsistent`: the frame's depth refused every hypothesis (Query depth).
   * `few_features`: the frame has fewer keypoints than a pose needs inliers, counted as
     registration extracts them (SIFT at registration's contrast threshold, outside the
     ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
@@ -501,18 +440,12 @@ With `O3-jobs` a job commits once, after fusion.
   * `no_overlap`: the frame has enough keypoints but gets no pose.
 * **Provisional frames (required once `O3` is claimed).** Locate works against a map
   whose newest frames are still provisional, and uses them as references.
-* **Suspect keyframes.** Locate never uses a keyframe the depth-consistency limit
-  marked suspect (map.md §4) as a reference.
-* **Frames the floor check did not judge.** A keyframe with `detail`
-  `floor_not_judged` (map.md §2) stays a reference for image matching and pose, with its
-  features used and its depth not (in locate; registration's rule is map.md §2): that depth lifts no located
-  frame, gives it no keypoint depth, no depth confirmation of a candidate pose and no scale
-  evidence. A frame whose only references that carry depth are such keyframes is located as one
-  with no depth reference: from the images alone.
+* **Frames the floor check did not judge.** A keyframe with `detail` `floor_not_judged`
+  (map.md §2) stays a reference with its features; its depth lifts no point.
 * **Nothing located** is a `200` response with every frame `rejected`, not an error.
 * **Adding the frames to the map.** With `update_map: true` (default false) the request
   also starts an ordinary update (§4) of the map, with the same cameras and frames: each frame's
-  camera height, depth and mask as sent.
+  camera height and mask as sent.
   * The answer is the one locate gives without it, plus `job`: the queued [`Job`]. `job` is absent
     when `update_map` is false.
   * The job follows the update's rules alone. It takes every frame, those locate rejected
@@ -530,13 +463,17 @@ With `O3-jobs` a job commits once, after fusion.
 ## 7. Frame analysis (O7)
 
 * **Request.** `POST /api/frames/analyse {image, camera + map? | camera_id + map, depth?,
-  ignore_mask?, outputs[], labels?, labels_only?, z_band_m?, bearing_step_deg?, voxel_m?,
-  min_score?}` analyses one frame and changes nothing. It is multipart, as an update: a JSON part
-  `request` and the file parts it names. The frame's depth is read with its camera's
-  `depth_scale_m`. A `map` gives the camera of a `camera_id` and its label vocabulary (Labels,
-  below), nothing else: neither its frame, nor its scale, nor its objects. A camera whose height
-  changes is sent inline, with its `height_above_floor_m` at this image: by `camera_id` it has the
-  height stored with the map's camera.
+  depth_scale_m?, ignore_mask?, outputs[], labels?, labels_only?, z_band_m?, bearing_step_deg?,
+  voxel_m?, min_score?}` analyses one frame and changes nothing. It is multipart, as an update: a
+  JSON part `request` and the file parts it names. A `map` gives the camera of a `camera_id` and its
+  label vocabulary (Labels, below), nothing else: neither its frame, nor its scale, nor its objects.
+  A camera whose height changes is sent inline, with its `height_above_floor_m` at this image: by
+  `camera_id` it has the height stored with the map's camera.
+* **Depth image.** The optional `depth` is a 16-bit single-channel PNG of the colour image's size,
+  pixel-aligned with it (registered depth). A value times the request's `depth_scale_m` (default
+  0.001) is metres along the optical axis (z-depth), 0 no value. Another size, or a part that is not
+  a 16-bit PNG, is `invalid_request` (`details.field` `depth`). The ignore masks remove its pixels
+  as they remove the image's.
 * **Frame of the outputs.** Every output is in the **level camera frame** of the image, but for
   what is named in pixels or in the camera frame. Its origin is the camera's optical centre, z is
   up, and +x is the camera's heading (high_level_spec.md §3). Up is the gravity estimated from the

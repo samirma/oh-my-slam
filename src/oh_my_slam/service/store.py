@@ -1,14 +1,15 @@
 """Maps on disk: each map's current state (map.md §2).
 
-* ``<data>/oms/maps/<name>/map.json`` — which state is the map's (``state``, its folder's name
-  below), the instants of its first and last commits (``created_at``, ``updated_at``), the job
-  that made the last one and the counts of the map list. Replacing this file is the commit;
+* ``<data>/oms/maps/<name>/map.json`` — the schema version it was written under (``schema``), which
+  state is the map's (``state``, its folder's name below), the instants of its first and last
+  commits (``created_at``, ``updated_at``), the job that made the last one and the counts of the
+  map list. Replacing this file is the commit;
 * ``<data>/oms/maps/<name>/ids.json`` — the ids the grid gave regions, passages and frontiers
   (``nav.Ids``);
 * ``<data>/oms/maps/<name>/places.txt`` — what clients wrote on it, no part of its state
   (``places``);
 * ``<data>/oms/states/<id>/`` — a state, whole and never changed once its map names it:
-  ``state.json`` (its frames with their map-frame poses and sigmas, the similarity from the
+  ``state.json`` (``schema``, its frames with their map-frame poses and sigmas, the similarity from the
   mapper's internal frame (``anchor.Sim3``), the scale and its source, the cameras (``Camera``
   bodies as sent) with their ignore masks' digests, the counts), ``objects.json`` (its object
   records and surfaces), ``masks/<camera_id>.png``, ``mapper/`` (the mapper's map,
@@ -17,7 +18,9 @@
 A commit writes a new state's folder, then replaces ``map.json``: a service stopped at any point
 of it restarts with the old state or the new one, and deletes the folder no map names
 (``clean``). A state that a commit replaced, or whose map was deleted, stays while a read or a
-job uses it (``reading``) and is deleted when the last one ends."""
+job uses it (``reading``) and is deleted when the last one ends. A map written under another major
+schema version, or whose files are missing or damaged, keeps its files: listed, deletable, and
+``map_unreadable`` to every other use."""
 
 from __future__ import annotations
 
@@ -40,9 +43,9 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
 from oh_my_slam.core.log import get_logger
-from oh_my_slam.mapping.anchored import ENGINE, recorded_scale_sigma
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.routes import MAP_NAME
+from oh_my_slam.service.schema import SCHEMA_VERSION, same_major
 
 log = get_logger("oh_my_slam.service.store")
 
@@ -50,19 +53,9 @@ NAME = re.compile(MAP_NAME)  # matched in full: ``$`` alone would take a final n
 ROOT = "oms"  # under --data, beside what the earlier tools keep there
 MAP, IDS = "map.json", "ids.json"  # a map's files
 STATE, OBJECTS, MASKS = "state.json", "objects.json", "masks"  # a state's
-# a state's frame row's key: a frame kept at a prior its images contradict (``detail``
-# ``conflict_unsupported``, whatever its reason) makes no camera stand and no near blind disc
-# (map.md §6 "Unconfirmed frames", P30b/P30c; ``derived``) until a later job confirms it
-NO_STAND = "no_stand"
-
-
-def no_stand(conflict: bool) -> dict[str, bool]:
-    """A state's frame row's ``NO_STAND`` entry: present only on such a frame."""
-    return {NO_STAND: True} if conflict else {}
-
 
 # a state's frame row's key: a keyframe the floor check did not judge (``floor_not_judged``),
-# whose depth lifts no later frame, in registration or in locate (api.md §6, P30d; ``derived``)
+# whose depth lifts no located frame (api.md §6; ``derived``)
 DEPTH_UNUSED = "depth_unused"
 
 
@@ -73,18 +66,13 @@ def depth_unused(unjudged: bool) -> dict[str, bool]:
 
 # a state's frame row's key: the relative sigma of a monocular keyframe's own depth scale (the
 # floor check's, ``Keyframe.own_scale_sigma``), which locate's reference scale takes in place of
-# the map's (api.md §6 "Reference scale", oms/2.12; ``derived``)
+# the map's (api.md §6 "Reference scale"; ``derived``)
 OWN_SCALE_SIGMA = "depth_scale_sigma_rel"
 
 
 def own_scale_sigma(sigma: float | None) -> dict[str, float]:
     """A state's frame row's ``OWN_SCALE_SIGMA`` entry: present only on such a frame."""
     return {} if sigma is None else {OWN_SCALE_SIGMA: round(sigma, 5)}
-
-
-# a state's ``bounds_of``: its ``bounds_m`` is ``cloud_box`` of the map's cloud. An earlier one has
-# no such key and its box covers the keyframe cameras too: it is not served (``app.Api.get_map``)
-BOUNDS_OF_CLOUD = "cloud"
 
 
 def cloud_box(xyz: NDArray[Any]) -> dict[str, list[float]]:
@@ -125,17 +113,6 @@ def clone_tree(src: Path, dst: Path) -> None:
     if subprocess.run(["cp", "-c", "-R", str(src), str(dst)], capture_output=True).returncode:
         shutil.rmtree(dst, ignore_errors=True)
         shutil.copytree(src, dst, symlinks=True)
-
-
-def read_scale(d: dict[str, Any]) -> dict[str, Any]:
-    """``d`` (a state, a job record) with its ``scale_sigma_rel`` as it reads now: a
-    ``monocular`` scale reads the constant, also when it was stored before oms/2.12 as the
-    nominal one (map.md §1). The one place reads of a stored scale go through; the stored file
-    is never rewritten."""
-    if d.get("scale_source") is not None and d.get("scale_sigma_rel") is not None:
-        d["scale_sigma_rel"] = recorded_scale_sigma(str(d["scale_source"]),
-                                                    d["scale_sigma_rel"])
-    return d
 
 
 @dataclass
@@ -179,8 +156,10 @@ class State:
 
     def objects(self) -> dict[str, Any]:
         """Its object records and surfaces as committed (``ObjectMap.records``)."""
-        out: dict[str, Any] = json.loads((self.dir / OBJECTS).read_text())
-        return out
+        try:
+            return _json(self.dir / OBJECTS)
+        except ValueError as exc:
+            raise _unreadable(self.map) from exc
 
     def header(self) -> dict[str, Any]:
         """What every answer about the map says of the state it comes from."""
@@ -214,13 +193,22 @@ class Store:
             d.mkdir(parents=True, exist_ok=True)
 
     def clean(self) -> None:
-        """At the service's start: what a stopped one left in ``work``, and the states no map
-        names (replaced ones still in use then, those of a commit that did not end)."""
+        """At the service's start: delete what a stopped one left in ``work``, and the states no
+        map names (replaced ones still in use then, those of a commit that did not end), and log
+        each map that is ``map_unreadable``. While a map's file does not name its state, no
+        state is deleted: it may be that map's."""
         shutil.rmtree(self.work, ignore_errors=True)
         self.work.mkdir(parents=True, exist_ok=True)
-        named = {m.get("state") for m in self.committed().values()}
+        maps = self.committed()
+        for name in maps:
+            try:
+                with self.reading(name) as state:
+                    state.objects()
+            except ApiError:
+                log.warning("map %s was not read: its files stay until it is deleted", name)
+        named = {m.get("state") for m in maps.values()}
         for d in self.states.iterdir():
-            if d.name not in named:
+            if d.name not in named and None not in named:
                 shutil.rmtree(d, ignore_errors=True)
 
     # -- maps ----------------------------------------------------------------------------------
@@ -233,37 +221,45 @@ class Store:
         return {p.name for p in self.maps.iterdir()} if self.maps.is_dir() else set()
 
     def meta(self, name: str) -> dict[str, Any] | None:
-        """The map's ``map.json``, None without such a map. A disk may ignore case (macOS):
-        ``HOME`` then opens the folder of ``home``, which is another map's."""
+        """The map's ``map.json``, None without such a map; what one of another format or a
+        damaged one does not say of the map list (its instants, the counts) comes from its
+        file's time, and 0. A disk may ignore case (macOS): ``HOME`` then opens the folder of
+        ``home``, which is another map's."""
+        path = self.dir(name) / MAP
         try:
-            out: dict[str, Any] = json.loads((self.dir(name) / MAP).read_text())
+            written = utc(path.stat().st_mtime)
+            got = _json(path)
         except (FileNotFoundError, NotADirectoryError):
             return None
-        return out if name in self.names() else None
+        except ValueError:
+            got = {}
+        if name not in self.names():
+            return None
+        at = got.get("created_at", written)
+        return {"created_at": at, "updated_at": at, "frames": 0, "objects": 0, **got}
 
     def require(self, name: str, created_at: str | None = None) -> dict[str, Any]:
-        """The map's ``map.json``; ``map_not_found`` without a commit, or when the map is not
-        the one made at ``created_at`` (deleted, then made again under its name);
-        ``map_unreadable`` for a map with versions that the start could not even list
-        (``adopt``): an update must not begin another one over its files."""
+        """The map's ``map.json``; ``map_not_found`` without one, or when the map is not the one
+        made at ``created_at`` (deleted, then made again under its name); ``map_unreadable`` for
+        a map written under another major schema version, or damaged."""
         meta = self.meta(name)
-        if meta is not None and meta.get("latest_version") and not meta.get("updated_at"):
-            raise _unreadable(name)
-        if meta is None or not meta.get("updated_at"):
+        if meta is None:
             raise ApiError("map_not_found", f"no map named {name!r}: an update creates it "
                            f"(POST /api/maps/{name}/updates)", {"map": name})
+        if not same_major(meta):
+            raise _unreadable(name)
         if created_at is not None and meta["created_at"] != created_at:
             raise ApiError("map_not_found", f"the map {name!r} made at {created_at} was deleted; "
                            "another one has its name now", {"map": name})
         return meta
 
     def committed(self) -> dict[str, dict[str, Any]]:
-        """The ``map.json`` of every map that has a commit, ascending by name; a map in a format
-        the service no longer reads included."""
+        """The ``map.json`` of every map, ascending by name, the ``map_unreadable`` ones
+        included."""
         out = {}
         for name in sorted(n for n in self.names() if NAME.fullmatch(n)):
-            meta = self.meta(name)  # None: a scratch entry, or deleted meanwhile
-            if meta is not None and meta.get("updated_at"):
+            meta = self.meta(name)  # None: a first commit under way, or deleted meanwhile
+            if meta is not None:
                 out[name] = meta
         return out
 
@@ -284,10 +280,10 @@ class Store:
         """The map's current state, kept until the caller ends, whatever is committed or deleted
         meanwhile (map.md §2 Reads): reading which one it is and taking it are one step, with
         ``take``, when given, called on the map's folder (it opens a file there: ``places``).
-        ``map_not_found``, or ``map_unreadable`` for a map in a format the service no longer
-        reads."""
+        ``map_not_found``, or ``map_unreadable`` for a map in a format the service does not
+        read."""
         with self._lock:
-            sid = str(self.require(name).get("state"))
+            sid = str(self.require(name)["state"])
             if take is not None:
                 take(self.dir(name))
             self._holds[sid] = self._holds.get(sid, 0) + 1
@@ -319,12 +315,12 @@ class Store:
     def _load(self, name: str, sid: str) -> State:
         d = self.states / sid
         try:
-            record: dict[str, Any] = json.loads((d / STATE).read_text())
-        except FileNotFoundError:
+            record = _json(d / STATE)
+        except (OSError, ValueError):
             record = {}
-        if record.get("engine") != ENGINE:
+        if not (same_major(record) and (d / OBJECTS).is_file() and (d / "mapper").is_dir()):
             raise _unreadable(name)
-        return State(name, d, read_scale(record))
+        return State(name, d, record)
 
     def is_current(self, state: State) -> bool:
         return (self.meta(state.map) or {}).get("state") == state.id
@@ -368,10 +364,9 @@ class Store:
         mapper.rename(state.mapper)
         atomic_write_json(d / OBJECTS, objects)
         state.record = {
-            **state.record, "cameras": {**old.get("cameras", {}), **cameras},
-            "masks": {**old.get("masks", {}), **{c: digest for c, (digest, _) in masks.items()}},
-            # what the map's first update found (map.md §1), for good
-            "prior_gravity": state.record.get("prior_gravity") or old.get("prior_gravity")}
+            "schema": SCHEMA_VERSION, **state.record,
+            "cameras": {**old.get("cameras", {}), **cameras},
+            "masks": {**old.get("masks", {}), **{c: digest for c, (digest, _) in masks.items()}}}
         _tell(self.preparing, state, base)
         at = commit_instant(old.get("updated_at"))
         state.record.update(created_at=old.get("created_at", at), updated_at=at)
@@ -423,6 +418,14 @@ class Store:
         _tell(self.dropped, sid)
 
 
+def _json(path: Path) -> dict[str, Any]:
+    """The JSON object in a file; ``ValueError`` when it holds none."""
+    out = json.loads(path.read_bytes())
+    if not isinstance(out, dict):
+        raise ValueError(f"{path.name} holds no JSON object")
+    return out
+
+
 def _unreadable(name: str) -> ApiError:
     return ApiError("map_unreadable", f"map {name!r} is stored in a format this service "
                     "does not read: delete it and send its images again", {"map": name})
@@ -431,9 +434,9 @@ def _unreadable(name: str) -> ApiError:
 def map_entry(state: State) -> dict[str, Any]:
     """The ``map.json`` that makes ``state`` its map's."""
     r = state.record
-    return {"state": state.id, "created_at": r["created_at"], "updated_at": r["updated_at"],
-            "job_id": r.get("job_id"), "frames": len(r["frames"]),
-            "objects": int(r.get("objects") or 0)}
+    return {"schema": SCHEMA_VERSION, "state": state.id, "created_at": r["created_at"],
+            "updated_at": r["updated_at"], "job_id": r["job_id"], "frames": len(r["frames"]),
+            "objects": r["objects"]}
 
 
 def _tell(listeners: list[Callable[..., None]], *args: Any) -> None:

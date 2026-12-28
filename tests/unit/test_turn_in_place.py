@@ -1,6 +1,5 @@
-"""Regression (round-5 replay of d5a3ee6): a first update without priors that turns in place,
-its camera 10 cm ahead of the robot's axis, mono or with depth, by either engine of camera-only
-frames, commits: nothing rejected, no ``rotation_inconsistent``, and its committed rotations
+"""Regression (round-5 replay of d5a3ee6): a first update that turns in place, its
+camera 10 cm ahead of the robot's axis, mono or with depth, by either engine, commits: nothing rejected, no ``rotation_inconsistent``, and its committed rotations
 are the true ones (map.md §1, §4)."""
 
 from __future__ import annotations
@@ -22,13 +21,12 @@ from tests.unit.test_service_register_ma import ma_frames
 
 @pytest.mark.parametrize("engine", ["mapanything", "geometric"])
 @pytest.mark.parametrize(("depth", "step"), [(False, 15.0), (True, 25.0)])
-def test_a_turn_in_place_without_priors_commits(client: Client,  # noqa: F811
-                                                monkeypatch: pytest.MonkeyPatch, engine: str,
-                                                depth: bool, step: float) -> None:
+def test_a_turn_in_place_commits(client: Client, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+                                 engine: str, depth: bool, step: float) -> None:
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, engine)
     poses = [base_pose(step * k) for k in range(8)]
     make = ma_frames if engine == "mapanything" else frames_for
-    fr, files = make(client, poses, trust=None, depth=depth, height_above_floor_m=0.5)
+    fr, files = make(client, poses, depth=depth, height_above_floor_m=0.5)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed", job["quality"]
     assert job["quality"]["failed_checks"] == []

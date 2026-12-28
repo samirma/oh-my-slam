@@ -38,8 +38,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 import pytest
+from PIL import Image
 from starlette.testclient import TestClient
 
+from oh_my_slam.mapping import checks
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.backend import Cloud
 from oh_my_slam.service.derived import Derived
@@ -52,7 +54,7 @@ from tests.fakes.service import (
     FakeBackend,
     FakeInference,
     multipart,
-    placed_at_priors,
+    placed_at_truth,
     pose,
     textured,
 )
@@ -69,6 +71,14 @@ LABEL = "<b>cup</b><i>x</i>"  # an object label that holds markup: shown as text
 SELECT_RGB = (0x5A, 0xD1, 0xFF)  # the plan view's selection colour (plan.mjs PALETTE.select)
 IMAGE_RGB = (0x00, 0xFF, 0x00)  # the input image's colour, no other mark's (plan.mjs PALETTE.image)
 LAST_RGB = (0x22, 0xD3, 0xEE)  # a last camera's (PALETTE.last)
+
+
+def sharp_images() -> Iterator[bytes]:
+    """The images of ``textured`` well above the blur check's limit: some lie at it."""
+    for image in map(textured, itertools.count()):
+        rgb = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"))
+        if checks.measure(rgb).sharpness > 1.05 * checks.BLUR_SHARPNESS:
+            yield image
 
 
 def objects(backend: FakeBackend) -> None:
@@ -110,13 +120,14 @@ class Site:
         self.store = store
         self.url = url
         self.n = 0
+        self.images = sharp_images()
         self.shots: dict[tuple[str, str], bytes] = {}  # (map, frame name) -> the image committed
 
     def commit(self, name: str, names: list[str], poses: list[Any] | None = None,
                cameras: list[str] | None = None, timeout: float = 30) -> dict[str, Any]:
-        """One update of map ``name`` with frames named ``names`` (at ``poses``, else the four
-        of ``POSES`` in turn) sent as metric priors, each by its one of ``cameras``, else all by
-        one, waited for."""
+        """One update of map ``name`` with frames named ``names``, which the double places at
+        ``poses``, else at the four of ``POSES`` in turn, each by its one of ``cameras``, else
+        all by one, waited for."""
         by = cameras or ["cam"] * len(names)
         frames: list[dict[str, Any]] = []
         files: dict[str, bytes] = {}
@@ -124,9 +135,8 @@ class Site:
             i = self.n
             self.n += 1
             T = POSES[i % 4] if poses is None else poses[k]
-            files[f"img{i}"] = self.shots[name, frame] = self.backend.add(textured(i), T)
-            frames.append({"name": frame, "image": f"img{i}", "camera_id": by[k],
-                           "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
+            files[f"img{i}"] = self.shots[name, frame] = self.backend.add(next(self.images), T)
+            frames.append({"name": frame, "image": f"img{i}", "camera_id": by[k]})
         data, ctype = multipart({"cameras": dict.fromkeys(by, CAMERA), "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
@@ -179,7 +189,7 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     with pytest.MonkeyPatch.context() as mp, TestClient(app) as http:
-        placed_at_priors(mp)  # these random textures share no feature
+        placed_at_truth(mp)  # these random textures share no feature
         listed_objects(mp, backend)
         s = Site(http, backend, store, f"http://127.0.0.1:{port}", jobs)
         build(s)
@@ -510,8 +520,6 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
         site: Site, page: Page) -> None:
     """The plan view at the image's own size (one image pixel a screen pixel): there the image's
     outline (2 px, Pillow) and the overlay (the selection colour) share their sides within 2 px."""
-    from PIL import Image
-
     colour = tuple(site.http.get("/api/maps/shop/objects").json()["objects"][0]["color"])
     pg = page.open(f"{site.url}/ui/" + frag(  # no last camera: its colour is near the selection's
         map="shop", view="plan", select="object:3", last_camera="off"))
@@ -553,9 +561,9 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
 
 
 def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = None,
-                 prior: dict[str, Any] | None = None, add: bool = False) -> None:
+                 add: bool = False) -> None:
     """Locate ``image`` (query.jpg, else each by its file name) in the map chosen, through the
-    dialog, with ``prior`` by file name; the page has answered on return."""
+    dialog; the page has answered on return."""
     images = image if isinstance(image, dict) else {"query.jpg": image}
     until(pg, "window.omsConsole && omsConsole.health "
               "&& !document.getElementById('locate-image').disabled")
@@ -567,11 +575,6 @@ def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = No
     pg.locator(f"[data-key='form-name-{len(images) - 1}']").wait_for()
     if name is not None:
         pg.fill("[data-key='form-name-0']", name)
-    if prior is not None:
-        pg.set_input_files("[data-key='form-priors']", {
-            "name": "priors.json", "mimeType": "application/json",
-            "buffer": json.dumps(prior).encode()})
-        pg.locator("[data-key='form-priors-remove']").wait_for()
     if add:
         option.check()
     until(pg, "!document.querySelector('[data-key=\"form-send\"]').disabled")
@@ -582,8 +585,6 @@ def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = No
 def marks(pg: Any, key: str, rgb: tuple[int, int, int] = IMAGE_RGB) -> Any:
     """Where the canvas ``key`` shows a camera's colour, the input image's or ``rgb`` (its page
     pixels, labels included)."""
-    from PIL import Image
-
     png = pg.locator(f"canvas[data-key='{key}']").screenshot()
     return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), rgb, 40)
 
@@ -760,19 +761,19 @@ def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         return infer(*args, **kwargs)
 
     monkeypatch.setattr(site.backend, "infer", slow)
-    # the mapper double registers a frame at its prior: a prior 4 cm off tells the job's pose
-    # from the located one, which is the image's true pose
     images = {"first.jpg": site.shots["loft", "loft-c"], "query.jpg": site.shots["loft", "loft-b"]}
-    priors = {}
-    for n, image in images.items():
+    # the double turns the images 2.5 degrees from where the map locates them, which tells the job's
+    # poses from the located ones: beyond a pose duplicate (api.md §4), within the rotation limits
+    # (map.md §4)
+    turn = pose(2.5, 0, 0)[:3, :3] @ pose(0, 0, 0)[:3, :3].T
+    for image in images.values():
         T = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
-        T[0, 3] += 0.04
-        priors[n] = {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05,
-                     "sigma_rot_deg": 2}
+        T[:3, :3] = turn @ T[:3, :3]
+        site.backend.add(image, T)
     before = site.updated_at("loft")
     pg = page.open(f"{site.url}/ui/" + frag(map="loft", view="plan"))
     try:
-        locate_image(pg, images, add=True, prior=priors)
+        locate_image(pg, images, add=True)
         panel = pg.locator("#side .image-panel")
         panel.get_by_text("The image is also being added to the map").wait_for()
         located = poses_shown(pg)
@@ -1036,8 +1037,6 @@ def walled(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
 
 
 def test_in_3d_a_camera_behind_a_wall_is_seen_through_it_fainter(walled: Site, page: Page) -> None:
-    from PIL import Image
-
     pg = page.open(f"{walled.url}/ui/" + frag(map="wall", view="3d"))
     until(pg, "omsConsole.lastCameras.length === 1 && omsConsole.view3d && omsConsole.view3d.vp")
     T = pg.evaluate("() => omsConsole.lastCameras[0].pose.T")

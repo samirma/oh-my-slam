@@ -652,12 +652,12 @@ def client(_client: Client, engine: me.Engine) -> Iterator[Client]:  # noqa: F81
 
 
 def test_the_engine_takes_the_place_of_mapanything(client: Client) -> None:
-    """A new camera-only map: joint calls of up to 6 views in capture order, the later ones
+    """A new map: joint calls of up to 6 views in capture order, the later ones
     overlapping the map through 3 anchors; the frames say which engine placed them."""
     assert prior_first.none_engine() == NAME and prior_first.multiview_none()
     client.backend.mv_scale = 0.4  # its unit is its own
     poses = [base_pose(4.0 * k, 0.15 * k - 0.6) for k in range(9)]
-    fr, files = ma_frames(client, poses, trust=None, depth=False)
+    fr, files = ma_frames(client, poses, depth=False)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed", job
     assert [i["status"] for i in job["inputs"]] == ["registered"] * 9
@@ -674,7 +674,7 @@ def test_the_engine_takes_the_place_of_mapanything(client: Client) -> None:
     assert "multiview_test-joint" in job["timings_s"]
     assert "multiview_mapanything" not in job["timings_s"]
     # a dry run calls no joint engine and says that its answer for such a frame is a guess
-    nf, nfiles = ma_frames(client, [base_pose(4.0, 0.0)], tag="n", trust=None, depth=False)
+    nf, nfiles = ma_frames(client, [base_pose(4.0, 0.0)], tag="n", depth=False)
     out = dry(client, "m", nf, nfiles)
     assert out["frames"][0]["prediction_uncertain"] and len(client.backend.joint_calls) == 2
 
@@ -696,7 +696,7 @@ def test_the_sky_of_an_engine_s_view_has_no_depth(client: Client,
     monkeypatch.setattr(client.backend, "infer", under_the_sky)
     for tag, x, first in (("a", 0.0, True), ("b", 0.3, False)):
         fr, files = ma_frames(client, [base_pose(2.0 * k, x + 0.1 * k) for k in range(3)],
-                              tag=tag, trust=None, depth=False)
+                              tag=tag, depth=False)
         job = client.update("m", fr, files, cameras={"cam": CAM})
         assert job["state"] == "committed", job
         assert asked == [first] * 3  # one inference a photo, the origin's among them
@@ -723,8 +723,7 @@ def test_a_post_before_the_lens_is_no_part_of_the_wall() -> None:
 def test_mapanything_takes_over_from_a_failed_engine(client: Client,
                                                      caplog: pytest.LogCaptureFixture) -> None:
     client.backend.joint_error = register_ma.JointFailedError("missing (test)")
-    fr, files = ma_frames(client, [base_pose(0, 0.2 * k - 0.4) for k in range(4)], trust=None,
-                          depth=False)
+    fr, files = ma_frames(client, [base_pose(0, 0.2 * k - 0.4) for k in range(4)], depth=False)
     with caplog.at_level("WARNING"):
         job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed" and client.backend.mv_calls
@@ -736,7 +735,7 @@ def test_mapanything_takes_over_from_a_failed_engine(client: Client,
 
 def test_focal_warnings_say_when_the_engine_disagrees_with_the_calibration(
         client: Client) -> None:
-    """api.md §4 (oms/2.23): one warning per camera, on the job, its record and a rejected job,
+    """api.md §4: one warning per camera, on the job, its record and a rejected job,
     never in the job list; nothing else changes."""
     from oh_my_slam.service.jobs import Job
 
@@ -747,7 +746,7 @@ def test_focal_warnings_say_when_the_engine_disagrees_with_the_calibration(
     text = json.loads((me.MANIFESTS / f"{NAME}.json").read_text())
     (me.MANIFESTS / f"{NAME}.json").write_text(json.dumps({**text, "max_views": 12}))
     poses = [base_pose(4.0 * k, 0.15 * k - 0.6) for k in range(9)]
-    fr, files = ma_frames(client, poses, trust=None, depth=False)
+    fr, files = ma_frames(client, poses, depth=False)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed"
     (w,) = job["focal_warnings"]
@@ -798,8 +797,7 @@ def test_failed_calls_and_retries_count_in_the_job_s_seconds(client: Client,
     monkeypatch.setattr(client.backend, "geometry_views", oom)
     text = json.loads((me.MANIFESTS / f"{NAME}.json").read_text())
     (me.MANIFESTS / f"{NAME}.json").write_text(json.dumps({**text, "max_views": 12}))
-    fr, files = ma_frames(client, [base_pose(0, 0.1 * k - 0.5) for k in range(10)], trust=None,
-                          depth=False)
+    fr, files = ma_frames(client, [base_pose(0, 0.1 * k - 0.5) for k in range(10)], depth=False)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "failed" and job["error"]["code"] == "out_of_memory"
     assert job["timings_s"]["multiview_test-joint"] >= 0.1  # halved, called again
@@ -861,7 +859,7 @@ def test_a_cancelled_job_starts_no_other_engine(client: Client, monkeypatch: pyt
         raise register_ma.JointFailedError("cancelled")
 
     monkeypatch.setattr(client.backend, "joint_views", cancel)
-    fr, files = ma_frames(client, [base_pose(0, 0.0), base_pose(0, 0.3)], trust=None, depth=False)
+    fr, files = ma_frames(client, [base_pose(0, 0.0), base_pose(0, 0.3)], depth=False)
     job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "cancelled" and not client.backend.mv_calls
 
@@ -881,8 +879,7 @@ def test_a_cancelled_job_starts_no_further_mapanything_call(
         return got
 
     monkeypatch.setattr(client.backend, "geometry_views", geometry)
-    fr, files = ma_frames(client, [base_pose(0, 0.3 * k) for k in range(4)], trust=None,
-                          depth=False)
+    fr, files = ma_frames(client, [base_pose(0, 0.3 * k) for k in range(4)], depth=False)
     assert client.update("m", fr, files, cameras={"cam": CAM})["state"] == "cancelled"
     assert len(calls) == 1
 

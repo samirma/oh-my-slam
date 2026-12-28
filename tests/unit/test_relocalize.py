@@ -74,30 +74,25 @@ def test_a_frame_near_a_keyframe_is_located_with_sigmas_from_its_fit(
     noisy = rl.locate(_query(T, P, D, noise=2.0), idx)
     assert noisy.sigma_pos_m is not None and noisy.sigma_pos_m >= o.sigma_pos_m
     # without the noise floors the fit's own covariance shows: noisier, looser
-    monkeypatch.setenv("OH_MY_SLAM_SIGMA_FLOORS", '{"depth/none": [0, 0]}')
+    monkeypatch.setenv("OH_MY_SLAM_SIGMA_FLOORS", '{"depth": [0, 0]}')
     a = rl.locate(_query(T, P, D), idx)
     b = rl.locate(_query(T, P, D, noise=2.0), idx)
     assert a.sigma_pos_m is not None and b.sigma_pos_m is not None
     assert b.sigma_pos_m > a.sigma_pos_m
     assert o.inlier_ratio is not None and o.inlier_ratio > 0.9
-    assert o.consistent_with_prior is None
 
 
 def test_locate_sigmas_are_image_only_and_the_map_sigma_is_a_switch(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """api.md §6 "Locate sigmas": trust class none, the prior never changes them; the
-    reference keyframes' map sigma joins only with ``OH_MY_SLAM_LOCATE_MAP_SIGMA``."""
+    """api.md §6 "Locate sigmas": the images' own; the reference keyframes' map sigma joins only
+    with ``OH_MY_SLAM_LOCATE_MAP_SIGMA``."""
     P, D = _scene()
     idx = rl.Index([_kf("a", A, P, D, sigma=0.05),
                     _kf("b", rooms.camera(0.3, 0.2, 1.0, -8.0, -10.0), P, D, sigma=0.05)])
     T = rooms.camera(0.15, 0.1, 1.05, -4.0, -12.0)
     monkeypatch.delenv(sigmas.LOCATE_MAP_SIGMA_ENV, raising=False)
     bare = rl.locate(_query(T, P, D), idx)
-    with_prior = rl.locate(_query(T, P, D, prior=T.copy(), prior_sigma_pos_m=0.01,
-                                  prior_sigma_rot_deg=0.5), idx)
-    assert bare.located and with_prior.located
-    assert (with_prior.sigma_pos_m, with_prior.sigma_rot_deg) == (bare.sigma_pos_m,
-                                                                  bare.sigma_rot_deg)
+    assert bare.located
     assert bare.sigma_pos_m is not None and bare.sigma_pos_m < 0.05  # not the keyframes' 5 cm
     monkeypatch.setenv(sigmas.LOCATE_MAP_SIGMA_ENV, "1")
     combined = rl.locate(_query(T, P, D), idx)
@@ -117,7 +112,7 @@ def test_locate_sigmas_are_image_only_and_the_map_sigma_is_a_switch(
         sigmas.locate_map_sigma()
 
 
-def test_a_symmetric_twin_makes_the_pose_ambiguous_and_the_prior_picks() -> None:
+def test_a_symmetric_twin_makes_the_pose_ambiguous() -> None:
     P, D = _scene()
     S = _rz(180.0, np.array([2.75, 0.0, 0.0]))
     twin = _apply(S, P)
@@ -129,29 +124,12 @@ def test_a_symmetric_twin_makes_the_pose_ambiguous_and_the_prior_picks() -> None
     assert o.ambiguity["pos_m"] == pytest.approx(
         float(np.linalg.norm(T[:3, 3] - (S @ T)[:3, 3])), abs=0.05)
     assert o.rivals and o.rivals[0]["support"] <= 1.0
-    for prior in (T, S @ T):
-        p = rl.locate(_query(T, P, D, prior=prior), idx)
-        assert p.T is not None and rl.pose_distance(p.T, prior)[0] < 0.05
-        assert p.consistent_with_prior is True and p.ambiguity is not None
-    # the camera's height picks too, when the twin is not at the same height
+    # the camera's height picks when the twin is not at the same height
     Sz = _rz(180.0, np.array([2.75, 0.0, 0.0]), dz=0.5)
     idx2 = rl.Index([_kf("a", A, P, D), _kf("twin", Sz @ A, _apply(Sz, P), D)])
     for z, want in ((1.0, T), (1.5, Sz @ T)):
         h = rl.locate(_query(T, P, D, camera_z=z), idx2)
         assert h.T is not None and rl.pose_distance(h.T, want)[0] < 0.05
-
-
-def test_a_prior_far_from_every_hypothesis_is_a_prior_conflict() -> None:
-    """No supported hypothesis within 3 x the prior's sigmas: rejected prior_conflict, not
-    located with consistent_with_prior false (api.md §6)."""
-    P, D = _scene()
-    idx = rl.Index([_kf("a", A, P, D)])
-    far = A.copy()
-    far[0, 3] += 1.0
-    o = rl.locate(_query(A, P, D, prior=far), idx)
-    assert not o.located and o.reason == "prior_conflict"
-    wide = rl.locate(_query(A, P, D, prior=far, prior_sigma_pos_m=0.5), idx)
-    assert wide.located and wide.consistent_with_prior is True and wide.reason is None
 
 
 def test_keyframes_from_one_spot_place_a_turn_without_depth() -> None:
@@ -198,7 +176,7 @@ def test_no_overlap_and_few_matches() -> None:
     assert rl.Index([]).votes(D).size == 0
 
 
-def test_many_keyframes_are_matched_by_votes_and_the_prior() -> None:
+def test_many_keyframes_are_matched_by_votes() -> None:
     P, D = _scene()
     rng = np.random.default_rng(3)
     others = []
@@ -210,9 +188,6 @@ def test_many_keyframes_are_matched_by_votes_and_the_prior() -> None:
                                   Pi.astype(np.float32), 0.01, 0.1))
     idx = rl.Index([*others, _kf("a", A, P, D)])
     assert len(idx.keyframes) - 1 in rl.candidates(_query(A, P, D), idx)
-    prior = rooms.camera(-15.0, 0.0, 1.0, 0.0)
-    chosen = rl.candidates(_query(A, P, D, prior=prior), idx)
-    assert len(chosen) > rl.TOP_K or any(i < len(others) for i in chosen)
     assert rl.locate(_query(A, P, D), idx).located
 
 
@@ -246,8 +221,7 @@ def test_helpers() -> None:
 
 
 def test_choosing_and_rivals() -> None:
-    """``choose``: supported hypotheses only; with a prior the nearest within 3 prior sigmas, else
-    none; without, the best-supported at the camera's height. ``rivals_of``: every supported
+    """``choose``: supported hypotheses only, the best-supported at the camera's height. ``rivals_of``: every supported
     hypothesis beyond 0.10 m or 5 deg, whatever it explains, strongest first, a repeat of a
     stronger rival listed once."""
     def at(x: float, deg: float = 0.0) -> np.ndarray:
@@ -258,29 +232,12 @@ def test_choosing_and_rivals() -> None:
     poses = [at(0.0), at(1.0), at(0.05), at(2.0), at(1.02)]
     inl = [100, 60, 90, 20, 50]
     q = rl.Query(np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8), K, 320, 240)
-    assert rl.choose(q, poses, inl) == 0 and rl.prior_distance(q, A) == 0.0
-    assert rl.within_prior(q, A)
+    sig = [(0.01, 3.0)] * len(poses)
+    assert rl.choose(q, poses, inl, sig) == 0
     q.camera_z = 0.0
     lifted = [at(0.0), at(1.0)]
     lifted[0][2, 3] = 1.0  # the best is off the camera's height: the other is level
-    assert rl.choose(q, lifted, [100, 60]) == 1
-    q.prior, q.prior_sigma_pos_m, q.prior_sigma_rot_deg = at(0.9), 0.05, 2.0
-    assert rl.choose(q, poses, inl) == 1  # 1.0 is 2 sigmas off; 1.02 is farther
-    q.prior = at(2.0)
-    assert rl.choose(q, poses, inl) is None  # the only one there has support 0.2
-    q.prior = at(0.0, 10.0)
-    assert rl.choose(q, poses, inl) is None  # turned 10 deg: beyond 3 x 2 deg
-    # the combined bound (api.md §4, §6): 3 x sqrt(sigma_prior^2 + sigma_hypothesis^2), each
-    # hypothesis's own calibrated sigma; 10 deg off a 2 deg prior is within 3 x hypot(2, 3)
-    sig = [(0.01, 3.0)] * len(poses)
-    assert rl.choose(q, poses, inl, sig) == 0
-    assert rl.within_prior(q, at(0.0, 10.0), (0.01, 3.0))
-    assert not rl.within_prior(q, at(0.3, 10.0), (0.01, 3.0))  # 0.3 m: beyond 3 x hypot(.05,.01)
-    assert rl.within_prior(q, at(0.3, 10.0), (0.01, 3.0), position=False)
-    # ranked over the combined sigmas: a loose hypothesis farther off can be nearer
-    q.prior = at(0.0)
-    near = rl.prior_distance(q, at(0.1), (0.5, 1.0))
-    assert near < rl.prior_distance(q, at(0.05), (0.0, 1.0))
+    assert rl.choose(q, lifted, [100, 60], sig[:2]) == 1
     rivals = rl.rivals_of(poses[0], poses[1:], inl[1:], 100)
     assert [r["support"] for r in rivals] == [0.6]  # 0.05 m is the pose; 1.02 repeats 1.0
     assert rivals[0]["pos_m"] == pytest.approx(1.0) and rivals[0]["rot_deg"] == 0.0
@@ -356,12 +313,10 @@ def test_an_implausible_solve_is_not_located(monkeypatch: pytest.MonkeyPatch) ->
     assert not o.located
 
 
-def test_repeated_rooms_with_noisy_keyframes_are_flagged_and_the_prior_picks() -> None:
+def test_repeated_rooms_with_noisy_keyframes_are_flagged() -> None:
     """Three copies of one structure 4 m apart (a house of repeated rooms), the frame's own copy
-    mapped by one keyframe, the others by two, every keyframe 2 cm / 0.5 deg off: without a prior
-    the pose may be any copy, and the others are its rivals (never silent); with a prior the copy
-    that agrees with it is picked although it has less support, and a prior that no hypothesis
-    agrees with is a prior conflict."""
+    mapped by one keyframe, the others by two, every keyframe 2 cm / 0.5 deg off: the pose
+    may be any copy, and the others are its rivals (never silent)."""
     P, D = _scene(n=500)
     rng = np.random.default_rng(4)
 
@@ -387,12 +342,6 @@ def test_repeated_rooms_with_noisy_keyframes_are_flagged_and_the_prior_picks() -
     assert [r["support"] for r in o.rivals] == sorted((r["support"] for r in o.rivals),
                                                       reverse=True)
     assert all(0.25 <= r["support"] <= 1.0 for r in o.rivals)
-    p = rl.locate(_query(T, P, D, prior=T), idx)
-    assert p.T is not None and rl.pose_distance(p.T, T)[0] < 0.1 and p.consistent_with_prior
-    lost = T.copy()
-    lost[0, 3] += 2.0  # a prior 2 m off every copy
-    q = rl.locate(_query(T, P, D, prior=lost), idx)
-    assert q.T is None and q.reason == "prior_conflict"
 
 
 def test_a_weak_twin_neither_flags_nor_widens() -> None:
@@ -408,44 +357,13 @@ def test_a_weak_twin_neither_flags_nor_widens() -> None:
     assert o.sigma_pos_m is not None and o.sigma_pos_m < 0.05
 
 
-def test_a_turn_with_a_prior_picks_its_hypothesis_or_conflicts() -> None:
-    P, D = _scene(n=800)
-    C = np.array([0.0, 0.0, 1.0])
-    a = _kf("a", rooms.camera(*C, 0.0, -10.0), P, D, depth=False)
-    T90 = rooms.camera(*C, 90.0, -10.0)
-    b = rl.Keyframe("b", T90, K, a.uv, a.desc, a.xyz, 0.01, 0.1)  # sees the same, turned 90 deg
-    T = rooms.camera(*C, 3.0, -10.0)
-    for want in (T, _rz(90.0, C) @ T):
-        o = rl.locate(_query(T, P, D, prior=want), rl.Index([a, b]))
-        assert o.located and o.method == "turn" and o.T is not None
-        assert rl.pose_distance(o.T, want)[1] < 2.0 and o.consistent_with_prior is True
-        assert o.ambiguity is not None and o.rivals[0]["rot_deg"] == pytest.approx(90.0, abs=2.0)
-    o = rl.locate(_query(T, P, D, prior=_rz(45.0, C) @ T), rl.Index([a, b]))
-    assert not o.located and o.reason == "prior_conflict"
-
-
-def test_a_refinement_that_leaves_the_prior_keeps_the_solve(monkeypatch: pytest.MonkeyPatch
-                                                             ) -> None:
-    P, D = _scene()
-    idx = rl.Index([_kf("a", A, P, D)])
-
-    def away(h: rl.Hypothesis, *a: object) -> tuple[rl.Hypothesis, None]:
-        T = h.T.copy()
-        T[0, 3] += 1.0
-        return rl.Hypothesis(T, h.inliers, h.mask), None
-
-    monkeypatch.setattr(rl, "_refined", away)
-    o = rl.locate(_query(A, P, D, prior=A), idx)
-    assert o.T is not None and rl.pose_distance(o.T, A)[0] < 0.05
-
-
 def test_a_weak_turn_floors_its_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:
     """api.md §6 "Weak consensus": a turn fit explaining under 40 % of its rays reports at least
     0.05 m and 1.0 deg, as a point fit does."""
     P, D = _scene(n=800)
     C = np.array([0.0, 0.0, 1.0])
     kfs = [_kf(f"k{y}", rooms.camera(*C, y, -10.0), P, D, depth=False) for y in (-20.0, 0.0, 20.0)]
-    monkeypatch.setenv("OH_MY_SLAM_SIGMA_FLOORS", '{"nodepth/none": [0, 0]}')
+    monkeypatch.setenv("OH_MY_SLAM_SIGMA_FLOORS", '{"nodepth": [0, 0]}')
     monkeypatch.setattr(rl, "ONE_SPOT_REL", 0.001)
     q = _query(rooms.camera(*C, 10.0, -10.0), P, D)
     strong = rl.locate(q, rl.Index(kfs))
@@ -486,24 +404,6 @@ def test_a_turn_whose_leftover_rays_hold_no_second_turn(monkeypatch: pytest.Monk
     monkeypatch.setattr(rl, "turn_ransac", once)
     o = rl.locate(_query(rooms.camera(*C, 3.0, -10.0), P, D), rl.Index([a, b]))
     assert o.located and o.method == "turn" and o.rivals == [] and calls[0] == 2
-
-
-def test_a_keyframe_located_with_its_own_tight_prior_locates_and_a_far_prior_conflicts() -> None:
-    """R20: a fused keyframe's own image located with its own committed pose as a metric prior of
-    its committed (tight) sigmas is located: the bound combines the prior's sigma with the
-    hypothesis's calibrated one, so the image noise alone never makes a conflict. A prior 1 m off
-    still conflicts."""
-    P, D = _scene()
-    B = rooms.camera(0.3, 0.2, 1.0, -8.0, -10.0)
-    idx = rl.Index([_kf("a", A, P, D, sigma=0.002), _kf("b", B, P, D, sigma=0.002)])
-    tight = {"prior_sigma_pos_m": 0.002, "prior_sigma_rot_deg": 0.05}
-    o = rl.locate(_query(A, P, D, noise=2.0, prior=A.copy(), **tight), idx)
-    assert o.located and o.consistent_with_prior is True and o.reason is None
-    assert o.T is not None and rl.pose_distance(o.T, A)[0] > 0.0  # the image noise moved it
-    off = A.copy()
-    off[0, 3] += 1.0
-    far = rl.locate(_query(A, P, D, noise=2.0, prior=off, **tight), idx)
-    assert not far.located and far.reason == "prior_conflict"
 
 
 def test_rays_no_rotation_turns_give_no_inliers() -> None:

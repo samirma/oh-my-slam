@@ -1,6 +1,6 @@
 """The external multi-view engines (README "External multi-view engines"): joint models that
-take MapAnything's place for frames without a prior (``DEFAULT_NONE_ENGINE``,
-``OH_MY_SLAM_NONE_ENGINE``).
+take MapAnything's place for the frames the geometric engine leaves unplaced
+(``DEFAULT_NONE_ENGINE``, ``OH_MY_SLAM_NONE_ENGINE``).
 
 Their code and weights are not part of this repository (their licences forbid it or make it
 unwise): each engine is a manifest here (``core/engines/<name>.json``) that pins an external

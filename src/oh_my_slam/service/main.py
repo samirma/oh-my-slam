@@ -159,7 +159,6 @@ def _log_to(path: Path) -> None:
 def serve(store: Store, host: str, port: int) -> int:
     import uvicorn
 
-    from oh_my_slam.service.adopt import adopt
     from oh_my_slam.service.analyse import Analyser
     from oh_my_slam.service.app import Service, create_app
     from oh_my_slam.service.backend import InferenceBackend
@@ -180,7 +179,6 @@ def serve(store: Store, host: str, port: int) -> int:
     try:
         sock = _bind(host, port)
         _log_to(store.root / LOG)
-        adopt(store)
         store.clean()
         backend = InferenceBackend()
         timings = Timings(store.root / "timings.json")

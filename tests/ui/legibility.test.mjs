@@ -101,9 +101,9 @@ test("an input's status, reason and detail are followed by the line of plain wor
   assert.deepEqual(inputTableColumns([]), [INPUT_LINE]);
   withDom(() => {
     const inputs = [{ name: 'f1', status: 'registered', reason: null, detail: null, inliers: 120 },
-      { name: 'f2', status: 'kept_at_prior', reason: 'too_close', detail: null, inliers: 0 }];
-    const job = { schema: 'oms/3.0', job_id: 'j1', map: 'other', state: 'committed', inputs, quality: null };
-    const app = { state: { map: 'm', view: 'jobs', job: 'j1' }, texts, has: () => true, jobs: { schema: 'oms/3.0', jobs: [], truncated: false },
+      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, inliers: 0 }];
+    const job = { schema: 'oms/4.0', job_id: 'j1', map: 'other', state: 'committed', inputs, quality: null };
+    const app = { state: { map: 'm', view: 'jobs', job: 'j1' }, texts, has: () => true, jobs: { schema: 'oms/4.0', jobs: [], truncated: false },
       jobsAll: true, watched: new Map([['j1', job]]), jobErrors: new Map() };
     const view = new FakeElement('section');
     const side = new FakeElement('aside');
@@ -112,10 +112,10 @@ test("an input's status, reason and detail are followed by the line of plain wor
     const heads = table.all('th').map((t) => t.textContent);
     assert.deepEqual(heads, ['name', 'status', 'reason', 'detail', INPUT_LINE, 'inliers']);
     const row = table.all('tr')[2].all('td').map((t) => t.textContent);
-    assert.equal(row[1], 'kept_at_prior');
+    assert.equal(row[1], 'rejected');
     assert.equal(row[2], 'too_close');
     assert.equal(row[4], frameLine(texts, inputs[1]));
-    assert.ok(row[4].endsWith(texts.contribution.too_close));
+    assert.ok(row[4].endsWith(texts.contribution.rejected));
   });
 });
 
@@ -125,15 +125,10 @@ test('what a frame contributes is never asserted beyond what its fields establis
   assert.equal(contribution({ name: 'a', status: 'registered' }, q), 'content_withheld');
   assert.equal(contribution({ name: 'b', status: 'provisional' }, q), 'content_withheld');
   assert.equal(contribution({ name: 'c', status: 'registered' }, q), 'registered');
-  assert.equal(contribution({ name: 'a', status: 'kept_at_prior', reason: 'blur' }, q), 'kept_at_prior');
+  assert.equal(contribution({ name: 'a', status: 'rejected', reason: 'blur' }, q), 'rejected');
   assert.equal(frameLine(texts, { name: 'a', status: 'registered' }, q).endsWith(texts.contribution.content_withheld), true);
   // with no quality report yet, the registered text says what would withhold its content
   assert.match(texts.contribution.registered, /unless .*height_inconsistent.*floor_inconsistent/);
-  // the too-close exception: both priors told
-  const tc = texts.contribution.too_close;
-  assert.match(tc, /metric prior/);
-  assert.match(tc, /drifting prior/);
-  assert.match(tc, /does not say which prior/);
 });
 
 test('shares are percentages with one decimal: a detection vote, a label score', () => {

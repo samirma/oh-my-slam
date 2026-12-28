@@ -19,7 +19,7 @@ job list) and one field, `camera_id` of a job's input (api.md §4). Locate's `up
 (api.md §6), which it also uses, is for either: the skill may use it, and need not.
 
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
-contract (§2) needs it. Anything else is removed (§13). oh-my-slam knows nothing about any
+contract (§2) needs it. Anything else is removed. oh-my-slam knows nothing about any
 particular robot, scene or task:
 * robot knowledge reaches it only as camera parameters, the camera's height above the floor
   included (§4), with one exception: **places**, what clients write on a map for each other (C15;
@@ -113,13 +113,13 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   image's top edge (down) or bottom edge (up).
 * **Scale.** Every response that carries map-frame metres, the answer to a place's write apart
   (api.md §12), also carries:
-  * `scale_source`: one of `depth`, `camera_height` and `monocular`;
+  * `scale_source`: `camera_height` or `monocular` (map.md §1, Scale);
   * `scale_sigma_rel`: the relative one-sigma uncertainty of the map's scale.
 
 ## 4. Inputs
 
-* **Frames.** Colour images: JPEG or PNG, 8-bit RGB. Each frame names its camera and may carry a
-  depth image: 16-bit PNG, depth along the optical axis, scale given per camera, 0 = no value.
+* **Frames.** Colour images: JPEG or PNG, 8-bit RGB. Each frame names its camera. Only the frame of
+  a frame analysis may also carry a depth image (api.md §7).
 * **Cameras.** Each camera is described once per map and can be referenced by id afterwards:
   * intrinsics `fx, fy, cx, cy` in pixels, and image size;
   * distortion: the OpenCV model, or none;
@@ -132,9 +132,9 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
     height, with a sigma, which overrides the camera's: a camera on a pan-tilt head or a wrist
     moves with the robot's joints.
 * **No poses.** No input says where a camera or the robot is or how it moved, or how a camera sits
-  on the robot, its height above the floor apart. The service finds the cameras from the images,
-  their depth and the camera heights alone, and an image that they do not place is not in the map
-  (map.md §2). There is no IMU, odometry, stereo or LiDAR input.
+  on the robot, its height above the floor apart. The service finds the cameras from the images and
+  the camera heights alone, and an image that they do not place is not in the map (map.md §2). There
+  is no IMU, odometry, stereo or LiDAR input.
 * There is no video input. The client samples its own frames.
 
 ## 5. Map model and lifecycle
@@ -214,8 +214,7 @@ Every estimate the skill acts on carries its uncertainty in the same response:
 * object centres: a sigma, and whether each extent was seen in full or partially;
 * the map scale: its source and relative sigma;
 * grid cells: an observation count, with the unknown state kept distinct from free;
-* support surfaces, on every new estimate: a height sigma and a horizontal
-  polygon-boundary sigma (map.md §5); a stored estimate without them has unknown uncertainty;
+* support surfaces: a height sigma and a horizontal polygon-boundary sigma (map.md §5);
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
 
 The one exception is the up direction, of the map frame (map.md §1) and of the level camera frame
@@ -287,7 +286,7 @@ The details, with the metrics and the outputs, are in
 
 This order of work is guidance, so a robot can run on the API as early as possible. A group is
 claimed when it is served and passes its tests, whatever the order:
-1. O1 + O4, with the removals of §13;
+1. O1 + O4;
 2. O5 + O6: a wheeled base can then run a whole episode;
 3. O7: needed by the camera-only humanoid and the arm;
 4. O2 + O3;
@@ -307,28 +306,4 @@ provided a dry run never waits behind fusion; the C12 latency target stays its t
 
 Health, `GET /api/openapi.json`, timings and errors are base: every implementation serves
 them, in no group. The group or groups of every other endpoint are named in api.md or map.md;
-the bird's-eye reads belong to step 1 (§13).
-
-## 13. Removed features
-
-These features are removed: no row of §2 needs them.
-
-* The public shell entry points `reconstruct.sh`, `segment.sh`, `mapper.sh`, `view.sh` and
-  `start_inference_server.sh`. The inference server is managed by `server.sh` (inference.md).
-* The rule that the HTTP API mirrors the command line byte for byte.
-* The web application and the 3D viewer: an application of its own, with its own routes and
-  actions (reconstruct, segment, update a map) beside the command line. The operator console
-  (O11, ui.md) is not that application: it is a page over the public API, with no
-  route of its own beyond its files.
-* Video input and frame sampling (`-fps`).
-* PLY and PNG variants of update and locate, and the bird's-eye layers option. The bird's-eye
-  image remains, as a read.
-* Map versions: their list, reads of a past one, comparison, retention and revert (§5).
-* The map list as a call of the skill, and `agent_skill.md`. `SKILL.md` is a short API
-  reference. The map list exists only as an operator read (`GET /api/maps`, api.md §10).
-* The rule to ask the user before updating an existing map.
-* The outdoor and video examples (`street2.mp4`), and the single-image reference
-  `restaurant.jpg`. The episodes cover frame analysis.
-* OpenLABEL output. It is replaced by the schema of §7.
-* The single-image colour contract across artefacts. An object's `color` stays a display colour,
-  a pure function of its id. Its observed appearance is `mean_rgb` (map.md §5).
+the bird's-eye reads belong to step 1.

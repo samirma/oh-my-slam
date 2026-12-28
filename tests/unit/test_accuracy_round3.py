@@ -1,6 +1,5 @@
 """The third accuracy round: free space where the robot stood (map.md §6 "Where the robot
-stood is free"), one thing seen from one place at two distances (map.md §5) and a measured depth scale's
-content only where its points vouch for it (map.md §1 "Keyframe depth scale")."""
+stood is free") and one thing seen from one place at two distances (map.md §5)."""
 
 from __future__ import annotations
 
@@ -9,7 +8,6 @@ import functools
 import math
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -19,19 +17,15 @@ from oh_my_slam.mapping import anchored as an
 from oh_my_slam.mapping import anchored_objects as ao
 from oh_my_slam.mapping import navgrid as ng
 from oh_my_slam.mapping import standpoint as sp
-from oh_my_slam.mapping.anchored import AnchoredMap, Keyframe
+from oh_my_slam.mapping.anchored import AnchoredMap
 from oh_my_slam.mapping.anchored_objects import MapObject, ObjectMap, Sighting, Turn
 from oh_my_slam.service.store import State, clone_tree
 from tests.fakes.service import state
-from tests.synth import stereo as syn
 from tests.synth.room import base_pose
-from tests.unit import test_keyframe_scale as ks
 from tests.unit.test_accuracy_round1 import FORWARD, KG, _cell, _wall_view
+from tests.unit.test_anchored import frame
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import CAM, client, frames_for  # noqa: F401
-
-walk = ks.walk  # the fixture
-
 
 # -- where cameras stood ---------------------------------------------------------------------------
 
@@ -163,25 +157,10 @@ def test_masks_are_compared_on_the_grid_their_points_were_lifted_from() -> None:
     assert ao.same_mask(A, B, replace(t, G_a=half, G_b=half)) == pytest.approx(1.0)
 
 
-def test_a_view_does_not_judge_where_its_depth_is_withheld() -> None:
-    o = _seen(3, "vase", {"a": 3.0, "c": 3.0})
-    v = ao.View("b", POSES["b"], 0.01, K, np.full((480, 640), 6.0, np.float32),
-                np.zeros((480, 640, 3), np.uint8), [])
-    verdict = ao.judge(o, v)
-    assert verdict is not None and verdict[0] == "gone"  # seen through
-    v.withheld = np.zeros((480, 640), bool)
-    assert ao.judge(o, v) == verdict
-    v.withheld[:, 320:] = True  # b looks left of it
-    assert ao.judge(o, v) is None
-
-
-def test_the_images_measure_the_turn(tmp_path: Path, walk: list[syn.Shot]) -> None:
-    room = syn.ainex_room()
+def test_the_images_measure_the_turn(tmp_path: Path) -> None:
     m = AnchoredMap(tmp_path / "m")
-    for i, yaw in enumerate((0.0, 12.0, 90.0)):
-        m.update([ks.frame(f"t{i}", syn.render(room, syn.head(0.0, yaw_deg=yaw), i))],
-                 lambda _: None)
-    a, b, c = m.keyframes
+    m.update([frame(f"t{i}", base_pose(yaw)) for i, yaw in enumerate((0.0, 12.0, 45.0, 90.0))])
+    a, b, _, c = m.keyframes
     turned = functools.partial(sp.turned, m, sp.Pairs())
     t = turned(a.id, b.id)
     assert t is not None and an.rot_deg(t.R_ab) == pytest.approx(12.0, abs=1.0)
@@ -190,90 +169,8 @@ def test_the_images_measure_the_turn(tmp_path: Path, walk: list[syn.Shot]) -> No
     T = b.T.copy()
     b.T = T @ an.pose(an.exp_so3(np.array([0.0, math.radians(15.0), 0.0])), np.zeros(3))
     assert functools.partial(sp.turned, m, sp.Pairs())(a.id, b.id) is None
-    b.T, b.feats = T, None
-    assert functools.partial(sp.turned, m, sp.Pairs())(a.id, b.id) is None  # no features
-
-
-# -- what a measured scale covers ------------------------------------------------------------------
-
-
-def test_the_cells_far_from_every_point() -> None:
-    g = Intrinsics(135.0, 135.0, 160.0, 120.0, 320, 240)
-    y, x = np.mgrid[0:240:4, 0:320:4]
-    everywhere = np.stack([x.ravel(), y.ravel()], 1) + 0.5
-    every = np.ones(len(everywhere), bool)
-    assert an.uncovered_cells(everywhere, every, g) is None
-    left = everywhere[:, 0] < 160
-    cells = an.uncovered_cells(everywhere[left], every[left], g)
-    assert cells is not None
-    out = an.cells_mask(cells, (240, 320))
-    assert not out[:, :168].any() and out[:, 184:].all()
-    # points whose own depth contradicts the scale cover nothing, beside ones that agree neither
-    cells = an.uncovered_cells(everywhere, left, g)
-    assert cells is not None
-    out = an.cells_mask(cells, (240, 320))
-    assert not out[:, :160].any() and out[:, 160:].all()
-
-
-def test_a_scale_unlike_k_gives_content_only_around_its_points(
-        tmp_path: Path, walk: list[syn.Shot], monkeypatch: pytest.MonkeyPatch) -> None:
-    def job(name: str) -> tuple[AnchoredMap, Keyframe]:
-        m = AnchoredMap(tmp_path / name)
-        for i, s in enumerate(walk[:2]):
-            f = ks.frame(f"f{i}", s, trust="metric", sigma=0.01)
-            f.height_m = f.height_sigma_m = None
-            m.update([f], lambda _: None)
-        return m, m.confirmed()[1]
-
-    _, near_k = job("like")
-    assert near_k.content_factor is not None and near_k.content_out is None
-    monkeypatch.setattr(an, "MONO_FLOOR_BOUND_REL", 0.21)  # its sigma still lies below it
-    m, b = job("unlike")
-    assert b.content_factor is not None and b.stereo_scale is not None
-    assert abs(math.log(b.stereo_scale / m.scale.k)) > 0.21
-    assert b.content_out is not None and b.grid is not None and b.K_grid is not None
-    content = m.content_grid(b)
-    assert content is not None
-    out = an.cells_mask(b.content_out, (content.shape[0], content.shape[1]))
-    assert 0.0 < out.mean() < 1.0 and not content[out].any()
-    assert np.allclose(content[~out], b.grid[~out] * b.content_factor)
-    # registration keeps the whole depth, at k; the stored keyframe keeps what it withholds
-    ref = m._grid(b)
-    assert ref is not None and (ref.depth[out] > 0).any()
-    m.save()
-    back = AnchoredMap.load(m.root)
-    k = back.keyframe(b.id)
-    assert k is not None and k.content_out == b.content_out
-    kept = back.content_depth(b.id)
-    assert kept is not None and not kept[out].any()
-    shape = (content.shape[0], content.shape[1])
-    where = k.withheld(shape)
-    assert where is not None and (where == out).all()
-    k.floor_factor = 1.1  # the floor's own correction holds for the whole image
-    assert k.withheld(shape) is None and (k.content_of(b.grid)[out] > 0).any()
-
-
-def test_a_point_without_a_depth_vouches_for_nothing(walk: list[syn.Shot]) -> None:
-    from oh_my_slam.mapping import motion
-
-    uv = np.array([[100.0, 100.0], [500.0, 400.0]])
-    vouch = np.abs(np.array([0.5, np.nan]) - 0.5) < np.abs(np.array([0.5, np.nan]))
-    out = an.uncovered_cells(uv, vouch, K)
-    assert out is not None
-    mask = an.cells_mask(out, (480, 640))
-    assert not mask[100, 100] and mask[400, 500]
-    assert np.isnan(motion.PairScale(0, "none", None, None, 0).ln).all()
-
-
-def test_votes_take_no_absence_from_a_withheld_place() -> None:
-    o = _seen(3, "vase", {"a": 3.0})
-    o.box = ao.Box(o.points.mean(0).astype(float), np.full(3, 0.1), 0.0)
-    cams: list[Any] = [("a", POSES["a"], K, None), ("b", POSES["b"], K, None)]
-    assert ao.detection_votes(o, cams) == [{"label": "vase", "share": 0.5}]
-    everywhere = [("b", POSES["b"], K, np.ones((480, 640), bool))]
-    assert ao.detection_votes(o, cams, everywhere) == [{"label": "vase", "share": 1.0}]
-    mine = [("a", POSES["a"], K, np.ones((480, 640), bool))]  # what it did detect counts
-    assert ao.detection_votes(o, cams, mine) == [{"label": "vase", "share": 0.5}]
+    b.T = T @ an.pose(an.exp_so3(np.array([0.0, math.pi, 0.0])), np.zeros(3))
+    assert functools.partial(sp.turned, m, sp.Pairs())(a.id, b.id) is None  # looks away
 
 
 # -- whose stand keeps its free space --------------------------------------------------------------

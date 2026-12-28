@@ -49,7 +49,8 @@ and run through the same replay evaluator.
   `--house` names it instead. Without either, the floor-plan metrics are not measured.
 
 The replay sends the episode's frames to the API in the order the agent sent them, with the
-camera from its calibration.
+camera from its calibration and each frame's height above the floor, with its sigma, when the
+episode records one.
 * An episode that records its jobs (`oms/jobs.json`: each job with its frames and `accept_if`) is
   replayed job by job, in submission order.
 * An episode without recorded jobs is replayed set by set, in capture-time order, each frame
@@ -60,7 +61,7 @@ camera from its calibration.
   frames the map does not hold.
 
 Each episode is replayed once, as a fresh map. The recorded poses (`views.json`, `oms/jobs.json`)
-are never sent.
+are never sent, and a recorded depth image goes only with a frame analysis.
 
 It then compares the API's answers with the truth, after one similarity transform from the map
 frame to the simulator world. The transform is fitted once, on the poses answered up to the first
@@ -87,8 +88,7 @@ up to 500 keyframes.
 | `update.sigma_tightness` | C1, C4 | Information, no target: median over registered update frames only of error / sigma (position and rotation separately) |
 | `update.sigma_tightness_bound` | C1, C4 | Median over registered update frames only of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_containment` | C1, C4 | Share of registered update frames whose committed-pose position error ≤ 3 × its position sigma and rotation error ≤ 3 × its rotation sigma |
-| `scale.error_depth` | C2 | Scale error with depth images |
-| `scale.error_camera_height` | C2 | Scale error with camera height only |
+| `scale.error_camera_height` | C2 | Scale error of maps whose `scale_source` is `camera_height` |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, when a camera height fixed z = 0 (map.md §1), \|`floor_z_m`\| ≤ 0.02 m |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
 | `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the registration's commit with `O3`, the only one with `O3-jobs`) |
@@ -207,8 +207,8 @@ sessions are a parameter of the measurement, like the gate parameters.
 
 ## Reference captures
 
-The reference captures in `examples/` are of one camera without depth, with EXIF or the
-calibration in `README.md`.
+The reference captures in `examples/` are of one camera, with EXIF or the calibration in
+`README.md`.
 * `office_sequence/`: map update semantics: a cup of the first photos is gone in the last ones. One
   of its split runs is that of api.md §11: photos 1–9, a locate of photos 12 and 13 without
   `update_map`, then photos 10–13.

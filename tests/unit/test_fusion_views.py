@@ -29,10 +29,9 @@ def _fuse(m: an.AnchoredMap, depth: np.ndarray, T: np.ndarray | None = None,
           K_grid: Intrinsics = K) -> np.ndarray:
     """The cloud's points once a view with ``depth`` is fused."""
     kf = an.Keyframe(f"k{len(m.keyframes):06d}", "a", "cam", K_grid, np.eye(4) if T is None else T,
-                     0.01, 0.1, "fused", None, "mono", multi_view=multi_view)
+                     0.01, 0.1, "mono", multi_view=multi_view)
     if solve_m is not None:
-        m.record_placement(kf, an.Placement("a", "registered", None, kf.T, 0.9, 0.1,
-                                            solve_m=solve_m))
+        kf.solve_m = solve_m
     m._fuse(image, None, kf, depth.astype(np.float32), K_grid)
     return m.cloud.points()
 
@@ -201,12 +200,6 @@ def test_the_viewing_distances_are_kept_with_the_cloud(tmp_path: Path) -> None:
     m.cloud.save(path)
     got = an.Cloud.load(path)
     assert np.array_equal(got.near, m.cloud.near) and (got.near >= 3.9).all()
-    # a cloud stored before they were kept: not known
-    with np.load(path) as z:
-        old = {k: z[k] for k in z.files if k != "near"}
-    np.savez(path, **old)
-    assert not an.Cloud.load(path).near.any()
-    assert an.Cloud.load(path).near.shape == (len(got.keys), 2)
 
 
 def _tilted(deg: float) -> np.ndarray:
@@ -219,14 +212,12 @@ def _new_map(root: Path, floor_deg: float, ups: list[float]) -> an.AnchoredMap:
     """A new camera-only map: cameras 1.5 m above a floor leaning ``floor_deg``, the images'
     gravity leaning ``ups`` in the map frame (the origin's is +z)."""
     m = an.AnchoredMap(root)
-    m.created_with = "none"
     m.begin_job()
     look = an.first_camera(None)
     for i in range(len(ups) + 1):
         T = look.copy()
         T[0, 3] = 0.1 * i
-        m.keyframes.append(an.Keyframe(f"k{i:06d}", f"{i}", "cam", K, T, 0.01, 0.1, "fused",
-                                       None, "mono"))
+        m.keyframes.append(an.Keyframe(f"k{i:06d}", f"{i}", "cam", K, T, 0.01, 0.1, "mono"))
         if i:
             m.ups[f"k{i:06d}"] = T[:3, :3].T @ _tilted(ups[i - 1])
     x, y = (a.ravel() for a in np.meshgrid(np.arange(-3, 3, 0.05), np.arange(-3, 3, 0.05)))

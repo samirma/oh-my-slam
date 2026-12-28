@@ -1,6 +1,6 @@
 """A map's places (O12, specs/api.md §12; map.md §2 "Places"): written, replaced, read and deleted
-through the API; the map they are meant for, whatever happens to it; moving with the keyframes
-near them; no commit and no job; the time limits."""
+through the API; the map they are meant for, whatever happens to it; as sent whatever the map
+does; no commit and no job; the time limits."""
 
 from __future__ import annotations
 
@@ -36,10 +36,10 @@ def rec(centres: dict[str, tuple[float, float, float]]) -> dict[str, Any]:
         T[:3, 3] = c
         frames.append({"name": f"image {k}", "internal": k, "T_map_cam": T.tolist(),
                        "pose_state": "fused"})
-    return {"engine": "anchored", "job_id": None, "scale_source": "priors",
+    return {"job_id": None, "scale_source": "depth",
             "scale_sigma_rel": 0.01, "objects": 0, "frames": frames, "floor_z_m": None,
-            "bounds_m": store_mod.cloud_box(np.zeros((0, 3))),
-            "bounds_of": store_mod.BOUNDS_OF_CLOUD}
+            "floor_sigma_m": 0.02, "labels": [],
+            "bounds_m": store_mod.cloud_box(np.zeros((0, 3)))}
 
 
 THREE = {"k0": (0.0, 0.0, 1.0), "k1": (1.0, 0.0, 1.0), "k2": (20.0, 0.0, 1.0)}
@@ -203,71 +203,28 @@ def test_the_first_error_that_applies_is_the_answer(m: Client) -> None:
     assert listed(m) == before
 
 
-def test_a_map_in_an_earlier_format(m: Client) -> None:
-    commit(m.service.store, "old", {**rec(THREE), "engine": "colmap"})
+def test_a_map_of_another_major(m: Client) -> None:
+    commit(m.service.store, "old", {**rec(THREE), "schema": "oms/3.4"})
     assert m.get("/api/maps/old/places", status=410)["error"]["code"] == "map_unreadable"
     assert error(put(m, "p", body(m), 410, name="old"))[0] == "map_unreadable"
     assert error(delete(m, "p", 410, name="old"))[0] == "map_unreadable"
 
 
-# -- moving with the map ---------------------------------------------------------------------------
+# -- as sent ---------------------------------------------------------------------------------------
 
 
-def test_each_point_moves_with_the_keyframes_near_it(m: Client) -> None:
+def test_a_place_stays_as_sent_whatever_the_map_s_keyframes_do(m: Client) -> None:
     sent = {"position_m": [0.5, 0.2, 0.9], "size_m": [1, 1, 1],
             "stand": {"position_m": [19.0, 1.0], "yaw_deg": 30.0},
             "route_m": [[20.0, 0.0], [10.5, 0.0], [0.0, 0.0]]}
-    written = put(m, "p", body(m, **sent))
-    del written["schema"]
-    put(m, "room", body(m, kind="room", position_m=[20.0, 0.0, 0.0]))
-    put(m, "far", body(m, position_m=[1e308, -1e308, 0], route_m=[[0, 0]]))
-    move(m, {**THREE, "k9": (0.5, 0.0, 1.0)})  # none moved, one added
-    assert listed(m)[1] == written
-    # k0 and k1 by 0.2 and 0.4 (the median 0.3), k2 by itself; no keyframe is near [10.5, 0]
-    move(m, {"k0": (0.2, 0.0, 1.1), "k1": (1.4, 0.0, 1.3), "k2": (20.0, -0.5, 1.0),
-             "k9": (9.0, 9.0, 9.0)})
-    far, p, room = listed(m)
-    assert p == {**written, "position_m": [0.8, 0.2, 1.1],
-                 "stand": {"position_m": [19.0, 0.5], "yaw_deg": 30.0},
-                 "route_m": [[20.0, -0.5], [10.5, 0.0], [0.3, 0.0]]}  # its updated_at too
-    assert room["position_m"] == [20.0, -0.5, 0.0] and room["stand"] is None
-    assert far["position_m"] == [1e308, -1e308, 0] and far["route_m"] == [[0.3, 0.0]]
-    # k1 is gone: k0 alone; with none left a point is where it was written
-    move(m, {"k0": (0.2, 0.0, 1.1)})
-    p = listed(m)[1]
-    assert p["position_m"] == [0.7, 0.2, 1.0]
-    assert p["stand"] == sent["stand"] and p["route_m"] == [[20.0, 0.0], [10.5, 0.0], [0.2, 0.0]]
-    move(m, {"k5": (7.0, 7.0, 7.0)})
-    assert listed(m)[1] == written
-    # written again, it is tied to the keyframes as they are now
-    put(m, "p", body(m, position_m=[7.0, 7.0, 7.0]))
-    move(m, {"k5": (7.0, 7.0, 7.5)})
-    assert listed(m)[1]["position_m"] == [7.0, 7.0, 7.5]
-
-
-@pytest.mark.parametrize("z", [1e305, -1.797e308])
-def test_a_huge_height_beside_moving_keyframes_can_be_read(m: Client, z: float) -> None:
-    """The bound of a tie is horizontal: such a point is tied and moves in z."""
-    put(m, "high", body(m, position_m=[0.5, 0.2, z]))
-    put(m, "p", body(m))
-    move(m, {**THREE, "k0": (0.0, 0.0, 1.5), "k1": (1.0, 0.0, 1.5)})
-    assert [p["position_m"] for p in listed(m)] == [[0.5, 0.2, z], [0.5, 0.2, 1.4]]
-
-
-def test_a_point_follows_the_nearest_few_and_none_beyond_the_bound() -> None:
-    at = {f"k{i}": [i * 0.5, 0.0, 0.0] for i in range(12)}
-    at["edge"], at["beyond"] = [-pl.NEAR_M, 0.0, 50.0], [-pl.NEAR_M - 0.001, 0.0, 0.0]
-    here = {"position_m": [0.0, 0.0, 0.0], "stand": None, "route_m": None}
-    ties = pl.tie(here, at)
-    assert list(ties["keyframes"]) == [f"k{i}" for i in range(pl.KEYFRAMES)]
-    assert ties["points"] == [[0, 1, 2, 3, 4]]
-    edge = pl.tie(here, {k: at[k] for k in ("beyond", "edge")})  # horizontally near
-    assert list(edge["keyframes"]) == ["edge"]
-    assert pl.tie(here, {}) == {"keyframes": {}, "points": [[]]}
-    # one keyframe re-registered alone among five moves nothing
-    alone = {**here, "ties": ties}
-    pl.follow([alone], {**at, "k2": [9.0, 9.0, 9.0]})
-    assert alone == here
+    put(m, "p", body(m, **sent))
+    put(m, "far", body(m, position_m=[1e308, -1e308, -1.797e308], route_m=[[0, 0]]))
+    before = listed(m)
+    assert {k: before[1][k] for k in sent} == sent
+    for centres in ({k: (x + 0.3, y, z + 0.2) for k, (x, y, z) in THREE.items()},
+                    {"k5": (7.0, 7.0, 7.0)}):  # every keyframe moves; none is left
+        move(m, centres)
+        assert listed(m) == before
 
 
 # -- no commit, no job; what becomes of the map ----------------------------------------------------
@@ -368,7 +325,7 @@ def test_a_write_or_delete_that_meets_the_map_s_deletion(m: Client,
 
 
 def test_a_read_that_meets_the_map_s_deletion(m: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Its places are those of the map its ``created_at`` names, and tied to no later state."""
+    """Its places are those of the map its ``created_at`` names."""
     store = m.service.store
     put(m, "p", body(m))
     whole = m.get(URL, "Places")
@@ -468,7 +425,6 @@ def test_the_time_of_a_large_map(m: Client, busy: list[int], route: int) -> None
     line = (store.dir("m") / pl.PLACES).read_bytes().split(b"\t", 1)[1]
     (store.dir("m") / pl.PLACES).write_bytes(
         b"".join(b"p%d\t" % i + line.replace(b'"p0"', b'"p%d"' % i, 1) for i in range(1000)))
-    move(m, {k: (x + 0.1, y, z) for k, (x, y, z) in centres.items()})
 
     def best(call: Callable[[], Any]) -> float:
         took = []

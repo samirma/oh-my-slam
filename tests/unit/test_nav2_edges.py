@@ -88,11 +88,10 @@ def test_keyframe_sigmas_without_inliers() -> None:
     assert rl._keyframe_sigmas(h, np.zeros(3, np.int64), idx) == (0.0, 0.0)
 
 
-def test_a_1m_repeated_structure_is_a_rival_and_the_prior_picks() -> None:
+def test_a_1m_repeated_structure_is_a_rival() -> None:
     """e051 loc091: two copies of one structure 1 m apart, each mapped by its own keyframe; the
-    frame sees one of them. Its rival lies 1 m away with comparable support: it is flagged, the
-    sigmas stay the chosen hypothesis's own (api.md §6), and a prior that agrees with the rival
-    picks the rival."""
+    frame sees one of them. Its rival lies 1 m away with comparable support: it is flagged, and
+    the sigmas stay the chosen hypothesis's own (api.md §6)."""
     P, D = _scene()
     shift = np.eye(4)
     shift[0, 3] = 1.0
@@ -102,11 +101,6 @@ def test_a_1m_repeated_structure_is_a_rival_and_the_prior_picks() -> None:
     assert o.located and o.ambiguity is not None
     assert o.ambiguity["pos_m"] == pytest.approx(1.0, abs=0.05)
     assert o.sigma_pos_m is not None and o.sigma_pos_m < 0.1
-    for prior in (T, shift @ T):
-        p = rl.locate(_query(T, P, D, prior=prior), idx)
-        assert p.T is not None and rl.pose_distance(p.T, prior)[0] < 0.05
-        assert p.consistent_with_prior is True and p.ambiguity is not None
-        assert p.ambiguity["pos_m"] == pytest.approx(1.0, abs=0.05)
 
 
 def test_a_low_inlier_ratio_floors_the_sigmas(monkeypatch: pytest.MonkeyPatch) -> None:

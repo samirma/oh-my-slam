@@ -3,7 +3,7 @@
 // shows unknown fields by name with their raw value.
 
 import * as fmt from './format.mjs';
-import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, levelWarning, listOf, orderJobs, qualityReport, rawValue, rows, withoutPoses, words } from './fields.mjs';
+import { INPUT_LINE, JOB_ACTIVE, MAP_ENTRY_KNOWN, columns, frameLine, has, inputColumns, inputTableColumns, inputText, inputsWith, jobDuration, joinPresent, listOf, orderJobs, qualityReport, rawValue, rows, withoutPoses, words } from './fields.mjs';
 import { jobOutcome, say, writeOff } from './compose.mjs';
 import { adviceList } from './update_form.mjs';
 import { listLines, locatedLines, poseRows, rowOutcome } from './located.mjs';
@@ -131,8 +131,7 @@ function sources(app) {
 // The input images' own panel (ui.md §13): of several, the list of them all with what came of each;
 // then the part of one, what came of it, its pose with sigmas, the locate's other fields and its
 // job. It stays until the operator clears it.
-const RESULT_KNOWN = ['inlier_ratio', 'inlier_floor_share', 'consistent_with_prior', 'height_consistent', 'prior_residual_m', 'prior_residual_deg',
-  'prior_residual_placed_m', 'prior_residual_placed_deg', 'depth_check', 'rivals'];
+const RESULT_KNOWN = ['inlier_ratio', 'inlier_floor_share', 'height_consistent', 'depth_check', 'rivals'];
 const RESULT_ABOVE = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
 
 function imagesPanel(app, images, item) {
@@ -153,7 +152,7 @@ function imagesPanel(app, images, item) {
 function imagePart(app, image, names) {
   const { pose, job, result, body } = image;
   const t = (key, vars) => say(app.texts, key, vars);
-  const rivals = (v) => (v.length ? v.map((r) => joinPresent(fmt.metres(r.pos_m), fmt.degrees(r.rot_deg), `support ${fmt.percent(r.support)}`, r.outside_prior ? 'outside the prior' : null)).join('; ') : 'none');
+  const rivals = (v) => (v.length ? v.map((r) => joinPresent(fmt.metres(r.pos_m), fmt.degrees(r.rot_deg), `support ${fmt.percent(r.support)}`)).join('; ') : 'none');
   const mark = image.mark(app.reads);
   return [
     heading(`${t('located_title')}: ${image.name}`, pose ? pose.at : body.updated_at),
@@ -210,7 +209,7 @@ function detail(app, objects, grid) {
     const sr = app.summaryRead();
     const s = sr && sr.body;
     const cam = s && s.cameras && s.cameras[id];
-    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'body_mount', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
+    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
       : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this map.'));
   }
   const src = sel.kind === 'surface' ? objects : grid;
@@ -237,8 +236,7 @@ function missing(sel, r) {
 
 // An input status's fields (api.schema.json InputStatus) but its name.
 export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
-  'depth_scale', 'stereo_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m', 'prior_residual_m', 'prior_residual_deg',
-  'prior_residual_sent_m', 'prior_residual_sent_deg', 'body_link', 'group_seed'];
+  'depth_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m'];
 // A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
 const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'updated_at', 'scale_source', 'scale_sigma_rel'];
 const JOB_PARTS = ['schema', 'job_id', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
@@ -313,8 +311,7 @@ function jobDetail(app) {
     state: (v) => `${v} — ${words(app.texts, 'job_state', v)}`, progress: (v) => fmt.percent(v), created_at: when, ended_at: when, updated_at: when,
   });
   const timings = Object.entries(j.timings_s || {});
-  const level = levelWarning(app.texts, j.quality);
-  const parts = [level ? h('p', { class: level.tone }, level.text) : null, jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
+  const parts = [jobActions(app, j), readError ? h('p', { class: 'error' }, `job read: ${readError.code}: ${readError.message} (below: the last answer)`) : null,
     fieldList(head),
     timings.length ? table(['stage', 'seconds'], timings.map(([k, v]) => ({ cells: [k, fmt.seconds(v)] }))) : h('p', { class: 'empty' }, 'No timings yet.')];
   if (j.error) {
@@ -341,8 +338,7 @@ function jobActions(app, j) {
     return h('p', {}, button(say(app.texts, 'cancel_job'), () => app.openCancel(j), { 'data-key': 'job-cancel', disabled: Boolean(off) || asked }),
       off || asked ? h('span', { class: 'muted' }, ` ${off ? say(app.texts, off.key, off.vars) : say(app.texts, 'cancel_asked')}`) : null);
   }
-  const run = app.run && app.run.job && app.run.job.job_id === j.job_id ? app.run : null;
-  const out = jobOutcome(j, app.maps, run ? run.priors : null);
+  const out = jobOutcome(j, app.maps);
   if (!out) return null;
   return h('div', {}, out.noMap ? h('p', { class: 'error' }, say(app.texts, 'no_map_created', { map: j.map })) : null, adviceList(app.texts, out.advice));
 }
@@ -368,7 +364,7 @@ function inputs(app, j) {
   if (!Array.isArray(j.inputs)) return h('p', { class: 'empty' }, 'No input statuses yet.');
   const filter = app.inputFilter || '';
   const select = h('select', { 'data-key': 'input-filter', 'aria-label': 'Filter inputs by status', onchange: (e) => { app.inputFilter = e.target.value; app.changed(); } },
-    ['', 'registered', 'provisional', 'kept_at_prior', 'rejected'].map((s) => h('option', { value: s }, s || 'every status')));
+    ['', 'registered', 'provisional', 'rejected'].map((s) => h('option', { value: s }, s || 'every status')));
   select.value = filter;
   const list = inputsWith(j.inputs, filter);
   // every field of an input status but its pose; status, reason and detail followed by the line

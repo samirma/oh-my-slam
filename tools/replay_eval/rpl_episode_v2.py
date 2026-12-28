@@ -5,16 +5,17 @@ T_body_cam, height_above_floor_m, height_sigma_m, pose_source, pose_state, prior
 sigma_pos_m, sigma_rot_deg, trust}}``; any field may be null or missing. ``oms/jobs.json`` lists
 the update jobs ``{job_id, frames, accept_if, state, submitted_at, measured}``.
 
-Replay plan: every job, in submission order, with its frames, priors, depth and accept_if;
+Replay plan: every job, in submission order, with its frames, heights, depth and accept_if;
 the ``loc*`` frames (not in a job) are located at their time, grouped by stamp gaps.
 
 Intrinsics, per run and camera: ``calibrate_camera.json`` ``intrinsics``, else
 ``camera_info_<camera_id>.json`` (ROS CameraInfo ``msg``), else ``--camera``.
 
 Truth: the camera position ``cams[<camera>]`` at the frame's ``stamp``; the orientation from the
-robot's link (``rotation_body``); the run's start frame (the priors' map frame) from a yaw-only
-similarity fit of the prior positions to those truth positions, else the base pose at the first
-stamp (the arm: ``bodies.base_link``).
+robot's link (``rotation_body``), else from the frame's recorded pose (the sidecar's ``prior``, one
+of ``trust`` none left out) through the run's start frame; that frame from a yaw-only similarity
+fit of the recorded positions to those truth positions, else the base pose at the first stamp (the
+arm: ``bodies.base_link``). The recorded poses serve nothing else: none is sent.
 """
 
 from __future__ import annotations
@@ -76,15 +77,14 @@ def read_frame(run: str, sidecar: Path) -> Frame:
     stamp = data.get("stamp")
     if stamp is None:
         raise LayoutError(f"{sidecar}: key 'stamp' is missing or null")
-    prior = data.get("prior")
+    recorded = data.get("prior")
     pose = NAN_POSE.copy()
-    if isinstance(prior, dict) and prior.get("T_map_cam") is not None:
-        pose = mat4(prior["T_map_cam"])
-    else:
-        prior = None
+    if isinstance(recorded, dict) and recorded.get("T_map_cam") is not None \
+            and recorded.get("trust") != "none":
+        pose = mat4(recorded["T_map_cam"])
     depth = data.get("depth")
     frame = Frame(run, "frames", image, path, None, float(stamp), pose, width, height,
-                  prior=prior, height_sigma_m=_num(data.get("height_sigma_m")))
+                  height_sigma_m=_num(data.get("height_sigma_m")))
     frame.height_m = _num(data.get("height_above_floor_m"))
     frame.camera_id = str(data.get("camera_id") or "cam0")
     frame.intrinsics = {"width_px": float(data.get("width_px") or width),
@@ -353,12 +353,10 @@ def plan_v2(run: str, frames: list[Frame], jobs: list[dict[str, Any]], jobs_path
     return out
 
 
-def start_from_priors(ep: Episode, frames: list[Frame],
-                      layout: dict[str, Any]) -> tuple[Arr, float] | None:
-    """The priors' map frame in the world (yaw and (x, y) at floor_z, z kept) and the scale,
-    from a yaw-only similarity fit of the prior positions to the truth camera positions."""
-    rows = [f for f in frames if f.has_pose and f.truth is not None
-            and (f.prior or {}).get("trust") != "none"]
+def fit_start(frames: list[Frame], layout: dict[str, Any]) -> tuple[Arr, float] | None:
+    """The run's start frame in the world (yaw and (x, y) at floor_z, z kept) and the scale,
+    from a yaw-only similarity fit of the recorded positions to the truth camera positions."""
+    rows = [f for f in frames if f.has_pose and f.truth is not None]
     if len(rows) < 2:
         return None
     src = np.array([f.pose[:3, 3] for f in rows])
@@ -447,7 +445,7 @@ def truth_v2(ep: Episode, layout: dict[str, Any]) -> None:
         t0 = min((stamp_of(f) for f in fs), default=None)
         body0 = layout["start_link"].get(ep.kind)
         first = ep.track.bodies[0 if t0 is None else ep.track.index(t0)]
-        fitted = start_from_priors(ep, fs, layout)
+        fitted = fit_start(fs, layout)
         if body0 is not None and body0 in first:
             T_ws = make_T(np.eye(3), np.asarray(need(first[body0], layout["truth"]["pos"],
                                                      f"bodies.{body0}"), dtype=float))
@@ -467,7 +465,7 @@ def truth_v2(ep: Episode, layout: dict[str, Any]) -> None:
         assert f.truth is not None
         f.truth[:3, :3] = np.eye(3)
     if bad:
-        ep.warnings.append(f"{len(bad)} frames without a prior nor a truth link orientation: "
+        ep.warnings.append(f"{len(bad)} frames without a recorded pose nor a truth link orientation: "
                            f"identity orientation")
 
 

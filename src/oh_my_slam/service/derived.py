@@ -7,8 +7,8 @@ In the state's own folder (``store.State.derived``):
   plus the rays of its frames that are new or moved (all of them again when a stored frame moved);
 * ``cloud.npz`` — the fused cloud in the map frame (``xyz`` float32, ``rgb``, ``object_id``);
 * ``locate.npz`` — per keyframe, the map-frame points of its keypoints and, for a keyframe
-  with a sensor depth image, that depth on a reduced grid (``s<i>``, oms/2.17: what a locate
-  query's own depth is tested against);
+  with a sensor depth image, that depth on a reduced grid (``s<i>``: what a locate query's own
+  depth is tested against);
 * ``meta.json`` — the floor, door positions and objects in the map frame (written last: a state is
   derived once it exists);
 * ``features/<key>.npz`` — each keyframe image's SIFT keypoints and descriptors, those of the
@@ -29,7 +29,6 @@ Everything it needs comes through two interfaces: the state's record (``frames[]
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import io
 import json
@@ -46,13 +45,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
-from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M
 from oh_my_slam.core.errors import OhMySlamError
 from oh_my_slam.core.images import on_grid
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.mapping import navgrid, relocalize
 from oh_my_slam.mapping.anchor import Sim3
-from oh_my_slam.mapping.anchored import AnchoredMap, recorded_scale_sigma, valid_depth
 from oh_my_slam.mapping.anchored_objects import (
     CARVE_GROW_M,
     Clearing,
@@ -65,12 +62,10 @@ from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.cameras import Camera
 from oh_my_slam.service.store import (
     DEPTH_UNUSED,
-    NO_STAND,
     OWN_SCALE_SIGMA,
     State,
     Store,
     clone_tree,
-    cloud_box,
 )
 
 log = get_logger("oh_my_slam.service.derived")
@@ -89,7 +84,7 @@ class DerivedState:
     stands: list[navgrid.Stand]
     _volume: navgrid.Volume | None = None
     _cloud: dict[str, NDArray[Any]] | None = None
-    _box: dict[str, list[float]] | None = None
+
     _index: relocalize.Index | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # read answers by key (``answer``) and the locks that compute each once
@@ -115,8 +110,8 @@ class DerivedState:
 
     @property
     def floor_sigma(self) -> float:
-        """The floor's height sigma (a state derived before oms/2.2: the default)."""
-        return float(self.meta.get("floor_sigma", FLOOR_SIGMA_DEFAULT_M))
+        """The floor's height sigma."""
+        return float(self.meta["floor_sigma"])
 
     def answer(self, key: Any, compute: Callable[[], Any]) -> Any:
         """A read's answer of this state for ``key`` (its parameters): computed once, by the
@@ -158,24 +153,12 @@ class DerivedState:
                                    "object_id": np.zeros(0, np.uint32)}
             return self._cloud
 
-    def box(self) -> dict[str, list[float]]:
-        """The cloud's box (``cloud_box``), computed once: the console reads it every 2 s."""
-        if self._box is None:
-            self._box = cloud_box(self.cloud()["xyz"])
-        return self._box
-
-    @functools.cached_property
-    def placer(self) -> AnchoredMap | None:
-        """What places a locate frame's prior in the state (api.md §6, oms/2.18): its mapper
-        map's drift estimate and prior scale; None without them (priors used as sent)."""
-        return AnchoredMap.priors_only(self.state.mapper)
-
 
 def sensor_grid(f: dict[str, Any], internal: InternalMap | None, sim: Sim3
                 ) -> NDArray[np.float32] | None:
     """A state's frame's sensor depth image in map metres on the locate index's reduced grid
-    (``relocalize.reduced_depth``), its ignored pixels without value (api.md §6 "Query depth",
-    oms/2.17); None for a frame without one (monocular, a depth left unused, or none stored)."""
+    (``relocalize.reduced_depth``), its ignored pixels without value (api.md §6 "Query depth");
+    None for a frame without one (monocular, a depth left unused, or none stored)."""
     if f.get("depth_kind") != "sensor" or f.get(DEPTH_UNUSED) or internal is None \
             or not f.get("internal"):
         return None
@@ -190,13 +173,9 @@ def sensor_grid(f: dict[str, Any], internal: InternalMap | None, sim: Sim3
 
 
 def _occupies(f: dict[str, Any]) -> bool:
-    """Whether a state's frame feeds occupancy and heights: confirmed by the images, or kept at
-    its prior under the too-close exception (``content``, api.md §4), and not left out by the
-    height gate (``height_inconsistent``) or the floor check (``floor_inconsistent``, map.md
-    §2)."""
-    if f.get("height_inconsistent") or f.get("floor_inconsistent"):
-        return False
-    return f.get("pose_state") != "kept_at_prior" or bool(f.get("content"))
+    """Whether a state's frame feeds occupancy and heights: not left out by the height gate
+    (``height_inconsistent``) or the floor check (``floor_inconsistent``, map.md §2)."""
+    return not (f.get("height_inconsistent") or f.get("floor_inconsistent"))
 
 
 def _sha_file(p: Path) -> str:
@@ -296,12 +275,11 @@ class Derived:
 
     def _stands(self, record: dict[str, Any], cams: dict[str, Any]) -> list[navgrid.Stand]:
         """The state's camera stands (map.md §6 free-by-rule cells): every frame's, those whose
-        content is withheld included, but a frame kept at a prior its images contradict
-        (``NO_STAND``, P30b/P30c)."""
+        content is withheld included."""
         out = []
         for f in record["frames"]:
             cam = cams.get(f["camera_id"])
-            if cam is None or f.get(NO_STAND):
+            if cam is None:
                 continue
             c = Camera.from_json(cam)
             K = c.canonical()
@@ -319,18 +297,6 @@ class Derived:
         except (OSError, OhMySlamError):
             return None
 
-    @staticmethod
-    def _base_volume(base: State | None) -> navgrid.Volume:
-        """The volume of the state before, which this one extends; an empty one when there is
-        none or it holds no surface heights (derived before oms/2.4, no ``hit_dz``): this
-        state's is then rebuilt from all its frames, so its grid classifies by the surfaces'
-        heights, never by voxel centres (map.md §6 Floor band)."""
-        p = None if base is None else base.derived / "volume.npz"
-        if p is None or not p.exists():
-            return navgrid.Volume()
-        vol = navgrid.Volume.from_bytes(p.read_bytes())
-        return vol if vol.hit_dz is not None else navgrid.Volume()
-
     def _derive(self, state: State, base: State | None) -> None:
         """Derive a state into its folder (meta.json last) from its record, its mapper map and
         its cameras, extending what ``base`` holds."""
@@ -341,7 +307,9 @@ class Derived:
         frames = [f for f in record["frames"] if f.get("camera_id") in cams]
         if base is not None and (base.derived / FEATURES).exists():
             clone_tree(base.derived / FEATURES, vdir / FEATURES)
-        vol = self._base_volume(base)
+        vol = navgrid.Volume()  # the volume of the state before, which this one extends
+        if base is not None and (base.derived / "volume.npz").exists():
+            vol = navgrid.Volume.from_bytes((base.derived / "volume.npz").read_bytes())
         by_name = {f["name"]: f for f in frames}
         stale = [k for k, T in vol.frames.items()
                  if k not in by_name or not _occupies(by_name[k])
@@ -360,23 +328,18 @@ class Derived:
             return depth_of[f["name"]]
 
         def usable(f: dict[str, Any]) -> NDArray[np.bool_] | None:
-            """The pixels of a frame's depth that give grid evidence, None without any: occupancy
-            and heights come only from image-confirmed frames; a kept frame counts for the
-            free-by-rule cells alone (``_stands``, map.md §6), but for the too-close exception
-            (api.md §4: its depth in the valid range, at its prior)."""
+            """The pixels of a frame's depth that give grid evidence, None without any."""
             d = depth(f) if _occupies(f) else None
             if d is None:
                 return None
-            ok: NDArray[np.bool_] = valid_depth(d) if f.get("content") else d > 0
+            ok: NDArray[np.bool_] = d > 0
             return ok if ok.any() else None
 
         # the places the updates cleared (map.md §5 "Movement and removal"), those the volume
         # has not cleared yet: what each witness sees through, once its own frame is in, but for
         # what later frames show there. A frame to add from before a witness it has cleared by
-        # (re-registered since) would bring back what stood there: the volume is rebuilt
+        # would bring back what stood there: the volume is rebuilt
         cleared = [Clearing.from_json(c) for c in record.get("cleared", [])]
-        centres = {f["internal"]: np.asarray(f["T_map_cam"], np.float64)[:3, 3]
-                   for f in frames if f.get("internal")}
         done = {k for c in cleared[:vol.cleared] for k in c.frames}
         upto = max((i for i, f in enumerate(frames) if f.get("internal") in done), default=0)
         if stale or any(f["name"] not in vol.frames and usable(f) is not None
@@ -417,7 +380,7 @@ class Derived:
                     K = cams[f["camera_id"]].canonical().resized(d.shape[1], d.shape[0])
                     saw = witness(f["internal"], np.asarray(f["T_map_cam"], np.float64), K, d)
                     at, P = vol.hits()
-                    at = at[seen_through(c.place(centres), [saw], P,
+                    at = at[seen_through(c.box, [saw], P,
                                          max(CARVE_GROW_M, vol.voxel / math.sqrt(2)))]
                     for later in frames[i + 1:]:
                         if len(at) and later["name"] in vol.frames:
@@ -425,10 +388,8 @@ class Derived:
                     vol.unhit(at)
         vol.cleared = len(cleared)
         # every camera stands inside the grid, even one whose depth gave nothing (all unknown)
-        # (a frame kept at a prior its images contradict stands nowhere: map.md §6, P30b)
-        placed = [f for f in frames if not f.get(NO_STAND)]
         C: NDArray[np.float64] = np.array(
-            [np.asarray(f["T_map_cam"])[:3, 3] for f in placed]) if placed else np.zeros((1, 3))
+            [np.asarray(f["T_map_cam"])[:3, 3] for f in frames])
         vol.ensure(C.min(0) - np.array([0.0, 0.0, navgrid.BELOW_CAMERA_M]),
                    C.max(0) + np.array([0.0, 0.0, navgrid.ABOVE_CAMERA_M]))
         vdir.mkdir(parents=True, exist_ok=True)
@@ -445,9 +406,8 @@ class Derived:
         keys: dict[str, str] = {}
         sensor: dict[int, NDArray[np.float32]] = {}
         for f in frames:
-            if f.get("pose_state") == "kept_at_prior" or f.get("depth_suspect"):
-                # a pose the images did not confirm, or a keyframe the depth consistency marked
-                # suspect (map.md §4, oms/2.16): never a locate reference
+            if f.get("depth_suspect"):
+                # the depth consistency marked it suspect (map.md §4): never a locate reference
                 continue
             img = internal.image(f["internal"]) if internal is not None and f.get("internal") \
                 else None
@@ -465,7 +425,7 @@ class Derived:
             Kf = cams[f["camera_id"]].canonical().resized(w, h).K()
             T = np.asarray(f["T_map_cam"], np.float64)
             # a keyframe the floor check did not judge: its features without its depth, which
-            # lifts no located frame (api.md §6, P30d)
+            # lifts no located frame (api.md §6)
             kfs.append(relocalize.Keyframe(f["name"], T, Kf, uv, desc, relocalize.keyframe_points(
                 uv, Kf, None if f.get(DEPTH_UNUSED) else depth(f), T)))
             keys[f["name"]] = key
@@ -486,32 +446,24 @@ class Derived:
         points, lifted = relocalize.triangulated(kfs, pair)
         buf = io.BytesIO()
         # the points, and which of them are lifted from the stored depth as it is (api.md §6
-        # "Reference scale", oms/2.12)
+        # "Reference scale")
         arrays: dict[str, Any] = {f"p{i}": p for i, p in enumerate(points)}
         arrays.update({f"l{i}": m for i, m in enumerate(lifted)})
-        # the keyframes' sensor depth (oms/2.17); ``sensor`` marks an index that says
+        # the keyframes' sensor depth
         arrays.update({f"s{i}": g.astype(np.float16) for i, g in sensor.items()})
-        arrays["sensor"] = np.ones(1, np.uint8)
         np.savez(buf, **arrays)
         atomic_write_bytes(vdir / "locate.npz", buf.getvalue())
-        # the floor: the state's one estimate (map.md §5), which its objects used, when its
-        # record holds it (``floor_sigma_m``: oms/2.2 records); for an older record, the plane of
-        # the volume's flat points below the cameras that the record's floor names — else the
-        # lowest; else the record's; else from the camera heights
-        # (a flat floor's 0 is its spread: map.md §6 Floor sigma; the default only without one)
-        floor_sigma = FLOOR_SIGMA_DEFAULT_M if record.get("floor_sigma_m") is None \
-            else float(record["floor_sigma_m"])
-        floor = record.get("floor_z_m") if "floor_sigma_m" in record else None
-        if floor is None and frames:
-            floor = vol.estimate_floor(float(C[:, 2].min()), record.get("floor_z_m"))
+        # the floor: the state's one estimate (map.md §5), which its objects used; without one,
+        # the lowest plane of the volume's flat points below the cameras, else from the camera
+        # heights
+        floor = floor_z
         if floor is None:
-            floor = record.get("floor_z_m")
+            floor = vol.estimate_floor(float(C[:, 2].min()))
         if floor is None:
             heights = [np.asarray(f["T_map_cam"])[2, 3] - cams[f["camera_id"]].height_above_floor_m
                        for f in frames if cams[f["camera_id"]].height_above_floor_m is not None]
-            floor = float(np.median(heights)) if heights else (
-                min(np.asarray(f["T_map_cam"])[2, 3] for f in frames) - DEFAULT_CAMERA_HEIGHT_M
-                if frames else 0.0)
+            floor = float(np.median(heights)) if heights else \
+                float(C[:, 2].min()) - DEFAULT_CAMERA_HEIGHT_M
         objects = []
         for o in (internal.objects() if internal is not None else []):
             R = np.asarray(o.get("R") or np.eye(3), np.float64)
@@ -520,7 +472,8 @@ class Derived:
                             "centre_m": sim.point(np.asarray(o["center"], np.float64)).tolist(),
                             "size_m": size.tolist(), "yaw_deg": yaw_of(sim.R @ R)})
         atomic_write_json(vdir / "meta.json", {
-            "floor_z": float(floor), "floor_sigma": floor_sigma, "objects": objects,
+            "floor_z": float(floor), "floor_sigma": float(record["floor_sigma_m"]),
+            "objects": objects,
             "doors": [o["centre_m"][:2] for o in objects if "door" in o["label"].lower()],
             # the door leaves a passage names (map.md §5-§6): door objects shaped as leaves
             "door_leaves": [{k: o[k] for k in ("id", "centre_m", "size_m", "yaw_deg")}
@@ -549,21 +502,6 @@ class Derived:
 
     # -- locate index ---------------------------------------------------------------------------
 
-    def _sensor_grids(self, dv: DerivedState) -> dict[str, NDArray[np.float32]]:
-        """The sensor depth of a state's keyframes (``sensor_grid``) from its mapper map, for a
-        locate index written before oms/2.17."""
-        internal = self._read(dv.state)
-        if internal is None:
-            return {}
-        sim = Sim3.from_dict(dv.record["sim3"])
-        by_name = {f["name"]: f for f in dv.record["frames"]}
-        out = {}
-        for kname in dv.meta["keyframes"]:
-            grid = sensor_grid(by_name[kname], internal, sim)
-            if grid is not None:
-                out[kname] = grid
-        return out
-
     def index(self, dv: DerivedState) -> relocalize.Index:
         """The state's locate index, built once (the first caller builds it, the others wait):
         at commit by ``prepare``, else by the worker or the first locate."""
@@ -576,15 +514,9 @@ class Derived:
         cams = {cid: Camera.from_json(c) for cid, c in dv.state.cameras.items()}
         z = np.load(dv.dir / "locate.npz")
         by_name = {f["name"]: f for f in dv.record["frames"]}
-        # the scale sigma of the state's stored depth (api.md §6 "Reference scale", oms/2.12):
-        # the map's, or a monocular keyframe's own
-        scale = recorded_scale_sigma(str(dv.record["scale_source"]),
-                                     dv.record["scale_sigma_rel"])
-        # the keyframes' sensor depth: from the index, else (an index written before oms/2.17)
-        # from the state's mapper map
-        sensor = {kname: z[f"s{i}"].astype(np.float32)
-                  for i, kname in enumerate(dv.meta["keyframes"]) if f"s{i}" in z.files} \
-            if "sensor" in z.files else self._sensor_grids(dv)
+        # the scale sigma of the state's stored depth (api.md §6 "Reference scale"): the map's,
+        # or a monocular keyframe's own
+        scale = float(dv.record["scale_sigma_rel"])
         kfs = []
         for i, kname in enumerate(dv.meta["keyframes"]):
             f = by_name[kname]
@@ -596,16 +528,13 @@ class Derived:
                 cams[f["camera_id"]].canonical().resized(w, h).K(), uv, desc, z[f"p{i}"],
                 float(f.get("sigma_pos_m") or 0.0), float(f.get("sigma_rot_deg") or 0.0),
                 f.get("depth_kind") == "sensor", f.get("height_sigma_m"),
-                f.get("pose_state", "fused") != "kept_at_prior",
-                float(f.get(OWN_SCALE_SIGMA, scale)),
-                # a locate index written before oms/2.12 does not say: every point lifted
-                z[f"l{i}"] if f"l{i}" in z.files else None))
-            grid = sensor.get(kname)
-            if grid is not None:
+                scale_sigma_rel=float(f.get(OWN_SCALE_SIGMA, scale)), lifted=z[f"l{i}"]))
+            if f"s{i}" in z.files:  # its sensor depth
+                grid = z[f"s{i}"].astype(np.float32)
                 kfs[-1].sensor = grid
                 kfs[-1].sensor_K = cams[f["camera_id"]].canonical().resized(
                     grid.shape[1], grid.shape[0]).K()
-        # its map floor (api.md §6 "Floor points", oms/2.13): only a state whose record holds one
+        # its map floor (api.md §6 "Floor points"): only a state whose record holds one
         idx = relocalize.Index(kfs, None if dv.record.get("floor_z_m") is None
                                else (dv.floor_z, dv.floor_sigma),
                                0.0 if dv.record["scale_source"] == "monocular" else scale)

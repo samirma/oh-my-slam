@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from email.parser import BytesHeaderParser
 from typing import Any, Protocol
 
-import numpy as np
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
@@ -25,7 +24,6 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from oh_my_slam.core.log import get_logger
-from oh_my_slam.mapping import body as bl
 from oh_my_slam.service import analyse, console, nav, openapi, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
@@ -34,10 +32,10 @@ from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.places import BODY_CAP_BYTES, Places, check_id
-from oh_my_slam.service.prior_first import camera_only, classes
+from oh_my_slam.service.prior_first import classes, monocular
 from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.schema import SCHEMA_VERSION
-from oh_my_slam.service.store import BOUNDS_OF_CLOUD, NAME, State, Store, check_name
+from oh_my_slam.service.store import NAME, State, Store, check_name
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import FrameWork, UpdateWork
 
@@ -49,7 +47,7 @@ CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10"
 JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md §10)
 UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
-ROTATION_TOLERANCE = 1e-3
+
 GRIDS_KEPT = 2  # the grids prepared after a commit: the robot's and an operator's console's
 
 
@@ -199,14 +197,6 @@ def whole(raw: str) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 18 else None
 
 
-def _rotation_ok(T: list[list[float]]) -> bool:
-    M = np.asarray(T, np.float64)
-    R = M[:3, :3]
-    return (bool(np.allclose(M[3], [0, 0, 0, 1], atol=ROTATION_TOLERANCE))
-            and bool(np.allclose(R.T @ R, np.eye(3), atol=ROTATION_TOLERANCE))
-            and float(np.linalg.det(R)) > 0 and bool(np.isfinite(M).all()))
-
-
 def _usable(image: bytes, cam: dict[str, Any]) -> bool:
     """Whether a frame's image decodes as RGB at its camera's size."""
     try:
@@ -216,103 +206,8 @@ def _usable(image: bytes, cam: dict[str, Any]) -> bool:
     return bool(rgb.shape[:2] == (cam["height"], cam["width"]))
 
 
-def check_bodies(req: dict[str, Any], cameras: dict[str, dict[str, Any]],
-                 stored: dict[str, str], pending: dict[str, Any]) -> dict[int, bl.Body]:
-    """The request's frames' body records (oms/2.15, api.md §4 "Body links"), each resolved
-    with its camera's ``body_mount``; ``invalid_request`` naming the field when a mount is
-    missing or not rigid, a motion is not rigid, its ``from`` names the frame itself, a frame
-    of another camera, a request frame without ``body`` or no known frame (the request, the
-    map's state, a queued or running job: ``pending``, name to its ``FrameWork``), the
-    request's links form a cycle, or a ``none`` motion moved or is not standing at both ends."""
-    frames = req["frames"]
-    first: dict[str, int] = {}
-    for i, f in enumerate(frames):
-        first.setdefault(f["name"], i)
-    out: dict[int, bl.Body] = {}
-    for i, f in enumerate(frames):
-        b = f.get("body")
-        if b is None:
-            continue
-        field = f"frames[{i}].body"
-        cam_mount = cameras[f["camera_id"]].get("body_mount")
-        if b.get("mount") is None and cam_mount is None:
-            raise invalid(f"{field}.mount", f"{field} needs a mount: camera "
-                          f"{f['camera_id']!r} has no body_mount")
-        if b.get("mount") is not None and not _rotation_ok(b["mount"]["T_body_cam"]):
-            raise invalid(f"{field}.mount.T_body_cam", f"{field}.mount.T_body_cam is not a "
-                          "rigid transform (orthonormal rotation, last row 0 0 0 1)")
-        m = b.get("motion")
-        if m is not None:
-            _check_motion(f, b, m, field, frames, first, stored, pending)
-        out[i] = bl.body_of(f["name"], f["camera_id"], b, cam_mount)
-    # the request's links form no cycle
-    parent = {f["name"]: f["body"]["motion"]["from"] for f in frames
-              if (f.get("body") or {}).get("motion") is not None}
-    for i, f in enumerate(frames):
-        seen, cur = {f["name"]}, f["name"]
-        while cur in parent:
-            cur = parent[cur]
-            if cur in seen:
-                raise invalid(f"frames[{i}].body.motion.from", f"frames[{i}].body.motion.from: "
-                              "the request's links form a cycle")
-            seen.add(cur)
-    return out
-
-
-def _check_motion(f: dict[str, Any], b: dict[str, Any], m: dict[str, Any], field: str,
-                  frames: list[dict[str, Any]], first: dict[str, int], stored: dict[str, str],
-                  pending: dict[str, Any]) -> None:
-    """One frame's ``body.motion`` (``check_bodies``)."""
-    if not _rotation_ok(m["T_from_body"]):
-        raise invalid(f"{field}.motion.T_from_body", f"{field}.motion.T_from_body is not a "
-                      "rigid transform (orthonormal rotation, last row 0 0 0 1)")
-    frm = m["from"]
-    at = f"{field}.motion.from"
-    if frm == f["name"]:
-        raise invalid(at, f"{at} names the frame itself")
-    standing: bool | None = None  # a stored frame's: checked when the job runs
-    if frm in first:
-        g = frames[first[frm]]
-        cam, other = g["camera_id"], g.get("body")
-        if other is None:
-            raise invalid(at, f"{at} {frm!r} is a frame of the request without body")
-        standing = bool(other["standing"])
-    elif frm in pending:
-        # a queued or running job's frame without body is a valid source, as a stored frame
-        # without mount (judged when the job runs: ``from_no_mount``); never standing, so a
-        # ``none`` motion from it is refused (api.md §4 Body links, Validation)
-        cam, pb = pending[frm].camera_id, pending[frm].body
-        standing = pb is not None and pb.standing
-    elif frm in stored:
-        cam = stored[frm]
-    else:
-        raise invalid(at, f"{at} {frm!r} is neither in the request, nor stored in the map, nor "
-                      "a frame of a queued or running job of the map")
-    if cam and cam != f["camera_id"]:
-        raise invalid(at, f"{at} {frm!r} is a frame of camera {cam!r}, not "
-                      f"{f['camera_id']!r}")
-    sources = (m["yaw_source"], m["translation_source"])
-    if "none" in sources and (
-            sources != ("none", "none") or not b["standing"] or standing is False
-            or not bl.is_still(np.asarray(m["T_from_body"], np.float64))):
-        raise invalid(f"{field}.motion", f"{field}.motion: source none means the body did not "
-                      f"move: both sources none, T_from_body the identity within {bl.NONE_MAX_M} "
-                      f"m and {bl.NONE_MAX_DEG} deg, both frames standing")
-
-
-def without_bodies(req: Any) -> Any:
-    """The request without its frames' ``body``: validated first, so that an error of another
-    field of the frames keeps its precedence over a body's (api.md §4 Body links)."""
-    frames = req.get("frames") if isinstance(req, dict) else None
-    if not isinstance(frames, list):
-        return req
-    return {**req, "frames": [{k: v for k, v in f.items() if k != "body"}
-                              if isinstance(f, dict) else f for f in frames]}
-
-
 def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[str, bytes],
-                pending: dict[str, dict[str, Any]] | None = None,
-                pending_frames: dict[str, Any] | None = None) -> UpdateWork:
+                pending: dict[str, dict[str, Any]] | None = None) -> UpdateWork:
     """The job of a valid ``UpdateRequest`` of the map ``name``, whose state is ``base`` (None:
     a new map), with the cameras (and ignore masks) it adds to the
     map, recorded when the job commits; ``invalid_request`` or ``camera_conflict`` otherwise. A
@@ -333,9 +228,7 @@ def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[
                               f"{mask.shape[1]}x{mask.shape[0]}, the camera "
                               f"{cam['width']}x{cam['height']}")
             digest = hashlib.sha256(data).hexdigest()
-        if "body_mount" in cam and not _rotation_ok(cam["body_mount"]["T_body_cam"]):
-            raise invalid(f"{field}.body_mount.T_body_cam", f"{field}.body_mount.T_body_cam is "
-                          "not a rigid transform (orthonormal rotation, last row 0 0 0 1)")
+
         if base is not None and cid in known:
             if not same_camera(known[cid], cam) or (
                     digest is not None and digest != base.mask_digest(cid)):
@@ -376,20 +269,9 @@ def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[
                 raise invalid(f"{field}.ignore_mask", f"{field}.ignore_mask is "
                               f"{m.shape[1]}x{m.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
-        prior = f.get("prior")
-        if prior is not None and "T_map_cam" in prior and not _rotation_ok(prior["T_map_cam"]):
-            raise invalid(f"{field}.prior.T_map_cam", f"{field}.prior.T_map_cam is not a rigid "
-                          "transform (orthonormal rotation, last row 0 0 0 1)")
-        frames.append(FrameWork(i, f["name"], f["camera_id"], image, depth, prior,
+        frames.append(FrameWork(i, f["name"], f["camera_id"], image, depth,
                                 f.get("height_above_floor_m"), f.get("height_sigma_m"), frame_mask,
                                 reject))
-    # the bodies last (oms/2.15), their schema first: every earlier error keeps its precedence
-    schema.validate("UpdateRequest", req)
-    stored = {} if base is None else {str(r["name"]): str(r.get("camera_id", ""))
-                                      for r in base.record["frames"]}
-    bodies = check_bodies(req, cameras, stored, pending_frames or {})
-    for fw in frames:
-        fw.body = bodies.get(fw.index)
     part.unreferenced()  # last: every other error keeps its precedence (api.md §1)
     return UpdateWork(name, frames, req.get("accept_if"), new, masks,
                       [str(lab).strip() for lab in req.get("labels") or []])
@@ -471,20 +353,18 @@ class Api:
                            {"free_bytes": free})
 
     def _known(self, request: Request, name: str
-               ) -> tuple[State | None, dict[str, dict[str, Any]], dict[str, Any]]:
+               ) -> tuple[State | None, dict[str, dict[str, Any]]]:
         """What an update of the map may name: the map's state (None: a new map), and the cameras
-        and frames of its queued and running jobs. The jobs first: one that commits meanwhile
-        has its frames in the state."""
+        of its queued and running jobs. The jobs first: one that commits meanwhile has its
+        cameras in the state."""
         cameras: dict[str, dict[str, Any]] = {}
-        frames: dict[str, Any] = {}
         for j in self.s.jobs.active_jobs(name):
             cameras.update(getattr(j.work, "cameras", None) or {})
-            frames.update({fw.name: fw for fw in getattr(j.work, "frames", None) or []})
-        return self._hold(request, self.s.store.reading_if_any(name)), cameras, frames
+        return self._hold(request, self.s.store.reading_if_any(name)), cameras
 
     def _submit(self, name: str, work: UpdateWork) -> Job:
         """The queued job of an update."""
-        return self.s.jobs.submit(name, work, len(work.frames), camera_only(work), classes(work),
+        return self.s.jobs.submit(name, work, len(work.frames), monocular(work), classes(work),
                                   (self.s.store.meta(name) or {}).get("frames", 0))
 
     async def post_update(self, request: Request) -> Response:
@@ -507,14 +387,14 @@ class Api:
         t0 = time.perf_counter()
         if "request" not in parts:
             raise invalid("request", "no multipart part named 'request' (the JSON body)")
-        try:  # the frames' bodies are validated last, in ``update_work`` (api.md §4 Body links)
+        try:
             req = schema.parse(parts["request"], "the 'request' part", "request")
-            schema.validate("UpdateRequest", without_bodies(req))
+            schema.validate("UpdateRequest", req)
         except ApiError as exc:
             raise schema.label_error(exc) from exc
-        base, cameras, frames = known or self._known(request, name)
+        base, cameras = known or self._known(request, name)
         work = await run_in_threadpool(update_work, name, base, req, parts,
-                                       None if dry else cameras, frames)
+                                       None if dry else cameras)
         _stage(request, "validate", t0)
         if dry:
             assert self.s.dry_run is not None
@@ -563,20 +443,14 @@ class Api:
     async def get_map(self, request: Request) -> Response:
         state = self._state(request)
         v = state.record
-        job = self.s.jobs.active_for(state.map)  # as the state, before the box may take a while
-        # a state from before ``bounds_of`` holds a box that covers the keyframe cameras too: its
-        # box is taken from its cloud instead
-        bounds = v["bounds_m"] if v.get("bounds_of") == BOUNDS_OF_CLOUD else \
-            await run_in_threadpool((await self._derive(state)).box)
+        job = self.s.jobs.active_for(state.map)
         return body({
             **state.header(), "created_at": v["created_at"], "frames": len(v["frames"]),
             "provisional_frames": sum(f["pose_state"] == "provisional" for f in v["frames"]),
-            "objects": v["objects"], "cameras": v["cameras"], "bounds_m": bounds,
+            "objects": v["objects"], "cameras": v["cameras"], "bounds_m": v["bounds_m"],
             "floor_z_m": v["floor_z_m"], "running_job": None if job is None else job.id,
-            # the map's label vocabulary (oms/2.3, map.md §5), without the defaults
-            "labels": list(v.get("labels") or []),
-            # what the map's first update found (map.md §1, oms/2.24), when it found any
-            **({"prior_gravity": v["prior_gravity"]} if v.get("prior_gravity") else {})})
+            # the map's label vocabulary (map.md §5), without the defaults
+            "labels": v["labels"]})
 
     def _derived(self) -> Derived:
         assert self.s.derived is not None, "the service derives states (main.serve)"
@@ -680,10 +554,8 @@ class Api:
         frames = await run_in_threadpool(nav.locate_frames, state, req, parts)
         work = None
         if adds:
-            base, cameras, known = self._known(request, state.map)
-            work = await run_in_threadpool(
-                update_work, state.map, base, {k: v for k, v in req.items() if k != "update_map"},
-                parts, cameras, known)
+            base, cameras = self._known(request, state.map)
+            work = await run_in_threadpool(update_work, state.map, base, req, parts, cameras)
         dv = await self._derive(state)
         _stage(request, "prepare", t0)
         t0 = time.perf_counter()
@@ -716,20 +588,13 @@ class Api:
             schema.validate("AnalyseRequest", req)
         except ApiError as exc:
             raise schema.label_error(exc) from exc
-        state = dv = records = None
-        if "map" in req:  # its cameras, vocabulary, scale, floor and objects
+        state = None
+        if "map" in req:  # its cameras and label vocabulary
             state = self._hold(request, self.s.store.reading(check_name(req["map"])))
         work = await run_in_threadpool(analyse.work, state, req, parts)
-        if state is not None:
-            dv = at = await self._derive(state)
-
-            def records() -> list[dict[str, Any]]:
-                got: list[dict[str, Any]] = objects_read.content(self._ids(), at)["objects"]
-                return got
-
         _stage(request, "validate", t0)
         t0 = time.perf_counter()
-        out = await run_in_threadpool(analyser.run, work, dv, records)
+        out = await run_in_threadpool(analyser.run, work)
         _stage(request, "analyse", t0)
         self.s.timings.add("analyse_per_frame", time.perf_counter() - t0)
         return body(out)

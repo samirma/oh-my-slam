@@ -1,4 +1,4 @@
-"""One standpoint and rotation consistency without priors (``mapping.standpoint``, map.md §1,
+"""One standpoint and rotation consistency (``mapping.standpoint``, map.md §1,
 §4) on the ray-cast textured room: the two-view fit's parallax and rotation, standpoint groups
 registered as a pure rotation about a common centre, and the ``rotation_inconsistent`` limit."""
 

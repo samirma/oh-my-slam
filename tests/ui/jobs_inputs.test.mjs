@@ -47,7 +47,7 @@ const T = [[1, 0, 0, 1.5], [0, 1, 0, 0.05], [0, 0, 1, -2], [0, 0, 0, 1]];
 function jobsApp(job) {
   return {
     state: { map: 'm', view: 'jobs', job: job.job_id, select: null }, texts, has: () => true,
-    jobs: { schema: 'oms/3.0', jobs: [job], truncated: false }, jobsAll: true,
+    jobs: { schema: 'oms/4.0', jobs: [job], truncated: false }, jobsAll: true,
     watched: new Map([[job.job_id, job]]), jobErrors: new Map(),
     read: () => assert.fail('the jobs view reads nothing of the map'),
     reads: { stale: () => false }, summaryRead: () => null,
@@ -56,33 +56,26 @@ function jobsApp(job) {
 }
 
 test("a job's inputs: every field of an input status with its unit; its pose is nowhere in the panel", () => withDom(() => {
-  const job = { schema: 'oms/3.0', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
+  const job = { schema: 'oms/4.0', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [
-      { name: 'f1', status: 'registered', reason: null, detail: null, T_map_cam: T, stereo_scale: { scale: 1.01, sigma_rel: 0.034 },
-        body_link: { from: 'f0', state: 'used', reason: null, rotation_deg: 12.345, rotation_residual_deg: 0.24 } },
-      { name: 'f2', status: 'kept_at_prior', reason: 'too_close', detail: 'conflict_unsupported', T_map_cam: T },
+      { name: 'f1', status: 'registered', reason: null, detail: null, T_map_cam: T, sigma_pos_m: 0.0234, sigma_rot_deg: 0.24, inlier_floor_share: null, depth_scale: 1.01 },
+      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null, inlier_floor_share: null, min_distance_m: 0.3, scene_distance_m: 0.214 },
     ] };
   const app = jobsApp(job);
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
   renderJobs(app, view, side);
   const heads = side.all('th').map((t) => t.textContent);
-  for (const k of ['name', 'status', 'reason', 'detail', 'stereo_scale', 'body_link']) assert.ok(heads.includes(k), k);
+  for (const k of ['name', 'status', 'reason', 'detail', 'sigma_pos_m', 'sigma_rot_deg', 'inlier_floor_share', 'depth_scale', 'min_distance_m', 'scene_distance_m']) assert.ok(heads.includes(k), k);
   assert.ok(!heads.includes('T_map_cam'));
   assert.ok(!rawOf(side, 'raw-job').includes('T_map_cam'));
   const text = side.textContent;
-  assert.ok(text.includes('sigma_rel 3.4 %'));
-  assert.ok(text.includes('rotation_deg 12.3°') && text.includes('rotation_residual_deg 0.2°'));
-  // the plain words of a frame with a conflicting prior: nothing contributed
-  assert.ok(text.includes(texts.contribution.conflict_unsupported));
-  assert.ok(!text.includes(texts.contribution.kept_at_prior));
-  // the frame whose prior alone places a group; a null one says that the images tie it to the map
-  assert.ok(!heads.includes('group_seed'));
-  Object.assign(job.inputs[0], { group_seed: 'f0' });
-  Object.assign(job.inputs[1], { status: 'registered', group_seed: null });
+  for (const want of ['0.023 m', '0.2°', '0.30 m', '0.21 m']) assert.ok(text.includes(want), want);
+  // a null one with what it means
+  for (const k of ['reason', 'sigma_pos_m', 'inlier_floor_share']) assert.ok(text.includes(`— (${texts.input_null[k]})`), k);
+  assert.ok(text.includes(texts.contribution.rejected)); // the plain words of what it contributes
   job.focal_warnings = [{ camera_id: 'c1', stated_fx_px: 500, estimated_fx_px: 612.34, views: 9 }];
   renderJobs(app, view, side);
-  assert.match(side.textContent, /f0.*— \(tied to the map by its images\)/);
   assert.match(side.textContent, /check their calibration.*c1500\.0 px612\.3 px9/);
   assert.ok(!side.byKeyAll().some((e) => e.attrs.title === 'a field this console does not know'));
   // a job no longer kept is told so, any other failed read by its code
@@ -105,7 +98,7 @@ function rawOf(root, key) {
 const at = (x) => [[1, 0, 0, x], ...T.slice(1)];
 
 test('the raw body of a job, whoever sent it, holds no camera pose, and the panel says so (ui.md §7)', () => withDom(() => {
-  const job = { schema: 'oms/3.0', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
+  const job = { schema: 'oms/4.0', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [{ name: 'f1', status: 'registered', inliers: 41, T_map_cam: at(7.125) }, { name: 'f2', status: 'rejected', reason: 'blur', T_map_cam: null }] };
   const app = jobsApp(job);
   const view = new FakeElement('section');
@@ -113,7 +106,7 @@ test('the raw body of a job, whoever sent it, holds no camera pose, and the pane
   renderJobs(app, view, side);
   const raw = rawOf(side, 'raw-job');
   assert.ok(!raw.includes('T_map_cam') && !raw.includes('7.125'), raw);
-  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/3.0')); // the rest is as sent
+  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/4.0')); // the rest is as sent
   assert.ok(side.textContent.includes(texts.write.job_poses_left_out));
   assert.deepEqual(job.inputs[0].T_map_cam, at(7.125)); // the body itself is untouched
   // a job that holds none is shown as it is, without the line
@@ -124,7 +117,7 @@ test('the raw body of a job, whoever sent it, holds no camera pose, and the pane
 
 test("the input image's panel shows, of its job's poses, those of the input images alone (ui.md §13)", () => withDom(() => {
   const inputs = [{ name: 'a.png', status: 'registered', T_map_cam: at(7.125) }, { name: 'b.png', status: 'registered', T_map_cam: at(8.375) }];
-  const job = { schema: 'oms/3.0', job_id: 'j3', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:04.000Z', inputs };
+  const job = { schema: 'oms/4.0', job_id: 'j3', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:04.000Z', inputs };
   const located = new LocatedImages({ map: 'm', images: [{ name: 'a.png', camera: {} }], body: { map: 'm', updated_at: '2026-12-27T10:00:03.000Z', frames: [{ name: 'a.png', status: 'located', reason: null, T_map_cam: at(7) }], job } });
   const app = { ...jobsApp(job), located, planOptions: {}, summary: null, read: () => ({ state: 'none' }) };
   Object.assign(app.state, { view: 'plan', select: { kind: 'image', id: 'a.png' } });

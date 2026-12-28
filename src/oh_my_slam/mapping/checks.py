@@ -4,7 +4,7 @@
 Every frame of an update is measured before it reaches the mapper:
 
 * ``features`` — SIFT keypoints on the image scaled to at most ``WORK_SIDE`` px, at the contrast
-  threshold registration extracts with (``SIFT_CONTRAST``, oms/2.13): ``few_features`` asks
+  threshold registration extracts with (``SIFT_CONTRAST``): ``few_features`` asks
   whether registration can have enough; ``strong`` the keypoints at OpenCV's default contrast,
   which the ``suspicious`` test was calibrated on;
 * ``texture`` — the share of pixels whose intensity gradient exceeds ``TEXTURE_GRADIENT`` grey
@@ -16,9 +16,8 @@ Every frame of an update is measured before it reaches the mapper:
   whose features or texture are low (``suspicious``).
 
 A frame fails a quality check when it is ``plain``, ``blur`` or has ``few_features``, in that
-order of precedence: such frames registered wrongly, or warped the map, in the field. Without a
-prior it is rejected before mapping; with one it is kept at its prior (api.md §4). ``too_close``
-is the distance limit alone (``TOO_CLOSE_M``); an update decides it after registration, since a
+order of precedence: such frames registered wrongly, or warped the map, in the field. It is
+rejected before mapping (api.md §4). ``too_close`` is the distance limit alone (``TOO_CLOSE_M``); an update decides it after registration, since a
 well registered frame is never rejected for distance (``reason`` with a depth is the locate
 and dry-run order of precedence)."""
 

@@ -58,10 +58,10 @@ export class LocatedImage {
   }
 
   // The camera as the views draw it, or null: stale once the map (`reads`, reads.mjs) has changed
-  // since its pose, uncertain when its job kept it at its prior.
+  // since its pose.
   mark(reads) {
     return this.pose && { kind: 'image', id: this.name, name: this.name, pose: this.pose, camera: this.camera, lensKnown: true,
-      stale: reads.stale(this.pose.at), uncertain: this.pose.from === 'job' && this.input.status === 'kept_at_prior' };
+      stale: reads.stale(this.pose.at) };
   }
 }
 
@@ -185,7 +185,6 @@ export function locatedLines(texts, image, stale = false) {
   const other = result && result.ambiguity;
   if (other) {
     add('warn', 'located_ambiguous', { distance: metres(other.pos_m), angle: degrees(other.rot_deg) });
-    if (other.outside_prior) add('info', 'located_ambiguous_prior');
     if (byJob) add('info', 'located_ambiguous_locate');
   }
   return out;

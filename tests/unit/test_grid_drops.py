@@ -61,7 +61,6 @@ def test_the_room_floor_past_a_raised_top_is_a_drop(top: tuple[ng.Volume, list[n
     over the room floor the cameras saw is occupied whatever the band, ``floor_observed`` 3,
     ``height_m`` the room floor's (negative); the top is seen floor, never a drop."""
     vol, _ = top
-    assert vol.estimate_floor(0.5, 0.0) == pytest.approx(0.0, abs=0.01)
     lay = ng.layers(vol, 0.0, 0.05, 1.8)
     past = _past_edge(lay)
     drop = lay.floor_observed == ng.FLOOR_DROP
@@ -351,8 +350,7 @@ def test_a_flat_floor_with_sagging_sheets_and_flying_pixels_has_no_drop(
     without a step, flying pixels are too few together. Without that test of ``_drops`` the same
     volume gives hundreds of drop cells, as the floor of a real room did."""
     vol, cams = _sagging_floor()
-    floor = vol.estimate_floor(0.37, 0.0)
-    assert floor == pytest.approx(0.0, abs=0.03)
+    floor = 0.0  # the map's floor
     sigma = 0.03  # a floor band of 0.09 m
     lay = ng.layers(vol, floor, 0.05, 1.8, sigma)
     assert not (lay.floor_observed == ng.FLOOR_DROP).any()

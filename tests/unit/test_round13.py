@@ -1,11 +1,9 @@
-"""Round 13 (spec P24, P25): symmetric scenes in the two-view measurement and the registration
-gate, the depth agreement's counting, the dry run's exception, masked views and the older
-mapper's vote shares, standpoint joins without a chain (map.md §1, §2, §5); the label scores and
-the client-label choice (oms/2.4, map.md §5)."""
+"""Round 13: symmetric scenes in the two-view measurement and the registration gate, the dry
+run's exception, standpoint joins without a chain (map.md §1, §2); the label scores and the
+client-label choice (map.md §5); what the second registration reuses."""
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 import numpy as np
@@ -55,7 +53,7 @@ def _hypotheses(monkeypatch: pytest.MonkeyPatch, turns: list[float]) -> list[str
 
 def test_two_confirmed_hypotheses_apart_make_the_pair_ambiguous(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §1 "Symmetric scenes" (P24): every hypothesis is evaluated, not only up to the
+    """map.md §1 "Symmetric scenes": every hypothesis is evaluated, not only up to the
     first confirmed; two confirmed ones ``SYMMETRIC_MIN_DEG`` or more apart make the pair
     ambiguous: no measurable pair (a reversed fit carries the verdict)."""
     assert sp.SYMMETRIC_MIN_DEG == 10.0
@@ -90,38 +88,39 @@ def test_the_tiled_pairs_are_not_ambiguous() -> None:
 
 def test_the_registration_gate_takes_no_ambiguous_reference(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §2 step 2 (P24), geometric engine: a reference against which another candidate
+    """map.md §2 step 2, geometric engine: a reference against which another candidate
     pose passes the depth confirmation too places the frame in neither pose; the next
     reference holding enough of its inliers must confirm it; with every one ambiguous the frame
     is no placement (rejected no_overlap). A pose a reference rejects asks nothing more."""
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    pls = am.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(20.0), p=None)])
+    pls = am.update([frame("a", base_pose(0.0)), frame("b", base_pose(20.0))])
     assert [p.status for p in pls] == ["registered", "registered"]
     asked: list[str] = []
     bad: set[str] = set()
 
     def amb(self: Any, f: Any, T: Any, own: Any, corr: Any, cands: Any, j: int,
-            ref: Any, twin: Any = None, turned: Any = None) -> float | None:
+            ref: Any, twin: Any, turned: Any) -> float | None:
         asked.append(cands[j].name)
         return 90.0 if cands[j].name in bad else None
 
     monkeypatch.setattr(an.AnchoredMap, "_ambiguous", amb)
+    monkeypatch.setattr(an.AnchoredMap, "_separated", lambda *a, **k: None)  # no parallax tells
     bad.update({"a", "b"})
-    pl = am.update([frame("c", base_pose(10.0), p=None)])[0]
+    pl = am.update([frame("c", base_pose(10.0))])[0]
     assert pl.status == "rejected" and pl.reason == "no_overlap"
     assert sorted(asked) == ["a", "b"]  # both references held enough inliers
     first, other = asked
     bad.clear()
     bad.add(first)
     asked.clear()
-    pl = am.update([frame("e", base_pose(10.0), p=None)])[0]
+    pl = am.update([frame("e", base_pose(10.0))])[0]
     assert pl.status == "registered" and asked == [first, other]
     no = an.DepthCounts(100, 0, 100, 0, 0)
     monkeypatch.setattr(an, "depth_check", lambda *x, **k: (False, no, no))
     asked.clear()
-    pl = am.update([frame("g", base_pose(10.0), p=None)])[0]
+    pl = am.update([frame("g", base_pose(10.0))])[0]
     assert pl.status == "rejected" and asked == []
 
 
@@ -144,8 +143,8 @@ def test_the_geometric_engines_other_candidate_poses(
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None)])
-    f = frame("c", base_pose(10.0), p=None)
+    am.update([frame("a", base_pose(0.0))])
+    f = frame("c", base_pose(10.0))
     K = f.K
     T = base_pose(10.0)
 
@@ -167,26 +166,26 @@ def test_the_geometric_engines_other_candidate_poses(
     assert an.SYMMETRIC_MIN_DEG == 10.0
     monkeypatch.setattr(an, "depth_confirmed", lambda *x, **k: True)
     lattice = corr(mine, _cloud(turned(90.0), 80, 1, K))
-    deg = am._ambiguous(f, T, own, lattice, cands, 0, ref)
+    deg = am._ambiguous(f, T, own, lattice, cands, 0, ref, [], [])
     assert deg is not None and abs(deg - 90.0) < 1.0
-    assert am._ambiguous(f, T, own, corr(mine), cands, 0, ref) is None  # nothing left
+    assert am._ambiguous(f, T, own, corr(mine), cands, 0, ref, [], []) is None  # nothing left
     near = corr(mine, _cloud(turned(3.0), 80, 2, K), _cloud(turned(5.0), 80, 3, K))
-    assert am._ambiguous(f, T, own, near, cands, 0, ref) is None  # one geometry, measured again
+    assert am._ambiguous(f, T, own, near, cands, 0, ref, [], []) is None  # one geometry, measured again
     rng = np.random.default_rng(4)
     noise = (rng.uniform(-50.0, 50.0, (80, 3)), rng.uniform(0.0, 300.0, (80, 2)))
-    assert am._ambiguous(f, T, own, corr(mine, noise), cands, 0, ref) is None  # no consensus
+    assert am._ambiguous(f, T, own, corr(mine, noise), cands, 0, ref, [], []) is None  # no consensus
     monkeypatch.setattr(an, "depth_confirmed", lambda *x, **k: False)
-    assert am._ambiguous(f, T, own, lattice, cands, 0, ref) is None  # the depth rejects it
+    assert am._ambiguous(f, T, own, lattice, cands, 0, ref, [], []) is None  # the depth rejects it
 
 
 def test_mapanything_takes_no_ambiguous_reference(tmp_path: Any) -> None:
-    """``register_ma.confirms`` (P24): an ambiguous reference places the frame in neither pose;
+    """``register_ma.confirms``: an ambiguous reference places the frame in neither pose;
     the next one seeing it must confirm it; with none left, no placement; ``Registration``
     hands each frame its gate by the reference's key."""
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    am.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(15.0), p=None)])
+    am.update([frame("a", base_pose(0.0)), frame("b", base_pose(15.0))])
     refs = [an.DepthRef(g.T, g.depth, g.K, kf.id) for kf in am.keyframes
             for g in [am._grid(kf)] if g is not None]
     T = am.keyframes[0].T
@@ -239,7 +238,7 @@ def test_the_service_answers_mapanythings_gate(
     gate = got[0]
     run = gate.__self__
     f2 = next(n for n in run.reg.new if n.index == 2)
-    # the candidates at the true relative poses (since P30 a candidate 10 deg or more from the
+    # the candidates at the true relative poses (a candidate 10 deg or more from the
     # pair's confirmed fit is placed only when the parallax picks it)
     rel3, rel0 = (np.linalg.inv(poses[2]) @ poses[j] for j in (3, 0))
     assert gate(f2, "new3", rel3) is False
@@ -251,7 +250,7 @@ def test_the_service_answers_mapanythings_gate(
 
 def test_the_dry_run_differs_from_the_job_only_where_mapanything_places(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """api.md §4, map.md §2 step 7 (P24): a depth frame the geometric engine leaves unplaced
+    """api.md §4, map.md §2 step 7: a depth frame the geometric engine leaves unplaced
     is predicted by geometric registration (rejected) while the job's MapAnything places it;
     every other frame's predicted status and reason are the job's."""
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
@@ -274,9 +273,9 @@ def test_the_dry_run_differs_from_the_job_only_where_mapanything_places(
 
 def test_a_standpoint_join_takes_the_chain_through_stored_pairs(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §1 "Stored-to-stored pairs" (P27, replacing P24's "not re-measured"): the stored
+    """map.md §1 "Stored-to-stored pairs": the stored
     pair a chain needs is measured, so a pair joining a new frame to stored ones that is 70 deg
-    off its chain n-s1-s2 is not measurable, with depth or without (P28: every pair); a stored
+    off its chain n-s1-s2 is not measurable, with depth or without; a stored
     pair that cannot be measured leaves it without a chain: kept (the degenerate case)."""
     f, _ = _frame(0)
     T = base_pose(0.0)
@@ -294,7 +293,7 @@ def test_a_standpoint_join_takes_the_chain_through_stored_pairs(
             assert got == want
 
 
-# -- P25: label scores (oms/2.4) -----------------------------------------------------------------
+# -- label scores -----------------------------------------------------------------
 
 
 def test_vote_shares_sum_to_at_most_one_once_rounded() -> None:
@@ -313,7 +312,7 @@ def test_vote_shares_sum_to_at_most_one_once_rounded() -> None:
 
 
 def test_label_scores_list_the_label_then_the_votes() -> None:
-    """map.md §5 ``label_scores`` (oms/2.4): the record's label first, then the other labels
+    """map.md §5 ``label_scores``: the record's label first, then the other labels
     with a share, highest first, at most three, each its ``detection_votes`` share; present
     whenever the map's vocabulary holds client labels (the schema's ``MapObject``)."""
     from oh_my_slam.service import schema
@@ -337,7 +336,7 @@ def test_label_scores_list_the_label_then_the_votes() -> None:
     assert with_label_scores(got, ["Red Mug"]) == got  # idempotent
     item = schema.defs()["MapObject"]["properties"]["label_scores"]
     assert item["maxItems"] == 3
-    assert schema.SCHEMA_VERSION == "oms/3.4"
+    assert schema.SCHEMA_VERSION == "oms/4.0"
 
 
 def test_an_objects_read_carries_label_scores_with_client_labels(
@@ -360,7 +359,7 @@ def test_an_objects_read_carries_label_scores_with_client_labels(
 def test_a_second_registration_reuses_the_first_and_equals_a_full_re_run(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """A pose duplicate that served the job (its depth image's scale evidence) makes the job
-    register once more without it (P16). That second registration reuses the first's work
+    register once more without it. That second registration reuses the first's work
     (``AnchoredMap._preps``, ``_placed``, ``_epi``: each keyed by everything it depends on), so
     it places fewer frames than a full re-run, and the job's statuses, poses, sigmas and
     quality are exactly a full re-run's (the caches dropped at its start)."""
@@ -368,7 +367,7 @@ def test_a_second_registration_reuses_the_first_and_equals_a_full_re_run(
 
     runs: list[str] = []
     placed: list[str] = []
-    reg, place = an.AnchoredMap._register_drift, an.AnchoredMap.place
+    reg, place = an.AnchoredMap._register_job, an.AnchoredMap.place
 
     def counted(self: an.AnchoredMap, *a: Any) -> Any:
         runs.append("r")
@@ -378,7 +377,7 @@ def test_a_second_registration_reuses_the_first_and_equals_a_full_re_run(
         placed.append(f.name)
         return place(self, f, *a, **k)
 
-    monkeypatch.setattr(an.AnchoredMap, "_register_drift", counted)
+    monkeypatch.setattr(an.AnchoredMap, "_register_job", counted)
     monkeypatch.setattr(an.AnchoredMap, "place", placing)
 
     def job(name: str) -> tuple[dict[str, Any], int, int]:
@@ -417,28 +416,22 @@ def test_the_job_caches_key_on_content(tmp_path: Any) -> None:
     a = np.arange(6.0)
     assert am._digest(None) is None
     assert am._digest(a) == am._digest(a.copy()) and am._digest(a) is am._digest(a)
-    am.update([frame("a", base_pose(0.0), p=None, depth=False, mono=1.0)])
+    am.update([frame("a", base_pose(0.0), depth=False, mono=1.0)])
     k = am.keyframes[0]
     k.feats, k.grid, k.K_grid = None, None, None
     am._load_kf = lambda kf: None  # type: ignore[method-assign]
     assert am._kf_state(k)[10] is None
-    for name, value in (("sigma_pos_m", 0.7), ("sigma_rot_deg", 7.0), ("seed", k.id),
-                        ("seed_sigma", (0.5, 5.0))):
+    for name, value in (("sigma_pos_m", 0.7), ("sigma_rot_deg", 7.0)):
         before = am._kf_state(k)
         setattr(k, name, value)  # what a view measured against it takes over (map.md §1)
         assert am._kf_state(k) != before, name
-    member = copy.copy(k)
-    member.id = "member"
-    before = am._kf_state(member)
-    k.prior = {"trust": "drifting", "sigma_tilt_deg": 0.5}  # its seed's: its yaw sigma
-    assert am._kf_state(member) != before
-    fr = [frame("b", base_pose(10.0), p=None)]
+    fr = [frame("b", base_pose(10.0))]
     first = am._prepared(fr, True)
     assert am._prepared(fr, True) is first and am._prepared(fr, False) is not first
 
 
 def test_a_client_label_that_is_also_a_default_wins_within_the_margin() -> None:
-    """map.md §5 "Label choice" (oms/2.4): a label is a client label by the map's stored
+    """map.md §5 "Label choice": a label is a client label by the map's stored
     vocabulary, also when it equals a default (``egg``): at 0.30 it beats the default ``orange``
     at 0.40 (the gap within ``CLIENT_LABEL_MARGIN``), not one ahead by more; the best-share label
     stays when it is a client label; a map without client labels chooses as before."""

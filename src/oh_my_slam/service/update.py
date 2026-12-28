@@ -1,12 +1,11 @@
-"""An update job (O1 anchored frame and priors, O4 per-input status; map.md §1, api.md §4).
+"""An update job (O1 anchored map frame, O4 per-input status; map.md §1, api.md §4).
 
 1. **Checks.** A frame whose image does not decode or does not have its camera's size is
    ``unusable_image``; a frame whose name the map or the request already holds is a
    ``duplicate`` of that name (the pose duplicate is decided after registration). The others
    are measured (``checks``): one that is ``plain``, ``blur`` or has ``few_features`` is
-   rejected before it is registered, or with a prior kept at it (``kept_at_prior``, api.md §4);
-   the median scene depth of a depth image is kept for the distance limit (``too_close``),
-   decided after registration.
+   rejected before it is registered; the median scene depth of a depth image is kept for the
+   distance limit (``too_close``), decided after registration for the others.
 2. **Registration, fusion, quality and commit** (``prior_first.run_anchored``), on the other
    frames rectified to their camera's canonical pinhole (``cameras``)."""
 
@@ -53,19 +52,12 @@ class FrameWork:
     camera_id: str
     image: bytes
     depth: bytes | None = None
-    prior: dict[str, Any] | None = None
     height_m: float | None = None
     height_sigma_m: float | None = None
     mask: bytes | None = None  # the frame's own ignore mask (PNG), combined with the camera's
     # rejected before any check (api.md §4): ``duplicate`` (a name already in the request) or
     # ``unusable_image`` (an image that does not decode or is not its camera's size)
     reject: str | None = None
-    # its body record (oms/2.15, api.md §4 "Body links": ``mapping.body.Body``), None: none
-    body: Any = None
-
-    @property
-    def trust(self) -> str:
-        return "none" if self.prior is None else str(self.prior["trust"])
 
 
 @dataclass
@@ -77,7 +69,7 @@ class UpdateWork:
     # PNG bytes)``): recorded with the state the job commits, never before
     cameras: dict[str, dict[str, Any]] = field(default_factory=dict)
     masks: dict[str, tuple[str, bytes]] = field(default_factory=dict)
-    # the request's ``labels`` (oms/2.3), added to the map's label vocabulary (map.md §5)
+    # the request's ``labels``, added to the map's label vocabulary (map.md §5)
     labels: list[str] = field(default_factory=list)
     # ``created_at`` of the map the update must find when it starts (locate's ``update_map``,
     # api.md §6): it never makes a map, nor adds to another one of that name. None: any or none
@@ -85,10 +77,10 @@ class UpdateWork:
 
 
 def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
-    """A map's label vocabulary (map.md §5, oms/2.3): the base state's, then the
+    """A map's label vocabulary (map.md §5): the base state's, then the
     update's ``labels`` it does not hold yet, compared case-insensitively, each trimmed; never the
     defaults (``segmentation.detect.vocabulary`` merges them for detection)."""
-    out = list((prev or {}).get("labels") or [])
+    out = [] if prev is None else list(prev["labels"])
     seen = {normalize_label(lab) for lab in out}
     for lab in labels:
         key = normalize_label(lab)
@@ -116,7 +108,7 @@ class _Frame:
     # its monocular depth (0: no surface, the sky) and its camera's estimated up direction (a new
     # map's frames only), when another engine placed it (``prior_first._MaRun``)
     second: tuple[NDArray[np.float32], NDArray[np.float64] | None] | None = None
-    unconfirmed: str | None = None  # the check a frame with a prior failed: kept at its prior
+
     duplicate_of: str | None = None  # with reason duplicate: the frame it duplicates
 
 
@@ -253,19 +245,14 @@ class Updater:
 
     @staticmethod
     def _verdict(fr: _Frame) -> None:
-        """A measured frame's verdict before registration: a frame that fails a quality check
-        is kept at its prior when it has one, its reason the first failing check (api.md §4:
-        before ``too_close``); without one it is rejected with it, or ``too_close`` when it is
-        known to be too close (it cannot reach ``anchored.TOO_CLOSE_INLIERS``)."""
+        """A measured frame's verdict before registration: one that fails an image check is
+        rejected with the first that fails in the order of api.md §4: ``too_close`` when it is
+        known to be (it cannot reach ``anchored.TOO_CLOSE_INLIERS``), ``plain``, ``blur``,
+        ``few_features``."""
         assert fr.measures is not None
-        r = checks.reason(fr.measures, None)
-        fr.reason = fr.unconfirmed = None
-        if r is not None and fr.work.trust in ("metric", "drifting"):
-            fr.unconfirmed = r
-        elif r is not None and fr.scene_m is not None and fr.scene_m < checks.TOO_CLOSE_M:
+        fr.reason = checks.reason(fr.measures, None)
+        if fr.reason is not None and fr.scene_m is not None and fr.scene_m < checks.TOO_CLOSE_M:
             fr.reason = "too_close"
-        else:
-            fr.reason = r
 
     def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
              changed: Callable[[], None]) -> None:
@@ -276,7 +263,7 @@ class Updater:
         frames, masks = self._frames(w, base)
         self._check(frames, masks, None if base is None else base.record, indir)
         tm["checks"] = round(time.perf_counter() - t, 3)
-        tm["stored_pairs"] = 0.0  # api.md §4 (oms/2.4): the engine sets it when it measures any
+        tm["stored_pairs"] = 0.0  # api.md §4: the engine sets it when it measures any
         job.progress = 0.1
         changed()
         from oh_my_slam.service.prior_first import run_anchored

@@ -3,7 +3,7 @@
 // absent. Enum values are told in plain words from the texts file (ui.md §7), an unknown value
 // as that value.
 
-import { NONE, byName, degrees, instant, metres, nested } from './format.mjs';
+import { NONE, byName, instant, metres, nested } from './format.mjs';
 
 // The uncertainty of an estimate in the same body (ui.md §3-§6, high_level_spec.md §9): the
 // console writes it beside the estimate, never the estimate alone.
@@ -143,17 +143,6 @@ export function weakScale(body) {
   return Boolean(body) && (body.scale_source === 'monocular' || (typeof body.scale_sigma_rel === 'number' && body.scale_sigma_rel > WEAK_SCALE));
 }
 
-// Whether a new map's priors were level (map.md §1), from a quality report or a map summary: the
-// warning to show, {tone: 'error' | 'warn', angle, text}, for priors the check refused or an
-// angle over its limit that nothing refused; null otherwise.
-export function levelWarning(texts, body) {
-  const g = body && body.prior_gravity;
-  if (!g || !(g.angle_deg > g.limit_deg)) return null;
-  const vars = { angle: degrees(g.angle_deg), limit: degrees(g.limit_deg), agreeing: g.agreeing, frames: g.frames };
-  return { tone: g.state === 'tilted' ? 'error' : 'warn', angle: vars.angle,
-    text: words(texts, 'prior_gravity_state', g.state).replace(/\{(\w+)\}/g, (all, k) => String(vars[k] ?? all)) };
-}
-
 // The banner shown while the service does not answer (ui.md §3), since `sinceMs`; null while
 // it answers.
 export function downBanner(sinceMs, now = Date.now()) {
@@ -187,30 +176,20 @@ export function frameLine(texts, input, quality = null) {
 // * registered or provisional: its content, unless the floor check did not judge it or the job's
 //   quality report lists it as excluded from content (height_inconsistent, floor_inconsistent,
 //   map.md §4);
-// * kept_at_prior: free-by-rule cells only; nothing with a conflicting prior; kept only for
-//   too_close with no conflict nor looseness: the too-close exception, which holds with a metric
-//   prior only (the input status does not say which prior it had: its text tells both cases);
 // * rejected: nothing.
 export function contribution(input, quality = null) {
-  const { name, status, reason, detail } = input || {};
+  const { name, status, detail } = input || {};
   if (status === 'registered' || status === 'provisional') {
     const excluded = ['height_inconsistent', 'floor_inconsistent'].some((k) => listOf(quality, k).includes(name));
     return detail === 'floor_not_judged' || excluded ? 'content_withheld' : status;
   }
-  if (status === 'rejected') return 'rejected';
-  if (status !== 'kept_at_prior') return null;
-  if (detail === 'conflict_unsupported') return 'conflict_unsupported';
-  if (reason === 'too_close' && (detail === null || detail === undefined)) return 'too_close';
-  return 'kept_at_prior';
+  return status === 'rejected' ? 'rejected' : null;
 }
 
-// The text of field `key` of an input status (api.md §4) in a panel: a body link in plain
-// words, a null group seed with what it means, every other value field by field, each number by
-// its unit.
+// The text of field `key` of an input status (api.md §4) in a panel: a null with what it
+// means, every other value field by field, each number by its unit.
 export function inputText(texts, key, value) {
-  if (key === 'body_link' && value && typeof value === 'object') return bodyLinkText(texts, value);
-  if (key === 'group_seed' && value === null) return `${NONE} (tied to the map by its images)`;
-  return nested(key, value);
+  return value === null && has(texts.input_null, key) ? `${NONE} (${texts.input_null[key]})` : nested(key, value);
 }
 
 // The columns of a job's inputs table (ui.md §7): every field any input holds, in the order
@@ -339,11 +318,9 @@ export function jobEnded(body, readError = null) {
 // failed_checks (each check followed by its plain words); `fields` every other field, numbers
 // with their units, the known ones in the schema's order and then any field this console does
 // not know; `tables` its lists, each {name, head, rows} of texts (rows empty for an empty list).
-export const QUALITY_LISTS = ['rotation_pairs', 'depth_pairs', 'suspect_keyframes', 'reregistered', 'replaced',
-  'height_inconsistent', 'floor_inconsistent'];
-export const QUALITY_FIELDS = ['scale_ratio_vs_prev', 'gauge_shift', 'max_displacement_m', 'max_displacement_deg',
-  'prior_residuals', 'previous_residuals', 'rejected_share', 'low_confidence_share', 'rebuilt', 'prior_gravity_deg', 'prior_gravity',
-  'prior_disagreement_deg', 'drift_correction', 'scale_check', 'prior_scale'];
+export const QUALITY_LISTS = ['rotation_pairs', 'depth_pairs', 'suspect_keyframes', 'height_inconsistent', 'floor_inconsistent'];
+export const QUALITY_FIELDS = ['gauge_shift', 'max_displacement_m', 'max_displacement_deg', 'previous_residuals',
+  'rejected_share', 'low_confidence_share', 'scale_check'];
 export function qualityReport(q, texts) {
   const over = Object.fromEntries(QUALITY_FIELDS.map((k) => [k, (v) => nested(k, v)]));
   const head = rows(q, ['accepted', 'failed_checks'], [], {
@@ -364,16 +341,6 @@ export function qualityReport(q, texts) {
     });
   }
   return { head, fields, tables };
-}
-
-// An input's body link (api.md §4): its state and reason followed by their plain words, then
-// every other field by its name and unit.
-export function bodyLinkText(texts, link) {
-  const parts = [];
-  if (has(link, 'state')) parts.push(`${link.state} — ${words(texts, 'body_link_state', link.state)}`);
-  if (link.reason !== null && link.reason !== undefined) parts.push(`reason ${link.reason} — ${words(texts, 'body_link_reason', link.reason)}`);
-  for (const [k, v] of Object.entries(link)) if (k !== 'state' && k !== 'reason') parts.push(`${k} ${nested(k, v)}`);
-  return parts.join('; ');
 }
 
 // -- the map picker (ui.md §3 "Map picker")

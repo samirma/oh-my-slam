@@ -158,6 +158,21 @@ test('with no map, or none chosen, a view of a map says so and offers New map', 
   assert.equal(app.nothingToShow('plan'), false);
 });
 
+test('the form says what the images must share, for a new map also which of them are kept', async () => {
+  const { app, body, key, click } = page();
+  const share = () => ['images_share', 'images_share_new'].map((k) => body.textContent.includes(texts.write[k]));
+  app.openForm(true);
+  assert.deepEqual(share(), [true, true]);
+  assert.match(texts.write.images_share, /must overlap the map, or another image that does.*rejected/);
+  assert.match(texts.write.images_share_new, /only the largest group of images that overlap each other.*is kept/);
+  click('form-close');
+  app.state.map = 'room';
+  app.openForm(false);
+  assert.deepEqual(share(), [true, false]);
+  assert.equal(body.walk().filter((e) => e.attrs.type === 'file').length, 1); // the images are the only file asked for
+  assert.ok(key('form-images'));
+});
+
 test('a refused update keeps the form, tells the code, and can be sent again', async () => {
   const { app, body, sent, key, type, click, jobs } = page();
   app.openForm(true);
@@ -272,10 +287,10 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
     frames: [{ name: 'a.png', predicted_status: 'rejected', predicted_reason: 'no_overlap' }] });
   await flush();
   assert.match(body.textContent, /would be rejected and no map created/);
-  assert.match(body.textContent, /no baseline/);
+  assert.ok(result.textContent.includes(texts.advice.overlap));
   assert.match(status.textContent, /would be rejected and no map created/);
   assert.equal(document.revealed, result);
-  assert.match(app.form.el.list.textContent, /Will be rejected: it shares too little with the other images/);
+  assert.match(app.form.el.list.textContent, /Will be rejected: it shares too little with the map's images/);
   assert.doesNotMatch(app.form.el.list.textContent, /_inconsistent/);
   click('form-send');
   await flush();
@@ -376,7 +391,7 @@ test('a rejected first job says in the jobs view that no map was created, and wh
   const side = new FakeElement('aside');
   renderJobs(app, new FakeElement('section'), side);
   assert.match(side.textContent, /No map was created/);
-  assert.match(side.textContent, /no baseline/);
+  assert.ok(side.textContent.includes(texts.advice.overlap));
 });
 
 // -- ui.md §13 -----------------------------------------------------------------------------------

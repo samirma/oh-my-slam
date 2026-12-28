@@ -1,5 +1,4 @@
-"""Round 10: the supporting frames' timing (P19), ignored pixels and the label
-vocabulary (P18, oms/2.3), and object extents over many views."""
+"""Round 10: ignored pixels, the label vocabulary, and object extents over many views."""
 
 from __future__ import annotations
 
@@ -9,11 +8,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from oh_my_slam.mapping import anchored as an
-from oh_my_slam.mapping.anchored import Drift
 from tests.fakes.service import state
 from tests.synth.room import base_pose
-from tests.unit.test_anchored import frame, new_map
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_prior_first import (
     CAM,
@@ -21,53 +17,7 @@ from tests.unit.test_service_prior_first import (
     frames_for,
 )
 
-# -- P19: a frame joins the drift support at its job's commit -----------------------------------
-
-
-def _far(T: np.ndarray, dx: float) -> np.ndarray:
-    W = T.copy()
-    W[:3, 3] += [dx, 0.0, 0.0]
-    return W
-
-
-def test_a_confirmed_frame_supports_only_from_its_commit() -> None:
-    """map.md §1 "Supporting frames" (P19): a drifting frame the job confirms is a supporting
-    frame of the committed state, but the job's later predictions (a retry, a rerun, the close)
-    still grow the sigma from the support as it was; the next job counts it."""
-    d = Drift(np.eye(4), np.eye(4), fit_sigma=(0.01, 0.1), support=[[0.0, 0.0, 0.0]])
-    P = _far(np.eye(4), 4.0)
-    before = d.predict(P, 0.02, 1.0)
-    d.confirm(P, P)
-    assert P[:3, 3].tolist() in d.support and d.to_json()["support"] == d.support
-    assert "fresh" not in d.to_json()
-    assert d.predict(P, 0.02, 1.0)[1:] == before[1:]  # its own bound is not loosened
-    d.fresh = []  # the next job (``begin_job``)
-    assert d.predict(P, 0.02, 1.0)[1] < before[1]
-
-
-def test_the_prior_first_job_never_reads_its_own_confirmations(tmp_path: Path) -> None:
-    """P19 on the prior-first engine: after a held job's registration closed its drift
-    (``_close_drift``), its confirmed frame is in the support but not in what the job's later
-    passes predict with; ``begin_job`` of the next job lets it support."""
-    m = new_map(tmp_path)
-    m.update([frame("a0", base_pose(0), p="drifting")])
-    m.drift = Drift(m.keyframes[0].T, m.keyframes[0].T, fit_sigma=(0.01, 0.1),
-                    support=[[50.0, 50.0, 50.0]])
-    f = frame("d1", base_pose(10), p="drifting")
-    pls = m.update([f], hold=True)
-    assert pls[0].status == "registered"
-    c = np.asarray(f.prior["T_map_cam"])[:3, 3].tolist()  # type: ignore[index]
-    assert c in m.drift.support and c in m.drift.fresh
-    in_job = m._predict(f)
-    assert in_job is not None
-    m.end_job(pls, False)
-    m.begin_job()
-    after = m._predict(f)
-    assert after is not None and after[1] < in_job[1]
-    assert an.MAX_EVIDENCE == 500
-
-
-# -- P18: ignored pixels contribute nothing, on every engine ------------------------------------
+# -- ignored pixels contribute nothing, on every engine ------------------------------------
 
 
 def _png8(a: np.ndarray) -> bytes:
@@ -119,7 +69,7 @@ def _near_occupied(c: Client, name: str) -> int:
 @pytest.mark.parametrize("depth", [True, False], ids=["sensor", "monocular"])
 def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
         client: Client, depth: bool) -> None:  # noqa: F811
-    """map.md §2 "Ignored pixels" (P18), prior-first engine: the feet a camera sees in its
+    """map.md §2 "Ignored pixels": the feet a camera sees in its
     ignore mask give no occupied cell near it (the reported phantom cells 0.30-0.34 m away), no
     cloud point, no keypoint (registration or locate) and no stored depth; without the mask the
     same feet are occupied (the control)."""
@@ -147,9 +97,10 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
         ign = am.ignore_of(k.id)
         d = am.depth_of(k.id)
         assert ign is not None and d is not None and not d[ign].any()
-    # the cloud has no point at the feet (0.32 m ahead, below the camera)
-    pts = client.get("/api/maps/m/points?min=-0.6,-0.6,0.05&max=0.6,0.6,0.45", "Points")
-    ctrl = client.get("/api/maps/control/points?min=-0.6,-0.6,0.05&max=0.6,0.6,0.45", "Points")
+    # the cloud has no point at the feet (0.32 m ahead, below the camera, which is the origin)
+    box = "min=-0.6,-0.6,-0.45&max=0.6,0.6,-0.05"
+    pts = client.get(f"/api/maps/m/points?{box}", "Points")
+    ctrl = client.get(f"/api/maps/control/points?{box}", "Points")
     assert ctrl["xyz"]["shape"][0] > 0 and pts["xyz"]["shape"][0] == 0
     # the locate index's keypoints avoid them too
     feats = list((state(client.service.store).derived / "features").glob("*-m*.npz"))
@@ -157,7 +108,7 @@ def test_a_camera_seeing_its_own_feet_in_its_mask_leaves_no_trace(
 
 
 def test_detections_mostly_on_ignored_pixels_are_dropped() -> None:
-    """map.md §2 (P18): a detection with more than ``IGNORED_DETECTION_MAX_SHARE`` of its mask
+    """map.md §2: a detection with more than ``IGNORED_DETECTION_MAX_SHARE`` of its mask
     on the ignored pixels gives no object and no vote; a camera whose view of an object falls
     on its ignored pixels does not count as seeing it."""
     from oh_my_slam.core.constants import IGNORED_DETECTION_MAX_SHARE
@@ -236,7 +187,7 @@ def test_a_thumbnail_takes_no_ignored_pixel(tmp_path: Path) -> None:
     assert rm._thumb(tmp_path / "none.jpg") is None
 
 
-# -- P18: the label vocabulary (oms/2.3) --------------------------------------------------------
+# -- the label vocabulary --------------------------------------------------------
 
 
 def test_labels_are_validated_as_the_field_labels(client: Client) -> None:  # noqa: F811
@@ -252,7 +203,7 @@ def test_labels_are_validated_as_the_field_labels(client: Client) -> None:  # no
 
 
 def test_the_label_vocabulary_is_the_union_of_the_updates(client: Client) -> None:  # noqa: F811
-    """map.md §5 (oms/2.3): each update's labels join the map's vocabulary (case-insensitive,
+    """map.md §5: each update's labels join the map's vocabulary (case-insensitive,
     trimmed, never the defaults); detection prompts with the defaults and it; the summary
     reports it, a dry run the merged one."""
     from oh_my_slam.segmentation.detect import default_vocabulary
@@ -279,7 +230,7 @@ def test_the_label_vocabulary_is_the_union_of_the_updates(client: Client) -> Non
 
 
 def test_labels_compare_unicode_case_folded() -> None:
-    """map.md §5 (SI-28): labels are equal when their Unicode case-folded forms are, after
+    """map.md §5: labels are equal when their Unicode case-folded forms are, after
     trimming, ``_`` read as a space and whitespace runs collapsed; the first form is kept."""
     from oh_my_slam.segmentation.detect import normalize_label
     from oh_my_slam.service.update import map_labels
@@ -306,7 +257,7 @@ def test_prompts_merge_the_defaults_case_insensitively() -> None:
 def test_objects_seen_from_many_views_are_seen_in_full(tmp_path: Path) -> None:
     """map.md §5 ``extent_seen`` from the views that bound the box: objects on a table seen
     uncut from around and above, two rings of keyframes and one overhead, are ``full`` on every
-    axis (the prior-first engine records each sighting's ray and cut borders)."""
+    axis (the engine records each sighting's ray and cut borders)."""
     import math
 
     from oh_my_slam.mapping.anchored import Cloud

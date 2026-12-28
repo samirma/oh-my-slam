@@ -100,28 +100,47 @@ def sparse(seed: int, w: int = 320, h: int = 240) -> bytes:
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
-def placed_at_priors(monkeypatch: Any) -> None:
-    """The engine registers every frame at its metric prior: its images are not looked at
-    (tests of what the service derives from a map, on images that show nothing of the scene)."""
+TRUTH: dict[str, np.ndarray] = {}  # the pixels of an image ``FakeBackend.add`` took -> its pose
+
+
+def _pixels(rgb: np.ndarray) -> str:
+    return hashlib.sha256(np.ascontiguousarray(rgb).tobytes()).hexdigest()
+
+
+def placed_at_truth(monkeypatch: Any) -> None:
+    """The geometric engine alone, which registers every image ``FakeBackend.add`` took at the
+    pose given there, the map frame being that of these poses: for the tests of what the service
+    does with a map, on images that show nothing of the scene."""
+    from oh_my_slam.core.multiview_engines import NONE_ENGINE_ENV
+    from oh_my_slam.mapping import standpoint
     from oh_my_slam.mapping.anchored import AnchoredMap, Placement
 
-    real = AnchoredMap._place_images
+    monkeypatch.setenv(NONE_ENGINE_ENV, "geometric")
+    real_place, real_origin = AnchoredMap.place, AnchoredMap._origin
 
-    def place(self: Any, f: Any, feats: Any, cands: Any, pred: Any, ln: Any) -> Placement:
-        if pred is None:  # no prior: the engine's own
-            return real(self, f, feats, cands, pred, ln)
-        T, sp, sr = pred
-        depth, K, *_ = f.mono()
+    def place(self: Any, f: Any, feats: Any, cands: Any) -> Placement:
+        T = TRUTH.get(_pixels(f.rgb))
+        if T is None:
+            return real_place(self, f, feats, cands)
+        depth, K = (f.depth, f.K) if f.depth is not None else f.mono()[:2]
         v, u = (a.ravel() for a in np.mgrid[8:K.height:24, 8:K.width:24])
         z = depth[v, u].astype(np.float64)
         ok = z > 0
         cam = np.column_stack([(u - K.cx) / K.fx * z, (v - K.cy) / K.fy * z, z])[ok]
         uv = np.column_stack([u, v])[ok] * [f.K.width / K.width, f.K.height / K.height]
-        return Placement(f.name, "registered", None, T, sp, sr, 100, "pnp", (0.0, 0.0),
-                         align_T=T, image_sigmas=(sp, sr), prior_ref=T, has_prior=True,
+        return Placement(f.name, "registered", None, T.copy(), 0.02, 0.2, 100, "pnp",
+                         align_T=T.copy(), map_residual=(0.0, 0.0),
                          lifted=(cam @ T[:3, :3].T + T[:3, 3], uv.astype(np.float64)))
 
-    monkeypatch.setattr(AnchoredMap, "_place_images", place)
+    def origin(self: Any, f: Any) -> Placement:
+        pl, T = real_origin(self, f), TRUTH.get(_pixels(f.rgb))
+        if T is not None:
+            pl.T = T.copy()
+        return pl
+
+    monkeypatch.setattr(standpoint, "join_standpoint", lambda am, pairs, f, feats, pl: pl)
+    monkeypatch.setattr(AnchoredMap, "place", place)
+    monkeypatch.setattr(AnchoredMap, "_origin", origin)
 
 
 def plain(w: int = 320, h: int = 240) -> bytes:
@@ -198,8 +217,10 @@ class FakeBackend:
     # image whose bytes are unknown (a frame the service encoded again)
     asked: list[tuple[float, bool]] = field(default_factory=list)
     # the up direction of every image; None: that of single images by their sha256 (``ups``),
-    # else a known image's true one, else a level camera's
+    # else a known image's true one, else a level camera's; ``image_up``: that of the image alone
+    # (None: the same)
     up: Any = None
+    image_up: Any = None
     ups: dict[str, Any] = field(default_factory=dict)
     other_detections: list[Any] = field(default_factory=list)
     other_depth: np.ndarray | None = None
@@ -211,6 +232,8 @@ class FakeBackend:
         """``image`` seen from ``T``; ``depth_m``: its flat monocular depth (else 2 m)."""
         sha = hashlib.sha256(image).hexdigest()
         self.truth[sha] = T
+        with Image.open(io.BytesIO(image)) as img:
+            TRUTH[_pixels(np.asarray(img.convert("RGB")))] = T
         if depth_m is not None:
             with Image.open(io.BytesIO(image)) as img:
                 self.mono_depth[sha] = np.full((img.height, img.width), depth_m)
@@ -243,8 +266,9 @@ class FakeBackend:
         depth = (np.full((K.height, K.width), 2.0) if d is None else d * self.mono_scale)
         if depth.shape != (K.height, K.width):  # a depth grid smaller than the image
             K = K.resized(depth.shape[1], depth.shape[0])
-        return Mono(depth.astype(np.float32), K, self.descriptors.get(sha),
-                    self._up(sha) if gravity else None)
+        up = self._up(sha) if gravity else None
+        return Mono(depth.astype(np.float32), K, self.descriptors.get(sha), up,
+                    up if self.image_up is None else np.asarray(self.image_up, np.float64))
 
     def _up(self, sha: str) -> np.ndarray:
         up = self.ups.get(sha) if self.up is None else self.up

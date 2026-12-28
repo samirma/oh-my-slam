@@ -97,14 +97,13 @@ def test_json_as_clients_send_it_is_read_unchanged() -> None:
     assert schema.parse(json.dumps(doc).encode(), "the body", "body") == doc
 
 
-def test_a_camera_or_sigma_that_is_nan_never_reaches_a_map(client: Client) -> None:  # noqa: F811
+def test_a_number_that_is_nan_never_reaches_a_map(client: Client) -> None:  # noqa: F811
     frames, files, _ = frames_of(client, 3)
     job = client.update("m", frames, files, {"cam": CAMERA})
     spare = {**one(), "cameras": {"spare": {**CAMERA, "cx": float("nan")}}}
     refused(client.post_update("m", spare, {"a": textured(1)}, 400), "cameras.spare.cx")
-    prior = {**frames[0]["prior"], "sigma_pos_m": float("nan")}
-    refused(client.post_update("m", one(prior=prior), {"a": textured(1)}, 400),
-            "frames[0].prior.sigma_pos_m")
+    refused(client.post_update("m", one(height_sigma_m=float("nan")), {"a": textured(1)}, 400),
+            "frames[0].height_sigma_m")
     refused(client.post_update("m", {**one(), "labels": ["\ud800"]}, {"a": textured(1)}, 400),
             "labels")
     assert client.updated_at() == job["updated_at"]

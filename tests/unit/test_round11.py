@@ -1,8 +1,9 @@
-"""Round 11 (spec P20): the two-view measurement on repetitive texture (map.md §1 "Measurable
-pair", §2 steps 2 and 8, §4 rotation consistency). A square-tiled floor makes the largest
-epipolar consensus of frames turned by about 90 deg a false geometry; the pair's own depth
-images, the cycle rule without depth, the depth confirmation of every engine's candidate
-poses, the engine order of a job and the single-anchor rotation sigma floor."""
+"""Round 11: the two-view measurement on repetitive texture (map.md §1 "Measurable pair", §2
+steps 2 and 8, §4 rotation consistency). A square-tiled floor makes the largest epipolar
+consensus of frames turned by about 90 deg a false geometry; the pair's own depth images, the
+cycle rule without depth, the depth confirmation of every engine's candidate poses, the engine
+order of a job and the single-anchor rotation sigma floor. Then ``extent_seen`` from a top view
+and the masked views (map.md §5)."""
 
 from __future__ import annotations
 
@@ -104,7 +105,7 @@ def _tv(inliers: int, deg: float, depth: bool = False) -> sp.TwoView:
 def test_the_cycle_rule_without_depth() -> None:
     """map.md §1: a pair disagreeing by more than 10 deg with the chain of strictly stronger
     measured pairs is not measurable; a pair with no stronger chain passes; pairs as strong do
-    not judge each other; a pair both of whose frames carry depth is judged too (P28: after its
+    not judge each other; a pair both of whose frames carry depth is judged too (after its
     depth confirmation); the outcome depends neither on the request order nor on any pose."""
     names = ["a", "b", "c", "d"]
     fits = {("a", "b"): _tv(500, 20.0), ("b", "c"): _tv(400, 20.0),
@@ -170,8 +171,8 @@ def test_depth_confirmation_is_two_way() -> None:
 
 def _turn_frames(c: Client, poses: list[np.ndarray], depth: bool, off_deg: float
                  ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
-    """Frames without priors whose stubbed MapAnything rotation is ``off_deg`` off the truth."""
-    fr, files = frames_for(c, poses, trust=None, depth=depth, height_above_floor_m=0.5)
+    """Frames whose stubbed MapAnything rotation is ``off_deg`` off the truth."""
+    fr, files = frames_for(c, poses, depth=depth, height_above_floor_m=0.5)
     for f, T in zip(fr, poses, strict=True):
         bad = T.copy()
         bad[:3, :3] = an.exp_so3(np.array([0.0, 0.0, np.radians(off_deg)])) @ T[:3, :3]
@@ -198,14 +199,6 @@ def test_frames_with_depth_register_as_the_dry_run_predicts(
     for i, T in zip(job["inputs"][1:], poses[1:], strict=True):
         rel = np.linalg.inv(T0) @ np.array(i["T_map_cam"])
         assert an.rot_deg((np.linalg.inv(poses[0]) @ T)[:3, :3].T @ rel[:3, :3]) < 0.5
-    assert prior_first.camera_only(prior_first_work(fr)) == 0
-
-
-def prior_first_work(fr: list[dict[str, Any]]) -> Any:
-    from oh_my_slam.service.update import FrameWork, UpdateWork
-
-    return UpdateWork("m", [FrameWork(k, f["name"], "cam", b"", depth=b"d" if "depth" in f
-                                      else None) for k, f in enumerate(fr)])
 
 
 def test_a_monocular_frame_of_a_single_anchor_call_reports_the_sigma_floor(
@@ -226,9 +219,9 @@ def test_a_monocular_frame_of_a_single_anchor_call_reports_the_sigma_floor(
     assert register_ma.Placement("registered", anchors=("k1", "k2")).sigma_rot_floor == 0.0
 
 
-def test_a_tiled_turn_in_place_without_priors_commits(
+def test_a_tiled_turn_in_place_commits(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """The client's case (W1-W3): a no-prior first update turning in place in 28 deg steps over
+    """The client's case (W1-W3): a first update turning in place in 28 deg steps over
     a square-tiled floor, with depth, commits without ``rotation_inconsistent``, at the true
     rotations."""
     import tests.unit.test_service_prior_first as spf
@@ -237,7 +230,7 @@ def test_a_tiled_turn_in_place_without_priors_commits(
     spf._shot.cache_clear()
     try:
         poses = [_turn(i) for i in range(6)]
-        fr, files = frames_for(client, poses, trust=None, depth=True, height_above_floor_m=0.5)
+        fr, files = frames_for(client, poses, depth=True, height_above_floor_m=0.5)
         job = client.update("m", fr, files, cameras={"cam": CAM})
     finally:
         spf._shot.cache_clear()
@@ -257,16 +250,16 @@ def test_the_engines_refuse_a_pose_their_depth_does_not_confirm(
         tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §2 step 2: on the geometric engine a candidate pose of a frame carrying a depth
     image is placed only if it passes the depth confirmation against the depth reference it
-    registers to most (the frame is then no placement: rejected no_overlap without a prior);
+    registers to most (the frame is then no placement: rejected no_overlap);
     MapAnything applies the same test (``register_ma.confirms``)."""
     from tests.unit.test_anchored import frame, new_map
 
     am = new_map(tmp_path)
-    pls = am.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(20.0), p=None)])
+    pls = am.update([frame("a", base_pose(0.0)), frame("b", base_pose(20.0))])
     assert [p.status for p in pls] == ["registered", "registered"]
     no = an.DepthCounts(100, 0, 100, 0, 0)
     monkeypatch.setattr(an, "depth_check", lambda *x, **k: (False, no, no))
-    pl = am.update([frame("c", base_pose(10.0), p=None)])[0]
+    pl = am.update([frame("c", base_pose(10.0))])[0]
     assert pl.status == "rejected" and pl.reason == "no_overlap"
     monkeypatch.undo()
     k = am.keyframes[0]
@@ -282,7 +275,7 @@ def test_the_engines_refuse_a_pose_their_depth_does_not_confirm(
     assert register_ma.confirms(new, turned, ref.depth, ref.K, [])  # no depth reference
 
 
-# -- spec P21: extent_seen from a top view with a support, masked views (map.md §2, §5) ---------
+# -- extent_seen from a top view with a support, masked views (map.md §2, §5) ---------
 
 
 def _sighting(kid: str, ray: list[float], cut: list[bool] | None = None) -> Any:
@@ -293,7 +286,7 @@ def _sighting(kid: str, ray: list[float], cut: list[bool] | None = None) -> Any:
 
 
 def test_a_top_view_with_a_support_plane_makes_z_full() -> None:
-    """map.md §5 ``extent_seen`` (P21): an uncut view of the top (ray z below
+    """map.md §5 ``extent_seen``: an uncut view of the top (ray z below
     -``TOP_VIEW_COS``) makes z full only with a support plane measured under the footprint;
     a cut top view, or one not steep enough, does not; both engines' rule (``extent_from``)."""
     from oh_my_slam.mapping import anchored_objects as ao
@@ -343,7 +336,7 @@ def test_masked_view_measures_the_projected_box() -> None:
 
 
 def test_a_masked_view_is_no_view_of_the_object() -> None:
-    """map.md §5 "Ignored pixels" (P21): a keyframe whose view holds the object mostly on its
+    """map.md §5 "Ignored pixels": a keyframe whose view holds the object mostly on its
     ignored pixels enters neither the votes nor their denominator, nor the extent evidence."""
     from oh_my_slam.core.types import Intrinsics
     from oh_my_slam.mapping import anchored_objects as ao
@@ -392,7 +385,7 @@ def test_a_later_hypothesis_can_be_the_confirmed_one(monkeypatch: pytest.MonkeyP
 
 def test_a_depth_frame_the_geometric_engine_leaves_unplaced_goes_to_mapanything(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """map.md §2 step 8: MapAnything takes the frames without a prior that the geometric engine
+    """map.md §2 step 8: MapAnything takes the frames that the geometric engine
     leaves unplaced, depth frames included (and confirms them by the same depth test)."""
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
     real = an.AnchoredMap.depth_confirms
@@ -408,13 +401,12 @@ def test_a_depth_frame_the_geometric_engine_leaves_unplaced_goes_to_mapanything(
 
 def test_a_too_close_origin_hands_over_to_a_monocular_frame(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """A no-prior first update whose depth origin is too close, the others monocular: the next
+    """A first update whose depth origin is too close, the others monocular: the next
     frame in canonical order (MapAnything's) becomes the origin (map.md §1)."""
     from tests.synth.room import png_depth
 
     monkeypatch.setenv(prior_first.NONE_ENGINE_ENV, "mapanything")
-    fr, files = frames_for(client, [base_pose(0), base_pose(20), base_pose(40)], tag="n",
-                           trust=None)
+    fr, files = frames_for(client, [base_pose(0), base_pose(20), base_pose(40)], tag="n")
     files["n0d"] = png_depth(np.full((240, 320), 0.15, np.float32))
     for f in fr[1:]:
         del files[f.pop("depth")]
@@ -439,12 +431,12 @@ def test_pnp_and_hypothesis_edges(monkeypatch: pytest.MonkeyPatch, tmp_path: Any
                          (_frame(1)[1], K_ROBOT)) is None
     monkeypatch.undo()
     am = new_map(tmp_path)
-    am.update([frame("m0", base_pose(0.0), p=None, depth=False, mono=1.0)])
+    am.update([frame("m0", base_pose(0.0), depth=False, mono=1.0)])
     k = am.keyframes[0]
     assert k.depth_kind == "mono" and am.sensor_depth(k) is None
     assert sp.keyframe_depth(am, k) is None
     am2 = new_map(tmp_path / "two")
-    am2.update([frame("a", base_pose(0.0), p=None), frame("b", base_pose(15.0), p=None)])
+    am2.update([frame("a", base_pose(0.0)), frame("b", base_pose(15.0))])
     refs = [r for kf in am2.keyframes for r in [am2._grid(kf)] if r is not None]
     T = am2.keyframes[0].T
     new = register_ma.New(0, tmp_path / "x.jpg", am2.keyframes[0].K, refs[0].depth)

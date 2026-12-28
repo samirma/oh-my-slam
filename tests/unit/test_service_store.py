@@ -29,7 +29,7 @@ from tests.unit.test_service_prior_first import (
 
 
 def rec(*names: str, job: str | None = None) -> dict[str, Any]:
-    return {"engine": "anchored", "job_id": job, "scale_source": "priors",
+    return {"job_id": job, "scale_source": "depth",
             "scale_sigma_rel": 0.01, "objects": 0, "frames": [{"name": n} for n in names]}
 
 
@@ -102,17 +102,16 @@ def test_a_commit_replaces_the_state_and_deletes_the_old_one(store: Store) -> No
     dropped: list[str] = []
     store.dropped.append(dropped.append)
     mask = ("digest", b"png")
-    commit(store, "m", {**rec("a"), "prior_gravity": {"tilt_deg": 1.0}},
+    commit(store, "m", rec("a"),
            {"cam": {"fx": 1.0}}, {"cam": mask})
     old = state(store)
     assert old.mask("cam") == b"png" and old.mask("other") is None
     second = commit(store, "m", rec("a", "b"), {"cam2": {"fx": 2.0}}, {"cam2": ("d2", b"2")})
     now = state(store)
     assert now.updated_at == second > old.updated_at and names_of(store) == ["a", "b"]
-    # the cameras, their masks and what the first update found stay
+    # the cameras and their masks stay
     assert set(now.cameras) == {"cam", "cam2"}
     assert (now.mask("cam"), now.mask("cam2")) == (b"png", b"2")
-    assert now.record["prior_gravity"] == {"tilt_deg": 1.0}
     # on disk: this state only
     assert [p.name for p in store.states.iterdir()] == [now.id]
     assert dropped == [old.id] and not old.dir.exists()
@@ -266,8 +265,8 @@ def test_a_map_that_is_not_there(store: Store) -> None:
     assert e.value.code == "map_not_found"
 
 
-def test_a_state_in_another_format_is_unreadable(store: Store) -> None:
-    commit(store, "m", {**rec("a"), "engine": "colmap"})
+def test_a_state_of_another_major_is_unreadable(store: Store) -> None:
+    commit(store, "m", {**rec("a"), "schema": "oms/3.4"})
     for read in (store.reading, store.reading_if_any):
         with pytest.raises(ApiError) as e, read("m"):
             pass
@@ -330,7 +329,7 @@ def test_jobs_dry_runs_and_locate_hold_the_state_they_start_on(
     r = client.http.post("/api/maps/m/updates?dry_run=1", content=data,
                          headers={"content-type": ctype})
     assert r.status_code == 200 and r.json()["updated_at"] == now.updated_at
-    one, img = frames_for(client, [base_pose(25.0)], tag="q", depth=False, trust=None)
+    one, img = frames_for(client, [base_pose(25.0)], tag="q", depth=False)
     data, ctype = multipart({"frames": one}, img)
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200 and r.json()["updated_at"] == now.updated_at
@@ -344,7 +343,7 @@ def test_a_job_that_does_not_commit_leaves_the_map_exactly_as_it_was(
     store = client.service.store
     answers = [client.get(f"/api/maps/m{p}", n) for p, n in READS]
     before = files_of(store)
-    fr, files = frames_for(client, [base_pose(60.0)], tag="e", depth=False)
+    fr, files = frames_for(client, [base_pose(45.0)], tag="e", depth=False)
     again, img = frames_for(client, [base_pose(0.0)], tag="a")
     job = client.update("m", fr + again, {**files, **img}, accept_if={"max_rejected_share": 0.1})
     assert job["state"] == "rejected" and job["updated_at"] is None

@@ -1,6 +1,5 @@
-"""``GET /api/maps/{name}/objects`` (O8) through the Starlette app on the prior-first path: a
-ray-cast table scene (``tests.synth.table``) with depth images, metric priors and exact
-detections; the records validate against ``Objects``, ids persist, the item taken away is
+"""``GET /api/maps/{name}/objects`` (O8) through the Starlette app: a ray-cast table scene
+(``tests.synth.table``) with depth images, placed exactly, and exact detections; the records validate against ``Objects``, ids persist, the item taken away is
 struck and gone the update after, the answer is kept per state, regions and doors come from
 the grid."""
 
@@ -23,7 +22,7 @@ from oh_my_slam.service.jobs import Jobs
 from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, record, state
+from tests.fakes.service import FakeBackend, FakeInference, placed_at_truth, record, state
 from tests.synth.room import jpeg, png_depth
 from tests.synth.table import K_TABLE, TOP, Item, TableScene, default_items, look_at
 from tests.unit.test_anchored_objects import EYES, TARGET, detections
@@ -34,7 +33,8 @@ CAM = {"fx": K_TABLE.fx, "fy": K_TABLE.fy, "cx": K_TABLE.cx, "cy": K_TABLE.cy,
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[Client]:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
+    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
@@ -95,12 +95,10 @@ def frames(c: Client, scene: str, eyes: list[tuple[float, float, float]], tag: s
     out, files = [], {}
     for i, eye in enumerate(eyes):
         img, dep, T, dets = _shot(scene, eye)
-        sha = hashlib.sha256(img).hexdigest()
-        c.backend.detections[sha], c.backend.ups[sha] = dets, T[2, :3]
+        c.backend.detections[hashlib.sha256(c.backend.add(img, T)).hexdigest()] = dets
         files[f"{tag}{i}"], files[f"{tag}{i}d"] = img, dep
         out.append({"name": f"{tag}{i}", "image": f"{tag}{i}", "depth": f"{tag}{i}d",
-                    "camera_id": "cam", "prior": {"trust": "metric", "T_map_cam": T.tolist(),
-                                                  "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5}})
+                    "camera_id": "cam"})
     return out, files
 
 
@@ -113,19 +111,19 @@ def labels(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {o["label"]: o for o in doc["objects"]}
 
 
-def test_objects_of_an_anchored_map(client: Client) -> None:
+def test_objects_of_a_map(client: Client) -> None:
     fr, files = frames(client, "full", EYES[:4], "a")
     job = client.update("t", fr, files, cameras={"cam": CAM})
     assert job["state"] == "committed", job
     assert "objects" in job["timings_s"]
     assert client.get("/api/maps/t", "MapSummary")["objects"] == 4
     doc = client.get("/api/maps/t/objects", "Objects")
-    assert doc["updated_at"] == job["updated_at"] and doc["scale_source"] in ("depth", "priors")
+    assert doc["updated_at"] == job["updated_at"] and doc["scale_source"] == "depth"
     o = labels(doc)
     assert set(o) == {"table", "box", "basket", "apple"}
     hs = sorted(s["height_m"] for s in doc["surfaces"])
     assert hs[0] == pytest.approx(0.0, abs=0.01) and hs[1] == pytest.approx(TOP, abs=0.01)
-    # oms/2.20: every surface with its height and outline sigmas (map.md §5), never 0
+    # every surface with its height and outline sigmas (map.md §5), never 0
     for sf in doc["surfaces"]:
         assert 0 < sf["sigma_height_m"] < 0.2 and 0.02 <= sf["sigma_polygon_m"] < 0.3
     assert o["apple"]["inside_of"]["id"] == o["basket"]["id"]
@@ -193,7 +191,6 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
     leaves it cleared, but for what a later image shows there."""
     import shutil
 
-    from oh_my_slam.mapping.anchored import AnchoredMap
 
     fr, files = frames(client, "full", EYES[:4], "a")
     assert client.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
@@ -208,23 +205,18 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
     now = state(client.service.store, "t")
     assert len(now.record["cleared"]) == 1
 
-    # the cloud fused again from the stored images, and the grid's volume from all its frames
-    m = AnchoredMap.load(now.mapper)
-    m._refuse(set())
+    # the grid's volume built again from all its frames
     shutil.rmtree(now.derived)
     client.service.derived._derive(now, None)
     assert _left_of(client, box) == (0, 0)
-    xyz = m.cloud.points()
-    place = np.abs(xyz - box["centre_m"]) <= np.array(box["size_m"]) * [0.5, 0.5, 0.15]
-    assert not place.all(axis=1).any()
-    # without the kept place both would bring it back
+    # without the kept place it would bring it back
     kept_places = now.record["cleared"]
     (raw := now.record).update(cleared=[{**c, "frames": ["gone"]} for c in raw["cleared"]])
     shutil.rmtree(now.derived)
     client.service.derived._derive(now, None)
     assert _left_of(client, box)[1] > 0
 
-    # an old image confirmed since then, and every image re-placed: neither brings it back
+    # an old image given its content since then does not bring it back
     def derive(name: str, change: Any, base: State | None = None) -> State:
         got = State("t", tmp_path / name, copy.deepcopy(raw))
         got.record["cleared"] = kept_places
@@ -234,11 +226,11 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
         client.service.derived._derive(got, base)
         return got
 
-    def unconfirmed(f: dict[str, Any]) -> None:
+    def withheld(f: dict[str, Any]) -> None:
         if f["name"] == "a0":
-            f.update(pose_state="kept_at_prior", content=False)
+            f["height_inconsistent"] = True
 
-    before = derive("before", unconfirmed)
+    before = derive("before", withheld)
     assert "a0" not in _volume(before).frames and _volume(before).cleared == 1
     after = derive("after", lambda f: None, before)
     scratch = derive("scratch", lambda f: None)
@@ -246,13 +238,6 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
     assert np.array_equal(_volume(after).hit, _volume(scratch).hit)
     again = derive("again", lambda f: None, scratch)  # nothing to add: extended as it is
     assert np.array_equal(_volume(again).hit, _volume(scratch).hit)
-
-    def moved_on(f: dict[str, Any]) -> None:
-        f["T_map_cam"][1][3] += 0.2
-
-    x, y, z = box["centre_m"]
-    there = {**box, "centre_m": [x, y + 0.2, z]}
-    assert _left_of(client, there, derive("moved", moved_on, scratch).derived)[1] == 0
 
     # put back: seen there again, it stays
     fr, files = frames(client, "full", [(x + 0.12, y, z) for x, y, z in EYES[:3]], "c")
@@ -269,7 +254,6 @@ def test_what_a_later_image_shows_in_a_cleared_place_stays(client: Client, tmp_p
     what is built again."""
     import shutil
 
-    from oh_my_slam.mapping.anchored import AnchoredMap
 
     place = {"centre_m": (THING[0] + THING[1]) / 2, "size_m": THING[1] - THING[0]}
     held = {}
@@ -290,14 +274,8 @@ def test_what_a_later_image_shows_in_a_cleared_place_stays(client: Client, tmp_p
         assert min(held[name]) > 5
     assert held["one"][1] == held["two"][1] and held["one"][0] > 0.8 * held["two"][0]
 
-    # built again: the cloud from the stored images, the grid's volume from all its frames
+    # the grid's volume built again from all its frames
     s = state(client.service.store, "one")
-    m = AnchoredMap.load(s.mapper)
-    m._refuse(set())
-    lo, hi = THING[0] + [0, 0, 0.02], THING[1] + 0.01
-    xyz = m.cloud.points()
-    assert ((xyz >= lo) & (xyz <= hi)).all(axis=1).sum() > 0.8 * held["one"][0]
-
     def derive(to: str, cleared: list[dict[str, Any]], base: State | None = None) -> State:
         got = State("one", tmp_path / to, copy.deepcopy(s.record))
         got.record["cleared"] = cleared
@@ -322,7 +300,7 @@ def test_detection_failure_fails_the_job(client: Client) -> None:
     assert job["state"] == "failed"
 
 
-def test_an_empty_anchored_map_lists_nothing(client: Client) -> None:
+def test_a_map_without_objects_lists_none(client: Client) -> None:
     fr, files = frames(client, "full", EYES[:1], "a")
     client.backend.detections.clear()
     job = client.update("e", fr, files, cameras={"cam": CAM})
@@ -341,11 +319,10 @@ def test_detections_on_a_coarser_grid_than_the_depth(client: Client) -> None:
         T = look_at(eye, TARGET)
         rgb, z, idx = scene.render(T, K)
         img = jpeg(rgb, 95)
-        client.backend.detections[hashlib.sha256(img).hexdigest()] = detections(scene, idx)
+        client.backend.detections[hashlib.sha256(client.backend.add(img, T)).hexdigest()] = \
+            detections(scene, idx)
         files[f"k{i}"], files[f"k{i}d"] = img, png_depth(z)
-        frames_.append({"name": f"k{i}", "image": f"k{i}", "depth": f"k{i}d", "camera_id": "big",
-                        "prior": {"trust": "metric", "T_map_cam": T.tolist(),
-                                  "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5}})
+        frames_.append({"name": f"k{i}", "image": f"k{i}", "depth": f"k{i}d", "camera_id": "big"})
     cam = {"fx": 500.0, "fy": 500.0, "cx": 400.0, "cy": 300.0, "width": 800, "height": 600}
     job = client.update("b", frames_, files, cameras={"big": cam})
     assert job["state"] == "committed", job
@@ -410,14 +387,13 @@ def test_birdseye_of_the_current_state(client: Client) -> None:
 
     objects = client.get("/api/maps/t/objects", "Objects")["objects"]
     assert all(drawn(meta, r.content, o) for o in objects)
-    # kept: a second read loads it. An image kept from before oms/2.25 showed the keyframe
-    # cameras, one from oms/2.25 (drawing 2) covered them: drawn again, once
+    # kept: a second read loads it. One kept from an earlier drawing is drawn again, once
     assert client.get("/api/maps/t/birdseye", "Birdseye") == meta
     kept = state(client.service.store, "t").derived
     now = json.loads((kept / "birdseye.json").read_text())
     for old in ({k: v for k, v in now.items() if k != "drawing"}, {**now, "drawing": 2}):
         (kept / "birdseye.json").write_text(json.dumps({**old, "width": 9999}))
-        (kept / "birdseye.png").write_bytes(b"with cameras")
+        (kept / "birdseye.png").write_bytes(b"an earlier drawing")
         assert client.http.get("/api/maps/t/birdseye.png").content == r.content
         assert (kept / "birdseye.png").read_bytes() == r.content
         assert client.get("/api/maps/t/birdseye", "Birdseye") == meta
@@ -431,28 +407,6 @@ def test_birdseye_of_the_current_state(client: Client) -> None:
     assert not drawn(meta2, png2, o2["apple"])  # seen gone: not drawn
     assert drawn(meta2, png2, o2["table"])
     client.get("/api/maps/none/birdseye.png", status=404)
-
-
-def _too_close_case(client: Client, monkeypatch: pytest.MonkeyPatch, trust: str
-                    ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """A first update from EYES[0], then EYES[1:3] too close (every scene within the limit,
-    no inlier count enough) with a ``trust`` prior: the job and the objects after it."""
-    from oh_my_slam.mapping import anchored as an
-    from oh_my_slam.mapping import checks
-
-    fr, files = frames(client, "full", EYES[:1], "a")
-    assert client.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
-    monkeypatch.setattr(an, "TOO_CLOSE_M", 100.0)
-    monkeypatch.setattr(checks, "TOO_CLOSE_M", 100.0)
-    monkeypatch.setattr(an, "TOO_CLOSE_INLIERS", 10 ** 6)
-    fr, files = frames(client, "full", EYES[1:3], "c")
-    for f in fr:
-        f["prior"]["trust"] = trust
-    job = client.update("t", fr, files)
-    assert job["state"] == "committed", job
-    assert [(i["status"], i["reason"]) for i in job["inputs"]] == [("kept_at_prior",
-                                                                    "too_close")] * 2
-    return job, client.get("/api/maps/t/objects", "Objects")
 
 
 def _volume_frames(client: Client) -> set[str]:
@@ -472,45 +426,26 @@ def _seen_by(client: Client) -> set[str]:
     return {names[s.kid] for o in ObjectMap.load(now.mapper).objects for s in o.sightings}
 
 
-def test_a_too_close_frame_with_a_metric_prior_contributes(
-        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    """api.md §4 too-close exception: kept only for too_close with a metric prior, its
-    detections update the objects and its depth the occupancy, at its prior pose."""
-    _, doc = _too_close_case(client, monkeypatch, "metric")
-    assert doc["objects"] and _seen_by(client) & {"c0", "c1"}
-    assert {"c0", "c1"} <= _volume_frames(client)
-    rows = record(client.service.store, "t")["frames"]
-    assert [r.get("content") for r in rows if r["name"].startswith("c")] == [True, True]
-    # confirmed later by its images: its detections are not asked again (they are in)
-    monkeypatch.undo()
-    fr, files = frames(client, "full", EYES[3:4], "d")
-    n = len(client.backend.detected)
-    job = client.update("t", fr, files)
-    assert job["state"] == "committed"
-    again = {e["name"] for e in job["quality"]["reregistered"]}
-    assert again and again <= {"c0", "c1"} and len(client.backend.detected) == n + 1
-
-
-def test_a_too_close_frame_with_a_drifting_prior_contributes_nothing(
-        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, doc = _too_close_case(client, monkeypatch, "drifting")
-    assert doc["objects"] and _seen_by(client) == {"a0"}
-    assert not {"c0", "c1"} & _volume_frames(client)
-
-
-def test_a_bare_wall_kept_frame_contributes_nothing(client: Client) -> None:
+def test_rejected_frames_contribute_nothing(client: Client) -> None:
+    """api.md §4: a frame that fails a check, too close or bare, is no part of the map, whatever
+    its depth image shows: neither its points, its occupancy nor its detections."""
     from tests.fakes.service import plain
 
     fr, files = frames(client, "full", EYES[:1], "a")
     assert client.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
+    before = client.get("/api/maps/t/objects", "Objects")["objects"]
     points = record(client.service.store, "t")["points"]
-    _, dep, T, _ = _shot("full", EYES[1])
-    files = {"w": plain(K_TABLE.width, K_TABLE.height), "wd": dep}
-    job = client.update("t", [{"name": "w", "image": "w", "depth": "wd", "camera_id": "cam",
-                               "prior": {"trust": "metric", "T_map_cam": T.tolist(),
-                                         "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5}}], files)
-    assert (job["inputs"][0]["status"], job["inputs"][0]["reason"]) == ("kept_at_prior", "plain")
-    assert record(client.service.store, "t")["points"] == points
-    assert "w" not in _volume_frames(client)
-    doc = client.get("/api/maps/t/objects", "Objects")
-    assert doc["objects"] and _seen_by(client) == {"a0"}
+    more, files = frames(client, "full", EYES[1:4], "c")
+    files["c0"] = plain(K_TABLE.width, K_TABLE.height)
+    files["c1d"] = png_depth(np.full((K_TABLE.height, K_TABLE.width), 0.15, np.float32))
+    job = client.update("t", more[:2], {k: v for k, v in files.items() if "2" not in k})
+    assert job["state"] == "rejected"
+    assert [i["reason"] for i in job["inputs"]] == ["plain", "too_close"]
+    # with one that registers, which the bare one's depth image cannot do for it
+    job = client.update("t", more, files)
+    assert job["state"] == "committed"
+    assert [i["status"] for i in job["inputs"]] == ["rejected", "rejected", "registered"]
+    assert record(client.service.store, "t")["points"] > points
+    assert _volume_frames(client) == {"a0", "c2"} and _seen_by(client) <= {"a0", "c2"}
+    after = client.get("/api/maps/t/objects", "Objects")["objects"]
+    assert {o["id"] for o in before} <= {o["id"] for o in after}

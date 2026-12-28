@@ -1,4 +1,4 @@
-"""oms/2.12: the measured monocular scale sigma (map.md §1) and locate's reference scale and
+"""The measured monocular scale sigma (map.md §1) and locate's reference scale and
 reference groups (api.md §6 "Reference scale", "Ambiguity"; ``mapping.relocalize``).
 
 The locate scenes are synthetic: points on the walls of a round room with random descriptors,
@@ -76,14 +76,8 @@ def test_a_monocular_scale_sigma_is_the_measured_constant_whatever_the_frame_cou
     for n in (0, 3, 30, 300):
         st = an.ScaleState()
         st.depth_residuals["mono"] = [0.2 * (-1) ** i for i in range(n)]
-        st.estimate(0.0)
+        st.estimate()
         assert (st.source, st.sigma_rel, st.k) == ("monocular", 0.65, 1.0)
-    # a map the nominal 0.10 wrote reads as the constant; other sources as recorded
-    old = {**an.ScaleState().to_json(), "sigma_rel": 0.1}
-    assert an.ScaleState.from_json(old).sigma_rel == 0.65
-    assert an.ScaleState.from_json({**old, "source": "camera_height"}).sigma_rel == 0.1
-    assert an.recorded_scale_sigma("monocular", 0.1) == 0.65
-    assert an.recorded_scale_sigma("camera_height", 0.061) == 0.061
 
 
 def test_the_floor_check_s_monocular_bound_is_its_own_constant() -> None:
@@ -93,7 +87,7 @@ def test_the_floor_check_s_monocular_bound_is_its_own_constant() -> None:
 
 def test_a_monocular_keyframe_s_own_scale_sigma_is_its_height_s() -> None:
     k = an.Keyframe("k", "f", "cam", an.Intrinsics(270, 270, 159.5, 119.5, 320, 240), np.eye(4),
-                    0.05, 1.0, "fused", None, "mono", height_m=0.355, height_sigma_m=0.03)
+                    0.05, 1.0, "mono", height_m=0.355, height_sigma_m=0.03)
     assert k.own_scale_sigma is None  # no own depth scale
     k.grid_scale, k.floor_factor = 1.0, 1.2
     assert k.own_scale_sigma == pytest.approx(0.03 / 0.355)

@@ -1,10 +1,8 @@
-"""MapAnything registration of an anchored map's camera-only frames (prior ``none``; README
-"Camera-only frames"), applied to the frames the prior-first engine hands it.
+"""Multi-view registration (README "Geometric registration"), applied to the frames the
+geometric engine hands it (``mapping.anchored``): monocular ones and those it leaves unplaced.
 
-``OH_MY_SLAM_NONE_ENGINE`` picks the engine of an anchored map's frames without a prior:
-``mapanything`` (this module) or ``geometric`` (``mapping.anchored``, as frames with priors).
-Frames with priors always take the prior-first engine first; the frames without one come after,
-against the map those placed (``service.prior_first``).
+``OH_MY_SLAM_NONE_ENGINE`` picks the engine: ``mapanything`` (this module), an external one in its
+place, or ``geometric`` (none: every frame stays with the geometric engine).
 
 The new frames are registered in request order, in chunks. One multi-view call
 (``Backend.geometry_views``) per chunk runs over:
@@ -96,8 +94,8 @@ class SigmaFloors:
     rot_deg: float = 1.5
     unposed_pos_rel: float = 0.10  # positions drift in a turn
     unposed_rot_deg: float = 5.0  # up to 15 deg at a turn of 120 deg
-    # README "Camera-only frames": the largest rotation error such calls committed on the
-    # client's wheeled turns, 17.7 deg, within 3 sigma (P20)
+    # README "Geometric registration": the largest rotation error such calls committed on the
+    # client's wheeled turns, 17.7 deg, within 3 sigma
     single_anchor_rot_deg: float = 6.0
 
 
@@ -501,9 +499,9 @@ class Registration:
         """The call's similarity onto the map, its scale source, and MapAnything's pose sigmas
         (position m, rotation deg) from the anchors' residuals, with their position residual
         itself (0 with a single anchor, which the call then agrees with)."""
-        refs = [Anchor(a.key, "previous", out[i].pose, a.T) for i, a in enumerate(anchors)]
+        refs = [Anchor(out[i].pose, a.T) for i, a in enumerate(anchors)]
         s, src = self._scale(anchors, chunk, out)
-        S = anchor.fit(refs, scale=s).sim
+        S = anchor.fit(refs, s)
         res = [anchor.residual(S, a) for a in refs]
         rp = float(np.sqrt(np.mean([r[0] ** 2 for r in res])))
         rr = float(np.sqrt(np.mean([r[1] ** 2 for r in res])))
@@ -577,24 +575,16 @@ class Registration:
         self.pool.append(_Posed(f"new{f.index}", f.image, f.K, T, 10 ** 9 + f.index,
                                 lambda: got, f.depth is not None, lambda: f.ignore))
 
-    def add_anchors(self, stored: list[Stored]) -> None:
-        """Views another engine registered during the job, joining the pool: anchors of later
-        calls (``retry``: a frame is inferred again once the pool grew since its call) and
-        references of ``recheck``."""
-        self.pool += [_Posed(s.name, s.image, s.K, s.T, s.order, _stored_depth(s), s.sensor, s.ignore)
-                      for s in stored]
-
-    def recheck(self, extra: list[Ref] | None = None) -> list[int]:
+    def recheck(self) -> list[int]:
         """The frames no reference confirmed (``waiting``) tested again, without inferring them
-        again (their call's pose and depth), against every view registered since — this
-        update's and ``extra`` (other engines' new keyframes) — in the order of ``new``, until
-        none is added (map.md §2: the order of the frames does not matter). Returns the indices
-        registered."""
+        again (their call's pose and depth), against every view registered since, in the order
+        of ``new``, until none is added (map.md §2: the order of the frames does not matter).
+        Returns the indices registered."""
         out: list[int] = []
         changed = True
         while changed:
             changed = False
-            refs = [r for v in self.pool for r in [v.ref()] if r is not None] + list(extra or [])
+            refs = [r for v in self.pool for r in [v.ref()] if r is not None]
             images = [r for v in self.pool if v.sensor for r in [v.ref()] if r is not None]
             for idx in sorted(self.waiting, key=lambda i: self.order[i]):
                 f, T, sig, depth, Kd, keys = self.waiting[idx]

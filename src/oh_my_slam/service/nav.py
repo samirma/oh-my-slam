@@ -23,8 +23,7 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.core.log import get_logger, log_context
-from oh_my_slam.mapping import anchor, checks, navgrid, relocalize, sigmas
-from oh_my_slam.mapping.anchored import AnchoredMap
+from oh_my_slam.mapping import checks, navgrid, relocalize
 from oh_my_slam.service.cameras import (
     Camera,
     decode_mask,
@@ -161,7 +160,7 @@ class GridAnswer:
 
 
 def blind_disc(params: Any, footprint: float | None) -> str:
-    """The grid request's ``blind_disc`` (map.md §6, oms/2.9): ``full`` by default;
+    """The grid request's ``blind_disc`` (map.md §6): ``full`` by default;
     ``invalid_request`` for another word, and for ``footprint`` without
     ``footprint_radius_m``."""
     raw = params.get("blind_disc")
@@ -179,12 +178,9 @@ def blind_disc(params: Any, footprint: float | None) -> str:
 def grid_answer(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
                 footprint: float | None, height_cap: float = HEIGHT_CAP_M,
                 disc: str = DEFAULT_BLIND_DISC) -> GridAnswer:
-    """``grid``, computed once per state and parameters (``DerivedState.answer``; the
-    default blind disc's key is the one of before oms/2.9)."""
-    key = ("grid", cell, z_min, z_max, footprint, height_cap)
-    out: GridAnswer = dv.answer(
-        key if disc == DEFAULT_BLIND_DISC else (*key, disc),
-        lambda: grid(dv, ids, cell, z_min, z_max, footprint, height_cap, disc))
+    """``grid``, computed once per state and parameters (``DerivedState.answer``)."""
+    asked = (cell, z_min, z_max, footprint, height_cap, disc)
+    out: GridAnswer = dv.answer(("grid", *asked), lambda: grid(dv, ids, *asked))
     return out
 
 
@@ -216,7 +212,7 @@ def grid(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
     fid = ids.assign(dv.name, "frontiers", [(f.centre, 0.0) for f in feat.frontiers])
     regions = [{"id": i, "area_m2": r.area_m2, "coverage_share": r.coverage_share,
                 "polygon_m": r.polygon} for i, r in zip(rid, feat.regions, strict=True)]
-    # oms/2.20: each passage's sigmas (map.md §6), from the state's frames with depth and its
+    # each passage's sigmas (map.md §6), from the state's frames with depth and its
     # scale sigma about the map origin
     seen = observers(dv.record["frames"])
     srel = float(dv.record["scale_sigma_rel"] or 0.0)
@@ -299,10 +295,9 @@ class LocateFrame:
     camera: Camera
     rgb: NDArray[np.uint8]
     mask: NDArray[np.bool_] | None
-    prior: dict[str, Any] | None
     height_m: float | None
     height_sigma_m: float | None
-    # its depth image as sent (oms/2.17: read with its camera's ``depth_scale_m``); None: none
+    # its depth image as sent (read with its camera's ``depth_scale_m``); None: none
     depth: NDArray[np.uint16] | None = None
 
 
@@ -310,7 +305,7 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
                   ) -> list[LocateFrame]:
     """The frames of a valid ``LocateRequest`` of the map ``state`` is of;
     ``invalid_request`` or ``camera_conflict``."""
-    from oh_my_slam.service.app import FileParts, _rotation_ok
+    from oh_my_slam.service.app import FileParts
 
     known = state.cameras
     cams = dict(known)
@@ -351,7 +346,7 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
             raise invalid(f"{field}.image", f"{field}.image is {rgb.shape[1]}x{rgb.shape[0]}; "
                           f"camera {f['camera_id']!r} is {cam['width']}x{cam['height']}")
         depth = None
-        if "depth" in f:  # as an update frame's (api.md §3, oms/2.17)
+        if "depth" in f:  # as an update frame's (api.md §3)
             depth = decode_png16(part(f"{field}.depth", f["depth"]), f"{field}.depth")
             if depth.shape != rgb.shape[:2]:
                 raise invalid(f"{field}.depth", f"{field}.depth is {depth.shape[1]}x"
@@ -369,18 +364,14 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
                               f"{own.shape[1]}x{own.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
             mask = own if mask is None else (mask | own)
-        prior = f.get("prior")
-        if prior is not None and "T_map_cam" in prior and not _rotation_ok(prior["T_map_cam"]):
-            raise invalid(f"{field}.prior.T_map_cam", f"{field}.prior.T_map_cam is not a rigid "
-                          "transform (orthonormal rotation, last row 0 0 0 1)")
-        out.append(LocateFrame(f["name"], Camera.from_json(cam), rgb, mask, prior,
+        out.append(LocateFrame(f["name"], Camera.from_json(cam), rgb, mask,
                                f.get("height_above_floor_m"), f.get("height_sigma_m"), depth))
     part.unreferenced()  # last (api.md §1)
     return out
 
 
-def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False,
-           placer: AnchoredMap | None = None) -> tuple[relocalize.Query, checks.Measures]:
+def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False
+           ) -> tuple[relocalize.Query, checks.Measures]:
     import cv2
 
     cam = fr.camera
@@ -393,19 +384,6 @@ def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False,
     q = relocalize.Query(uv, desc, K.K(), K.width, K.height)
     if fr.depth is not None:  # metres on the canonical pinhole, none on ignored pixels
         q.depth = mapper_depth(fr.depth, cam, fr.mask)
-    p = fr.prior
-    if p is not None and p.get("trust") in ("metric", "drifting") and "T_map_cam" in p:
-        q.prior = np.asarray(p["T_map_cam"], np.float64)
-        # its own sigmas, else its trust's defaults (api.md §3)
-        q.prior_sigma_pos_m, q.prior_sigma_rot_deg = anchor.prior_sigmas(p)
-        got = None if placer is None else placer.place_prior(p)
-        if got is not None:
-            # as an update places it (api.md §6, oms/2.18): through the map's prior scale, a
-            # drifting one through its drift estimate with the drift-grown sigmas
-            q.prior = got[0]
-            if p["trust"] == "drifting":
-                q.prior_sigma_pos_m, q.prior_sigma_rot_deg = got[1], got[2]
-        q.prior_sigma_tilt_deg = sigmas.tilt_sigma(p, anchor.MIN_SIGMA_ROT_DEG)
     # z_expected (api.md §6): the floor plus the frame's height above it, else its camera's
     # registered one; height_sigma the frame's own when it carries one, else the answer's
     # reference keyframes' (``relocalize.z_sigma``), else the README default
@@ -423,8 +401,8 @@ def locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
            ) -> list[dict[str, Any]]:
     """One ``LocateResult`` per frame (api.md §6): ``plain`` and ``blur`` from the image checks,
     ``few_features`` below ``relocalize.MIN_INLIERS`` keypoints (fewer than a pose needs
-    inliers), else the pose, ``prior_conflict``, ``depth_inconsistent`` or ``no_overlap``.
-    Each answer's sigmas and prior residual go to the service log (``locate_summary``)."""
+    inliers), else the pose, ``depth_inconsistent`` or ``no_overlap``. Each answer's sigmas go
+    to the service log (``locate_summary``)."""
     with log_context(f"locate {dv.name}"):
         out = _locate(derived, dv, frames)
         for fr, res in zip(frames, out, strict=True):
@@ -434,38 +412,11 @@ def locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
 
 
 def locate_summary(fr: LocateFrame, res: dict[str, Any]) -> dict[str, Any]:
-    """A locate answer's line in the service log: the frame's name, status and reason, its
-    sigmas, and its residual against the prior sent (m, deg; null without a prior or a pose), so
-    a client measures the located sigmas' containment against its own truth; whether it sent a
-    depth part and its ``depth_check`` (pose, refused) when present, and its rivals: how many,
-    and how many lie outside the prior's conflict bound (oms/2.18: log only)."""
-    p = fr.prior
-    dm, dd = prior_residual(fr, res["T_map_cam"])
-    rivals = res.get("rivals") or []
-    out = {"name": fr.name, "status": res["status"], "reason": res["reason"],
-           "sigma_pos_m": res["sigma_pos_m"], "sigma_rot_deg": res["sigma_rot_deg"],
-           "prior": None if p is None else p.get("trust"),
-           "prior_residual_m": dm, "prior_residual_deg": dd,
-           "depth": fr.depth is not None, "rivals": len(rivals),
-           "rivals_outside_prior": sum(bool(r.get("outside_prior")) for r in rivals)}
-    if "depth_check" in res:
-        out["depth_check"] = dict(res["depth_check"])
-    return out
-
-
-def prior_residual(fr: LocateFrame, T: Any, placed: Any = None
-                   ) -> tuple[float | None, float | None]:
-    """A located pose ``T`` against the frame's prior as sent (m, deg; api.md §6
-    ``prior_residual_*``, oms/2.13), or against ``placed``, the prior as placed (oms/2.18);
-    nulls without a prior or a pose."""
-    p = fr.prior
-    if p is None or "T_map_cam" not in p or T is None:
-        return None, None
-    A = np.asarray(T, np.float64)
-    B = np.asarray(p["T_map_cam"] if placed is None else placed, np.float64)
-    c = (float(np.trace(A[:3, :3].T @ B[:3, :3])) - 1.0) / 2.0
-    return (round(float(np.linalg.norm(A[:3, 3] - B[:3, 3])), 4),
-            round(math.degrees(math.acos(max(-1.0, min(1.0, c)))), 3))
+    """A locate answer's line in the service log (README "Service log"): the frame's name,
+    status, reason and sigmas, so a client measures the located sigmas' containment against its
+    own truth."""
+    return {"name": fr.name, **{k: res[k] for k in ("status", "reason", "sigma_pos_m",
+                                                    "sigma_rot_deg")}}
 
 
 def _locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
@@ -475,15 +426,12 @@ def _locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
     out = []
     for fr in frames:
         # with a camera-height scale, the camera height sent is the map's expected one there
-        q, measures = _query(fr, dv.floor_z, dv.record["scale_source"] == "camera_height",
-                             dv.placer)
+        q, measures = _query(fr, dv.floor_z, dv.record["scale_source"] == "camera_height")
         res: dict[str, Any] = {"name": fr.name, "status": "rejected", "reason": None,
                                "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
                                "inlier_ratio": None, "ambiguity": None, "rivals": [],
-                               "consistent_with_prior": None, "height_consistent": None,
-                               "prior_residual_m": None, "prior_residual_deg": None,
-                               "inlier_floor_share": None}
-        if fr.depth is not None:  # oms/2.17: present only for a frame that sent depth
+                               "height_consistent": None, "inlier_floor_share": None}
+        if fr.depth is not None:  # present only for a frame that sent depth
             res["depth_check"] = {"pose": None, "refused": 0}
         reason = checks.reason(measures, None)
         if reason not in ("plain", "blur"):  # locate's few_features is its own keypoint count
@@ -505,14 +453,8 @@ def _locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
                             q, o.T, o.sigma_pos_m, o.height_sigma_m),
                         "sigma_rot_deg": o.sigma_rot_deg,
                         "inlier_ratio": o.inlier_ratio, "ambiguity": o.ambiguity,
-                        "rivals": o.rivals, "consistent_with_prior": o.consistent_with_prior,
-                        "inlier_floor_share": o.floor_share})
-            res["prior_residual_m"], res["prior_residual_deg"] = prior_residual(
-                fr, res["T_map_cam"])
-            if q.prior is not None:  # oms/2.18: against the prior as placed
-                res["prior_residual_placed_m"], res["prior_residual_placed_deg"] = \
-                    prior_residual(fr, res["T_map_cam"], q.prior)
-        elif o.reason is not None:  # prior_conflict, depth_inconsistent
+                        "rivals": o.rivals, "inlier_floor_share": o.floor_share})
+        elif o.reason is not None:  # depth_inconsistent
             res["reason"] = o.reason
         else:  # enough keypoints, no pose: no overlap with the map
             res["reason"] = "no_overlap"

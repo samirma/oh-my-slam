@@ -52,14 +52,14 @@ torch lives only in the inference server process: never import it in the service
   there, or `service/app.py` `CAPABILITIES`, rather than a list kept here); the order of work is
   high_level_spec.md §12.
 - **Map frame and state.** The service alone works out where the cameras are: no request carries a
-  pose, a motion or a camera's mount on the robot. The map frame is fixed by a map's first update
-  (the first registered camera, gravity and the floor; map.md §1) and never re-gauged, and that
-  update fixes the scale, `scale_source` and `scale_sigma_rel` for good: the
-  mapper's frame is the map frame, each update places its frames in it by their images alone, an
-  image they do not place is `rejected`, and what is placed stays (map.md §1, §2). A map has one
-  current state: a commit replaces it whole, and answers name it by `updated_at`; there are no map
-  versions, no revert and no read of a past state (map.md §2). Every metric output carries
-  `scale_source` and `scale_sigma_rel`.
+  pose, a motion or a camera's mount on the robot, and only a frame analysis takes a depth image.
+  The map frame is fixed by a map's first update (one image of its largest group, gravity and the
+  floor; map.md §1) and never re-gauged, and that update fixes the scale, `scale_source` and
+  `scale_sigma_rel` for good: the mapper's frame is the map frame, each update places its frames in
+  it by their images alone, an image they do not place is `rejected`, and what is placed stays
+  (map.md §1, §2). A map has one current state: a commit replaces it whole, and answers name it by
+  `updated_at`; there are no map versions, no revert and no read of a past state (map.md §2). Every
+  metric output carries `scale_source` and `scale_sigma_rel`.
 - **Camera poses.** No request carries a camera pose; an answer gives one only for an image of the
   request itself (high_level_spec.md §5). The console reads the poses of the last update's
   images from that update's own job, and draws one frustum per camera, that of its newest placed

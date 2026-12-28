@@ -24,7 +24,7 @@ def test_a_locate_on_a_camera_height_scale(client: Client) -> None:  # noqa: F81
 
     cam = {**CAM, "height_above_floor_m": 0.5, "height_sigma_m": 0.01}
     fr, files = frames_for(client, [base_pose(15.0 * k) for k in range(4)], tag="a",
-                           depth=False, trust=None)
+                           depth=False)
     job = client.update("m", fr, files, cameras={"cam": cam})
     assert job["state"] == "committed" and job["scale_source"] == "camera_height"
     img, _, _ = shot(base_pose(20))
@@ -42,7 +42,8 @@ def test_a_locate_on_a_camera_height_scale(client: Client) -> None:  # noqa: F81
     good, off = locate(0.5), locate(1.5)
     assert good["status"] == off["status"] == "located"
     assert good["height_consistent"] is True and off["height_consistent"] is False
-    assert off["sigma_pos_m"] >= abs(np.array(off["T_map_cam"])[2, 3] - 1.5) - 0.01  # floor z
+    sent_z = client.record("m")["floor_z_m"] + 1.5
+    assert off["sigma_pos_m"] >= abs(np.array(off["T_map_cam"])[2, 3] - sent_z) - 0.01
     assert off["sigma_pos_m"] > good["sigma_pos_m"]
 
 
@@ -58,8 +59,5 @@ def test_height_consistency_ranks_hypotheses() -> None:
     assert rl.height_consistent(q, low, 0.01) is True
     assert rl.height_consistent(q, high, 0.01) is False
     assert rl.height_sigma(q, high, 0.01) == pytest.approx(math.hypot(0.01, 0.7))
-    # without a prior: the consistent one, though weaker
-    assert rl.choose(q, [high, low], [100, 60], [(0.01, 0.5)] * 2) == 1
-    # with a prior near both: the consistent one ranks first
-    q.prior, q.prior_sigma_pos_m, q.prior_sigma_rot_deg = high, 1.0, 5.0
+    # the consistent one, though weaker
     assert rl.choose(q, [high, low], [100, 60], [(0.01, 0.5)] * 2) == 1

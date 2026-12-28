@@ -25,7 +25,7 @@ surfaces it sees through, and the free space where it measures a surface no earl
 * ``height_m`` is the highest surface at or below the height cap (the request's ``height_cap_m``,
   else its ``z_max``, else ``HEIGHT_CAP_M``); ``floor_observed`` is a floor-like voxel there;
 * a cell without a floor-like voxel that holds a surface voxel lower than the floor band (its
-  hits' mean height below the floor less the band) is a **drop** (oms/2.9): ``occupied`` whatever
+  hits' mean height below the floor less the band) is a **drop**: ``occupied`` whatever
   the band, ``floor_observed`` ``FLOOR_DROP`` (3), ``height_m`` its highest such surface
   (negative) — unless an obstacle of the band stands in the cell above the floor (it reads as
   that obstacle), that surface continues the observed floor without a step (``drop_step_m``:
@@ -65,7 +65,7 @@ leaves, each with its object id), else an ``opening``; ``narrow`` says whether i
 twice the robot's footprint radius. Frontiers are the free cells next to unknown ones, in connected
 runs longer than ``MIN_FRONTIER_M``.
 
-**Passage sigmas** (``passage_sigmas``, oms/2.20). Each jamb's horizontal error is the sum of an
+**Passage sigmas** (``passage_sigmas``). Each jamb's horizontal error is the sum of an
 own part, independent between the two jambs (the jamb cell's discretisation, ``cell`` / √12 per
 axis; the observers' depth noise over its distance, over the root of the frames that observed the
 occupied cells beside it; one more cell per axis when no occupied cell beside it was observed), a
@@ -114,7 +114,6 @@ FLOOR_BIN_M = 0.01
 FLOOR_SMOOTH_BINS = 3
 FLOOR_PEAK_SHARE = 0.5
 FLOOR_REFINE_M = 0.03
-FLOOR_MATCH_M = 0.10  # estimate_floor: a peak this near the named floor is that floor
 MIN_CAMERA_HEIGHT_M = 0.05
 NEAR_WEIGHT_M = 4.0  # range_weight
 MAX_WEIGHT = 4
@@ -168,7 +167,7 @@ SPECK_M2 = 0.05  # _specks: an occupied piece smaller than this, free all around
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 FLOOR_BY_RULE = 2  # floor_observed: free by rule (camera stand, blind disc), floor not seen
-FLOOR_DROP = 3  # floor_observed: a drop (oms/2.9): no floor seen, a surface below the floor band
+FLOOR_DROP = 3  # floor_observed: a drop: no floor seen, a surface below the floor band
 DROP = 3  # features: a drop cell's state there (not free, not unknown, never a wall or a jamb)
 BLIND_DISCS = ("full", "footprint", "none")  # the request's blind_disc (map.md §6)
 DROP_STEP_BANDS = 0.5  # drop_step_m: a drop's step beside the floor, in floor bands,
@@ -464,7 +463,7 @@ class Volume:
     def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array, rel: float,
                 sigma_pos_m: float, stood: Array | None = None) -> None:
         """Remove the earlier evidence a later frame contradicts (map.md §3 "What a later
-        observation does", C13), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``rel`` ×
+        observation does"), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``rel`` ×
         depth + ``sigma_pos_m``), at least a voxel's diagonal (voxel rounding is no change). Two
         ways: a surface in front of the one its ``depth`` (0: none, no edges) measures along the
         ray, the smallest of the 3 x 3 pixels around, is gone (its hits), when that holds all
@@ -512,7 +511,8 @@ class Volume:
     def _through(surf: Array, K: Array, T: Array, P: Array, rel: float, sigma_pos_m: float,
                  least: float) -> NDArray[np.bool_]:
         """Which points ``P`` (map) a frame's ``surf`` depth sees through by more than the
-        tolerance (``_change``: ``least`` at least); a point outside its view or on a pixel without depth: no."""
+        tolerance (``_change``: ``least`` at least); a point outside its view or on a pixel without
+        depth: no."""
         from oh_my_slam.core.geometry import project
 
         uv, z = project((P - T[:3, 3]) @ T[:3, :3], K)
@@ -564,18 +564,14 @@ class Volume:
         got: Array = out + self.hit_dz[:, rows] / np.where(h > 0, h, 1.0)
         return got
 
-    def estimate_floor(self, below: float | None = None, near: float | None = None
-                       ) -> float | None:
-        """The floor's height for a state whose record holds no ``floor_sigma_m`` (before
-        oms/2.2, ``service.derived``); every later one takes its record's (map.md §6,
-        ``AnchoredMap.floor``). The lowest large horizontal plane below the cameras (``below``:
-        their lowest height, less ``MIN_CAMERA_HEIGHT_M``), the rule of those records. The flat surface
-        points' heights, in ``FLOOR_BIN_M`` bins smoothed over ``FLOOR_SMOOTH_BINS``, are
-        searched for peaks holding at least ``FLOOR_PEAK_SHARE`` of the highest one; the floor is
-        the mean height of the points within ``FLOOR_REFINE_M`` of the lowest such peak, or of
-        the one nearest ``near`` when given (the surface the robot stands on, when priors fixed
-        the map frame: map.md §6). Falls
-        back on the layers of flat hits (a volume without heights); None without flat hits."""
+    def estimate_floor(self, below: float | None = None) -> float | None:
+        """The floor's height for a state whose own estimate (map.md §6, ``AnchoredMap.floor``)
+        found none: the lowest large horizontal plane below the cameras (``below``: their lowest
+        height, less ``MIN_CAMERA_HEIGHT_M``). The flat surface points' heights, in ``FLOOR_BIN_M``
+        bins smoothed over ``FLOOR_SMOOTH_BINS``, are searched for peaks holding at least
+        ``FLOOR_PEAK_SHARE`` of the highest one; the floor is the mean height of the points within
+        ``FLOOR_REFINE_M`` of the lowest such peak. Falls back on the layers of flat hits (a volume
+        without heights); None without flat hits."""
         if self.empty:
             return None
         zc = self.origin[2] + (np.arange(len(self.flat_z)) + 0.5) * FLOOR_BIN_M
@@ -588,10 +584,7 @@ class Volume:
             left = np.concatenate([[-1.0], s[:-1]])
             right = np.concatenate([s[1:], [-1.0]])
             peaks = np.flatnonzero((s >= left) & (s > right) & (s >= FLOOR_PEAK_SHARE * s.max()))
-            p = int(peaks[0]) if near is None else \
-                int(peaks[np.argmin(np.abs(zc[peaks] - near))])
-            if near is not None and abs(float(zc[p]) - near) > FLOOR_MATCH_M:
-                return float(near)  # no such plane among the flat points: as named
+            p = int(peaks[0])
             sel = np.abs(zc - zc[p]) <= FLOOR_REFINE_M
             return float((zc[sel] * h[sel]).sum() / h[sel].sum())
         per = self.flat.reshape(self.shape[0], -1).sum(axis=1).astype(np.float64)
@@ -644,7 +637,7 @@ def layers(vol: Volume, floor_z: float, z_min: float, z_max: float,
              for a in range(0, max(Y, 1), n)]
     c = _Columns(*(np.concatenate([getattr(p, f.name) for p in parts]) for f in fields(_Columns)))
     height, floor_obs = c.height, c.floor_obs
-    # a drop (map.md §6, oms/2.9): no floor seen in the cell, and a surface (the evidence an
+    # a drop (map.md §6): no floor seen in the cell, and a surface (the evidence an
     # occupied cell needs) lower than the floor band, by its height as the band classifies;
     # but a cell where an obstacle of the band stands above the floor (a wall that rises from
     # below the floor, a wall's foot under a floor estimated too high) reads as that obstacle
@@ -972,7 +965,7 @@ def mark_stands(lay: Layers, stands: Sequence[Stand], floor_z: float,
     other cell of the disc is free, already free ones included; those whose floor nobody saw get
     ``floor_observed`` 2 (free by rule).
 
-    ``blind_disc`` (map.md §6, oms/2.9, one of ``BLIND_DISCS``): ``full`` as above;
+    ``blind_disc`` (map.md §6, one of ``BLIND_DISCS``): ``full`` as above;
     ``footprint`` the footprint's disc alone; ``none`` the camera's own cell alone, whatever the
     footprint. Whatever it is, a drop cell stays a drop, and so does every cell past one from
     the camera (``_past_drop``): no cell at all for a camera that stands over a drop."""
@@ -1780,7 +1773,7 @@ def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Obs
                    scale_sigma_rel: float, origin: Sequence[float] = (0.0, 0.0)
                    ) -> tuple[float, float, float]:
     """(``sigma_centre_m``, ``sigma_width_m``, ``sigma_jambs_m``) of a passage found on ``lay``
-    (map.md §6, oms/2.20; see the module docstring): ``cell`` the answer's cell size (at least
+    (map.md §6; see the module docstring): ``cell`` the answer's cell size (at least
     the layers'), ``observers`` the state's frames with depth (those within ``MAX_RANGE_M`` of
     a jamb see it; every one when none is that near), the scale's sigma about ``origin``."""
     jambs = [np.asarray(j, np.float64)[:2] for j in p.jambs]
@@ -1825,7 +1818,7 @@ def features(lay: Layers, footprint_radius: float | None = None,
     """Regions, passages and frontiers of a grid (see the module docstring); ``doors``: the map x,
     y of door-labelled objects (hints where to look for a passage); ``leaves``: the door objects
     shaped as leaves (``id``, ``centre_m``, ``size_m``, ``yaw_deg``), which a passage names. A
-    drop cell (oms/2.9) bounds the free space as an obstacle does (no region or frontier runs
+    drop cell bounds the free space as an obstacle does (no region or frontier runs
     over it: it is not unknown), but it is no wall: no passage's chord is walled by drops, and
     no door's jamb or leaf is one (``DROP``)."""
     state = np.where(lay.floor_observed == FLOOR_DROP, DROP, lay.state).astype(np.uint8)

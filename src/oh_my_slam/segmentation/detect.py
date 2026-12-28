@@ -255,7 +255,7 @@ def default_prompts() -> tuple[str, ...]:
 
 
 def extra_labels(labels: Sequence[str] = ()) -> tuple[str, ...]:
-    """A map's label vocabulary (map.md §5, oms/2.3) beyond the defaults: each label trimmed,
+    """A map's label vocabulary (map.md §5) beyond the defaults: each label trimmed,
     those the defaults hold (as a label or its first prompt) or that repeat one before it, compared
     case-insensitively (``normalize_label``), left out. Another wording of a default label is a
     label of its own once a client asks for it (``label_of``)."""

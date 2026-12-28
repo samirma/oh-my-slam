@@ -42,7 +42,8 @@ def test_an_interactive_backend_asks_ahead_of_fusion(tmp_path: Path,
     monkeypatch.setattr(rec, "connect_server", lambda: _Client())
     monkeypatch.setattr(rec, "reconstruct_image", lambda path, **kw: type(
         "F", (), {"depth": np.ones((2, 2), np.float32), "valid": np.ones((2, 2), bool),
-                  "K_grid": K, "descriptor": None, "gravity": None})())
+                  "K_grid": K, "descriptor": None, "gravity": None,
+                  "image_gravity": None})())
     _Client.priorities = []
     fast = be.InferenceBackend().interactive()
     assert fast.priority == "interactive"
@@ -56,21 +57,25 @@ def test_infer_returns_the_monocular_depth(tmp_path: Path, monkeypatch: pytest.M
     from oh_my_slam.reconstruction import api as rec
 
     seen: dict[str, Any] = {}
-    grav = type("G", (), {"up_cam": (0.0, -1.0, 0.0)})()
+    refined, raw = (type("G", (), {"up_cam": up})() for up in ((0.0, -1.0, 0.0),
+                                                               (0.0, -0.8, 0.6)))
 
     def reconstruct(path: Path, **kw: Any) -> Any:
         seen.update(kw)
         return type("F", (), {"depth": np.array([[1.0, 3.0]], np.float32),
                               "valid": np.array([[True, False]]), "K_grid": K,
                               "descriptor": np.ones(4) if kw["want_gravity"] else None,
-                              "gravity": grav if kw["want_gravity"] else None})()
+                              "gravity": refined if kw["want_gravity"] else None,
+                              "image_gravity": raw if kw["want_gravity"] else None})()
 
     monkeypatch.setattr(rec, "connect_server", lambda: _Client())
     monkeypatch.setattr(rec, "reconstruct_image", reconstruct)
     ignore = np.ones((2, 2), bool)
     m = be.InferenceBackend().infer(tmp_path / "a.jpg", K, gravity=True, ignore=ignore)
     assert seen["ignore"] is ignore
-    assert m.depth.tolist() == [[1.0, 0.0]] and m.up_cam is not None and m.descriptor is not None
+    assert m.depth.tolist() == [[1.0, 0.0]] and m.descriptor is not None
+    assert m.up_cam is not None and m.up_cam.tolist() == [0.0, -1.0, 0.0]
+    assert m.image_up_cam is not None and m.image_up_cam.tolist() == [0.0, -0.8, 0.6]
     assert seen["max_side"] == be.MONO_GRID_SIDE and seen["want_descriptor"]
     d, Kg, desc, up = be.InferenceBackend().infer(tmp_path / "a.jpg", K).as_tuple()
     assert desc is None and up is None and Kg == K

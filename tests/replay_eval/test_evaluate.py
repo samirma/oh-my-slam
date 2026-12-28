@@ -296,10 +296,10 @@ def test_operator_lists_short_and_failing(examples: Path, tmp_path: Path,
 
 
 def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
-    rec = tmp_path / "sets" / "e041-metric"
+    rec = tmp_path / "sets" / "e041"
     cam = {"fx": 50.0, "fy": 50.0, "cx": 32.0, "cy": 24.0, "width": 64, "height": 48}
     body = {"cameras": {"cam": cam}, "frames": [
-        {"name": n, "image": f"f{i}", "camera_id": "cam", "prior": {"trust": "none"}}
+        {"name": n, "image": f"f{i}", "camera_id": "cam"}
         for i, n in enumerate(NAMES[:2])]}
     parts = [(f"f{i}", n, jpeg(), "image/jpeg") for i, n in enumerate(NAMES[:2])]
     with Fake(config()) as fake:
@@ -322,7 +322,7 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
                  "--requests", str(tmp_path / "sets")])
         res = json.loads((out / "result.json").read_text())
         (r,) = res["requests"]
-        assert r["set"] == "e041-metric" and r["requests"] == len(lines) + 1
+        assert r["set"] == "e041" and r["requests"] == len(lines) + 1
         assert set(r["routes"]) == {"POST updates", "POST locate"}
         assert r["errors"] and "map_not_found" in r["errors"][0]
         assert res["metrics"]["update.readable_latency"]["n"] >= 1
@@ -531,13 +531,12 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
-        "update.sigma_containment_kept", "scale.error_metric",
-        "scale.error_camera_height", "scale.error_by_direction", "frame.shift", "update.readable_latency",
+        "scale.error_depth", "scale.error_camera_height", "scale.error_by_direction", "frame.shift", "update.readable_latency",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",
         "passages.door_recall", "passages.geometry", "grid.floor_observed",
-        "grid.camera_cells_free", "grid.floor_false_obstacles", "grid.unconfirmed_occupancy",
+        "grid.camera_cells_free", "grid.floor_false_obstacles",
         "grid.drops", "grid.id_stability",
         "features.region_set", "grid.band_occupied", "grid.floor_height", "reads.latency",
         "objects.support_height", "objects.relations", "objects.centre_error",
@@ -548,11 +547,13 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
     assert set(t.metrics) == appendix  # exactly the appendix ids, no gate parameters
     assert t.param("passages.geometry", "centre_tolerance_m", 0) == 0.10
     assert t.param("nothing", "x", 7.0) == 7.0
-    for bad in ([], {"parts": {}}, {"parts": {"a": {"parts": {}}}}, {"op": "==", "value": 1},
+    bad: Any
+    for bad in ([], {"parts": {}}, {"parts": {"a": {"parts": {}}}},
+                {"parts": {"a": {"parts": {"b": {"op": "<", "value": 1}}}}}, {"op": "==", "value": 1},
                 {"op": "<=", "value": "x"}, {"op": "between", "value": 1},
                 {"op": "between", "value": [2, 1]}, {"op": "between", "value": [0, "x"]}):
         with pytest.raises(ValueError):
-            rt.Targets({"m": bad})  # type: ignore[dict-item]
+            rt.Targets({"m": bad})
     assert rt.reduce([1, 2], "sum") == 3 and rt.reduce([1, 3], "median") == 2
     assert rt.meets(1, "<", 2) and rt.meets(3, ">", 2) and not rt.meets(3, "<=", 2)
     parts = {"parts": {"a": {"op": "<=", "value": 1}, "b": {"op": ">=", "value": 1}}}

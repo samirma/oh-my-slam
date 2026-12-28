@@ -295,7 +295,7 @@ test('the one request function sends a GET and types the errors', async () => {
   assert.deepEqual(await get('/api/health', { fetcher }), { status: 200, body: { a: 1 } });
   assert.deepEqual((await get('/x', { fetcher, as: 'blob' })).body, 'BLOB');
   assert.deepEqual(seen.map((s) => s[1]), ['GET', 'GET']);
-  const typed = async () => ({ ok: false, status: 404, json: async () => ({ schema: 'oms/3.0', error: { code: 'map_not_found', message: 'gone' } }) });
+  const typed = async () => ({ ok: false, status: 404, json: async () => ({ schema: 'oms/4.0', error: { code: 'map_not_found', message: 'gone' } }) });
   await assert.rejects(get('/x', { fetcher: typed }), (e) => e instanceof ReadError && e.code === 'map_not_found' && e.status === 404 && e.message === 'gone');
   const plain = async () => ({ ok: false, status: 502, json: async () => { throw new Error('no json'); } });
   await assert.rejects(get('/x', { fetcher: plain }), (e) => e.code === 'http_502');

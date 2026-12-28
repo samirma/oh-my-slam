@@ -31,7 +31,6 @@ from rpl_metrics import (
     Measure,
     Params,
     Samples,
-    alignment,
     labels_in_view,
     overall,
     run_metrics,
@@ -39,8 +38,6 @@ from rpl_metrics import (
 from rpl_replay import GATE, Options, Record, Replayer
 from rpl_targets import DEFAULT_TARGETS, Targets
 from rpl_validate import DEFAULT_SCHEMA, Validator
-
-MODES = ("metric", "none")
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -58,9 +55,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--out", type=Path, help="result JSON file")
     p.add_argument("--episode", action="append", nargs="+", default=[],
                    help="only these episodes (e.g. e041)")
-    p.add_argument("--priors", choices=["metric", "none", "both"], default="both",
-                   help="both: each robot's default replays (base and arm: metric and none; "
-                   "humanoid: none)")
     p.add_argument("--keep", action="store_true", help="keep the maps (default: delete)")
     p.add_argument("--dump-layout", action="store_true",
                    help="print what each episode folder holds and exit")
@@ -80,15 +74,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--wait-s", type=float, default=10.0)
     p.add_argument("--probe-interval-s", type=float, default=0.5)
     p.add_argument("--no-probes", action="store_true", help="no reads while a job runs")
-    p.add_argument("--base-priors", choices=["drifting", "metric"], default="metric",
-                   help="trust of the wheeled base's odometry priors in the prior replay "
-                   "(default metric, evaluation.md; sigma: 10 %% of the distance travelled); a "
-                   "drifting replay gives no scale.error_metric")
     p.add_argument("--camera", help="intrinsics JSON {fx, fy, cx, cy, width, height} for v2 runs "
                    "with neither calibrate_camera.json nor camera_info_<id>.json")
-    p.add_argument("--no-depth", action="store_true", help="no v2 depth images in updates")
-    p.add_argument("--no-height", action="store_true",
-                   help="no height_above_floor_m in the trust-none replay")
+    p.add_argument("--no-depth", action="store_true",
+                   help="no v2 depth images in updates and analyses")
+    p.add_argument("--no-height", action="store_true", help="no height_above_floor_m")
     p.add_argument("--range-scans", type=int, default=5)
     p.add_argument("--job-timeout-s", type=float, default=1800.0)
     p.add_argument("--timeout-s", type=float, default=300.0, help="per HTTP request")
@@ -136,12 +126,6 @@ def house_for(ep: Episode, house: Path | None, layout: dict[str, Any],
         path = house
     return load_house(json.loads(path.read_text()), layout["container_types"], ep.floor_z,
                       str(layout["house_object_origin"]))
-
-
-def modes_for(ep: Episode, priors: str, layout: dict[str, Any]) -> list[str]:
-    if priors != "both":
-        return [priors]
-    return [m for m in layout["default_modes"].get(ep.kind, list(MODES)) if m in MODES]
 
 
 def call_stats(log: Log) -> dict[str, dict[str, Any]]:
@@ -212,41 +196,38 @@ def summary_table(result: dict[str, Any]) -> str:
         if "error" in e:
             lines.append(f"{eid}: error: {e['error']}")
             continue
-        for mode, r in e["runs"].items():
-            if "error" in r:
-                lines.append(f"{eid} {mode}: error: {r['error']}")
-                continue
-            counts: dict[str, int] = {}
-            for m in r["metrics"].values():
-                counts[m["status"]] = counts.get(m["status"], 0) + 1
-            lines.append(f"{eid} {mode}: " + ", ".join(f"{k} {v}" for k, v in
-                                                        sorted(counts.items())))
+        r = e["run"]
+        if "error" in r:
+            lines.append(f"{eid}: error: {r['error']}")
+            continue
+        counts: dict[str, int] = {}
+        for m in r["metrics"].values():
+            counts[m["status"]] = counts.get(m["status"], 0) + 1
+        lines.append(f"{eid}: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     return "\n".join(lines)
 
 
-def replay_run(args: argparse.Namespace, validator: Validator, ep: Episode, mode: str,
-               caps: list[str], plan: FloorPlan | None, raster: Raster | None,
-               layout: dict[str, Any], params: Params, options: Options,
+def replay_run(args: argparse.Namespace, validator: Validator, ep: Episode, caps: list[str],
+               plan: FloorPlan | None, raster: Raster | None, layout: dict[str, Any],
+               params: Params, options: Options,
                targets: Targets) -> tuple[dict[str, Any], Samples | None]:
     log = Log(record_dir=None if args.record_requests is None
-              else args.record_requests / f"{ep.id}-{mode}")
+              else args.record_requests / ep.id)
     api = Api(args.server, validator, log, timeout_s=args.timeout_s, retries=args.retries,
               retry_wait_s=args.retry_wait_s)
-    name = f"{args.map_prefix}{ep.id}-{mode}"
+    name = f"{args.map_prefix}{ep.id}"
     truth_objects = plan.objects if plan is not None and plan.objects \
         else ep.truth_objects(layout)
-    replayer = Replayer(api, ep, mode, caps, name, options)
+    replayer = Replayer(api, ep, caps, name, options)
     replayer.labels_for = lambda f: labels_in_view(f, ep.cameras.get(f.camera_id), truth_objects,
                                                    params.labels, plan)
-    replayer.aligned = lambda rec: alignment(rec, replayer.by_name, params.align_min_spread_m,
-                                             params.align_full_rotation) is not None
     try:
         rec = replayer.run()
     except ApiError as e:
         return {"map": name, "error": str(e), "calls": call_stats(log),
                 "trace": traceback.format_exc(limit=5)}, None
     samples = Measure(rec, ep, plan, raster, truth_objects, log, params).run()
-    metrics = run_metrics(samples, set(caps), plan, mode, ep.id, params, targets)
+    metrics = run_metrics(samples, set(caps), plan, targets)
     return {"map": name, "metrics": metrics, "info": samples.info, "timings_s": rec.timings_s,
             "calls": call_stats(log), "jobs": job_brief(rec),
             "locates": len(rec.locates), "warnings": rec.warnings[:100]}, samples
@@ -293,11 +274,7 @@ def main(argv: list[str] | None = None) -> int:
                       probes=not args.no_probes, heights=not args.no_height, keep=args.keep,
                       accept_if=json.loads(args.accept_if), range_scans=args.range_scans,
                       job_timeout_s=args.job_timeout_s, depth=not args.no_depth,
-                      sigma_pos_m=layout["prior_sigma_pos_m"],
-                      sigma_rot_deg=layout["prior_sigma_rot_deg"],
-                      height_sigma_m=layout["height_sigma_m"],
-                      prior_trust={**layout["prior_trust"], "base": args.base_priors},
-                      travel_share=dict(layout["prior_sigma_travel_share"]))
+                      height_sigma_m=layout["height_sigma_m"])
     episodes: dict[str, Any] = {}
     pooled: list[tuple[Samples, dict[str, dict[str, Any]]]] = []
     for path in paths:
@@ -309,22 +286,19 @@ def main(argv: list[str] | None = None) -> int:
             episodes[path.name] = {"error": f"{type(e).__name__}: {e}"}
             continue
         raster = rasterise(plan) if plan is not None and plan.has_rooms else None
-        entry: dict[str, Any] = {
+        print(f"replay_eval: {ep.id} ...", file=sys.stderr, flush=True)
+        run, samples = replay_run(args, validator, ep, caps, plan, raster, layout, params,
+                                  options, targets)
+        if samples is not None:
+            pooled.append((samples, run["metrics"]))
+        episodes[ep.id] = {
             "robot": ep.robot, "kind": ep.kind, "scene": ep.scene, "passed": ep.passed,
             "floor_plan": plan is not None,
             "frames": len(ep.all_frames()), "events": len(ep.events),
-            "warnings": (ep.warnings + warnings)[:100], "runs": {}}
-        for mode in modes_for(ep, args.priors, layout):
-            print(f"replay_eval: {ep.id} {mode} ...", file=sys.stderr, flush=True)
-            run, samples = replay_run(args, validator, ep, mode, caps, plan, raster, layout,
-                                      params, options, targets)
-            entry["runs"][mode] = run
-            if samples is not None:
-                pooled.append((samples, run["metrics"]))
-        episodes[ep.id] = entry
+            "warnings": (ep.warnings + warnings)[:100], "run": run}
     health_end, _ = health_api.call("GET", "/api/health", "GET health", "Health")
     result = {
-        "tool": "replay_eval", "format": 2, "targets": str(args.targets),
+        "tool": "replay_eval", "format": 3, "targets": str(args.targets),
         "gate_parameters": json.loads(args.accept_if), "started_at": started,
         "finished_at": dt.datetime.now(dt.UTC).isoformat(), "server": args.server,
         "argv": sys.argv[1:] if argv is None else argv,

@@ -19,7 +19,7 @@ K = Intrinsics(50.0, 50.0, 32.0, 24.0, 64, 48)
 def _far(root: Path, depth: np.ndarray, multi_view: bool, kind: str = "mono") -> float:
     """The depth of the farthest point a keyframe with this depth grid adds to an empty map."""
     m = an.AnchoredMap(root)
-    kf = an.Keyframe("k000001", "a", "cam", K, np.eye(4), 0.01, 0.1, "fused", None, kind,
+    kf = an.Keyframe("k000001", "a", "cam", K, np.eye(4), 0.01, 0.1, kind,
                      multi_view=multi_view)
     m._fuse(np.zeros((48, 64, 3), np.uint8), None, kf, depth.astype(np.float32), K)
     z = m.cloud.points()[:, 2]
@@ -55,7 +55,7 @@ def test_the_range_follows_the_keyframe() -> None:
 def test_a_stored_keyframe_keeps_its_range() -> None:
     """A re-fusion (``_refuse``) reaches as far as the first one; a map written before the field
     keeps the range it was fused with."""
-    kf = an.Keyframe("k000001", "a", "cam", K, np.eye(4), 0.01, 0.1, "fused", None, "mono",
+    kf = an.Keyframe("k000001", "a", "cam", K, np.eye(4), 0.01, 0.1, "mono",
                      multi_view=True)
     d = json.loads(json.dumps(kf.to_json()))
     assert an.Keyframe.from_json(d).multi_view

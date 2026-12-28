@@ -10,7 +10,7 @@ import { paths, writes } from './paths.mjs';
 import { readFragment, writeFragment } from './fragment.mjs';
 import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
-import { JOB_ACTIVE, downBanner, entryExtra, has, jobEnded, later, levelWarning, listOf, mapLine, mapsShown, weakScale } from './fields.mjs';
+import { JOB_ACTIVE, downBanner, entryExtra, has, jobEnded, later, listOf, mapLine, mapsShown, weakScale } from './fields.mjs';
 import { birdseyeImage } from './images.mjs';
 import { PlanView } from './plan.mjs';
 import { View3d } from './view3d.mjs';
@@ -476,7 +476,7 @@ export class App {
 
   // Send an update in its parts and follow it: its job in the jobs view, its map once a part has
   // committed.
-  startRun({ map, isNew, parts, priors, committed }) {
+  startRun({ map, isNew, parts, committed }) {
     if (this.run && this.run.active) return;
     this.note = null;
     this.run = new UpdateRun({ map, isNew, parts,
@@ -486,7 +486,6 @@ export class App {
         committed(part);
         this.selectMap(map);
       } });
-    this.run.priors = priors;
     this.run.start();
   }
 
@@ -655,8 +654,6 @@ export class App {
           parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_source and scale_sigma_rel of the map' },
             `scale ${s.scale_source ?? '—'} ± ${fmt.percent(s.scale_sigma_rel)}`, weak ? ' — weak' : ''));
         }
-        const level = levelWarning(this.texts, s);
-        if (level) parts.push(h('span', { class: 'weak', title: level.text }, `poses ${level.angle} off level — map tilted?`));
         if (has(s, 'floor_z_m')) {
           // the summary has no floor sigma: the default grid's header gives it once it is read
           const grid = this.reads.held('grid');
@@ -724,7 +721,7 @@ export class App {
     const el = document.getElementById('notice');
     const { note } = this; // told first: it is the newer, an update being followed comes back after
     const run = note ? null : this.run;
-    const line = note ?? (run ? runLine(this.texts, run, this.maps, run.priors) : null);
+    const line = note ?? (run ? runLine(this.texts, run, this.maps) : null);
     el.hidden = !line;
     const more = run && run.active && !run.stopAfter && run.at + 1 < run.parts.length;
     const t = (k) => say(this.texts, k);

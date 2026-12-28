@@ -1,28 +1,30 @@
-"""The update job of an anchored map: prior-first registration (``mapping.anchored``; README
-"Prior-first registration").
+"""The registration, fusion and commit of an update job (``mapping.anchored``; README "Geometric
+registration").
 
-A map whose first update carries a metric or drifting prior on a frame the checks keep is
-anchored: its frames are placed by their priors and refined against the stored keyframes, and
-only the new keyframes are fused. Its states record ``engine: anchored`` and the identity
-similarity: the mapper's frame is the map frame, and stored poses never move.
+A map's frames are placed by their images alone and registered against the stored keyframes, and
+only the new keyframes are fused. The mapper's frame is the map frame, and stored poses never
+move.
 
 1. The checks (``update.Updater._check``) have run: frames they reject never reach the engine,
    so a job whose frames are all rejected ends in the time of the checks.
-2. The monocular depth of every kept frame without a depth image is asked of the inference
-   server, two frames in flight, while the engine registers the frames over the job's match
-   graph (map.md §2: the outcome does not depend on the request order).
-3. The engine (``AnchoredMap.update``) places, keeps and fuses the frames in a clone of the
-   map's mapper folder; the detections of every frame, asked after the depth, are fused into the
-   map's objects for the new keyframes only (``fuse_objects``: ``mapping.anchored_objects``);
-   the job reports one ``InputStatus`` per frame and the quality report; if the gate passes, the
-   clone is committed as the new state's mapper map, with its object records."""
+2. The monocular depth of every frame the geometric engine gets without a depth image, and on a
+   new map the gravity of every frame, is asked of the inference server, two frames in flight,
+   while the engine registers the frames over the job's match graph (map.md §2: the outcome does
+   not depend on the request order).
+3. The engine (``AnchoredMap.update``) places and fuses the frames in a clone of the map's
+   mapper folder, the multi-view engine the frames map.md §2 gives it (``_MaRun``); the
+   detections of every frame, asked after the depth, are fused into the map's objects for the
+   new keyframes only (``fuse_objects``: ``mapping.anchored_objects``); the job reports one
+   ``InputStatus`` per frame and the quality report; if the gate passes, the clone is committed
+   as the new state's mapper map, with its object records."""
 
 from __future__ import annotations
 
 import functools
 import math
 import time
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -37,9 +39,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import register_ma, sigmas, standpoint
 from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.mapping.anchored import (
-    ENGINE,
     MIN_DEPTH_M,
-    MONOCULAR_SIGMA_REL,
     TOO_CLOSE_M,
     AnchoredMap,
     Features,
@@ -56,26 +56,18 @@ from oh_my_slam.mapping.anchored_objects import ObjectMap, fuse_objects
 from oh_my_slam.mapping.quality import (
     displacement_quality,
     displacements,
-    drift_correction,
     gate,
-    prior_scale,
-    replaced,
-    reregistered,
     residual_stats,
     scale_check,
     too_close,
 )
-from oh_my_slam.service import focal_check, prior_level
+from oh_my_slam.service import focal_check
 from oh_my_slam.service.backend import MONO_GRID_SIDE, Mono
 from oh_my_slam.service.store import (
-    BOUNDS_OF_CLOUD,
-    DEPTH_UNUSED,
-    NO_STAND,
     State,
     clone_tree,
     cloud_box,
     depth_unused,
-    no_stand,
     own_scale_sigma,
 )
 from oh_my_slam.service.timings import fusion_class
@@ -87,9 +79,6 @@ if TYPE_CHECKING:
     from oh_my_slam.service.update import Updater, UpdateWork, _Frame
 
 INFERENCE_IN_FLIGHT = 2
-# the other engine's keyframes joining the anchor pool mid-job (``_MaRun.more``): the most
-# recent, after the stored keyframes and this engine's own frames
-ANCHOR_ORDER = 2 * 10 ** 9
 LOW_CONFIDENCE_SIGMA_M = 0.10  # as update.LOW_CONFIDENCE_SIGMA_M
 IN_FRONT = 3.0  # ``no_surface``
 FRONT_PX = 15  # ``shared_front``: the width of what it takes (depth pixels),
@@ -104,7 +93,7 @@ NONE_ENGINE_ENV = multiview_engines.NONE_ENGINE_ENV
 
 
 def none_engine() -> str:
-    """The engine of the frames without a prior (``register_ma``): ``OH_MY_SLAM_NONE_ENGINE``
+    """The multi-view engine (``register_ma``): ``OH_MY_SLAM_NONE_ENGINE``
     (``mapanything``, ``geometric`` or an external engine), else the default
     (``core.multiview_engines.none_engine``)."""
     v = multiview_engines.none_engine()
@@ -116,25 +105,24 @@ def none_engine() -> str:
 
 def multiview_none() -> bool:
     """Whether a multi-view network (MapAnything, or the external engine in its place) takes
-    the frames map.md §2 step 8 gives it, not the geometric engine alone."""
+    the frames map.md §2 step 7 gives it, not the geometric engine alone."""
     return none_engine() != register_ma.GEOMETRIC
 
 
-def camera_only(w: UpdateWork) -> int:
-    """The frames of a request MapAnything registers (``none_engine``): the monocular ones
-    without a metric or drifting prior (map.md §2 step 8: frames with depth images go to the
-    geometric engine first)."""
-    if not multiview_none():
-        return 0
-    return sum(f.trust not in ("metric", "drifting") and f.depth is None for f in w.frames)
+def monocular(w: UpdateWork) -> int:
+    """The frames of a request the multi-view engine gets first: those without a depth image
+    (map.md §2 step 7)."""
+    return sum(f.depth is None for f in w.frames) if multiview_none() else 0
 
 
-def _trusted(fr: _Frame) -> bool:
-    return fr.work.trust in ("metric", "drifting")
+def classes(w: UpdateWork) -> dict[str, int]:
+    """The request's frames by fusion class (the job's ETA, ``Timings.predict_phases``)."""
+    return dict(Counter(fusion_class(f.depth is not None) for f in w.frames))
 
 
 class _MaRun:
-    """MapAnything over a job's camera-only frames (``register_ma``), each registered one added
+    """MapAnything over a job's monocular frames and those the geometric engine left unplaced
+    (``register_ma``), each registered one added
     as a keyframe; its depth scale is the map's, and its camera height feeds the map's depth
     scale (``ScaleState``) as a monocular keyframe's does. Every frame is inferred once
     (``Registration.run``); order independence (map.md §2) re-tests the frames no reference
@@ -153,7 +141,7 @@ class _MaRun:
         self.check, self.job = check, job
         self.calls = 0
         self.up, self.am, self.workdir, self.pairs, self.feats = up, am, workdir, pairs, feats
-        self.frames = sorted(frames, key=_canonical)  # canonical order (map.md §2 step 7)
+        self.frames = sorted(frames, key=_canonical)  # canonical order (map.md §2)
         self.got: dict[int, Placement] = {}
         self.kf_of: dict[str, str] = {}  # ``new<index>`` anchor key -> its keyframe's id
         self.reg: register_ma.Registration | None = None
@@ -169,9 +157,9 @@ class _MaRun:
                                      k.depth_kind == "sensor" and k.lifts(),
                                      functools.partial(am.ignore_of, k.id))
                   for i, k in enumerate(am.keyframes)
-                  # a suspect keyframe is no anchor (map.md §2, §4, oms/2.16)
+                  # a suspect keyframe is no anchor (map.md §2, §4)
                   if k.reference() for img in [am.image_path(k.id)] if img is not None]
-        if not stored:  # nothing confirmed to register against (a camera-only map, no origin)
+        if not stored:  # nothing confirmed to register against
             for fr in self.frames:
                 self.got[fr.work.index] = Placement(fr.work.name, "rejected", "no_overlap")
             self.reg_s += time.perf_counter() - t
@@ -285,26 +273,6 @@ class _MaRun:
             b = None if k is None else standpoint.keyframe_view(self.am, k)
         return a is not None and b is not None and not standpoint.places(a, b, T, self.pairs)
 
-    def more(self, extra: list[Keyframe]) -> list[Keyframe]:
-        """The frames still unconfirmed tested again against ``extra`` (keyframes the other
-        engine added since: anchors and references from now on) and what they bring, then
-        inferred again, once per growth of the anchor pool (``Registration.retry``); the
-        keyframes added."""
-        assert self.reg is not None  # only after ``first`` added keyframes
-        t = time.perf_counter()
-        am = self.am
-        am.save()  # their image and depth on disk: anchors
-        self.reg.add_anchors([register_ma.Stored(k.id, img, k.K, k.T, ANCHOR_ORDER + i,
-                                                 _anchor_depth(am, k),
-                                                 k.depth_kind == "sensor" and k.lifts(),
-                                                 functools.partial(am.ignore_of, k.id))
-                              for i, k in enumerate(extra)
-                              for img in [am.image_path(k.id)] if img is not None])
-        got = set(self.reg.recheck())
-        got |= set(self.reg.retry())
-        self.reg_s += time.perf_counter() - t
-        return self._place([fr for fr in self.frames if fr.work.index in got])
-
     def _place(self, frames: list[_Frame]) -> list[Keyframe]:
         """``frames``' placements (``Registration.placements``) into ``got``: the distance
         limit, one standpoint (map.md §1), each registered one a keyframe (the pose duplicates
@@ -342,14 +310,14 @@ class _MaRun:
                 continue
             assert p.T is not None and p.depth is not None and p.K_depth is not None
             T, sp, sr = turned.get(fr.work.index) or (p.T, *sigmas.calibrated(
-                p.sigma_pos_m or 0.0, p.sigma_rot_deg or 0.0, _has_depth(fr), None))
+                p.sigma_pos_m or 0.0, p.sigma_rot_deg or 0.0, _has_depth(fr)))
             # a call of a single anchor: never tighter than its floor (map.md §2 step 8)
             sr = max(sr, p.sigma_rot_floor)
             f = _frame_in(fr, None)
-            # the sent camera height as a z measurement of its pose (map.md §2, oms/2.4)
+            # the sent camera height as a z measurement of its pose (map.md §2)
             image = (sp, sr)
             T, sp, sr, ht = am.with_height(f, T, np.zeros((6, 6)), sp, sr)
-            # its sigmas calibrated as every image pose's (``mapping.sigmas``; no prior); its
+            # its sigmas calibrated as every image pose's (``mapping.sigmas``); its
             # displacement (map.md §1): the committed pose against MapAnything's image-only
             # one, 0 unless a standpoint turned it or its height moved it
             pl = Placement(fr.work.name, "registered", None, T, round(sp, 4), round(sr, 3),
@@ -359,7 +327,7 @@ class _MaRun:
                                          if ht else 0.0,
                                          round(rot_deg(T[:3, :3].T @ p.T[:3, :3]), 3)),
                            image_sigmas=image if ht else None, height_term=ht,
-                           # its call's anchors (a seeded component's floor, ``_seed_floor``)
+                           # its call's anchors
                            refs=tuple(self.kf_of.get(a, a) for a in p.anchors),
                            # a standpoint or a height moved it off its solve's position
                            solve_m=round(math.hypot(p.solve_m, float(np.linalg.norm(
@@ -369,7 +337,7 @@ class _MaRun:
             pl.unconstrained = fr.work.index not in turned and am.unconstrained_against(
                 f, feats[fr.work.index], p.T[:3, :3], p.T[:3, 3],
                 [am.keyframe(r) for r in pl.refs])
-            # its anchors' own sigmas composed in (map.md §2 "Reference sigma", oms/2.18)
+            # its anchors' own sigmas composed in (map.md §2 "Reference sigma")
             pl = am.composed_with_refs(pl)
             h, w = p.depth.shape
             Kg = Intrinsics(float(p.K_depth[0, 0]), float(p.K_depth[1, 1]),
@@ -408,7 +376,7 @@ class _MaRun:
 
     def _look_again(self, frames: list[_Frame]) -> None:
         """What the monocular depth model says of each of ``frames`` an engine placed
-        (``_Frame.second``, once per job): its depth, and on a new camera-only map the camera's
+        (``_Frame.second``, once per job): its depth, and on a new map the camera's
         up direction (``AnchoredMap.ups``)."""
         todo = [fr for fr in frames if fr.second is None]
         new = self.am.levels()
@@ -580,45 +548,22 @@ def _canonical(fr: _Frame) -> tuple[Any, ...]:
     return natural_key(fr.work.name), fr.work.camera_id, fr.work.index
 
 
-def _late(up: Updater, am: AnchoredMap, geo: list[_Frame], ins: list[FrameIn],
-          late: list[_Frame], feats: dict[int, Features], placements: dict[int, Placement],
-          stored: list[Keyframe], workdir: Path, progress: Callable[[str], None],
+def _late(up: Updater, am: AnchoredMap, late: list[_Frame], feats: dict[int, Features],
+          placements: dict[int, Placement], workdir: Path, progress: Callable[[str], None],
           pairs: standpoint.Pairs, job: Job, check: Callable[[], None]) -> tuple[float, float]:
-    """The frames without a prior by MapAnything after the others (``_MaRun``), then one match
-    graph over both engines (map.md §2: the same fixed point whatever the request order): the
-    job's frames with a prior still kept for want of an image pose are placed again against the
-    frames MapAnything registered (``AnchoredMap.retry_kept``), and the frames MapAnything left
-    unplaced are tested again against those (never inferred again), until neither adds a frame.
-    The stored kept keyframes the new frames overlap are re-registered (map.md §2). Returns the
-    registration and fusion seconds."""
+    """The frames of the multi-view engine, after the geometric engine's (``_MaRun``): their
+    placements, and the registration and fusion seconds."""
     run = _MaRun(up, am, late, workdir, pairs, feats, job, check)
-    added = run.first()
-    new = list(added)
-    while added:
-        t = time.perf_counter()
-        kept = [(f, k) for fr, f in zip(geo, ins, strict=True)
-                for pl in [placements[fr.work.index]]
-                if pl.status == "kept_at_prior" and pl.keyframe is not None
-                for k in [am.keyframe(pl.keyframe)] if k is not None]
-        again = am.retry_kept(kept, added)
-        placements.update({fr.work.index: again[fr.work.name] for fr in geo
-                           if fr.work.name in again})
-        confirmed = [k for got in again.values() if got.status == "registered"
-                     for k in [am.keyframe(got.keyframe or "")] if k is not None]
-        new += confirmed
-        run.reg_s += time.perf_counter() - t
-        added = run.more(confirmed) if confirmed else []
-        new += added
+    run.first()
     for fr in late:
         pl = placements[fr.work.index] = run.got[fr.work.index]
         progress(f"{fr.work.name}: {pl.status} ({pl.reason or pl.method})")
-    am.reregistered += am.reregister([k for k in stored if not k.usable()], new)
     return run.reg_s, run.fuse_s
 
 
 def frame_class(fr: _Frame) -> str:
-    """A frame's fusion class (``timings.fusion_class``): its prior's trust, its depth kind."""
-    return fusion_class(_trusted(fr), _has_depth(fr))
+    """A frame's fusion class (``timings.fusion_class``)."""
+    return fusion_class(_has_depth(fr))
 
 
 def _fusion_by_class(up: Updater, geo: list[_Frame], late: list[_Frame],
@@ -635,15 +580,6 @@ def _fusion_by_class(up: Updater, geo: list[_Frame], late: list[_Frame],
             per.setdefault(frame_class(fr), []).append(fused[g] / len(frs) + shared / total)
     for cls, v in per.items():
         up.timings.add(f"fusion_per_frame_{cls}", float(np.mean(v)), len(v))
-
-
-def classes(w: UpdateWork) -> dict[str, int]:
-    """The request's frames by fusion class (the job's ETA, ``Timings.predict_phases``)."""
-    out: dict[str, int] = {}
-    for f in w.frames:
-        c = fusion_class(f.trust in ("metric", "drifting"), f.depth is not None)
-        out[c] = out.get(c, 0) + 1
-    return out
 
 
 def detection_grid(K: Intrinsics) -> tuple[int, int]:
@@ -670,62 +606,22 @@ def without_ignored(mono: tuple[Any, Any, Any, Any], ignore: NDArray[np.bool_] |
     return (d if m is None else np.where(m, 0.0, d).astype(np.float32)), K, desc, up
 
 
-def _frame_in(fr: _Frame, mono: Future[Mono] | None) -> FrameIn:
+def _frame_in(fr: _Frame, mono: Callable[[], tuple[Any, Any, Any, Any]] | None) -> FrameIn:
     f = fr.work
-    assert fr.rgb is not None and fr.measures is not None
-    prior = f.prior if f.trust in ("metric", "drifting") else None
+    assert fr.rgb is not None
     height, sigma = (f.height_m, f.height_sigma_m) if f.height_m is not None else (
         fr.cam.height_above_floor_m, fr.cam.height_sigma_m)
-    return FrameIn(f.name, f.camera_id, fr.rgb, fr.cam.canonical(), prior, fr.depth_m, fr.ignore,
-                   height, sigma, fr.measures.features, None if mono is None else _waiter(mono, fr.ignore),
-                   check_close=fr.deferred, unconfirmed=fr.unconfirmed, body=f.body)
-
-
-def _depth_kind(am: AnchoredMap | None, pl: Placement) -> str:
-    """The depth kind (``sensor``, ``mono``, ``none``) of a placed frame's keyframe."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return "none" if k is None else k.depth_kind
+    return FrameIn(f.name, f.camera_id, fr.rgb, fr.cam.canonical(), depth=fr.depth_m,
+                   ignore=fr.ignore, height_m=height, height_sigma_m=sigma, mono=mono,
+                   check_close=fr.deferred)
 
 
 def _anchor_depth(am: AnchoredMap, k: Keyframe) -> Callable[[], Any]:
     """A stored keyframe's depth as MapAnything's anchor (``register_ma.Stored``): none for one
-    the floor check did not judge, whose depth lifts no later frame (P30d)."""
+    the floor check did not judge, whose depth lifts no later frame."""
     if not k.lifts():
         return lambda: None
     return functools.partial(am.depth_of, k.id)
-
-
-def _unjudged(am: AnchoredMap | None, pl: Placement) -> dict[str, bool]:
-    """A frame row's ``DEPTH_UNUSED`` entry (``store.depth_unused``): a keyframe the floor
-    check did not judge, whose depth gives locate no keypoint points (api.md §6, P30d)."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return depth_unused(k is not None and not k.lifts())
-
-
-def _own_scale_sigma(am: AnchoredMap | None, pl: Placement) -> float | None:
-    """The sigma of a placed frame's keyframe's own depth scale (``Keyframe.own_scale_sigma``),
-    None without one."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return None if k is None else k.own_scale_sigma
-
-
-def _contributes(am: AnchoredMap | None, pl: Placement) -> bool:
-    """Whether a placed frame's keyframe carries content (``Keyframe.contributes``)."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return k is not None and k.contributes()
-
-
-def _height_off(am: AnchoredMap | None, pl: Placement) -> bool:
-    """Whether the height gate left a placed frame's keyframe out of content (map.md §2)."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return k is not None and not k.height_ok
-
-
-def _height_sigma(am: AnchoredMap | None, pl: Placement) -> float | None:
-    """The camera height sigma a placed frame's keyframe carries (its own, else its
-    camera's), or None."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return None if k is None else k.height_sigma_m
 
 
 def _has_depth(fr: _Frame) -> bool:
@@ -745,189 +641,96 @@ def _depth_image(fr: _Frame) -> tuple[NDArray[np.float32], Intrinsics] | None:
     return d, K
 
 
-def _input(fr: _Frame, pl: Placement | None, am: AnchoredMap | None = None) -> dict[str, Any]:
-    """The ``InputStatus`` of a frame: rejected by the checks (``pl`` None) or as placed; its
-    camera's id (oms/3.2); a monocular keyframe's own depth scale from the floor check
-    (``depth_scale``, map.md §2)."""
-    if pl is None:  # rejected by the checks
-        row = input_row(fr.work.name, "rejected", fr.reason, 0, None, None, None, None,
-                        fr.scene_m, fr.duplicate_of)
-        row["camera_id"] = fr.work.camera_id
-        link = body_link(fr, None, am)
-        if link is not None:
-            row["body_link"] = link
-        return row
-    res = pl.prior_residual if fr.work.trust in ("metric", "drifting") else None
-    k = None if am is None or pl.keyframe is None \
-        or pl.status not in ("registered", "provisional") else am.keyframe(pl.keyframe)
-    # a registered or provisional monocular frame the floor check did not judge (map.md §2,
-    # api.md §4 ``detail``, oms/2.5)
-    detail = "floor_not_judged" if k is not None and k.floor_unjudged else pl.detail
-    row = input_row(fr.work.name, pl.status, pl.reason, pl.inliers, pl.T, pl.sigma_pos_m,
-                    pl.sigma_rot_deg, res, pl.scene_m, pl.duplicate_of, detail,
-                    _depth_scale(am, pl), sent_residual(pl.T, fr.work.prior, fr.work.trust),
-                    pl.inlier_floor_share)
-    row["camera_id"] = fr.work.camera_id
-    got = stereo_scale(k)
-    if got is not None:
-        row["stereo_scale"] = got
-    if pl.status in ("registered", "provisional"):
-        row["group_seed"] = group_seed(am, pl)
-    if pl.reason == "depth_inconsistent":  # oms/2.16 (map.md §4 "Resolution")
-        row["depth_inconsistent_with"] = list(pl.depth_with)
-    link = body_link(fr, pl, am)
-    if link is not None:
-        row["body_link"] = link
+def _input(fr: _Frame, pl: Placement | None, am: AnchoredMap | None) -> dict[str, Any]:
+    """The ``InputStatus`` of a frame (api.md §4): as placed, or rejected by the checks (``pl``
+    None)."""
+    pl = pl or Placement(fr.work.name, "rejected", fr.reason, scene_m=fr.scene_m,
+                         duplicate_of=fr.duplicate_of)
+    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
+    row = {"name": fr.work.name, "camera_id": fr.work.camera_id, "status": pl.status,
+           "reason": pl.reason, "inliers": pl.inliers,
+           "T_map_cam": None if pl.T is None else np.asarray(pl.T).round(6).tolist(),
+           "sigma_pos_m": pl.sigma_pos_m, "sigma_rot_deg": pl.sigma_rot_deg,
+           # a rejected frame's image pose has one too
+           "inlier_floor_share": pl.inlier_floor_share,
+           "detail": "floor_not_judged" if k is not None and k.floor_unjudged else None}
+    if pl.status == "rejected":
+        row.update(T_map_cam=None, sigma_pos_m=None, sigma_rot_deg=None)
+    elif k is not None and k.depth_scale is not None:  # its own, from the floor check
+        row["depth_scale"] = round(k.depth_scale, 5)
+    row.update(reason_fields(fr, pl))
     return row
 
 
-def group_seed(am: AnchoredMap | None, pl: Placement) -> str | None:
-    """The name of the frame at whose prior alone a registered frame's group stands (api.md §4
-    ``group_seed``, oms/2.26; map.md §2 match graph, step 2): None when images tie the frame to
-    the map's origin. A seed dropped as a duplicate leaves the group's first frame to name it."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    if am is None or k is None or k.seed is None:
-        return None
-    return (am.keyframe(k.seed) or next(m for m in am.keyframes if m.seed == k.seed)).name
+def reason_fields(fr: _Frame, pl: Placement) -> dict[str, Any]:
+    """What a rejected frame's reason adds to its ``InputStatus`` and its ``DryRunFrame``."""
+    if pl.reason == "too_close":
+        return {"min_distance_m": TOO_CLOSE_M, "scene_distance_m": round(pl.scene_m or 0.0, 3)}
+    if pl.reason == "duplicate":
+        return {"duplicate_of": pl.duplicate_of or fr.work.name}
+    if pl.reason == "depth_inconsistent":
+        return {"depth_inconsistent_with": list(pl.depth_with)}
+    return {}
 
 
-def job_bodies(frames: list[_Frame]) -> dict[str, Any]:
-    """The body records of a job's frames by name (map.md §1 "Body links": a frame the checks
-    rejected still composes paths within its job), a repeated name's first."""
-    out: dict[str, Any] = {}
-    for fr in frames:
-        if fr.work.body is not None and fr.reason != "duplicate":
-            out.setdefault(fr.work.name, fr.work.body)
-    return out
+def report(am: AnchoredMap | None, registered: list[Placement], sent: int,
+           shifts: list[tuple[float, float]] | None, rotations: tuple[bool, list[dict[str, Any]]],
+           depths: tuple[bool, list[dict[str, Any]]], ratios: list[float],
+           accept_if: dict[str, float] | None) -> dict[str, Any]:
+    """The quality report with its gate (map.md §4) of an update, or of its dry run, that
+    registered ``registered`` of the ``sent`` frames: ``shifts`` are the stored frames'
+    movements (None: a first update), ``rotations`` and ``depths`` the hard limits' verdicts and
+    pairs, ``ratios`` the frames' H / h_f (``AnchoredMap.floor_ratios``). ``am`` None: no frame
+    reached the engine."""
+    low = sum((pl.sigma_pos_m or 0.0) > LOW_CONFIDENCE_SIGMA_M for pl in registered)
+    return gate({
+        "gauge_shift": None if shifts is None else {
+            "translation_m": round(float(np.median([m for m, _ in shifts])), 4),
+            "rotation_deg": round(float(np.median([d for _, d in shifts])), 3)},
+        # the new frames against their image-only poses (map.md §1)
+        **displacement_quality(displacements([*registered])),
+        "height_inconsistent": [] if am is None else list(am.height_inconsistent),
+        "floor_inconsistent": [] if am is None else list(am.floor_inconsistent),
+        "rotation_pairs": rotations[1], "depth_pairs": depths[1],
+        "suspect_keyframes": [] if am is None else standpoint.suspect_keyframes(am),
+        "previous_residuals": residual_stats(shifts or []),
+        "rejected_share": round(1.0 - len(registered) / sent, 4),
+        "low_confidence_share": round(low / len(registered), 4) if registered else 0.0,
+        "scale_check": scale_check(ratios)},
+        bool(registered), accept_if, rotation_inconsistent=rotations[0],
+        depth_inconsistent=depths[0])
 
 
-def link_map(frames: list[_Frame], base: State | None, workdir: Path) -> AnchoredMap:
-    """The map that the body links of a job whose frames the checks all rejected are reported
-    against (``body_link``, api.md §4: from the request and the stored body records alone, as
-    the dry run reports them): the stored mapper map's keyframes, read and never written, and
-    the job's body records."""
-    am = AnchoredMap(workdir) if base is None else AnchoredMap.load(base.mapper)
-    am.job_bodies = job_bodies(frames)
-    am.set_bodies([])
-    return am
+def _stored(prev: dict[str, Any], am: AnchoredMap | None
+            ) -> tuple[list[dict[str, Any]], list[tuple[float, float]]]:
+    """The rows of the stored frames ``prev`` as the job would commit them, and how far each
+    moved from the base state."""
+    rows, shifts = [], []
+    for r in prev["frames"]:
+        k = None if am is None else am.keyframe(r["internal"])
+        row = r if k is None else {**r, "T_map_cam": k.T.tolist()}
+        if k is not None and k.suspect is not None:
+            # marked by this job's depth consistency (map.md §4), or an earlier one's
+            row = {"depth_suspect": k.suspect, **row}
+        shifts.append(pose_residual(np.asarray(row["T_map_cam"]), np.asarray(r["T_map_cam"])))
+        rows.append(row)
+    return rows, shifts
 
 
-def body_link(fr: _Frame, pl: Placement | None, am: AnchoredMap | None) -> dict[str, Any] | None:
-    """A frame's ``body_link`` (api.md §4, oms/2.15): its placement's when the mapper placed it,
-    else (a frame the checks rejected) its link before matching (``AnchoredMap.link_report``:
-    reason ``no_match`` once the link is usable); without a prior-first map ``engine``; None
-    without ``body.motion``."""
-    b = fr.work.body
-    if b is None or b.motion is None:
-        return None
-    if pl is not None and pl.link is not None:
-        return dict(pl.link)
-    assert am is not None  # ``link_map`` when no frame reached the engine
-    got = am.link_report(b)[0]
-    assert got is not None
-    return got
-
-
-def stereo_scale(k: Keyframe | None) -> dict[str, Any] | None:
-    """A keyframe's ``stereo_scale`` (api.md §4, oms/2.14): its own monocular depth scale by
-    motion stereo (map.md §1 "Keyframe depth scale"), its relative sigma, the neighbours it was
-    measured against and whether it decided the floor check (``Keyframe.stereo_judged``); None
-    without a measurement."""
-    if k is None or k.stereo_scale is None or k.stereo_sigma is None:
-        return None
-    # oms/2.15 ``link_neighbours``: the pairs whose baseline was a body link path (empty
-    # when none was)
-    return {"scale": round(k.stereo_scale, 5), "sigma_rel": round(k.stereo_sigma, 5),
-            "neighbours": list(k.stereo_pairs or []), "judged": k.stereo_judged,
-            "link_neighbours": list(k.stereo_links or [])}
-
-
-def sent_residual(T: Any, prior: dict[str, Any] | None, trust: str | None
-                  ) -> tuple[float, float] | None:
-    """A frame's pose ``T`` against its prior as sent (api.md §4 ``prior_residual_sent_*``,
-    oms/2.13), before any drift estimate placed it; None without a pose or a prior."""
-    if T is None or prior is None or trust not in ("metric", "drifting"):
-        return None
-    return pose_residual(np.asarray(T, np.float64), np.asarray(prior["T_map_cam"], np.float64))
-
-
-def _depth_scale(am: AnchoredMap | None, pl: Placement) -> float | None:
-    """A placed frame's own depth scale (``Keyframe.depth_scale``), None without one."""
-    k = None if am is None or pl.keyframe is None or pl.status == "rejected" \
-        else am.keyframe(pl.keyframe)
-    return None if k is None else k.depth_scale
-
-
-def _floor_off(am: AnchoredMap | None, pl: Placement) -> bool:
-    """Whether the floor check left a placed frame's keyframe out of content (map.md §2): it
-    excluded it, or did not judge it (a monocular frame beyond the scale bound, P29b; only the
-    first is listed in ``floor_inconsistent``, ``AnchoredMap.floor_inconsistent``)."""
-    k = None if am is None or pl.keyframe is None else am.keyframe(pl.keyframe)
-    return k is not None and k.floor_withheld()
-
-
-def input_row(name: str, status: str, reason: str | None, inliers: int, T: Any,
-              sigma_pos_m: float | None, sigma_rot_deg: float | None,
-              residual: tuple[float, float] | None, scene_m: float | None,
-              duplicate_of: str | None = None, detail: str | None = None,
-              depth_scale: float | None = None, sent: tuple[float, float] | None = None,
-              floor_share: float | None = None) -> dict[str, Any]:
-    """An ``InputStatus`` (api.md §4): pose and sigmas null when rejected, the prior residuals
-    null without a prior, with reason ``too_close`` the distance limit and the frame's median
-    scene depth, with reason ``duplicate`` the frame it duplicates, and ``detail``: why the
-    images did not confirm a kept frame, only on a ``kept_at_prior`` frame (on one kept for a
-    failed check only ``conflict_unsupported``, since P30c); ``floor_not_judged`` (oms/2.5) only on a ``registered`` or ``provisional``
-    frame."""
-    kept = status != "rejected"
-    row = {"name": name, "status": status, "reason": reason, "inliers": inliers,
-           "T_map_cam": np.asarray(T).round(6).tolist() if kept and T is not None else None,
-           "sigma_pos_m": sigma_pos_m if kept else None,
-           "sigma_rot_deg": sigma_rot_deg if kept else None,
-           "prior_residual_m": None if residual is None else round(residual[0], 4),
-           "prior_residual_deg": None if residual is None else round(residual[1], 3),
-           # oms/2.13: against the prior as sent, and the image pose's floor share
-           "prior_residual_sent_m": None if sent is None or not kept else round(sent[0], 4),
-           "prior_residual_sent_deg": None if sent is None or not kept else round(sent[1], 3),
-           # every status with an image pose's points fit, a rejected one's too (api.md §4)
-           "inlier_floor_share": floor_share,
-           "detail": detail if (status == "kept_at_prior") != (detail == "floor_not_judged")
-           and status != "rejected" else None}
-    if reason == "too_close":
-        row["min_distance_m"] = TOO_CLOSE_M
-        row["scene_distance_m"] = round(scene_m if scene_m is not None else 0.0, 3)
-    if reason == "duplicate":
-        row["duplicate_of"] = duplicate_of or name
-    if depth_scale is not None and kept:  # the floor check's own scale (map.md §2, oms/2.4)
-        row["depth_scale"] = round(depth_scale, 5)
-    return row
-
-
-def job_drift_correction(am: AnchoredMap | None, frames: list[_Frame]) -> dict[str, Any] | None:
-    """``quality.drift_correction`` (map.md §4, oms/2.5) of a job's (or a dry run's) frames
-    with a ``drifting`` prior, through the estimate they were placed with (``am``'s
-    ``drift_moves``; the identity without a map); None without such a frame."""
-    priors = [fr.work.prior for fr in frames
-              if fr.work.trust == "drifting" and fr.work.prior is not None]
-    if not priors:
-        return None
-    moved, odo = am.drift_moves(priors) if am is not None else ([(0.0, 0.0)] * len(priors), 1.0)
-    return drift_correction(moved, odo, None if am is None else am.drift_rule(),
-                            None if am is None else am.reanchored)
-
-
-def prior_frames_rejected(frames: list[_Frame], status: dict[int, str]) -> bool:
-    """Whether every prior-carrying frame of a map's first update is rejected (map.md §1):
-    ``status`` holds each frame's status by index (absent: rejected by the checks)."""
-    trusted = [fr for fr in frames if fr.work.trust in ("metric", "drifting")]
-    return bool(trusted) and all(status.get(fr.work.index, "rejected") == "rejected"
-                                 for fr in trusted)
-
-
-def job_priors(frames: Sequence[_Frame]) -> list[dict[str, Any]]:
-    """Every frame's prior, one the input checks rejected included: the epochs a job's priors
-    name (map.md §1 "Odometry epochs"), in a job as in its
-    dry run."""
-    return [fr.work.prior for fr in frames if _trusted(fr) and fr.work.prior is not None]
+def _row(fr: _Frame, pl: Placement, k: Keyframe) -> dict[str, Any]:
+    """The state's row of a registered frame, its keyframe ``k``."""
+    return {"name": fr.work.name, "camera_id": fr.work.camera_id, "internal": k.id,
+            "T_map_cam": k.T.tolist(), "sigma_pos_m": pl.sigma_pos_m,
+            "sigma_rot_deg": pl.sigma_rot_deg, "pose_state": "fused", "sha256": fr.sha,
+            "inliers": pl.inliers, "method": pl.method, "depth_kind": k.depth_kind,
+            # out of content by the height gate, by the floor check (map.md §2)
+            "height_inconsistent": not k.height_ok, "floor_inconsistent": k.floor_withheld(),
+            # its camera height sigma (locate's height_sigma, api.md §6)
+            "height_sigma_m": k.height_sigma_m,
+            # not judged by the floor check: its depth lifts no locate
+            **depth_unused(not k.lifts()),
+            # its own depth scale's sigma: locate's reference scale
+            **own_scale_sigma(k.own_scale_sigma)}
 
 
 def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
@@ -940,18 +743,13 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
     todo = [fr for fr in frames if fr.reason is None and fr.path is not None]
     placements: dict[int, Placement] = {}
     am: AnchoredMap | None = None
-    stored: list[Keyframe] = []
-    k_prev: float | None = None
     mapper = workdir / "anchored"
     om: ObjectMap | None = None
     n_objects = 0
     pairs = standpoint.Pairs()  # the two-view fits of this update (standpoints, the hard limit)
-    rotations_bad = False
-    rotation_pairs: list[dict[str, Any]] = []  # the rotation check's pairs (map.md §4)
-    depths_bad = False
-    depth_rows: list[dict[str, Any]] = []  # the depth-consistency limit's pairs (oms/2.6)
-    level: dict[str, Any] | None = None  # ``quality.prior_gravity`` (oms/2.24)
-    scale_ratios: list[float] = []  # the frames' H / h_f (``quality.scale_check``, oms/2.8)
+    rotations: tuple[bool, list[dict[str, Any]]] = (False, [])  # the hard limits (map.md §4)
+    depths: tuple[bool, list[dict[str, Any]]] = (False, [])
+    ratios: list[float] = []
     # the map's label vocabulary with this update's labels (map.md §5): every detection of the
     # job prompts with it and the defaults
     from oh_my_slam.service.update import map_labels
@@ -962,54 +760,42 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
         if base is not None:
             clone_tree(base.mapper, mapper)
             am = AnchoredMap.load(mapper)
-            k_prev = am.scale.k
-            stored = list(am.keyframes)
         else:
             mapper.mkdir(parents=True, exist_ok=True)
             am = AnchoredMap(mapper)
         am.begin_job()
-        am.job_bodies = job_bodies(frames)  # every frame's body record (oms/2.15)
-        am.job_priors = job_priors(frames)
         am.stop = job.cancelling  # a cancel ends its fusion within one keyframe (map.md §3)
         # whichever engine registers a frame, the cloud takes the request's order (map.md §3)
         am.job_order = {fr.work.name: fr.work.index for fr in todo}
-        # the stored-to-stored pairs' fits are kept with the map (map.md §1, P27)
+        # the stored-to-stored pairs' fits are kept with the map (map.md §1)
         pairs.cache = am.pair_cache
         tm["clone"] = round(time.perf_counter() - t, 3)
         pool = ThreadPoolExecutor(INFERENCE_IN_FLIGHT)
-        # a camera-only map's origin frame (its first registered) also gives gravity, its up; so
-        # do the frames that tell whether a new map's priors are level (map.md §1)
-        origin = None
-        if prev is None:  # in canonical name order (map.md §1, §2)
-            origin = min([fr for fr in todo if _trusted(fr)] or todo, key=_canonical)
-        camera_only_origin = origin is not None and not _trusted(origin)
-        # the engine order (map.md §2 step 8): frames with depth images go to the geometric
-        # engine first, as a dry run registers them; monocular frames without a prior go to
-        # MapAnything after the others (a new camera-only map's origin is the prior-first
-        # engine's), and so do the frames without a prior the geometric engine leaves unplaced
+        # the engine order (map.md §2 step 7): frames with depth images go to the geometric
+        # engine first, as a dry run registers them; monocular ones go to the multi-view engine
+        # after them (but a new map's origin), and so do those the geometric engine leaves
+        # unplaced
         ma = multiview_none()
-        late = [fr for fr in todo if not _trusted(fr) and fr is not origin
-                and not _has_depth(fr)] if ma else []
+        origin = min(todo, key=_canonical) if prev is None else None
+        late = [fr for fr in todo if fr is not origin and not _has_depth(fr)] if ma else []
         geo = [fr for fr in todo if all(fr is not x for x in late)]
-        # MapAnything may take some of them: the job's static content is measured over all
-        spill = ma and any(not _trusted(fr) for fr in geo)
-        ins = []
-        told = prior_level.sample(todo, prev)
         monos: dict[int, Future[Mono]] = {}
-        for fr in geo:
-            up_too = fr is origin or any(fr is x for x in told)
-            if not _has_depth(fr) or up_too:
-                assert fr.path is not None
-                monos[fr.work.index] = pool.submit(up.backend.infer, fr.path, fr.cam.canonical(),
-                                                   up_too, fr.ignore)
-            # (a depth image's frame but the origin registers without its monocular depth)
-            ins.append(_frame_in(fr, monos.get(fr.work.index)
-                                 if not _has_depth(fr) or fr is origin else None))
-        # the job's static image content, over every frame whichever engine registers it
-        late_ins = [_frame_in(fr, None) for fr in late]
-        shared = bool(late) or spill  # else the engine measures it (``AnchoredMap.update``)
-        late_feats = dict(zip([fr.work.index for fr in late], job_features(ins + late_ins)[len(ins):],
-                              strict=True)) if shared else {}
+
+        def geometric(fr: _Frame) -> FrameIn:
+            """A frame for the geometric engine: its monocular depth is asked when it has no
+            depth image, and on a new map, which every frame's gravity levels (map.md §1)."""
+            if _has_depth(fr) and prev is not None:
+                return _frame_in(fr, None)
+            assert fr.path is not None
+            fut = monos[fr.work.index] = pool.submit(
+                up.backend.infer, fr.path, fr.cam.canonical(), prev is None, fr.ignore)
+            return _frame_in(fr, _waiter(fut, fr.ignore))
+
+        ins = [geometric(fr) for fr in geo]
+        # the job's static image content, over every frame whichever engine registers it;
+        # without a multi-view engine the geometric one measures it (``AnchoredMap.update``)
+        late_feats = dict(zip([fr.work.index for fr in late], job_features(
+            ins + [_frame_in(fr, None) for fr in late])[len(ins):], strict=True)) if ma else {}
         # the detections queue behind the monocular depth registration waits for
         dets = {fr.work.index: pool.submit(up.backend.detect, fr.path,
                                            detection_grid(fr.cam.canonical()), labels)
@@ -1021,15 +807,12 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             job.progress = round(0.1 + 0.8 * min(1.0, done[0] / len(todo)), 3)
             changed()
 
-        # a frame without a prior registered by the prior-first engine joins a standpoint
+        # a frame the geometric engine registers joins a standpoint
         am.standpoint = functools.partial(standpoint.join_standpoint, am, pairs)
-        if not any(_trusted(fr) for fr in frames):  # the rotation limit applies (map.md §4)
-            am.rotation_plan = functools.partial(standpoint.rotation_plan, am, pairs)
+        am.rotation_plan = functools.partial(standpoint.rotation_plan, am, pairs)
         try:
             # the job as it starts: a second registration starts again from it (map.md §2
-            # match graph: a pose duplicate that served the job, a cross-engine drift fit)
-            if not ins:  # MapAnything's frames only: no ``update`` reads the job's epochs
-                am._new_epoch([])
+            # match graph: a pose duplicate that served the job)
             start = am.job_start()
             geo0, ins0, late0, late_feats0 = list(geo), list(ins), list(late), dict(late_feats)
             reg_s = fuse_s = late_r = 0.0
@@ -1037,18 +820,16 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             while True:
                 # the job stays open until both engines registered (``AnchoredMap.end_job``:
                 # the pose-duplicate pass over all of them, then the fusion)
-                pls = am.update(ins, progress, static=not shared, hold=True) if ins else []
+                pls = am.update(ins, progress, static=not ma, hold=True) if ins else []
                 reg_s += am.timings.get("register", 0.0)
                 fuse_s += am.timings.get("fuse", 0.0)
-                # a new camera-only map whose origin was rejected: the next frame in canonical
-                # order is offered as the origin (map.md §1: the first *registered* frame)
-                while camera_only_origin and late and not am.confirmed():
+                # a new map whose origin was rejected: the next frame in canonical order is
+                # offered as the origin
+                while prev is None and late and not am.keyframes:
                     origin = min(late, key=_canonical)
                     late.remove(origin)
                     geo.append(origin)
-                    assert origin.path is not None
-                    fin = _frame_in(origin, pool.submit(up.backend.infer, origin.path,
-                                                        origin.cam.canonical(), True, origin.ignore))
+                    fin = geometric(origin)
                     fin.feats = late_feats.pop(origin.work.index)
                     ins.append(fin)
                     pls += am.update([fin], progress, static=False, hold=True)
@@ -1056,27 +837,24 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
                     fuse_s += am.timings.get("fuse", 0.0)
                 for fr, pl in zip(geo, pls, strict=True):
                     placements[fr.work.index] = pl
-                # the frames without a prior it left unplaced: MapAnything's too (map.md §2)
+                # the frames it left unplaced: the multi-view engine's too (map.md §2)
                 spilled = []
                 for fr, f in zip(geo, ins, strict=True):
                     pl = placements[fr.work.index]
-                    if ma and not _trusted(fr) and pl.status == "rejected" \
-                            and pl.reason == "no_overlap" and f.feats is not None:
+                    if ma and pl.reason == "no_overlap" and f.feats is not None:
                         spilled.append(fr)
                         late_feats[fr.work.index] = f.feats
                 late = [*late, *spilled]
                 geo_s = reg_s - late_r
                 fused = {"geo": fuse_s, "late": 0.0}  # each engine's fusion seconds
                 if late:  # their scene distance is MapAnything's depth (``register_ma``)
-                    r, fu = _late(up, am, geo, ins, late, late_feats, placements, stored,
-                                  workdir, progress, pairs, job, changed)
+                    r, fu = _late(up, am, late, late_feats, placements, workdir, progress, pairs,
+                                  job, changed)
                     late_r += r
                     reg_s, fuse_s = reg_s + r, fuse_s + fu
                     fused["late"] = fu
-                job_pls = [placements[fr.work.index] for fr in todo
-                           if fr.work.index in placements]
-                if not am.plan_drift_rerun(ins, [placements[fr.work.index] for fr in geo]) \
-                        and not am.plan_rerun(job_pls) and not am.plan_depth_rerun(job_pls) \
+                job_pls = [placements[fr.work.index] for fr in todo]
+                if not am.plan_rerun(job_pls) and not am.plan_depth_rerun(job_pls) \
                         and not am.plan_rotation_rerun(job_pls):
                     break
                 # once more from the job's start, without what the plan leaves out
@@ -1094,49 +872,39 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             if late:
                 up.timings.add("registration_multiview_per_frame", late_r / len(late),
                                len(late))
-            # the drift takes the frames the cross-engine retries confirmed too
-            am.close_job(ins, [placements[fr.work.index] for fr in geo])
-            dups, end_s = am.end_job([placements[fr.work.index] for fr in todo
-                                      if fr.work.index in placements], prev is None)
+            if prev is None:  # the gravity of the frames it registers levels a new map
+                for i, fut in monos.items():
+                    kid = placements[i].keyframe
+                    if kid is not None and placements[i].method != "origin":
+                        am.ups[kid] = fut.result().as_tuple()[3]
+            dups, end_s = am.end_job([placements[fr.work.index] for fr in todo], prev is None)
             for fr in todo:
                 if fr.work.name in dups:
                     placements[fr.work.index] = dups[fr.work.name]
             fuse_s += end_s
             fused["geo"] += end_s
-            if not any(_trusted(fr) for fr in frames):
-                # an update without priors: committed relative rotations against the images'
-                # (map.md §4 rotation_inconsistent; registered frames only)
-                t = time.perf_counter()
-                rotations_bad, rotation_pairs = standpoint.rotation_check(
-                    am, list(placements.values()), pairs)
-                reg_s += time.perf_counter() - t
-            # every update with sensor depth, with or without priors: the committed views
-            # against each other's depth images (map.md §4 depth_inconsistent, P30)
+            # the committed poses against the images' relative rotations and against each
+            # other's depth images (map.md §4)
             t = time.perf_counter()
-            depths_bad, depth_rows = standpoint.depth_consistency(am, list(placements.values()))
+            rotations = standpoint.rotation_check(am, list(placements.values()), pairs)
+            reg_s += time.perf_counter() - t
+            t = time.perf_counter()
+            depths = standpoint.depth_consistency(am, list(placements.values()))
             tm["depth_consistency"] = round(time.perf_counter() - t, 3)
             reg_s += tm["depth_consistency"]
             t = time.perf_counter()
-            again = []  # the re-registered keyframes' objects: their stored image's detections
-            for e in am.reregistered:  # confirmed from their stored image: it exists
-                if e.get("objects"):  # the too-close exception: its detections are in already
-                    continue
-                kf, path = am.keyframe(e["keyframe"]), am.image_path(e["keyframe"])
-                assert kf is not None and path is not None
-                again.append((kf, pool.submit(up.backend.detect, path, detection_grid(kf.K),
-                                              labels)))
-            if am.keyframes:  # else no origin: every frame with a prior was rejected
+            if am.keyframes:  # else no frame could be the origin
                 om, n_objects = fuse_objects(am, [(placements[fr.work.index], fr.ignore,
                                                    fr.path, dets[fr.work.index]) for fr in todo],
                                              functools.partial(up.backend.look_closer,
-                                                               labels=labels), again,
-                                             functools.partial(standpoint.turned, am, pairs), labels)
+                                                               labels=labels),
+                                             turned=functools.partial(standpoint.turned, am, pairs),
+                                             asked=labels)
             tm["objects"] = round(time.perf_counter() - t, 3)
-            level = prior_level.measure(told, lambda fr: monos[fr.work.index].result())
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         t = time.perf_counter()
-        scale_ratios = am.floor_ratios()  # before ``save`` forgets the job's keyframes
+        ratios = am.floor_ratios()  # before ``save`` forgets the job's keyframes
         if not job.cancelling():
             am.save(final=True)  # nothing of a frame the job dropped stays (map.md §2)
             if om is not None:
@@ -1148,149 +916,39 @@ def run_anchored(up: Updater, job: Job, w: UpdateWork, frames: list[_Frame],
             up.timings.add("fusion_per_frame", tm["fusion"] / n_kept, n_kept)
             _fusion_by_class(up, [fr for fr in geo if all(fr is not x for x in spilled)],
                              late, placements, fused, tm["fusion"] - fuse_s)
-    # api.md §4 (oms/2.4): the seconds measuring stored-to-stored pairs (part of register)
+    # api.md §4: the seconds measuring stored-to-stored pairs (part of register)
     tm["stored_pairs"] = round(pairs.stored_s, 3)
     # registration is complete: the job's next checkpoint is its last, once it has its quality
     # report (map.md §4), so a pending cancel ends it there; no checkpoint here to skip
     job.progress = 0.95
     t = time.perf_counter()
-    # no frame reached the mapper: the links of the frames the checks rejected are still
-    # reported against the stored body records (``link_map``)
-    links = am if am is not None or not any(
-        fr.work.body is not None and fr.work.body.motion is not None for fr in frames) \
-        else link_map(frames, base, workdir)
-    job.inputs = [_input(fr, placements.get(fr.work.index), links) for fr in frames]
+    job.inputs = [_input(fr, placements.get(fr.work.index), am) for fr in frames]
     kept = [(fr, placements[fr.work.index]) for fr in todo
             if placements[fr.work.index].status != "rejected"]
-    # the stored frames at the poses this job would commit (their keyframes'), and how far each
-    # moved from the base state: the gauge shift and ``previous_residuals``
-    by_id = {k.id: k for k in am.keyframes} if am is not None else {}
-    again_ids = {e["keyframe"] for e in am.reregistered} if am is not None else set()
-    # re-placed under a changed prior scale (map.md §1, oms/2.18): in ``replaced`` only
-    moved_ids = {e["keyframe"] for e in am.replaced} if am is not None else set()
-    rows, shifts = [], []
-    for r in prev["frames"] if prev else []:
-        k = by_id.get(r.get("internal") or "")
-        if k is not None and k.id in again_ids:
-            # confirmed by this job's images (map.md §2): registered now; the movement of its
-            # confirmation is in ``reregistered`` only, not in the gauge shift or the residuals
-            # (it counts normally from now on, free-by-rule cells included: map.md §2, P30b)
-            rows.append({**{x: v for x, v in r.items() if x not in (NO_STAND, DEPTH_UNUSED)},
-                         **depth_unused(not k.lifts()), **own_scale_sigma(k.own_scale_sigma),
-                         "T_map_cam": k.T.tolist(), "sigma_pos_m": k.sigma_pos_m,
-                         "sigma_rot_deg": k.sigma_rot_deg, "pose_state": "fused",
-                         "inliers": k.inliers, "method": k.method,
-                         # its gate and floor check at its confirmed pose (map.md §2)
-                         "height_inconsistent": not k.height_ok,
-                         "floor_inconsistent": k.floor_withheld()})
-            continue
-        row = r if k is None else {**r, "T_map_cam": k.T.tolist()}
-        if k is not None and k.suspect is not None and "depth_suspect" not in row:
-            # marked suspect by this job's depth consistency (map.md §4, oms/2.16): part of
-            # its commit
-            row = {**row, "depth_suspect": k.suspect}
-        # (a re-placed keyframe's movement is in ``replaced`` only)
-        shifts += [] if k is not None and k.id in moved_ids else [
-            pose_residual(np.asarray(row["T_map_cam"]), np.asarray(r["T_map_cam"]))]
-        rows.append(row)
-    for fr, pl in kept:
-        assert pl.T is not None
-        p = fr.work.prior
-        rows.append({"name": fr.work.name, "camera_id": fr.work.camera_id,
-                     "internal": pl.keyframe, "T_map_cam": pl.T.tolist(),
-                     "sigma_pos_m": pl.sigma_pos_m, "sigma_rot_deg": pl.sigma_rot_deg,
-                     "pose_state": "fused" if pl.status == "registered" else "kept_at_prior",
-                     "sha256": fr.sha, "inliers": pl.inliers,
-                     "method": pl.method, "depth_kind": _depth_kind(am, pl),
-                     "prior": p if p is not None and p["trust"] == "metric" else None,
-                     # the too-close exception (api.md §4): a kept frame whose in-range depth
-                     # feeds occupancy and heights (``derived``)
-                     "content": _contributes(am, pl),
-                     # the height gate (map.md §2): a reference, but no content
-                     "height_inconsistent": _height_off(am, pl),
-                     # the floor check (map.md §2, oms/2.4): likewise
-                     "floor_inconsistent": _floor_off(am, pl),
-                     # its camera height sigma (locate's height_sigma, api.md §6)
-                     "height_sigma_m": _height_sigma(am, pl),
-                     # kept at a prior its image pose contradicts: not even free-by-rule cells
-                     # (map.md §2, §6, P30b/P30c)
-                     **no_stand(pl.status == "kept_at_prior"
-                                and pl.detail == "conflict_unsupported"),
-                     # not judged by the floor check: its depth lifts no locate (P30d)
-                     **_unjudged(am, pl),
-                     # its own depth scale's sigma: locate's reference scale (oms/2.12)
-                     **own_scale_sigma(_own_scale_sigma(am, pl))})
-    prior_res = [pose_residual(np.asarray(r["T_map_cam"]), np.asarray(r["prior"]["T_map_cam"]))
-                 for r in rows if r.get("prior")]
-    source, sigma = am.scale_summary() if am is not None else ("monocular",
-                                                                    MONOCULAR_SIGMA_REL)
-    ratio = None
-    if prev is not None:
-        # the monocular keyframes' depth follows k; positions and depth images do not move. A
-        # later job that changes no scale reports 1, one rejected before any frame reached the
-        # engine included (map.md §4)
-        mono = am is not None and any(k.depth_kind == "mono" for k in am.keyframes)
-        ratio = round(am.scale.k / k_prev, 5) if am is not None and mono and k_prev else 1.0
-    # registered inputs whose pose sigma exceeds the threshold (map.md §4)
-    registered = [pl for _, pl in kept if pl.status == "registered"]
-    low = sum((pl.sigma_pos_m or 0.0) > LOW_CONFIDENCE_SIGMA_M for pl in registered)
-    gauge = None
-    if prev is not None:
-        gauge = {"translation_m": round(float(np.median([m for m, _ in shifts])), 4)
-                 if shifts else 0.0,
-                 "rotation_deg": round(float(np.median([d for _, d in shifts])), 3)
-                 if shifts else 0.0, "scale_ratio": 1.0}
-    # the new frames against their image-only poses (map.md §1, ``max_displacement_*``)
-    moved = displacements([pl for _, pl in kept])
-    q: dict[str, Any] = {
-        "scale_ratio_vs_prev": ratio,
-        "gauge_shift": gauge,
-        **displacement_quality(moved),
-        "prior_disagreement_deg": 0.0 if am is None else am.prior_disagreement_deg,
-        "reregistered": [] if am is None else reregistered(am.reregistered),
-        "prior_scale": prior_scale(None if am is None else am.pscale),
-        "replaced": [] if am is None else replaced(am.replaced),
-        "height_inconsistent": [] if am is None else list(am.height_inconsistent),
-        "floor_inconsistent": [] if am is None else list(am.floor_inconsistent),
-        "rotation_pairs": rotation_pairs,
-        "depth_pairs": depth_rows,
-        "suspect_keyframes": [] if am is None else standpoint.suspect_keyframes(am),
-        "drift_correction": job_drift_correction(
-            am if am is not None or base is None else AnchoredMap.load(base.mapper), frames),
-        "prior_residuals": residual_stats(prior_res),
-        "previous_residuals": residual_stats(shifts) if prev else None,
-        "rejected_share": round(1.0 - len(kept) / len(frames), 4),
-        "low_confidence_share": round(low / len(registered), 4) if registered else 0.0,
-        "rebuilt": False,
-        "prior_gravity_deg": None if level is None else level["angle_deg"],
-        "prior_gravity": level,
-        "scale_check": scale_check(scale_ratios),
-    }
-    status = {i: pl.status for i, pl in placements.items()}
-    job.quality = gate(q, bool(kept), w.accept_if,
-                       prev is None and prior_frames_rejected(frames, status), rotations_bad,
-                       depths_bad, prior_level.refuses(level))
+    # the stored frames at the poses this job would commit (their keyframes')
+    rows, shifts = ([], None) if prev is None else _stored(prev, am)
+    job.quality = report(am, [pl for _, pl in kept], len(frames), shifts, rotations, depths,
+                         ratios, w.accept_if)
     if am is not None:
-        job.scale_source, job.scale_sigma_rel = source, round(sigma, 5)
+        job.scale_source, sigma = am.scale_summary()
+        job.scale_sigma_rel = round(sigma, 5)
     job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
     if not job.quality["accepted"]:
         job.state, job.progress = "rejected", 1.0
         return
     assert am is not None and om is not None
-    floor, floor_sigma = om.floor_z, om.floor_sigma
-    record = {"engine": ENGINE, "job_id": job.id,
-              "sim3": Sim3().to_dict(), "scale_source": source,
-              "scale_sigma_rel": round(sigma, 5),
-              # the map's monocular depth scale k (raw model depth to map metres): frame
-              # analysis bounds a frame's own sent-height scale by it (api.md §7)
-              "mono_depth_scale": round(float(am.scale.k), 6),
-              "frames": rows, "objects": n_objects,
+    for fr, pl in kept:
+        k = am.keyframe(pl.keyframe or "")
+        assert k is not None  # a registered frame's
+        rows.append(_row(fr, pl, k))
+    record = {"job_id": job.id, "sim3": Sim3().to_dict(), "scale_source": job.scale_source,
+              "scale_sigma_rel": job.scale_sigma_rel, "frames": rows, "objects": n_objects,
               # the places cleared of what is gone (map.md §5), for the grid (``derived``)
               "cleared": [c.to_json() for c in om.cleared],
-              "floor_z_m": None if floor is None else round(floor, 4),
-              "floor_sigma_m": round(floor_sigma, 4),
-              "bounds_m": cloud_box(am.bounds()), "bounds_of": BOUNDS_OF_CLOUD,
-              "points": len(am.cloud.keys), "labels": labels, "prior_gravity": level}
+              "floor_z_m": None if om.floor_z is None else round(om.floor_z, 4),
+              "floor_sigma_m": round(om.floor_sigma, 4),
+              "bounds_m": cloud_box(am.bounds()),
+              "points": len(am.cloud.keys), "labels": labels}
     job.updated_at = up.store.commit(w.map, record, mapper, om.records(), w.cameras, w.masks)
     job.state, job.progress = "committed", 1.0
     tm["commit"] = round(time.perf_counter() - t, 3)

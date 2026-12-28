@@ -11,9 +11,21 @@ LONG_SIDE = 512
 
 
 def load(weights: list[str], device: str) -> Any:
-    from loopmap import LoopMapper
+    """The mapper ``LoopMapper.from_checkpoint`` gives, bit for bit, without its random weights
+    and its second copy of the 4.6 GB: the weights stay mapped from the file until the device
+    has them."""
+    from loopmap import LoopMap, LoopMapper
+    from safetensors.torch import load_file  # no pickle
+    from torch.nn import init
 
-    return LoopMapper.from_checkpoint(weights[0], device=device)  # safetensors: no pickle
+    # this process builds no other model
+    for draw in ("kaiming_uniform_", "trunc_normal_"):
+        setattr(init, draw, lambda tensor, *_, **__: tensor)
+    model = LoopMap()
+    state = {k: v for k, v in load_file(weights[0], device="cpu").items()
+             if not k.startswith("dense_head.proj_conf.")}  # unused, as ``from_checkpoint``
+    model.load_state_dict(state, strict=True, assign=True)  # strict: no weight stays unset
+    return LoopMapper(model, device)
 
 
 def run(model: Any, images: list[str], device: str) -> tuple[Any, Any, Any, Any]:

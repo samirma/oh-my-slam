@@ -77,12 +77,15 @@ class Cloud:
 @dataclass
 class Mono:
     """A frame's monocular depth: grid (metres, 0: none), its intrinsics, the retrieval
-    descriptor and the camera's up direction (when asked), as ``mapping.anchored`` takes it."""
+    descriptor and the camera's up direction (when asked), as ``mapping.anchored`` takes it;
+    ``image_up_cam``: that direction as the image alone shows it, before the floor plane of the
+    depth refined it."""
 
     depth: NDArray[np.float32]
     K_grid: Intrinsics
     descriptor: NDArray[np.float32] | None
     up_cam: NDArray[np.float64] | None
+    image_up_cam: NDArray[np.float64] | None = None
 
     def as_tuple(self) -> tuple[NDArray[np.float32], Intrinsics, Any, Any]:
         return self.depth, self.K_grid, self.descriptor, self.up_cam
@@ -227,9 +230,10 @@ class InferenceBackend:
                 client.close()
         except OhMySlamError as exc:
             raise api_error(exc) from exc
-        up = None if fr.gravity is None else np.asarray(fr.gravity.up_cam, np.float64)
         return Mono(np.where(fr.valid, fr.depth, 0.0).astype(np.float32), fr.K_grid,
-                    None if fr.descriptor is None else np.asarray(fr.descriptor, np.float32), up)
+                    None if fr.descriptor is None else np.asarray(fr.descriptor, np.float32),
+                    *(None if g is None else np.asarray(g.up_cam, np.float64)
+                      for g in (fr.gravity, fr.image_gravity)))
 
     def geometry_views(self, images: list[Path], intrinsics: list[Intrinsics],
                        poses: list[NDArray[np.float64] | None], out_dir: Path) -> list[MvView]:

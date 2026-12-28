@@ -308,13 +308,12 @@ export function frustum(cam, T, depth = FRUSTUM_M) {
 export const rectangleSides = ({ corners }) => corners.map((c, i) => [c, corners[(i + 1) % 4]]);
 export const frustumEdges = (f) => [...f.corners.map((c) => [f.apex, c]), ...rectangleSides(f)];
 
-// The dash of a camera's frustum (ui.md §10 "Never by hue alone", §15): solid; dashed when stale;
-// dotted when its pose is uncertain (`kept_at_prior`); dash-dotted when both. `CAMERA_DASH` in the
-// plan view's pixels, `CAMERA_DASH_3D` in metres.
-export const CAMERA_DASH = Object.freeze({ solid: [], stale: [6, 3], uncertain: [2, 2], both: [6, 2, 2, 2] });
-export const CAMERA_DASH_3D = Object.freeze({ solid: null, stale: [0.03, 0.02], uncertain: [0.006, 0.014], both: [0.04, 0.012, 0.006, 0.012] });
+// The dash of a camera's frustum (ui.md §10 "Never by hue alone", §15): solid, or dashed when
+// stale. `CAMERA_DASH` in the plan view's pixels, `CAMERA_DASH_3D` in metres.
+export const CAMERA_DASH = Object.freeze({ solid: [], stale: [6, 3] });
+export const CAMERA_DASH_3D = Object.freeze({ solid: null, stale: [0.03, 0.02] });
 export function cameraDash(mark, dashes = CAMERA_DASH) {
-  return dashes[mark.stale && mark.uncertain ? 'both' : mark.stale ? 'stale' : mark.uncertain ? 'uncertain' : 'solid'];
+  return dashes[mark.stale ? 'stale' : 'solid'];
 }
 
 // The convex hull of points of the screen, in order round it: the outline of a frustum as drawn.

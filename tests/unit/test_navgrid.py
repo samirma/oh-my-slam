@@ -455,10 +455,9 @@ def test_a_thin_open_leaf_seen_from_a_few_views_stays_occupied(thickness: float)
     assert door[0].leaf["object_id"] == 5 and not door[0].leaf["intrudes"]
 
 
-def test_the_floor_is_the_surface_the_robot_stands_on() -> None:
-    """An arm on a worktop (top at z 0, priors' origin) looking down past its edge at the room
-    floor 1.1 m below: named by the map's floor (near 0) the worktop is the floor; without,
-    the lowest large plane. A base on the floor: the floor either way."""
+def test_the_volume_s_own_floor_is_its_lowest_large_plane() -> None:
+    """An arm on a worktop looking down past its edge at the room floor 1.1 m below: that floor.
+    A base on the floor: the floor."""
     s = rooms.Scene()
     s.add((-3.0, -3.0, -1.15), (3.0, 3.0, -1.1))  # the room floor
     s.add((-0.5, -0.5, -1.1), (0.5, 0.5, 0.0))  # the worktop
@@ -468,8 +467,6 @@ def test_the_floor_is_the_surface_the_robot_stands_on() -> None:
         d = s.depth(T)
         vol.integrate(f"a{i}", d, rooms.K640, T, d > 0)
     assert vol.estimate_floor(0.45) == pytest.approx(-1.1, abs=0.02)
-    assert vol.estimate_floor(0.45, 0.02) == pytest.approx(0.0, abs=0.02)
-    assert vol.estimate_floor(0.45, 0.5) == 0.5  # no plane there: as named
     base = ng.Volume()
     scene = rooms.two_rooms()
     for i, yaw in enumerate(range(0, 360, 60)):
@@ -477,7 +474,6 @@ def test_the_floor_is_the_surface_the_robot_stands_on() -> None:
         d = scene.depth(T)
         base.integrate(f"b{i}", d, rooms.K640, T, d > 0)
     assert base.estimate_floor(0.25) == pytest.approx(0.0, abs=0.01)
-    assert base.estimate_floor(0.25, 0.06) == pytest.approx(0.0, abs=0.01)
 
 
 @pytest.mark.parametrize("height", [1.0, 0.25])

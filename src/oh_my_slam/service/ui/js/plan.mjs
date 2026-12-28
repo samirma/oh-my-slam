@@ -558,7 +558,7 @@ export class PlanView {
   }
 
   // A camera: its frustum seen from above (ui.md §15), every edge projected on map x, y, dashed when
-  // stale or `kept_at_prior`; a second image rectangle beyond when selected; its name, and, asked
+  // stale; a second image rectangle beyond when selected; its name, and, asked
   // for, the circle of its sigma. Only the lines' width, their dashes and the name are in pixels.
   drawCamera(ctx, camera) {
     const { camera: lens, pose: { T, sigmaPos } } = camera;

@@ -1,4 +1,4 @@
-"""The floor of a map with neither priors nor a camera height (map.md §6 ``floor_z_m``): the
+"""The floor of a map without a camera height (map.md §6 ``floor_z_m``): the
 surface the cameras' carrier stands on, the lowest large horizontal plane at most the furniture
 step below the nearest one. Before, it was the lowest large plane: images looking down at a river
 moved the floor of a square 10 m down."""
@@ -47,12 +47,10 @@ ROOM = _plane(-1.2, (-2.0, 3.0), (-2.0, 3.0), 8_000, 5)
 
 def _map(root: Path, floor_prev: float | None = None) -> AnchoredMap:
     m = AnchoredMap(root)
-    m.created_with = "none"
     for i, at in enumerate(CAMERAS):
         T = np.eye(4)
         T[:3, 3] = at
-        m.keyframes.append(an.Keyframe(f"k{i:06d}", f"f{i}", "cam", K, T, 0.05, 1.0, "fused",
-                                       None, "mono"))
+        m.keyframes.append(an.Keyframe(f"k{i:06d}", f"f{i}", "cam", K, T, 0.05, 1.0, "mono"))
     m.floor_prev = floor_prev
     return m
 

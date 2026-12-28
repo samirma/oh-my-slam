@@ -4,23 +4,21 @@ fit, and the rival hypothesis that makes it ambiguous.
 The map side is a ``Index`` of keyframes: their SIFT keypoints and descriptors (``extract``), the
 map-frame point of every keypoint that has a stored depth (``keyframe_points``), their poses and
 sigmas. A frame is matched to the keyframes (all of them up to ``MATCH_ALL``; else the
-``TOP_K`` with most nearest-neighbour votes, plus those near its prior), ratio test
-``RATIO``. Then:
+``TOP_K`` with most nearest-neighbour votes), ratio test ``RATIO``. Then:
 
 * **2-D/3-D fit.** Its keypoints matched to keyframe points give a RANSAC PnP
   (``PX_THRESHOLD`` px at 640 px of width) refined on the inliers. Its covariance is the
   Gauss-Newton one, ``s^2 (J^T J)^-1`` over the inliers' reprojection residuals (``s`` their RMS,
   at least ``MIN_PX_SIGMA``), for the rotation and the camera centre; ``sigma_pos_m`` and
   ``sigma_rot_deg`` are the square roots of their traces (the 3-D RMS), calibrated from the
-  images alone (api.md §6 "Locate sigmas": ``mapping.sigmas.calibrated`` with trust class
-  ``none``, the noise floor of depth keyframes or not; the prior never changes them). Combined
-  with the matched keyframes' own map sigmas only when ``sigmas.locate_map_sigma`` is on
-  (``OH_MY_SLAM_LOCATE_MAP_SIGMA``, off by default).
+  images alone (api.md §6 "Locate sigmas": ``mapping.sigmas.calibrated``, the noise floor of
+  depth keyframes or not). Combined with the matched keyframes' own map sigmas only when
+  ``sigmas.locate_map_sigma`` is on (``OH_MY_SLAM_LOCATE_MAP_SIGMA``, off by default).
 * **Turn fit.** Without enough of those, a frame whose matched keyframes were taken from one spot
   (centres within ``ONE_SPOT_REL`` of their depth, or ``ONE_SPOT_M``) is placed at their centre with
   the rotation that turns its rays onto theirs (``locate.turn_ransac``). Its sigmas take the
   weak-consensus minimum below ``LOW_RATIO`` too, as a point fit's.
-* **Reference scale** (api.md §6, oms/2.12; ``reference_scale``). A pose resting on points
+* **Reference scale** (api.md §6; ``reference_scale``). A pose resting on points
   lifted from stored depth (``Keyframe.lifted``: not triangulated, nor rescaled to triangulated
   points) holds that depth's scale error: its position sigma is hypot(σ_rel, s × d), s the mean
   over its inliers of their keyframe's depth scale sigma (``Keyframe.scale_sigma_rel``; 0 for a
@@ -29,23 +27,19 @@ sigmas. A frame is matched to the keyframes (all of them up to ``MATCH_ALL``; el
   ``RIVAL_KEYFRAMES`` keyframes with most correspondences alone, one on each of the
   ``RIVAL_PLACES`` places the matched keyframes were taken from (``places``), one on each of the
   ``RIVAL_GROUPS`` groups of reference keyframes (``reference_groups``: taken together and looking
-  alike), each on its own correspondences, so that one biased group meets the others (api.md §6,
-  oms/2.12), and one on the keyframes near the prior; a degenerate solve (``plausible``) is none.
+  alike), each on its own correspondences, so that one biased group meets the others (api.md §6);
+  a degenerate solve (``plausible``) is none.
   A hypothesis's support is its inliers over the best hypothesis's; it is supported at
   ``SUPPORT_MIN`` (``choose``).
-* **The reported pose.** With a prior, the supported hypothesis nearest it (``sigmas.distance``)
-  among those within the combined bound ``K_SIGMA`` × sqrt(σ_prior² + σ_hypothesis²), position
-  and rotation separately, σ_hypothesis each hypothesis's own calibrated sigma
-  (``sigmas.conflicts``); none there is ``prior_conflict``. Without a prior, the
-  best-supported, preferring those at the camera's expected height. Its sigmas are its own fit's
-  only, never the spread of its rivals.
-* **Floor points** (api.md §6, oms/2.13; ``floor_points``). With a map floor (``Index.floor``),
+* **The reported pose.** The best-supported hypothesis, preferring those at the camera's expected
+  height. Its sigmas are its own fit's only, never the spread of its rivals.
+* **Floor points** (api.md §6; ``floor_points``). With a map floor (``Index.floor``),
   a correspondence whose map point lies within the floor band of it is a floor point: the
   hypotheses also hold a fit on the off-floor correspondences alone (tried too when the pooled
   solve on every correspondence fails, then the first hypothesis), and only one with
   ``MIN_INLIERS`` off-floor inliers (``standing``) can be reported; a floor-dominated one stays
   a rival. None standing is no pose (``no_overlap``).
-* **Query depth** (api.md §6, oms/2.17; ``depth_verdicts``). A frame that sends a depth image
+* **Query depth** (api.md §6; ``depth_verdicts``). A frame that sends a depth image
   (``Query.depth``) has each hypothesis tested against the sensor depth of its references
   (``Keyframe.sensor``) with registration's depth confirmation (map.md §1 "Depth agreement",
   ``anchored.depth_counts``): the reference carrying a depth image that holds most of the
@@ -78,7 +72,6 @@ from oh_my_slam.core.constants import (
     REGISTRATION_MIN,
 )
 from oh_my_slam.mapping import sigmas
-from oh_my_slam.mapping.anchor import DEFAULT_SIGMA_POS_M, DEFAULT_SIGMA_ROT_DEG
 from oh_my_slam.mapping.anchored import (
     DEPTH_CONFIRM_AGREEMENT,
     MIN_AGREEING,
@@ -98,8 +91,6 @@ RATIO = 0.8
 MATCH_ALL = 24
 TOP_K = 12
 VOTE_DIST = 230.0  # SIFT L2 distance of a nearest neighbour that votes
-PRIOR_RADIUS_M = 1.0
-PRIOR_KEYFRAMES = 6
 MIN_PAIR_MATCHES = 8
 MIN_INLIERS = REGISTRATION_MIN
 PX_THRESHOLD = 4.0
@@ -127,17 +118,17 @@ PIXEL_SIGMA = 1.0  # a keypoint's pixel noise at 640 px
 HUBER_SIGMAS = 2.0
 REFINE_ITERATIONS = 8
 BEHIND_SIGMAS = 1e3
-# reference groups (api.md §6 "Ambiguity", oms/2.12): the matched keyframes taken within GROUP_M of
+# reference groups (api.md §6 "Ambiguity"): the matched keyframes taken within GROUP_M of
 # a group's first keyframe and looking within GROUP_DEG of it are one group of references; each
-# group with GROUP_MIN_POINTS correspondences or more, at most RIVAL_GROUPS of them, is solved on its
-# own correspondences
+# group with GROUP_MIN_POINTS correspondences or more, at most RIVAL_GROUPS of them, is solved on
+# its own correspondences
 GROUP_M = 0.5
 GROUP_DEG = 30.0
 GROUP_MIN_POINTS = 2 * MIN_INLIERS
 RIVAL_GROUPS = 4
-SENSOR_SIDE = 160  # a keyframe's sensor depth kept for the query depth test (oms/2.17)
+SENSOR_SIDE = 160  # a keyframe's sensor depth kept for the query depth test
 # a confirmed hypothesis whose depth agreement is this far below the best confirmed one's is
-# refused (oms/2.17, README "Locate": tiled-wall twins 0.90-0.93 against 1.00)
+# refused (README "Locate": tiled-wall twins 0.90-0.93 against 1.00)
 DEPTH_AGREEMENT_MARGIN = 0.05
 
 
@@ -248,17 +239,14 @@ class Keyframe:
     sigma_rot_deg: float = 0.0
     depth: bool = False  # its points come from a depth image (the calibration's data kind)
     height_sigma_m: float | None = None  # the camera height sigma its update frame carried
-    # its images confirmed its pose (``pose_state`` not ``kept_at_prior``): only such a
-    # reference's ``sigma_pos_m`` counts for ``z_sigma`` (api.md §6 step 3, P17)
-    registered: bool = True
-    # the relative sigma of its stored depth's scale (api.md §6 "Reference scale", oms/2.12): the
+    # the relative sigma of its stored depth's scale (api.md §6 "Reference scale"): the
     # map's ``scale_sigma_rel``, or a monocular keyframe's own; 0: none known
     scale_sigma_rel: float = 0.0
     # per keypoint, whether its point is lifted from that depth as it was stored (neither
     # triangulated nor rescaled to triangulated points, ``triangulated``); None: every point
     lifted: NDArray[np.bool_] | None = None
     # its sensor depth image in map metres on a reduced grid (0: none) and that grid's 3x3
-    # intrinsics: what a query's depth is tested against (api.md §6 "Query depth", oms/2.17);
+    # intrinsics: what a query's depth is tested against (api.md §6 "Query depth");
     # None for a monocular keyframe, or one whose depth is unused
     sensor: NDArray[np.float32] | None = None
     sensor_K: Array | None = None
@@ -283,7 +271,7 @@ class Keyframe:
 @dataclass
 class Index:
     keyframes: list[Keyframe]
-    # the map's floor (its height and sigma; api.md §6 "Floor points", oms/2.13): its
+    # the map's floor (its height and sigma; api.md §6 "Floor points"): its
     # floor points never place a frame alone; None without a map floor
     floor: tuple[float, float] | None = None
     # the relative sigma of the map's measured depth scale that widens a floor point's band
@@ -434,13 +422,6 @@ class Query:
     K: Array
     width: int
     height: int
-    prior: Array | None = None  # T_map_cam
-    # a prior's sigmas: its own, else its trust's defaults (``anchor.prior_sigmas``)
-    prior_sigma_pos_m: float = DEFAULT_SIGMA_POS_M
-    prior_sigma_rot_deg: float = DEFAULT_SIGMA_ROT_DEG
-    # its ``sigma_tilt_deg`` (map.md §1 "Prior rotation sigma", oms/2.4): pitch and roll by it,
-    # yaw by ``prior_sigma_rot_deg``; None: all three by the latter
-    prior_sigma_tilt_deg: float | None = None
     camera_z: float | None = None  # expected map z of the camera (floor + height above it)
     # height_sigma (api.md §6, ``z_sigma``): the frame's own when ``camera_z_sigma_given``, else
     # the answer's reference keyframes', else this one (the README default)
@@ -450,7 +431,7 @@ class Query:
     # height disagreement joins its position sigma and ranks it (``height_consistent``)
     height_scale: bool = False
     # its own depth image in metres on its pixels (``K``; 0: no value, ignored pixels have none):
-    # every hypothesis is tested against its references' sensor depth (oms/2.17); None: none sent
+    # every hypothesis is tested against its references' sensor depth; None: none sent
     depth: NDArray[np.float32] | None = None
 
 
@@ -469,15 +450,14 @@ class Outcome:
     inlier_ratio: float | None = None
     inliers: int = 0
     ambiguity: dict[str, Any] | None = None
-    consistent_with_prior: bool | None = None
     method: str = ""
-    reason: str | None = None  # "prior_conflict": no supported hypothesis agrees with the prior
+    reason: str | None = None  # "depth_inconsistent": its own depth refused every hypothesis
     rivals: list[dict[str, Any]] = field(default_factory=list)  # strongest first
     height_sigma_m: float | None = None  # the height_sigma its height test used (``z_sigma``)
-    # the share of its inliers that are floor points (api.md §6, oms/2.13); None without a
+    # the share of its inliers that are floor points (api.md §6); None without a
     # points fit or a map floor
     floor_share: float | None = None
-    # with a query depth (oms/2.17): the distinct hypotheses it refused, and the reported pose's
+    # with a query depth: the distinct hypotheses it refused, and the reported pose's
     # verdict, "confirmed" or "untested" (None: no pose)
     depth_refused: int = 0
     depth_pose: str | None = None
@@ -500,12 +480,13 @@ def _matches(q: Query, kf: Keyframe) -> NDArray[np.int64]:
     return np.array(out, np.int64).reshape(-1, 2)
 
 
-# Keyframe points from the keyframes' own geometry: each keyframe's keypoints are matched to those of
-# its TRIANGULATE_NEIGHBOURS nearest keyframes whose baseline is at least TRIANGULATE_BASELINE_REL of
-# its scene depth (optical axes within TRIANGULATE_MAX_ANGLE_DEG), triangulated with the stored poses,
-# and kept when both reprojections are within TRIANGULATE_PX (at 640 px) and the rays meet at
-# TRIANGULATE_MIN_RAY_DEG or more. Those points agree with the keyframe poses; the depth points of
-# the other keypoints are scaled to them (median ratio over at least DEPTH_SCALE_MIN_POINTS).
+# Keyframe points from the keyframes' own geometry: each keyframe's keypoints are matched to those
+# of its TRIANGULATE_NEIGHBOURS nearest keyframes whose baseline is at least
+# TRIANGULATE_BASELINE_REL of its scene depth (optical axes within TRIANGULATE_MAX_ANGLE_DEG),
+# triangulated with the stored poses, and kept when both reprojections are within TRIANGULATE_PX (at
+# 640 px) and the rays meet at TRIANGULATE_MIN_RAY_DEG or more. Those points agree with the keyframe
+# poses; the depth points of the other keypoints are scaled to them (median ratio over at least
+# DEPTH_SCALE_MIN_POINTS).
 TRIANGULATE_NEIGHBOURS = 4
 TRIANGULATE_BASELINE_REL = 0.05
 TRIANGULATE_MAX_ANGLE_DEG = 60.0
@@ -610,27 +591,9 @@ def candidates(q: Query, index: Index) -> list[int]:
     """The keyframes to match."""
     n = len(index.keyframes)
     if n <= MATCH_ALL:
-        chosen = list(range(n))
-    else:
-        votes = index.votes(q.desc)
-        chosen = [int(i) for i in np.argsort(-votes, kind="stable")[:TOP_K] if votes[i] > 0]
-    for i in near_prior(q, index)[:PRIOR_KEYFRAMES]:
-        if i not in chosen:
-            chosen.append(i)
-    return chosen
-
-
-def near_prior(q: Query, index: Index) -> list[int]:
-    """The keyframes near the frame's prior, nearest first: within max(``PRIOR_RADIUS_M``,
-    ``K_SIGMA`` sigmas + 0.5 m), not looking against it; none without a prior."""
-    if q.prior is None:
-        return []
-    C = q.prior[:3, 3]
-    radius = max(PRIOR_RADIUS_M, K_SIGMA * q.prior_sigma_pos_m + 0.5)
-    near = sorted((float(np.linalg.norm(k.centre - C)), i) for i, k in enumerate(index.keyframes)
-                  if float(np.linalg.norm(k.centre - C)) <= radius
-                  and float(k.T[:3, 2] @ q.prior[:3, 2]) > -0.2)
-    return [i for _, i in near]
+        return list(range(n))
+    votes = index.votes(q.desc)
+    return [int(i) for i in np.argsort(-votes, kind="stable")[:TOP_K] if votes[i] > 0]
 
 
 def places(per_kf: Sequence[tuple[int, int]], index: Index) -> list[list[int]]:
@@ -654,7 +617,7 @@ def places(per_kf: Sequence[tuple[int, int]], index: Index) -> list[list[int]]:
 
 def reference_groups(per_kf: Sequence[tuple[int, int]], index: Index) -> list[list[int]]:
     """The matched keyframes (``(correspondences, keyframe)``) as groups of references (api.md
-    §6 "Ambiguity", oms/2.12): each, best-matched first, joins the first group whose first
+    §6 "Ambiguity"): each, best-matched first, joins the first group whose first
     keyframe was taken within ``GROUP_M`` of it and looks within ``GROUP_DEG`` of its direction,
     else starts one. The groups of at least ``GROUP_MIN_POINTS`` correspondences, most first, at
     most ``RIVAL_GROUPS``; none when fewer than two (the pooled fit is the one group's)."""
@@ -674,37 +637,14 @@ def reference_groups(per_kf: Sequence[tuple[int, int]], index: Index) -> list[li
 
 
 def reference_scale(T: Array, xyz: Array, srel: Array, mask: NDArray[np.bool_]) -> float:
-    """The reference depth's scale error of a pose ``T`` (api.md §6 "Reference scale",
-    oms/2.12), in metres: s × d, s the mean over its inlier correspondences (``mask``) of the
-    scale sigma of the depth their points came from (``srel``: 0 for a triangulated point), d the
-    median distance from the camera to those points; 0 without inliers."""
+    """The reference depth's scale error of a pose ``T`` (api.md §6 "Reference scale"), in metres: s
+    × d, s the mean over its inlier correspondences (``mask``) of the scale sigma of the depth their
+    points came from (``srel``: 0 for a triangulated point), d the median distance from the camera
+    to those points; 0 without inliers."""
     if not mask.any():
         return 0.0
     d = float(np.median(np.linalg.norm(xyz[mask] - T[:3, 3], axis=1)))
     return float(np.mean(srel[mask])) * d
-
-
-def prior_distance(q: Query, T: Array, sig: tuple[float, float] = (0.0, 0.0)) -> float:
-    """How far a pose of calibrated sigmas ``sig`` lies from the frame's prior, over the
-    combined prior and hypothesis sigmas (``sigmas.distance``); 0 without a prior."""
-    if q.prior is None:
-        return 0.0
-    dp, dr = pose_distance(T, q.prior)
-    return sigmas.distance(dp, dr, (q.prior_sigma_pos_m, q.prior_sigma_rot_deg), sig,
-                           sigmas.tilt_of(T[:3, :3], q.prior[:3, :3], q.prior_sigma_tilt_deg))
-
-
-def within_prior(q: Query, T: Array, sig: tuple[float, float] = (0.0, 0.0),
-                 position: bool = True) -> bool:
-    """Whether a pose of calibrated sigmas ``sig`` lies within the conflict bound of the prior
-    (``sigmas.conflicts``: ``K_SIGMA`` × sqrt(σ_prior² + σ_hypothesis²), position and rotation
-    each; only the rotation without ``position``); True without a prior."""
-    if q.prior is None:
-        return True
-    dp, dr = pose_distance(T, q.prior)
-    return not sigmas.conflicts(dp, dr, (q.prior_sigma_pos_m, q.prior_sigma_rot_deg), sig,
-                                position, sigmas.tilt_of(T[:3, :3], q.prior[:3, :3],
-                                                         q.prior_sigma_tilt_deg))
 
 
 def _height_ok(q: Query, T: Array, zs: float | None = None) -> bool:
@@ -715,11 +655,11 @@ def _height_ok(q: Query, T: Array, zs: float | None = None) -> bool:
 
 
 def z_sigma(q: Query, refs: Sequence[float | None], pos: Sequence[float] = ()) -> float:
-    """A located pose's height_sigma (api.md §6, oms/2.2 P15), in this order: the frame's own
+    """A located pose's height_sigma (api.md §6), in this order: the frame's own
     ``height_sigma_m`` (``Query.camera_z_sigma`` when ``camera_z_sigma_given``); else the median
     ``height_sigma_m`` the answer's reference keyframes carried when they were sent (``refs``);
-    else the median ``sigma_pos_m`` / √3 of the registered (image-confirmed) ones (``pos``,
-    those above zero; kept references skipped by the caller, P17); else the README default (``Query.camera_z_sigma``, ``DEFAULT_HEIGHT_SIGMA_M``)."""
+    else the median ``sigma_pos_m`` / √3 of those keyframes (``pos``, those above zero); else the
+    README default (``Query.camera_z_sigma``, ``DEFAULT_HEIGHT_SIGMA_M``)."""
     if q.camera_z_sigma_given:
         return q.camera_z_sigma
     got = [float(r) for r in refs if r is not None]
@@ -732,11 +672,9 @@ def z_sigma(q: Query, refs: Sequence[float | None], pos: Sequence[float] = ()) -
 
 
 def _ref_z_sigma(q: Query, used: NDArray[np.int64], index: Index) -> float:
-    """``z_sigma`` over the keyframes ``used`` (indices: the answer's references); step 3 over
-    the registered ones only (a kept reference's pose is its prior's, P17)."""
+    """``z_sigma`` over the keyframes ``used`` (indices: the answer's references)."""
     kfs = [index.keyframes[int(i)] for i in np.unique(used)]
-    return z_sigma(q, [k.height_sigma_m for k in kfs],
-                   [k.sigma_pos_m for k in kfs if k.registered])
+    return z_sigma(q, [k.height_sigma_m for k in kfs], [k.sigma_pos_m for k in kfs])
 
 
 def height_consistent(q: Query, T: Array, sigma_pos_m: float, zs: float | None = None
@@ -762,40 +700,30 @@ def height_sigma(q: Query, T: Array, sigma_pos_m: float) -> float:
 
 def choose(q: Query, poses: Sequence[Array], inliers: Sequence[int],
            sig: Sequence[tuple[float, float]] | None = None,
-           zs: Sequence[float] | None = None) -> int | None:
+           zs: Sequence[float] | None = None) -> int:
     """The hypothesis to report among ``poses`` (their inlier counts ``inliers``, their
-    calibrated sigmas ``sig``, their height_sigmas ``zs``, ``z_sigma``): only those with support (inliers over the best's) at least
-    ``SUPPORT_MIN`` compete. With a prior, the one nearest the prior (``prior_distance``) among
-    those within the combined conflict bound (``within_prior``), None when none is
-    (``prior_conflict``); without one, the best-supported, preferring those that agree with the
-    camera's expected height."""
+    calibrated sigmas ``sig``, their height_sigmas ``zs``, ``z_sigma``): of those with support
+    (inliers over the best's) at least ``SUPPORT_MIN``, the best-supported, preferring those that
+    agree with the camera's expected height."""
     best = max(inliers)
     sg = list(sig) if sig is not None else [(0.0, 0.0)] * len(poses)
     sup = [k for k in range(len(poses)) if inliers[k] >= SUPPORT_MIN * best]
     # with a camera-height scale, a height-inconsistent pose ranks below any consistent one
     z = list(zs) if zs is not None else [q.camera_z_sigma] * len(poses)
     off = [height_consistent(q, poses[k], sg[k][0], z[k]) is False for k in range(len(poses))]
-    if q.prior is not None:
-        near = [k for k in sup if within_prior(q, poses[k], sg[k])]
-        if not near:
-            return None
-        return min(near, key=lambda k: (off[k], prior_distance(q, poses[k], sg[k]),
-                                        -inliers[k], k))
     if any(off):
         sup = [k for k in sup if not off[k]] or sup
     level = [k for k in sup if _height_ok(q, poses[k], z[k])]
     return max(level or sup, key=lambda k: (inliers[k], -k))
 
 
-def rivals_of(T: Array, poses: Sequence[Array], inliers: Sequence[int], best: int,
-              outside: Sequence[bool] | None = None) -> list[dict[str, Any]]:
+def rivals_of(T: Array, poses: Sequence[Array], inliers: Sequence[int], best: int
+              ) -> list[dict[str, Any]]:
     """The supported rivals of the reported pose ``T`` (api.md §6), strongest first: the
     hypotheses farther than ``RIVAL_POS_M`` or ``RIVAL_ROT_DEG`` from it with support (inliers
     over ``best``, the best hypothesis's) at least ``SUPPORT_MIN``, whatever else their inliers
     explain. Hypotheses within that distance of a stronger rival are that rival again (the same
-    solve from other keyframes) and are listed once. With ``outside`` (a frame with a prior:
-    per hypothesis, whether it lies outside the prior's conflict bound, ``outside_prior``) each
-    entry says so (api.md §6, oms/2.17)."""
+    solve from other keyframes) and are listed once."""
     out: list[dict[str, Any]] = []
     kept: list[Array] = []
     for k in sorted(range(len(poses)), key=lambda k: (-inliers[k], k)):
@@ -809,20 +737,7 @@ def rivals_of(T: Array, poses: Sequence[Array], inliers: Sequence[int], best: in
         kept.append(poses[k])
         out.append({"pos_m": round(dp, 4), "rot_deg": round(dr, 3),
                     "support": round(min(inliers[k] / best, 1.0), 4)})
-        if outside is not None:
-            out[-1]["outside_prior"] = bool(outside[k])
     return out
-
-
-def outside_prior(q: Query, poses: Sequence[Array], sig: Sequence[tuple[float, float]]
-                  ) -> list[bool] | None:
-    """Per hypothesis (its calibrated sigmas ``sig``), whether it lies outside the frame's
-    prior's conflict bound (``within_prior``: ``K_SIGMA`` x sqrt(σ_prior² + σ_hypothesis²),
-    position and rotation each, the bound of api.md §4 "Choosing a status"); None without a
-    prior (api.md §6 ``rivals[].outside_prior``, oms/2.17)."""
-    if q.prior is None:
-        return None
-    return [not within_prior(q, T, s) for T, s in zip(poses, sig, strict=True)]
 
 
 def _same_pose(A: Array, B: Array) -> bool:
@@ -859,7 +774,7 @@ def locate(q: Query, index: Index) -> Outcome:
         kf_l.append(np.full(int(ok.sum()), i))
         # the scale sigma of the depth each point came from (0: triangulated)
         s_l.append(np.where(kf.lifted_mask()[m[ok, 1]], kf.scale_sigma_rel, 0.0))
-        # a floor point's height sigma (oms/2.13): its depth's relative sigma times the
+        # a floor point's height sigma: its depth's relative sigma times the
         # keyframe camera's height above the floor
         if index.floor is not None:
             h = abs(float(kf.centre[2]) - index.floor[0])
@@ -879,7 +794,7 @@ def locate(q: Query, index: Index) -> Outcome:
         mask = inliers_of(T, q.K, uv, xyz, px)
         return Hypothesis(T, int(np.unique(iq[mask]).size), mask)
 
-    # floor points (api.md §6 "Floor points", oms/2.13): a pose needs MIN_INLIERS off them
+    # floor points (api.md §6 "Floor points"): a pose needs MIN_INLIERS off them
     on_floor = floor_points(xyz, index.floor, np.concatenate(h_l) if h_l else 0.0)
 
     def standing(h: Hypothesis) -> bool:
@@ -889,7 +804,7 @@ def locate(q: Query, index: Index) -> Outcome:
     first = hypothesis(pooled[0]) if pooled is not None else None
     alone = bool(on_floor.any())  # the fit on the off-floor correspondences alone is still to do
     if (first is None or first.inliers < MIN_INLIERS) and alone:
-        # a failed pooled solve still leaves the off-floor fit as a hypothesis (oms/2.13)
+        # a failed pooled solve still leaves the off-floor fit as a hypothesis
         alone = False
         got = pnp(uv[~on_floor], xyz[~on_floor], q.K, px)
         first = hypothesis(got[0]) if got is not None else None
@@ -898,12 +813,9 @@ def locate(q: Query, index: Index) -> Outcome:
         subsets = [~hyps[0].mask]  # the second fit
         subsets += [kfs == i for _, i in sorted(per_kf, reverse=True)[:RIVAL_KEYFRAMES]]
         subsets += [np.isin(kfs, g) for g in places(per_kf, index)[:RIVAL_PLACES]]
-        # separate groups of references, each on its own correspondences (oms/2.12)
+        # separate groups of references, each on its own correspondences
         subsets += [np.isin(kfs, g) for g in reference_groups(per_kf, index)]
-        near = near_prior(q, index)
-        if near:
-            subsets.append(np.isin(kfs, near))
-        if alone:  # the fit on the off-floor correspondences alone (oms/2.13)
+        if alone:  # the fit on the off-floor correspondences alone
             subsets.append(~on_floor)
         for seed, sel in enumerate(subsets, 1):
             got = pnp(uv[sel], xyz[sel], q.K, px, seed=seed) if sel.any() else None
@@ -911,7 +823,7 @@ def locate(q: Query, index: Index) -> Outcome:
                 hyps.append(hypothesis(got[0]))
         # a degenerate solve is no hypothesis (a wrong pose is worse than none)
         hyps = [h for h in hyps if plausible(h, kfs, index)]
-        # one the query's own depth contradicts is none either (oms/2.17)
+        # one the query's own depth contradicts is none either
         verdicts = depth_verdicts(q, hyps, kfs, index)
         refused = [h.T for h, v in zip(hyps, verdicts, strict=True) if v == REFUSED]
         out.depth_refused = distinct(refused)
@@ -920,36 +832,27 @@ def locate(q: Query, index: Index) -> Outcome:
         if not hyps and refused:
             out.reason = "depth_inconsistent"
             return out
-        # each hypothesis's own image-only calibrated sigmas: the conflict bound's (api.md §4)
-        every = [_sigmas(h, q, uv, xyz, iq, None, _keyframe_sigmas(h, kfs, index),
-                         _on_depth(h, kfs, index), srel) for h in hyps]
-        # only a hypothesis standing off the floor, or one on the floor that only confirms the
-        # prior, can be reported (oms/2.13); a floor-dominated one stays a rival
-        keep = [j for j, h in enumerate(hyps) if standing(h) or confirms(q, h.T, every[j])]
+        # only a hypothesis standing off the floor can be reported; a floor-dominated one stays a
+        # rival
+        keep = [j for j, h in enumerate(hyps) if standing(h)]
         if not keep:
             return out
         cands = [hyps[j] for j in keep]
-        sig = [every[j] for j in keep]
+        sig = [_sigmas(h, q, uv, xyz, iq, None, _keyframe_sigmas(h, kfs, index),
+                       _on_depth(h, kfs, index), srel) for h in cands]
         cand_verdicts = [verdicts[j] for j in keep]
         zs = [_ref_z_sigma(q, kfs[h.mask], index) for h in cands]
         k = choose(q, [h.T for h in cands], [h.inliers for h in cands], sig, zs)
-        if k is None:
-            out.reason = "prior_conflict"
-            return out
         origin = np.array([index.keyframes[int(i)].centre for i in kfs]).reshape(-1, 3)
         main, cov = _refined(hypothesis(_refine(cands[k], q.K, uv, xyz, iq)), hypothesis, q, uv,
                              xyz, origin, px)
         sp, sr = _sigmas(main, q, uv, xyz, iq, cov, _keyframe_sigmas(main, kfs, index),
                          _on_depth(main, kfs, index), srel)
-        # the refinement left the prior, or the off-floor points: as it was
-        if not within_prior(q, main.T, (sp, sr)) or not (standing(main)
-                                                         or confirms(q, main.T, (sp, sr))):
+        if not standing(main):  # the refinement left the off-floor points: as it was
             main, (sp, sr) = cands[k], sig[k]
-        rest = [j for j, h in enumerate(hyps) if h is not cands[k]]
-        others = [hyps[j] for j in rest]
+        others = [h for h in hyps if h is not cands[k]]
         best = max([main.inliers, *(h.inliers for h in others)])
-        out.rivals = rivals_of(main.T, [h.T for h in others], [h.inliers for h in others], best,
-                               outside_prior(q, [h.T for h in others], [every[j] for j in rest]))
+        out.rivals = rivals_of(main.T, [h.T for h in others], [h.inliers for h in others], best)
         out.inliers = main.inliers
         out.inlier_ratio = round(main.inliers / int(np.unique(iq).size), 4)
         out.method = "points"
@@ -963,12 +866,13 @@ def locate(q: Query, index: Index) -> Outcome:
         kps = np.unique(iq[main.mask]).size
         out.floor_share = None if index.floor is None or not kps \
             else round(np.unique(iq[main.mask & on_floor]).size / kps, 4)
-        return _finish(q, out)
+        out.ambiguity = ambiguity(out.rivals)
+        return out
     if ray_q:
         turned = _turn(q, index, np.concatenate(ray_q), np.concatenate(ray_k),
                        np.concatenate(ray_kf))
         if turned is not None:
-            # a turn fit stands at its keyframes' own centre: no depth test (oms/2.17)
+            # a turn fit stands at its keyframes' own centre: no depth test
             turned.depth_pose = None if q.depth is None else UNTESTED
             return turned
     return out
@@ -996,7 +900,7 @@ def _pair_counts(T: Array, q: Query, k: Keyframe) -> tuple[DepthCounts, DepthCou
 def depth_verdict(q: Query, h: Hypothesis, kfs: NDArray[np.int64], index: Index
                   ) -> tuple[str, int | None]:
     """A hypothesis tested against its references' sensor depth with the query's own (api.md §6
-    "Query depth", oms/2.17): the references carrying a depth image (``Keyframe.sensor``) that
+    "Query depth"): the references carrying a depth image (``Keyframe.sensor``) that
     hold at least ``MIN_INLIERS`` of its inliers, most first (ties: the lowest index), as the
     registration gate takes them (map.md §2 step 2). The first whose pair with the query at the
     hypothesis passes both ways (``DepthCounts.passes``) confirms it, the first one failing in
@@ -1054,19 +958,9 @@ def distinct(poses: Sequence[Array]) -> int:
     return len(kept)
 
 
-def confirms(q: Query, T: Array, sig: tuple[float, float]) -> bool:
-    """Whether a hypothesis resting on floor points only confirms the frame's prior (api.md §6
-    "Floor points", oms/2.13): its position within min(the prior's position sigma, ``K_SIGMA`` ×
-    its own position sigma ``sig``) of the prior's. False without a prior."""
-    if q.prior is None:
-        return False
-    d = float(np.linalg.norm(T[:3, 3] - q.prior[:3, 3]))
-    return d <= min(q.prior_sigma_pos_m, K_SIGMA * sig[0])
-
-
 def floor_points(xyz: Array, floor: tuple[float, float] | None, point_sigma: Any = 0.0
                  ) -> NDArray[np.bool_]:
-    """Which correspondences' map points are floor points (api.md §6 "Floor points", oms/2.13):
+    """Which correspondences' map points are floor points (api.md §6 "Floor points"):
     within the floor band of the map floor ``floor`` (height, sigma), max(``FLOOR_BAND_MIN_M``,
     ``FLOOR_BAND_SIGMAS`` × hypot(the floor's sigma, the point's height sigma ``point_sigma``));
     none without a floor."""
@@ -1076,13 +970,9 @@ def floor_points(xyz: Array, floor: tuple[float, float] | None, point_sigma: Any
     return np.asarray(np.abs(xyz[:, 2] - floor[0]) <= band, bool)
 
 
-def _finish(q: Query, o: Outcome) -> Outcome:
-    """A located outcome's prior agreement (true: ``choose`` keeps only poses within the
-    combined conflict bound) and its ambiguity, the strongest rival."""
-    o.consistent_with_prior = None if q.prior is None else True
-    o.ambiguity = None if not o.rivals else {k: v for k, v in o.rivals[0].items()
-                                             if k != "support"}
-    return o
+def ambiguity(rivals: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The strongest rival's distance from the reported pose (api.md §6); None without one."""
+    return {k: v for k, v in rivals[0].items() if k != "support"} if rivals else None
 
 
 def plausible(h: Hypothesis, kfs: NDArray[np.int64], index: Index) -> bool:
@@ -1228,13 +1118,12 @@ def _sigmas(h: Hypothesis, q: Query, uv: Array, xyz: Array, iq: NDArray[np.int64
             cov: Array | None, keyframes: tuple[float, float], depth: bool, srel: Array
             ) -> tuple[float, float]:
     """A hypothesis's own sigmas (``_fit``), calibrated from the images alone
-    (``sigmas.calibrated``, the data kind of ``depth`` and trust class ``none``; api.md §6
-    "Locate sigmas"), the position's with the reference depth's scale error (``srel`` per
-    correspondence, ``reference_scale``), then the matched keyframes' own map sigmas
-    (``keyframes``) in quadrature only while the deployment switch ``sigmas.locate_map_sigma``
-    is on: never the spread of its rivals, never changed by the prior."""
+    (``sigmas.calibrated``, the data kind of ``depth``; api.md §6 "Locate sigmas"), the position's
+    with the reference depth's scale error (``srel`` per correspondence, ``reference_scale``), then
+    the matched keyframes' own map sigmas (``keyframes``) in quadrature only while the deployment
+    switch ``sigmas.locate_map_sigma`` is on: never the spread of its rivals."""
     fit = _fit(h, q, uv, xyz, iq, cov)
-    sp, sr = sigmas.calibrated(fit[0], fit[1], depth, None)
+    sp, sr = sigmas.calibrated(fit[0], fit[1], depth)
     sp = math.hypot(sp, reference_scale(h.T, xyz, srel, h.mask))
     if sigmas.locate_map_sigma():
         sp, sr = math.hypot(sp, keyframes[0]), math.hypot(sr, keyframes[1])
@@ -1285,7 +1174,7 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     on_depth = bool(np.mean([index.keyframes[i].depth for i in used]) >= 0.5)
     # a rotation-only hypothesis takes the standpoint's position sigma (map.md §1), calibrated
     sp = sigmas.calibrated(math.hypot(spread, ONE_SPOT_REL * float(np.median(depth))), 0.0,
-                           on_depth, None)[0]
+                           on_depth)[0]
 
     def pose(R: Array) -> Array:
         T = np.eye(4)
@@ -1296,7 +1185,7 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     def rot_sigma(a: Array, b: Array, R: Array) -> float:
         ang = np.degrees(np.arccos(np.clip(np.sum((a @ R.T) * b, axis=1), -1.0, 1.0)))
         raw = math.sqrt(float(np.mean(ang ** 2)) + MIN_PX_SIGMA_DEG ** 2) * math.sqrt(2.0 / len(a))
-        return sigmas.calibrated(0.0, raw, on_depth, None)[1]
+        return sigmas.calibrated(0.0, raw, on_depth)[1]
 
     R = kabsch(a[inl], b[inl])
     # the hypotheses: this turn, and a second one on the rays it leaves (a twin view)
@@ -1313,8 +1202,6 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     zs = _ref_z_sigma(q, used, index)  # its references: the keyframes of the one spot
     k = choose(q, [h[0] for h in hyps], [h[1] for h in hyps], [(sp, h[2]) for h in hyps],
                [zs] * len(hyps))
-    if k is None:
-        return Outcome(reason="prior_conflict")
     T, nk, sr = hyps[k]
     ratio, rp = round(nk / len(a), 4), sp
     if ratio < LOW_RATIO:  # weak consensus (api.md §6): never millimetres, as for a point fit
@@ -1323,9 +1210,9 @@ def _turn(q: Query, index: Index, iq: NDArray[np.int64], uv_k: NDArray[Any],
     out = Outcome(T, round(rp, 4), round(sr, 3), ratio, nk, method="turn", height_sigma_m=zs)
     others = [h for j, h in enumerate(hyps) if j != k]
     out.rivals = rivals_of(T, [h[0] for h in others], [h[1] for h in others],
-                           max(h[1] for h in hyps),
-                           outside_prior(q, [h[0] for h in others], [(sp, h[2]) for h in others]))
-    return _finish(q, out)
+                           max(h[1] for h in hyps))
+    out.ambiguity = ambiguity(out.rivals)
+    return out
 
 
 MIN_PX_SIGMA_DEG = 0.05

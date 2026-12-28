@@ -15,25 +15,21 @@ import numpy as np
 from oh_my_slam.core.atomic import atomic_write_json
 
 WINDOW = 50
-# seconds (README "Expected durations"), measured on the serving machine (M3 Pro, 18 GB) with
-# the prior-first path at 640x480 (task_map frames with priors and monocular depth, objects
-# fused; ainex camera-only frames by MapAnything); the reads are placeholders until their
-# groups measure them
+# seconds (README "Expected durations"), measured on the serving machine (M3 Pro, 18 GB) at
+# 640x480, objects fused; ``registration_per_frame`` and the reads are placeholders until a
+# measurement replaces them
 DEFAULTS: dict[str, float] = {
     "registration_per_frame": 0.6,
-    "fusion_per_frame": 1.3,
+    "fusion_per_frame": 6.0,
     # a job's phases: the checks of every frame sent, MapAnything's registration of a
-    # camera-only frame, and what a job costs beyond its frames (clone, save, commit)
+    # monocular frame, and what a job costs beyond its frames (clone, save, commit)
     "checks_per_frame": 0.02,
     "registration_multiview_per_frame": 1.9,
     "job_overhead": 0.4,
-    # fusion per kept frame by class (``fusion_class``: the prior's trust class and the depth
-    # kind), its objects included: camera-only frames (MapAnything) fuse 5.8-11.2 s per frame,
-    # frames with priors 0.7-2.0 s (the client's measurements on 04c1815)
-    "fusion_per_frame_prior_depth": 1.0,
-    "fusion_per_frame_prior_mono": 1.6,
-    "fusion_per_frame_none_depth": 6.0,
-    "fusion_per_frame_none_mono": 8.5,
+    # fusion per kept frame by class (``fusion_class``), its objects included: the client
+    # measured 5.8-11.2 s
+    "fusion_per_frame_depth": 6.0,
+    "fusion_per_frame_mono": 8.5,
     # the commit and the state's derivation before it, per keyframe of the committed state
     # (they grow with the map)
     "commit_per_keyframe": 0.01,
@@ -42,10 +38,11 @@ DEFAULTS: dict[str, float] = {
     "grid_read": 0.5,
     "objects_read": 0.1,
 }
-def fusion_class(trusted: bool, depth: bool) -> str:
-    """A frame's fusion class: ``prior`` (metric or drifting) or ``none``, and ``depth`` (a
-    depth image) or ``mono``."""
-    return f"{'prior' if trusted else 'none'}_{'depth' if depth else 'mono'}"
+
+
+def fusion_class(depth: bool) -> str:
+    """A frame's fusion class: ``depth`` (with a depth image) or ``mono``."""
+    return "depth" if depth else "mono"
 
 
 class Timings:
@@ -89,12 +86,12 @@ class Timings:
                               "source": "default"}
         return out
 
-    def predict_update(self, frames: int, camera_only: int = 0,
+    def predict_update(self, frames: int, monocular: int = 0,
                        classes: dict[str, int] | None = None, keyframes: int = 0) -> float:
-        """Seconds an update of ``frames`` frames is expected to take, ``camera_only`` of them
+        """Seconds an update of ``frames`` frames is expected to take, ``monocular`` of them
         registered by MapAnything, all of them kept, ``classes`` their fusion classes, on a map
         of ``keyframes`` keyframes (``predict_phases``)."""
-        reg, fus = self.predict_phases(frames, frames - camera_only, camera_only, frames,
+        reg, fus = self.predict_phases(frames, frames - monocular, monocular, frames,
                                        classes, keyframes)
         return reg + fus
 

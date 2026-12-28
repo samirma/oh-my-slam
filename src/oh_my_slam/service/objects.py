@@ -7,7 +7,7 @@ shares) and keeps the answer (``CACHE`` among the state's derived files, and in 
 ``DerivedState.answer``), computed when the state is prepared, before its commit takes effect, so
 a read only returns it.
 
-Each record of a state whose label vocabulary holds client labels (map.md §5, oms/2.4) carries
+Each record of a state whose label vocabulary holds client labels (map.md §5) carries
 ``label_scores`` (``label_scores``): its label first, then the other labels of its
 ``detection_votes`` by share, at most three, each scored by its share."""
 
@@ -27,7 +27,7 @@ LABEL_SCORES = 3  # map.md §5 ``label_scores``: at most this many candidates
 
 
 def label_scores(o: dict[str, Any]) -> list[dict[str, Any]]:
-    """An object record's ``label_scores`` (map.md §5, oms/2.4): its ``label`` first, then the
+    """An object record's ``label_scores`` (map.md §5): its ``label`` first, then the
     other labels of its ``detection_votes`` with a share, highest first (ties as the votes list
     them: by label), at most ``LABEL_SCORES``, each scored by its ``detection_votes`` share. A
     label with no share is no candidate, its own included (a record without votes lists
@@ -38,7 +38,7 @@ def label_scores(o: dict[str, Any]) -> list[dict[str, Any]]:
             for lab in [o["label"], *rest] if shares.get(lab, 0.0) > 0.0][:LABEL_SCORES]
 
 
-# map.md §5 "Label choice" (oms/2.4): a client label beats a default label whose vote share
+# map.md §5 "Label choice": a client label beats a default label whose vote share
 # exceeds its own by no more than this (absolute). One view's vote of an object seen from about
 # seven views (a robot's pass) is a share of about 0.14: the client label wins when it trails by
 # at most about one view's vote, never against a label two views ahead
@@ -62,7 +62,7 @@ def _fits(label: str, o: dict[str, Any]) -> bool:
 
 
 def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
-    """An object record's label by the label choice (map.md §5, oms/2.4, P25a). ``E`` is the
+    """An object record's label by the label choice (map.md §5). ``E`` is the
     engine's own choice (the record's ``label``, its evidence rule) and ``L`` the best-share
     label of its ``detection_votes`` (the first of the highest share, as the votes list them).
 

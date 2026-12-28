@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference evaluator of oh-my-slam (specs/evaluation.md "Reference evaluator"): runs the
-reference captures of examples/ through the public HTTP API, camera-only (no priors), in one job
-and split into several, and optionally replays recorded request sets (--requests), for regression
+reference captures of examples/ through the public HTTP API, camera-only, in one job and split
+into several, and optionally replays recorded request sets (--requests), for regression
 and latency without truth.
 
 A client-side tool: Python 3.11+ standard library, numpy and requests (jsonschema when
@@ -90,9 +90,9 @@ BASIS = {
     "objects.centre_error": "split runs against the one-update run, aligned on shared keyframes "
                             "(no truth)",
     "objects.label_agreement": "split runs against the one-update run, paired by geometry",
-    "frame.shift": "images of earlier updates located without a prior before each update and "
-                   "after its commit, beyond the stated gauge shift; each run's frame_shift "
-                   "states the images tried and left out per update",
+    "frame.shift": "images of earlier updates located before each update and after its commit, "
+                   "beyond the stated gauge shift; each run's frame_shift states the images "
+                   "tried and left out per update",
     "objects.id_stability": "present objects at the same place before and after an update",
     "update.later_wins": "office_sequence split runs, examples/ground_truth absent objects",
     "operator.lists_latency": "GET /api/maps and GET /api/jobs (limit 100) after the data "
@@ -112,11 +112,9 @@ NOT_MEASURED = {
     "locate.sigma_tightness": TRUTH, "locate.sigma_tightness_bound": TRUTH,
     "update.sigma_tightness": TRUTH,
     "update.sigma_tightness_bound": TRUTH,
-    "update.sigma_containment": TRUTH, "update.sigma_containment_kept": TRUTH,
-    "scale.error_metric": TRUTH + " (metric priors)",
+    "update.sigma_containment": TRUTH, "scale.error_depth": TRUTH + " (depth images)",
     "scale.error_camera_height": TRUTH, "inputs.reason_agreement": TRUTH,
     "scale.error_by_direction": TRUTH + " (truth positions in four directions)",
-    "grid.unconfirmed_occupancy": TRUTH + " (floor plan, kept_at_prior frames' views)",
     "grid.drops": TRUTH + " (a worktop episode's extent of the drop)",
     "gate.warping_rejected": TRUTH + " (warping updates)", "gate.others_accepted": TRUTH,
     "grid.floor_plan_agreement": TRUTH + " (floor plan)",
@@ -639,8 +637,8 @@ class Runner:
                   "image/png" if p.suffix.lower() == ".png" else "image/jpeg")
                  for i, p in enumerate(paths)]
         return ({"cameras": {"cam": self.cam},
-                 "frames": [{"name": p.name, "image": f"f{i}", "camera_id": "cam",
-                             "prior": {"trust": "none"}} for i, p in enumerate(paths)]}, parts)
+                 "frames": [{"name": p.name, "image": f"f{i}", "camera_id": "cam"}
+                            for i, p in enumerate(paths)]}, parts)
 
     def locate(self, paths: list[Path]) -> tuple[dict[str, Any], float]:
         body, parts = self.body(paths)
@@ -746,7 +744,7 @@ class Runner:
             self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
         if job["state"] == "committed":
-            self.frames.append(self.ledger.commit(job, lambda _: "cam"))
+            self.frames.append(self.ledger.commit(job))
             per = fusion_per_frame(job, t0, t_fusing, t_end, len(held(self.frames[-1])))
             if per is not None:
                 self.s.add("fusion.time_per_frame", per)
@@ -852,7 +850,6 @@ class Runner:
             self.s.add("reads.latency", sec)
             self.grids.append(grid)
             region_set(grid, objs, self.s)
-            self.ledger.place(self.frames[-1])
             camera_cells(grid, self.frames[-1], {"cam": self.cam}, self.s)
         if "O1" in self.caps and objs is not None:
             meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye")
@@ -933,8 +930,6 @@ class Runner:
                 self.reads()
                 self.frame_shift()
         last = self.frames[-1] if self.frames else None  # the map's keyframes now
-        if last is not None:
-            self.ledger.place(last)
         for a, b in itertools.pairwise(self.grids):
             for ok in grid_id_matches(a, b):
                 self.s.add("grid.id_stability", ok)
@@ -1086,8 +1081,7 @@ def grouped(s: Samples, key: str, how: str) -> float | None:
     """A part's value: its pooled samples reduced by ``how`` and, for a GROUPED part, each
     update beside the sessions reduced on its own; the worse (largest) of them, or None."""
     vals = [reduce(s.values.get(key, []), how), *s.values.get(GROUPED.get(key, ""), [])]
-    vals = [v for v in vals if v is not None]
-    return max(vals) if vals else None
+    return max((v for v in vals if v is not None), default=None)
 
 
 def metrics(s: Samples, targets: Targets, caps: set[str],

@@ -22,11 +22,11 @@ REGISTRATION_MIN = 15
 # The floor band (map.md §5-§6): a surface within max(FLOOR_BAND_MIN_M, FLOOR_BAND_SIGMAS x the
 # floor's height sigma) of the floor estimate is floor: it never makes an occupied cell, a
 # passage or a floor-standing object. FLOOR_SIGMA_DEFAULT_M: the sigma of a floor nothing
-# measured (too few floor points, or a map recorded before oms/2.2).
+# measured (too few floor points).
 FLOOR_BAND_MIN_M = 0.06
 FLOOR_BAND_SIGMAS = 3.0
 FLOOR_SIGMA_DEFAULT_M = 0.02
-# map.md §2 "Texture-aliasing guards", api.md §6 "Floor points" (oms/2.13): the per-point floor of
+# map.md §2 "Texture-aliasing guards", api.md §6 "Floor points": the per-point floor of
 # a lifted point's relative depth sigma (monocular depth), in the depth-consistency guard and in
 # a floor point's height sigma
 DEPTH_POINT_SIGMA_REL = 0.10

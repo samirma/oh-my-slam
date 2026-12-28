@@ -1,63 +1,63 @@
-"""One standpoint and rotation consistency without priors (map.md §1, §4; README "Frames without
-priors").
+"""One standpoint, rotation and depth consistency (map.md §1, §4; README "Standpoints").
 
 **Two-view fit** (``two_view``). Two frames' epipolar inliers (``anchored.epipolar``: SIFT
 matches that agree with some relative pose, essential matrix and RANSAC), as unit rays; a
 rotation-only fit (RANSAC on the rays) gives the relative rotation of a turn in place. The
 pair's *two-view parallax* (map.md §1, the one parallax measure) is the median, over the
 epipolar inliers, of the rotation-only residual (pixels of the images as sent: its angle times
-the pair's focal length) divided by the sine of the ray's angle to the epipolar fit's baseline (at least
-``SIN_MIN``). About 0 when the camera only turned. Below ``PARALLAX_MAX_PX`` the pair is
+the pair's focal length) divided by the sine of the ray's angle to the epipolar fit's baseline
+(at least ``SIN_MIN``). About 0 when the camera only turned. Below ``PARALLAX_MAX_PX`` the pair is
 translation-unconstrained: one standpoint. The pair's *overlap* is the smaller of the two images'
 8 x 8 inlier-cell coverages (``anchored.cell_share``, map.md §1 "Overlap"). The image-measured
 relative rotation is that of the relative pose refined on the epipolar inliers
 (``refined_rotation``: Huber-robust Sampson error, from the essential matrix's pose and from the
 rotation-only fit), independent of any joint solve; where a plain turn, or the other relative pose
 of a plane, explains the matches too, the cycle rule's chain of stronger pairs chooses, and without
-one the pair is not measurable (``two_readings``, ``plane_reading``, ``_reading``). When both frames carry depth images, the fit
-is the first of up to ``EPIPOLAR_HYPOTHESES`` sequential hypotheses that the pair's depth images
-confirm (``anchored.depth_check``) after a PnP refinement on its depth-lifted inliers kept on its
-hypothesis (``depth_pose``), whose rotation is then the measured one: repetitive or symmetric
-content (a square tile lattice) can make the largest consensus a false geometry. Every reading of a
-hypothesis is tested so, and the confirmed one that holds the most depth-lifted inliers is the
-hypothesis's; another that holds nearly as many stays for the chain (``_read_depth``). Every hypothesis
-that could make the pair measurable is evaluated, not only up to the first confirmed: when two
-confirmed ones have rotations at least ``SYMMETRIC_MIN_DEG`` apart, the scene itself is symmetric
-(depth cannot reject either): the parallax picks one when the measured parallax is plausible for
-the pair (``anchored.rotated_pick``, P30), else the pair is ambiguous (``TwoView.ambiguous``): no
-measurable pair, and no placement by that reference alone (map.md §1 "Symmetric scenes", §2
-step 2). The measured parallax of a turn in place whose epipolar consensus took a repeating
-texture's aliases is its rotation-only consensus's (``turn_parallax``). Two
+one the pair is not measurable (``two_readings``, ``plane_reading``, ``_reading``). When both
+frames carry depth images, the fit is the first of up to ``EPIPOLAR_HYPOTHESES`` sequential
+hypotheses that the pair's depth images confirm (``anchored.depth_check``) after a PnP refinement on
+its depth-lifted inliers kept on its hypothesis (``depth_pose``), whose rotation is then the
+measured one: repetitive or symmetric content (a square tile lattice) can make the largest consensus
+a false geometry. Every reading of a hypothesis is tested so, and the confirmed one that holds the
+most depth-lifted inliers is the hypothesis's; another that holds nearly as many stays for the chain
+(``_read_depth``). Every hypothesis that could make the pair measurable is evaluated, not only up to
+the first confirmed: when two confirmed ones have rotations at least ``SYMMETRIC_MIN_DEG`` apart,
+the scene itself is symmetric (depth cannot reject either): the parallax picks one when the measured
+parallax is plausible for the pair (``anchored.rotated_pick``), else the pair is ambiguous
+(``TwoView.ambiguous``): no measurable pair, and no placement by that reference alone (map.md §1
+"Symmetric scenes", §2 step 2). The measured parallax of a turn in place whose epipolar consensus
+took a repeating texture's aliases is its rotation-only consensus's (``turn_parallax``). Two
 that share the rotation but lie ``TWIN_MIN_M`` apart are translational twins, separated by their
 predicted two-view parallax against the pair's measured one (``anchored.twin_pick``), ambiguous
-only when it cannot separate them (map.md §1 "Translational twins", P28).
+only when it cannot separate them (map.md §1 "Translational twins").
 
 **Measurable pair** (``TwoView.measurable``, map.md §1): at least ``CHECK_MIN_INLIERS`` epipolar
 inliers of a relative pose confirmed by the depth images where both frames carry them, an overlap
-of at least ``VIEW_SHARE``, and, for every pair (P28), the cycle rule (``consistent``: within
+of at least ``VIEW_SHARE``, and, for every pair, the cycle rule (``consistent``: within
 ``CYCLE_MAX_DEG`` of the chain of stronger pairs, stored-to-stored pairs measured from the stored
-images where a chain needs them, P27). Standpoint grouping and the pair limits use it, over the
+images where a chain needs them). Standpoint grouping and the pair limits use it, over the
 same pairs (``evaluated``). The measurement is never seeded from, nor refined toward, any
-committed or joint pose. The pairs fitted are every pair of views that can share a view (``close``: centres within
-``PAIR_MAX_DIST_M``, optical axes within ``PAIR_MAX_ANGLE_DEG``, the registration candidates'
-rule), with no count cap and in canonical name order: they do not depend on the request order.
+committed or joint pose. The pairs fitted are every pair of views that can share a view (``close``:
+centres within ``PAIR_MAX_DIST_M``, optical axes within ``PAIR_MAX_ANGLE_DEG``, the registration
+candidates' rule), with no count cap and in canonical name order: they do not depend on the request
+order.
 
-**Standpoint groups** (``groups``). Frames without priors whose pairwise parallax is below
+**Standpoint groups** (``groups``). Frames whose pairwise parallax is below
 ``PARALLAX_MAX_PX`` over measurable pairs form one standpoint:
 connected through such pairs. A group is registered as a pure rotation about a common centre:
-the position of the overlapped stored image-confirmed keyframe with the most pair inliers with
+the position of the overlapped stored keyframe with the most pair inliers with
 the group (ties: the lowest keyframe id; stored keyframes never move), else the mean of its
-frames' image-only centres; its position sigma is their spread (RMS distance to that centre). Each frame keeps the
-engine's image-only rotation: a two-view rotation of a small baseline absorbs the translation (a
-robot turning with its camera ahead of its axis: 1.5-2 deg per pair on the test room, adding up
-along a chain), the engine's multi-view or lifted-point rotation does not. Its rotation sigma is
-the noise of its path along the strongest pairs (a maximum spanning tree by inliers) from that
-stored keyframe, else the group's first frame in canonical name order.
+frames' image-only centres; its position sigma is their spread (RMS distance to that centre). Each
+frame keeps the engine's image-only rotation: a two-view rotation of a small baseline absorbs the
+translation (a robot turning with its camera ahead of its axis: 1.5-2 deg per pair on the test room,
+adding up along a chain), the engine's multi-view or lifted-point rotation does not. Its rotation
+sigma is the noise of its path along the strongest pairs (a maximum spanning tree by inliers) from
+that stored keyframe, else the group's first frame in canonical name order.
 
 **Rotation consistency** (``consistency``). Over the measurable pairs among the update's
-registered frames and the confirmed keyframes they can share a view with: the angle
+registered frames and the stored keyframes they can share a view with: the angle
 between their committed relative rotation and the pair's image-measured one, but the pairs both
-of whose frames have two or more measurable pairs none with a chain (``outside``, P28b); the
+of whose frames have two or more measurable pairs none with a chain (``outside``); the
 hard limit ``rotation_inconsistent`` fails when the median exceeds ``MEDIAN_MAX_DEG`` or any pair
 ``PAIR_MAX_DEG``. No measurable pair passes."""
 
@@ -123,7 +123,6 @@ from oh_my_slam.mapping.anchored import (
     unit,
 )
 from oh_my_slam.mapping.anchored_objects import Turn
-from oh_my_slam.mapping.vertex_cover import minimum_covers
 
 Array = NDArray[np.float64]
 log = get_logger("oh_my_slam.mapping.standpoint")
@@ -132,9 +131,9 @@ PARALLAX_MAX_PX = 1.0  # map.md §1: a pair below this two-view parallax (px) is
 VIEW_SHARE = MEASURABLE_OVERLAP  # map.md §1 "Measurable pair": an overlap of at least this
 MEDIAN_MAX_DEG = 3.0  # rotation_inconsistent: the pairs' median disagreement above this...
 PAIR_MAX_DEG = 10.0  # ... or one pair's above this
-# the frames whose rotation the images contradict (``rotation_plan``): a job without priors
-# registers again without them at most this often, and not when they are more than this share of
-# its registered frames (the depth-consistency resolution's limits)
+# the frames whose rotation the images contradict (``rotation_plan``): a job registers
+# again without them at most this often, and not when they are more than this share of its
+# registered frames (the depth-consistency resolution's limits)
 ROTATION_RUNS = 3
 ROTATION_MAX_SHARE = 0.5
 # a measurable pair (map.md §1) has this many epipolar inliers: a weakly overlapping pair's
@@ -146,14 +145,14 @@ SIN_MIN = PARALLAX_SIN_MIN  # a ray this near the baseline has its parallax scal
 # most this far apart, the registration candidates' rule (``anchored``): views further apart share
 # no view. No count cap: every such pair is fitted (each once, ``Pairs``)
 PAIR_MAX_DIST_M = CANDIDATE_MAX_DIST_M
-# the depth-consistency resolution (map.md §4, oms/2.16): at least this many new frames mark a
+# the depth-consistency resolution (map.md §4): at least this many new frames mark a
 # stored keyframe suspect; more than this share of the update's frames that registered with
 # sensor depth rejected leaves no consistent part (the whole update is rejected); at most this
 # many re-registrations follow the first
 SUSPECT_MIN_FRAMES = 3
 DEPTH_REJECT_MAX_SHARE = 0.5
 DEPTH_RESOLVE_RUNS = 3
-# a pair's contradiction (map.md §4 "Depth consistency", oms/2.19): a direction agreeing below
+# a pair's contradiction (map.md §4 "Depth consistency"): a direction agreeing below
 # ``DEPTH_CONFIRM_AGREEMENT`` fails when fewer than this share of its counted points agree, or
 # with at least this many see-through points; between the two, fewer see-through points are the
 # background of correct poses (thin structures, mixed pixels at depth edges, far range: up to 87
@@ -167,7 +166,7 @@ PNP_ITERATIONS = 200
 # hypothesis's Sampson rotation left it (lattice-ambiguous lifted points: 52 -> 134 deg on the
 # empty room), and is refined locally from the hypothesis instead
 PNP_MAX_STEP_DEG = 5.0
-# map.md §1 "Cycle consistency" (P20, P28: every pair): a pair whose two-view rotation disagrees
+# map.md §1 "Cycle consistency" (every pair): a pair whose two-view rotation disagrees
 # by more than this with the chain of stronger measured pairs is not measurable
 CYCLE_MAX_DEG = 10.0
 # ``TwoView.turn``: a pair has two readings when a plain turn holds this share of its epipolar
@@ -178,9 +177,9 @@ TURN_READING_SHARE = 0.5
 TURN_READING_MIN_DEG = 5.0
 # ``TwoView.plane``: the matches of one plane (a facade) fit two relative poses (``plane_reading``):
 # a homography holds at least this share of the epipolar inliers, and the other pose, at least
-# this far away (a refined pose is good to 0.1-0.6 deg), costs at most this many times the refined one's (on a street's
-# facades the true pose cost 0.89-1.13 times the false one's; a false one a few points off the
-# plane give away, 2.1 times and more)
+# this far away (a refined pose is good to 0.1-0.6 deg), costs at most this many times the refined
+# one's (on a street's facades the true pose cost 0.89-1.13 times the false one's; a false one a few
+# points off the plane give away, 2.1 times and more)
 PLANE_READING_SHARE = 0.5
 PLANE_READING_MIN_DEG = 2.0
 PLANE_READING_COST = 2.0
@@ -194,7 +193,7 @@ TURN_MIN_SHARE = SUPPORT_MIN
 # lens leaves four times the pairs undecided with no fewer errors (README "Readings and depth")
 READING_RIVAL_SHARE = 0.7
 # the revision of the rules that measure a pair, part of the stored pairs' cache key
-# (``View.digest``): raised when they change, so no fit of the older rules is reused (2: oms/3.4,
+# (``View.digest``): raised when they change, so no fit of the older rules is reused (2:,
 # every reading takes the depth confirmation)
 MEASURING_RULES = 2
 
@@ -205,7 +204,7 @@ DepthImage = tuple[NDArray[np.float32], Intrinsics]  # metres on a grid, the gri
 @dataclass
 class View:
     """A frame as the two-view fits see it: its name, intrinsics, features, committed rotation
-    and centre (image-only for a new frame), whether it is a stored confirmed keyframe, its
+    and centre (image-only for a new frame), whether it is a stored keyframe, its
     request order (new frames), and its depth image when it carries one (loaded once, when a fit
     needs it)."""
 
@@ -609,10 +608,10 @@ def two_view(a: View, b: View) -> TwoView | None:
 
     * another confirmed one lies ``SYMMETRIC_MIN_DEG`` or more from it: the fit is the one
       whose predicted parallax matches the measured one when that measurement is plausible
-      (``rotated_pick``, map.md §1 "Symmetric scenes", P30), else the pair is ambiguous
+      (``rotated_pick``, map.md §1 "Symmetric scenes"), else the pair is ambiguous
       (``TwoView.ambiguous``);
     * confirmed ones share the rotation but lie ``TWIN_MIN_M`` or more apart (translational
-      twins, map.md §1, P28): the fit is the one whose predicted two-view parallax
+      twins, map.md §1): the fit is the one whose predicted two-view parallax
       (``predicted_parallax`` at the pair's matches) matches the pair's measured one
       (``twin_pick``), and the pair is ambiguous when the parallax cannot separate them.
 
@@ -726,7 +725,7 @@ def places(a: View, b: View, T_a_b: Array, pairs: Pairs | None = None) -> bool:
     that reference ``b``'s depth confirmed, ``T_a_b`` (b's camera in a's): False when the pair
     is ambiguous (``ambiguous``); a candidate ``SYMMETRIC_MIN_DEG`` or more from the pair's
     confirmed fit only when the parallax picks it (``rotated_pick``, plausible: map.md §1
-    "Symmetric scenes", P30); False when the pair's confirmed fit shares the candidate's
+    "Symmetric scenes"); False when the pair's confirmed fit shares the candidate's
     rotation (within ``SYMMETRIC_MIN_DEG``) at a position ``TWIN_MIN_M`` or more away and the
     parallax picks the fit, or cannot separate the two (map.md §1 "Translational twins",
     ``twin_pick``: measured at the pair's matches, predicted by a's depth). True otherwise
@@ -747,7 +746,7 @@ def places(a: View, b: View, T_a_b: Array, pairs: Pairs | None = None) -> bool:
     pred = None if d is None else predicted_parallax(tv.ua, a.K, d[0], d[1], T_a_b,
                                                      math.sqrt(a.K.fx * b.K.fx))
     if turned:
-        # two depth-confirmed poses of a symmetric scene (map.md §1, P30): the parallax picks
+        # two depth-confirmed poses of a symmetric scene (map.md §1): the parallax picks
         # one when the measurement is plausible for the pair, else the pair is ambiguous
         pick = rotated_pick(tv.measured_px, [tv.predicted_px, pred], [tv.R_ab, T_a_b[:3, :3]],
                             [tv.t_m, T_a_b[:3, 3]])
@@ -770,7 +769,7 @@ def places(a: View, b: View, T_a_b: Array, pairs: Pairs | None = None) -> bool:
 
 class Pairs:
     """The two-view fits of an update, each pair fitted once. Stored-to-stored pairs (``stored``:
-    map.md §1 "Stored-to-stored pairs", P27) are also kept in ``cache`` (the map's, by keyframe
+    map.md §1 "Stored-to-stored pairs") are also kept in ``cache`` (the map's, by keyframe
     and content, ``AnchoredMap.pair_cache``: reused across jobs while both frames are unchanged),
     their measuring seconds in ``stored_s``."""
 
@@ -840,8 +839,8 @@ def judged(views: Sequence[View], pairs: Pairs) -> list[Judged]:
     """The measurable pairs among ``views`` that the standpoints and the pair limits evaluate:
     each new view with every view it can share a view with (``neighbours``), each pair once,
     after the cycle rule (``consistent``). When one of them involves a stored keyframe, the
-    stored-to-stored pairs its chain may need join the rule's candidates (``stored_pairs``,
-    P27), but are not returned."""
+    stored-to-stored pairs its chain may need join the rule's candidates (``stored_pairs``), but are
+    not returned."""
     out: list[tuple[int, int, TwoView]] = []
     seen: set[frozenset[str]] = set()
     for i, v in enumerate(views):
@@ -867,7 +866,7 @@ def evaluated(views: Sequence[View], pairs: Pairs) -> list[tuple[int, int, TwoVi
 def stored_pairs(views: Sequence[View], pairs: Pairs, cand: list[tuple[int, int, TwoView]]
                  ) -> list[tuple[int, int, TwoView]]:
     """The stored-to-stored pairs a chain of ``cand``'s pairs involving stored keyframes may
-    need (map.md §1 "Stored-to-stored pairs", P27): every pair of stored keyframes that are
+    need (map.md §1 "Stored-to-stored pairs"): every pair of stored keyframes that are
     ends of such a pair and can share a view (``close``), measurable, each measured from their
     own images (``Pairs.stored``: cached per map). None with fewer than two such ends."""
     ends = sorted({k for i, j, _ in cand for k in (i, j) if views[k].stored},
@@ -918,7 +917,7 @@ def _reading(a: View, b: View, tv: TwoView, chain: Array) -> TwoView:
 
 
 def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[Judged]:
-    """The cycle rule (map.md §1 "Cycle consistency"; P20, P28: every pair, after the depth
+    """The cycle rule (map.md §1 "Cycle consistency"; every pair, after the depth
     confirmation where both frames carry depth images): a pair of ``cand`` is measurable only
     when its two-view rotation agrees within ``CYCLE_MAX_DEG`` with the chain of stronger
     measured pairs, the two-view rotations composed along a path of pairs that each have
@@ -979,7 +978,7 @@ def _cycle(views: Sequence[View], cand: list[tuple[int, int, TwoView]]) -> list[
 
 
 def outside(views: Sequence[View], got: list[Judged]) -> set[int]:
-    """The pairs of ``got`` outside the pair limits (map.md §1 "Cycle consistency", P28a,
+    """The pairs of ``got`` outside the pair limits (map.md §1 "Cycle consistency",
     P28b): each frame of a pair gives it a verdict over its own measurable pairs in ``got``
     (stored keyframes too; the stored-to-stored pairs a chain needed are no pair of the check):
     a frame with two or more of them, none of which has a chain of stronger pairs
@@ -1080,10 +1079,8 @@ class PairCheck:
     committed_deg: float = 0.0  # the committed relative rotation's angle
 
     def row(self) -> dict[str, Any]:
-        """Its ``quality.rotation_pairs`` entry (map.md §4, P14): the names in canonical
+        """Its ``quality.rotation_pairs`` entry (map.md §4): the names in canonical
         order."""
-        from oh_my_slam.mapping.anchored import natural_key
-
         a, b = sorted((self.a, self.b), key=natural_key)
         return {"a": a, "b": b, "inliers": int(self.inliers),
                 "overlap": round(min(max(self.share, 0.0), 1.0), 4),
@@ -1094,7 +1091,7 @@ class PairCheck:
 
 def measured(views: Sequence[View], pairs: Pairs) -> list[PairCheck]:
     """The rotation check's measurable pairs (``TwoView.measurable``, after the cycle rule) of
-    the new frames of ``views``, but those outside the pair limits (``outside``, P28b), each
+    the new frames of ``views``, but those outside the pair limits (``outside``), each
     logged (L3, the service log: which pairs a ``rotation_inconsistent`` comes from, with the
     hypothesis, its shift, agreement and the angle to its chain)."""
     out: list[PairCheck] = []
@@ -1134,10 +1131,10 @@ def inconsistent(median_deg: float | None, max_deg: float | None) -> bool:
 
 def stored_views(am: AnchoredMap, near: list[tuple[Any, Any]], exclude: list[Keyframe] | None = None
                  ) -> list[View]:
-    """The map's image-confirmed keyframes (but ``exclude``) as views: those that can share a
+    """The map's keyframes (but ``exclude``) as views: those that can share a
     view (``close``) with a pose of ``near`` ((R, centre) pairs), with their features."""
-    # a keyframe marked suspect (map.md §4, oms/2.16) is no reference anywhere
-    conf = [k for k in am.confirmed() if k.reference() and all(k is not n for n in exclude or [])]
+    # a keyframe marked suspect (map.md §4) is no reference anywhere
+    conf = [k for k in am.references() if all(k is not n for n in exclude or [])]
     out = []
     for k in conf:
         if not any(close(R, c, k.T[:3, :3], k.centre) for R, c in near):
@@ -1149,13 +1146,13 @@ def stored_views(am: AnchoredMap, near: list[tuple[Any, Any]], exclude: list[Key
     return out
 
 
-def keyframe_view(am: AnchoredMap, k: Keyframe) -> View | None:
+def keyframe_view(am: AnchoredMap, k: Keyframe) -> View:
     """A keyframe as a stored view with its features (loaded) and its depth image for the
-    two-view fits; None without features."""
+    two-view fits."""
     am._load_kf(k)
-    return None if k.feats is None else View(k.name, k.K, k.feats, k.T[:3, :3].copy(),
-                                             k.centre.copy(), True, kid=k.id,
-                                             depth=keyframe_depth(am, k))
+    assert k.feats is not None
+    return View(k.name, k.K, k.feats, k.T[:3, :3].copy(), k.centre.copy(), True, kid=k.id,
+                depth=keyframe_depth(am, k))
 
 
 def turned(am: AnchoredMap, pairs: Pairs, a: str, b: str) -> Turn | None:
@@ -1165,7 +1162,7 @@ def turned(am: AnchoredMap, pairs: Pairs, a: str, b: str) -> Turn | None:
     ka, kb = am.keyframe(a), am.keyframe(b)
     assert ka is not None and kb is not None
     va, vb = keyframe_view(am, ka), keyframe_view(am, kb)
-    if va is None or vb is None or not close(va.R, va.c, vb.R, vb.c):
+    if not close(va.R, va.c, vb.R, vb.c):
         return None
     tv = pairs.get(va, vb)
     if tv is None or not tv.measurable or rot_deg(tv.R_ab.T @ va.R.T @ vb.R) > PAIR_MAX_DEG:
@@ -1191,7 +1188,7 @@ def frame_depth(f: FrameIn) -> Callable[[], DepthImage | None] | None:
 
 @dataclass
 class NewFrame:
-    """A frame without a prior registered by an engine, for ``standpoints``: its name,
+    """A frame registered by an engine, for ``standpoints``: its name,
     intrinsics, request index, whether it has a depth image, its image-only pose and features,
     and that depth image (metres on its grid, the grid's intrinsics) for its two-view fits."""
 
@@ -1206,7 +1203,7 @@ class NewFrame:
 
 def standpoints(am: AnchoredMap, new: list[NewFrame], pairs: Pairs
                 ) -> dict[int, tuple[Array, float, float]]:
-    """The frames of ``new`` that share a standpoint with each other or with a stored confirmed
+    """The frames of ``new`` that share a standpoint with each other or with a stored
     keyframe (``groups``, map.md §1): by request index, their pure-rotation pose about the
     group's centre and its calibrated sigmas (the position's: the group's spread)."""
     views = stored_views(am, [(n.T[:3, :3], n.T[:3, 3]) for n in new])
@@ -1218,15 +1215,15 @@ def standpoints(am: AnchoredMap, new: list[NewFrame], pairs: Pairs
     for n in new:
         g = got.get(n.name)
         if g is not None:
-            sp, sr = sigmas.calibrated(g.sigma_pos_m, g.sigma_rot_deg, n.depth, None)
+            sp, sr = sigmas.calibrated(g.sigma_pos_m, g.sigma_rot_deg, n.depth)
             out[n.index] = (pose(g.R, g.c), round(sp, 4), round(sr, 3))
     return out
 
 
 def join_standpoint(am: AnchoredMap, pairs: Pairs, f: FrameIn, feats: Features, pl: Placement
                     ) -> Placement:
-    """A frame without a prior that the prior-first engine registered, placed as one
-    standpoint with the confirmed keyframe it shares one with (the most inliers, ties to the
+    """A frame that the geometric engine registered, placed as one standpoint with the
+    keyframe it shares one with (the most inliers, ties to the
     lowest keyframe id; map.md §1): a pure rotation about that keyframe's centre, its position
     sigma the distance of its image-only centre to it. Its rotation stays its image-only one
     (PnP on the map's lifted points): a two-view rotation of a small baseline is biased by the
@@ -1238,7 +1235,7 @@ def join_standpoint(am: AnchoredMap, pairs: Pairs, f: FrameIn, feats: Features, 
                depth=frame_depth(f))
     views = [*stored_views(am, [(pl.T[:3, :3], pl.T[:3, 3])]), new]
     best = None
-    # its pairs with the stored keyframes after the cycle rule (map.md §1, P27, P28): the
+    # its pairs with the stored keyframes after the cycle rule (map.md §1): the
     # stored-to-stored pairs their chains need are measured from the stored images
     for _, j, tv in evaluated(views, pairs):  # the new frame is each pair's first
         v = views[j]
@@ -1249,16 +1246,14 @@ def join_standpoint(am: AnchoredMap, pairs: Pairs, f: FrameIn, feats: Features, 
         return pl
     v, tv = best
     spread = float(np.linalg.norm(pl.T[:3, 3] - v.c))
-    sp = sigmas.calibrated(spread, 0.0, f.depth is not None, None)[0]
+    sp = sigmas.calibrated(spread, 0.0, f.depth is not None)[0]
     image_T = pl.T if pl.align_T is None else pl.align_T
     T = pose(image_T[:3, :3], v.c)
-    # its references' sigma stays composed into its position's (map.md §2 "Reference sigma",
-    # oms/2.18: no prior, its share 0): the term ``AnchoredMap._composed`` gave the image pose
-    # (none when they all lie in a seeded component: the seed floor's); its rotation sigma
-    # stays the image pose's, that term already in
+    # its references' sigma stays composed into its position's (map.md §2 "Reference sigma"): the
+    # term ``AnchoredMap._composed`` gave the image pose; its rotation sigma stays the image
+    # pose's, that term already in
     assert pl.sigma_pos_m is not None and pl.sigma_rot_deg is not None
-    own_sp, own_rot = (pl.sigma_pos_m, pl.sigma_rot_deg) if pl.own_sigmas is None \
-        else pl.own_sigmas
+    own_sp, own_rot = pl.own_sigmas or (pl.sigma_pos_m, pl.sigma_rot_deg)
     ref_sp = math.sqrt(max(pl.sigma_pos_m ** 2 - own_sp ** 2, 0.0))
     return Placement(pl.name, "registered", None, T, round(math.hypot(sp, ref_sp), 4),
                      pl.sigma_rot_deg, pl.inliers,
@@ -1280,7 +1275,7 @@ def check(views: Sequence[View], pairs: Pairs) -> tuple[bool, list[dict[str, Any
 def rotation_check(am: AnchoredMap, placed: list[Placement], pairs: Pairs
                    ) -> tuple[bool, list[dict[str, Any]]]:
     """The hard limit ``rotation_inconsistent`` (map.md §4) over the update's registered
-    frames ``placed`` (their keyframes) and the stored confirmed keyframes they neighbour, with
+    frames ``placed`` (their keyframes) and the stored keyframes they neighbour, with
     the pairs it evaluated (``check``). An update repaired of contradicted frames
     (``rotation_plan``) also fails while a frame of it is held by no verified pair (``loose``),
     and one the repair gave up (``AnchoredMap.rotation_whole``) fails whatever its final poses."""
@@ -1332,13 +1327,13 @@ def loose(got: Sequence[PairCheck], views: Sequence[View]) -> set[str]:
 
 def rotation_plan(am: AnchoredMap, pairs: Pairs, placed: list[Placement]
                   ) -> tuple[set[str], int] | None:
-    """One round of the rotation repair of an update without priors (map.md §4 "Repair",
-    oms/2.22): the frames to leave out, those whose committed rotation the images contradict
-    (``contradicted``), and the count of its registered frames; None when the median limit fails:
-    then the pose set as a whole is wrong, not a few frames of it, and the update is rejected.
-    Once a pair exceeded the limit the engine's poses are not trusted unverified: the frames
-    that only the contradicted ones joined to the rest (``loose``) go with them.
-    Whatever engine placed them: a pose the frame's own images contradict is no image pose."""
+    """One round of the rotation repair of an update (map.md §4 "Repair"): the frames to leave out,
+    those whose committed rotation the images contradict (``contradicted``), and the count of its
+    registered frames; None when the median limit fails: then the pose set as a whole is wrong, not
+    a few frames of it, and the update is rejected. Once a pair exceeded the limit the engine's
+    poses are not trusted unverified: the frames that only the contradicted ones joined to the rest
+    (``loose``) go with them. Whatever engine placed them: a pose the frame's own images contradict
+    is no image pose."""
     views = _rotation_views(am, placed)
     got = measured(views, pairs)
     if got and float(np.median([c.deg for c in got])) > MEDIAN_MAX_DEG:
@@ -1352,7 +1347,7 @@ def rotation_plan(am: AnchoredMap, pairs: Pairs, placed: list[Placement]
 
 
 def _rotation_views(am: AnchoredMap, placed: list[Placement]) -> list[View]:
-    """The views of the rotation check: the stored confirmed keyframes near the update's
+    """The views of the rotation check: the stored keyframes near the update's
     registered frames ``placed``, then those frames' keyframes as new views (none: no view)."""
     kfs = [k for pl in placed if pl.status == "registered" and pl.keyframe is not None
            for k in [am.keyframe(pl.keyframe)] if k is not None and k.feats is not None]
@@ -1365,7 +1360,7 @@ def _rotation_views(am: AnchoredMap, placed: list[Placement]) -> list[View]:
     return views
 
 
-# -- the depth-consistency hard limit (map.md §4, P30) ------------------------------------------
+# -- the depth-consistency hard limit (map.md §4) ------------------------------------------
 
 
 @dataclass
@@ -1392,7 +1387,7 @@ class DepthPair:
 
     @property
     def fails(self) -> bool:
-        """A supported contradiction in either direction (map.md §4, oms/2.19): at least
+        """A supported contradiction in either direction (map.md §4): at least
         ``MIN_AGREEING`` points agree or contradict and fewer than ``DEPTH_CONFIRM_AGREEMENT``
         of them agree, with fewer than ``CONTRADICTION_CLEAR`` of them agreeing or at least
         ``CONTRADICTION_MIN_POINTS`` contradicting."""
@@ -1401,7 +1396,7 @@ class DepthPair:
     @property
     def agrees(self) -> bool:
         """It does not fail, and at least ``MIN_AGREEING`` points agree or contradict in one
-        direction (map.md §4 "Suspect stored keyframes", oms/2.16): a measured agreement."""
+        direction (map.md §4 "Suspect stored keyframes"): a measured agreement."""
         return not self.fails and (self._ratio(self.ab) is not None
                                    or self._ratio(self.ba) is not None)
 
@@ -1412,29 +1407,24 @@ class DepthPair:
         return None if r1 is None else round(r1, 4), None if r2 is None else round(r2, 4)
 
     def row(self, outcome: str | None = None) -> dict[str, Any]:
-        """Its ``quality.depth_pairs`` entry (map.md §4, oms/2.6; ``outcome`` oms/2.16)."""
+        """Its ``quality.depth_pairs`` entry (map.md §4; ``outcome``)."""
         r1, r2 = self.ratios(self.a)
         return {"a": self.a, "b": self.b, "agree_ratio_ab": r1, "agree_ratio_ba": r2,
                 "fails": self.fails, "outcome": outcome if self.fails else None}
 
 
-def _metric(k: Keyframe) -> bool:
-    return k.prior is not None and k.prior["trust"] == "metric"
-
-
 def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[DepthPair]:
     """The depth-consistency pairs (map.md §4 "Depth consistency"): each of the first ``new``
     keyframes (the update's registered ones) with every later one of ``views`` (the update's
-    others, then the stored image-confirmed keyframes), each with its sensor depth image, where
+    others, then the stored keyframes), each with its sensor depth image, where
     the two can share a view under their committed poses (``close``). Each view's depth points
     are mapped into the other under the committed relative pose (``depth_counts``), a point a
     contradiction only beyond ``SENSOR_DEPTH_TOL`` x depth + ``K_SIGMA`` x the two frames'
-    combined committed position sigma; between two of the ``new`` ones with a ``metric``
-    prior, never at a silhouette of the other's depth. Each pair is logged (L6)."""
+    combined committed position sigma. Each pair is logged (L6)."""
     out = []
     for i in range(new):
         ka, da = views[i]
-        for j, (kb, db) in enumerate(views[i + 1:], i + 1):
+        for kb, db in views[i + 1:]:
             if not close(ka.T[:3, :3], ka.centre, kb.T[:3, :3], kb.centre):
                 continue
             if natural_key(kb.name) < natural_key(ka.name):
@@ -1444,9 +1434,8 @@ def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[
             margin = K_SIGMA * math.hypot(k1.sigma_pos_m, k2.sigma_pos_m)
             p = DepthRef(k1.T, d1[0], d1[1].K())
             q = DepthRef(k2.T, d2[0], d2[1].K())
-            edges = j < new and _metric(k1) and _metric(k2)
-            got = DepthPair(k1.name, k2.name, depth_counts(p, q, SENSOR_DEPTH_TOL, margin, edges),
-                            depth_counts(q, p, SENSOR_DEPTH_TOL, margin, edges), margin)
+            got = DepthPair(k1.name, k2.name, depth_counts(p, q, SENSOR_DEPTH_TOL, margin),
+                            depth_counts(q, p, SENSOR_DEPTH_TOL, margin), margin)
             log.info("depth consistency %s-%s: a>b %s, b>a %s (margin %.2f m): %s", got.a, got.b,
                      got.ab.text(), got.ba.text(), margin, "fails" if got.fails else "ok")
             out.append(got)
@@ -1455,7 +1444,7 @@ def depth_pairs(views: Sequence[tuple[Keyframe, DepthImage]], new: int) -> list[
 
 @dataclass
 class DepthResolution:
-    """One round of the depth-consistency resolution (``depth_resolve``, map.md §4, oms/2.16):
+    """One round of the depth-consistency resolution (``depth_resolve``, map.md §4):
     the new frames it rejects (name -> the frames it contradicts, or whose rejection its
     registration rested on, in canonical order), those of them rejected for a contradiction
     (step 2; the others depend on rejected frames), the stored keyframes it marks suspect (id ->
@@ -1473,23 +1462,21 @@ def _canonical(names: Any) -> list[str]:
 
 def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[str]]],
                   stored: dict[str, str], fixed: set[str], marked: set[str], vetoed: set[str],
-                  others: dict[str, tuple[str, frozenset[str]]] | None = None,
-                  metric: frozenset[str] = frozenset()) -> DepthResolution:
+                  others: dict[str, tuple[str, frozenset[str]]] | None = None
+                  ) -> DepthResolution:
     """One round of the resolution (map.md §4 "Resolution", "Suspect stored keyframes"):
     ``pairs`` the round's evaluated pairs by frame name, ``new`` the update's registered frames
     (name -> its keyframe id and its registration references' keyframe ids), ``stored`` the
-    other keyframes paired (name -> id), ``fixed`` the ids image-confirmed before the job and
-    not re-registered by it (the stored map: the only ones that may be marked or witness),
-    ``marked`` the ids this job marked so far, ``vetoed`` those it unmarked and ``metric`` the
-    new frames with a ``metric`` prior. A function of
-    these sets only (canonical name order), so the outcome does not depend on frame order.
+    other keyframes paired (name -> id), ``fixed`` the ids stored before the job (the only ones
+    that may be marked or witness), ``marked`` the ids this job marked so far and ``vetoed``
+    those it unmarked. A function of these sets only (canonical name order), so the outcome does not
+    depend on frame order.
 
     1. The suspect test, on every fixed keyframe not vetoed, against the marks the round
        starts from: a mark kept, made or withdrawn.
     2. Failing pairs that involve no marked keyframe: a new frame's with a stored keyframe
-       rejects that frame; only without any, the pairs of two new frames, all together: both
-       frames of a pair unless both are ``metric``, then every frame of the smallest sets
-       that touch every pair left (``vertex_cover.minimum_covers``).
+       rejects that frame; only without any, the pairs of two new frames, all together,
+       reject both frames.
     3. A new frame whose references all belong to rejected frames is rejected with them,
        until none is left."""
     by: dict[tuple[str, str], DepthPair] = {}
@@ -1518,12 +1505,9 @@ def depth_resolve(pairs: list[DepthPair], new: dict[str, tuple[str, frozenset[st
             n, o = (p.a, p.b) if p.a in new else (p.b, p.a)
             hit.setdefault(n, set()).add(o)
     if not hit:
-        bad = {n for p in live if not {p.a, p.b} <= metric for n in (p.a, p.b)}
-        bad |= minimum_covers((p.a, p.b) for p in live if not {p.a, p.b} & bad)
         for p in live:
-            for n, o in ((p.a, p.b), (p.b, p.a)):
-                if n in bad:
-                    hit.setdefault(n, set()).add(o)
+            hit.setdefault(p.a, set()).add(p.b)
+            hit.setdefault(p.b, set()).add(p.a)
     out.contradict = set(hit)
     gone = {new[n][0]: n for n in hit}
     every = {**(others or {}), **new}  # a frame of any depth kind may depend on them
@@ -1574,7 +1558,7 @@ def _suspect_evidence(s: str, by: dict[tuple[str, str], DepthPair],
 def _depth_views(am: AnchoredMap, placed: list[Placement], marked: set[str]
                  ) -> tuple[list[tuple[Keyframe, DepthImage]], list[Keyframe], dict[str, Placement]]:
     """The views the limit pairs (map.md §4): the update's registered keyframes ``placed``
-    with sensor depth, in canonical order, then the stored image-confirmed ones with sensor
+    with sensor depth, in canonical order, then the stored ones with sensor
     depth, a keyframe marked suspect by an earlier job left out (one marked in this job,
     ``marked``, kept: its pairs are reported). Returns the views, the new keyframes and the
     placements by keyframe id."""
@@ -1584,7 +1568,7 @@ def _depth_views(am: AnchoredMap, placed: list[Placement], marked: set[str]
            and k.depth_kind == "sensor"]
     new = sorted({k.id: k for k in new}.values(), key=lambda k: natural_key(k.name))
     ids = {k.id for k in new}
-    stored = [k for k in am.confirmed() if k.depth_kind == "sensor" and k.id not in ids
+    stored = [k for k in am.keyframes if k.depth_kind == "sensor" and k.id not in ids
               and (k.suspect is None or k.id in marked)]
     views = [(k, d) for k in [*new, *stored] for d in [am.sensor_depth(k)] if d is not None]
     return views, [k for k, _ in views if k.id in ids], {kid: pls[kid] for kid in ids}
@@ -1592,7 +1576,7 @@ def _depth_views(am: AnchoredMap, placed: list[Placement], marked: set[str]
 
 def depth_plan(am: AnchoredMap, placed: list[Placement]
                ) -> tuple[dict[tuple[str, str], dict[str, Any]], DepthResolution, int] | None:
-    """One round of the depth-consistency resolution (map.md §4, oms/2.16) of a job's
+    """One round of the depth-consistency resolution (map.md §4) of a job's
     placements ``placed`` at its registration fixed point (``AnchoredMap.plan_depth_rerun``):
     the round's ``quality.depth_pairs`` rows by pair (``outcome`` as this round decides), its
     decision (``depth_resolve``) and the count of the job's registered frames, of any depth kind
@@ -1611,7 +1595,7 @@ def depth_plan(am: AnchoredMap, placed: list[Placement]
               if pl.status == "registered" and pl.keyframe is not None
               and pl.name not in newd}
     res = depth_resolve(got, newd, stored, am.job_stored(), marked, set(am.depth_vetoed),
-                        others, frozenset(k.name for k in new if _metric(k)))
+                        others)
     now = (marked - res.veto) | set(res.mark)
     rows = {}
     for p in got:
@@ -1624,12 +1608,11 @@ def depth_plan(am: AnchoredMap, placed: list[Placement]
 
 def depth_consistency(am: AnchoredMap, placed: list[Placement]
                       ) -> tuple[bool, list[dict[str, Any]]]:
-    """The hard limit ``depth_inconsistent`` (map.md §4, P30; oms/2.16 "Whole-update
-    rejection") of an update, with or without priors, on its committed poses: its registered
-    (image-confirmed) frames ``placed`` (their keyframes) with each other and with the stored
-    image-confirmed keyframes, where both carry sensor depth images (``depth_pairs``; a frame
-    kept at its prior is never paired, a monocular one never tested, a keyframe marked suspect
-    by an earlier job neither). It fails when the resolution found no consistent part
+    """The hard limit ``depth_inconsistent`` (map.md §4 "Whole-update rejection") of an update
+    on its committed poses: its registered frames ``placed`` (their keyframes) with each other
+    and with the stored keyframes, where both carry sensor depth images (``depth_pairs``; a
+    monocular one is never tested, a keyframe marked suspect by an earlier job neither). It
+    fails when the resolution found no consistent part
     (``AnchoredMap.depth_whole``) or a failing pair involves no keyframe this job marked
     suspect. Returns that and ``quality.depth_pairs``: the resolution's rows of every round
     (``AnchoredMap.depth_rows``; a pair as last evaluated), the committed poses' last. It reads
@@ -1645,7 +1628,7 @@ def depth_consistency(am: AnchoredMap, placed: list[Placement]
         bad = bad or any(p.fails and not ({p.a, p.b} & sus) for p in got)
         for p in got:
             if rows.get((p.a, p.b), {}).get("applied") is False:
-                continue  # what the round that was not applied decided (oms/2.16)
+                continue  # what the round that was not applied decided
             rows[(p.a, p.b)] = p.row("keyframe_suspect" if {p.a, p.b} & sus
                                      else "update_rejected")
     if not bad:  # the update commits: an earlier round's failing pair it no longer pairs
@@ -1656,7 +1639,7 @@ def depth_consistency(am: AnchoredMap, placed: list[Placement]
 
 
 def suspect_keyframes(am: AnchoredMap) -> list[dict[str, Any]]:
-    """``quality.suspect_keyframes`` (map.md §4, oms/2.16): the stored keyframes the job marked
+    """``quality.suspect_keyframes`` (map.md §4): the stored keyframes the job marked
     suspect, with the frames that supported each mark, in canonical order; those of a round
     that was not applied (``AnchoredMap.depth_pending``) with ``applied`` false."""
     out: list[dict[str, Any]] = []

@@ -7,9 +7,7 @@
   low camera (the model's floor 0.9 m below a camera sent as 0.37 m up) took a 0.3 % sliver that
   lay at 0.37 m; its ``scale_check`` then read 1.0;
 * a robot on a worktop that sees wider counters 0.2 m below it: its frames' own floor is the
-  worktop, and the map's floor stays z 0 (it was the counters, −0.2 m: the worktop held less
-  than half the counters' points and was no candidate; the frames sent from the worktop then
-  failed the height gate)."""
+  worktop, and so is the map's, whose first camera height was sent above it."""
 
 from __future__ import annotations
 
@@ -36,11 +34,11 @@ from oh_my_slam.service.update import Updater
 from tests.fakes.service import FakeBackend, FakeInference
 from tests.synth.room import Room, base_pose, jpeg, look, png_depth, render
 from tests.synth.table import K_TABLE, Item, TableScene
-from tests.unit import test_round14
 from tests.unit.test_anchored_objects import detections
-from tests.unit.test_round14 import frame, prior
+from tests.unit.test_round14 import K
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_nav import decode
+from tests.unit.test_service_prior_first import room_to_map
 
 K640 = Intrinsics(270.0, 270.0, 320.0, 240.0, 640, 480)  # the client's camera
 # the model's floor 0.9 m below the camera, a 15 cm box top 0.37 m below it (0.3 % of the frame)
@@ -71,7 +69,7 @@ def test_a_plane_s_support_is_all_its_points() -> None:
     assert floor is not None and box is not None
     assert floor[2] > 0.7 * len(p) > 40 * an.FLOOR_SAMPLE  # (4991 before)
     assert 400 < box[2] < 0.01 * len(p)
-    assert floor[4] <= an.FLOOR_SAMPLE  # the fit's sample: a camera-only map's floor count
+    assert floor[4] <= an.FLOOR_SAMPLE  # the fit's sample: the map floor's count
     assert [round(h, 2) for h in an.floor_candidates(p, sampled=True)] == [0.9, 0.37]
     # the planes of a frame: every one with a share of the best one's points and of the frame's
     assert [round(h, 2) for h in an.floor_candidates(p)] == [0.9]  # (0.9 and 0.37 before)
@@ -90,7 +88,7 @@ def test_a_sliver_at_the_sent_height_is_not_the_floor() -> None:
     assert an.own_floor(z, K640, R, 0.37, an.floor_band("mono", 0.37, 0.03)) == pytest.approx(
         0.9, abs=0.01)
     assert analysis.height_factor(z, K640, R, 0.37, 0.03) == pytest.approx(0.37 / 0.9, rel=0.01)
-    check = analysis.scale_check(z, K640, R, 0.37, "monocular", 0.03)
+    check = _check(z, K640, R, 0.37, "monocular", 0.03)
     assert check["model_height_m"] == pytest.approx(0.9, abs=0.01)
     assert check["ratio"] == pytest.approx(0.411, abs=0.01) and check["floor_inlier_share"] > 0.7
     assert not an.floor_verdict("mono", 0.37, 0.03, T, 0.05, z, K640).judged
@@ -98,26 +96,32 @@ def test_a_sliver_at_the_sent_height_is_not_the_floor() -> None:
     # left out), and at the true height it agrees
     assert not an.floor_verdict("sensor", 0.37, 0.03, T, 0.01, z, K640).ok
     assert an.floor_verdict("sensor", 0.9, 0.03, T, 0.01, z, K640) == an.FloorCheck()
-    assert analysis.scale_check(z, K640, R, 0.9, "sensor")["ratio"] == pytest.approx(1.0, abs=0.01)
+    assert _check(z, K640, R, 0.9, "sensor")["ratio"] == pytest.approx(1.0, abs=0.01)
     # a monocular depth near its true scale takes the plane near the height
     got = an.floor_verdict("mono", 0.9, 0.03, T, 0.05, z * 1.2, K640)
     assert got.judged and got.factor == pytest.approx(1 / 1.2, rel=0.02)
 
 
 def test_quality_scale_check_reads_the_floor_not_the_sliver(tmp_path: Path) -> None:
-    """``quality.scale_check`` (api.md §4, oms/2.8; ``AnchoredMap.floor_ratios``) and
+    """``quality.scale_check`` (api.md §4; ``AnchoredMap.floor_ratios``) and
     ``quality.scale_check``'s statistics take the same plane as the floor check: the low view's
     ratio is its sent height over the wide floor, 0.37 / 0.9 (before: 1.0, the box top that
     lay at the sent height)."""
     T = look(0.0, (0.0, 0.0, 0.9), -30.0)
     img, z = render(LOW, T, K640, supersample=1)[:2]
-    mono = (z.astype(np.float32), K640, None, np.array([0.0, -1.0, 0.0]))
+    mono = (z.astype(np.float32), K640, None, T[2, :3])
     m = AnchoredMap(tmp_path / "m")
-    m.update([an.FrameIn("s0", "cam", img, K640, prior(T), None, None, 0.37, 0.03, 1000,
-                         lambda: mono)])
+    m.update([an.FrameIn("s0", "cam", img, K640, None, None, 0.37, 0.03, lambda: mono)])
     assert m.floor_ratios() == [pytest.approx(0.37 / 0.9, abs=0.01)]
     got = quality.scale_check(m.floor_ratios())
     assert got is not None and got["median_ratio"] == pytest.approx(0.411, abs=0.01)
+
+
+def _check(z: np.ndarray, K: Intrinsics, R: np.ndarray, height: float, source: str,
+           sigma: float | None = None) -> dict[str, Any]:
+    """The scale check of a frame's raw depth on its own floor plane, as frame analysis takes it."""
+    band = an.floor_band("sensor" if source == "sensor" else "mono", height, sigma)
+    return analysis.checked(an.own_floor_plane(z, K, R, height, band), z, K, R, height, source)
 
 
 def test_the_worktop_under_the_robot_is_its_floor_among_wider_counters() -> None:
@@ -164,13 +168,13 @@ def test_the_widest_plausible_plane_when_the_widest_is_implausible() -> None:
 
 def test_the_frame_s_floor_and_its_scale_check_take_one_plane() -> None:
     """Frame analysis (api.md §7): its own floor (``own_floor_z``) takes the plane in the same
-    band (``floor_band`` of the depth's kind and the height's sigma) as ``scale_check``. A depth
+    band (``floor_band`` of the depth's kind and the height's sigma) as its ``scale_check``. A depth
     image of the worktop view sent 0.57 m up: with a 0.01 m sigma no plane is that near and both
     take the widest (the counters, 0.7 m); with 0.1 m both take the nearest (the worktop, 0.5
     m). Before, the floor took a fixed 0.06 m band: the counters, whatever the sigma."""
     z, T = _view(TOP, 1.6, -30.0)
     for sigma, h in ((0.01, 0.7), (0.1, 0.5)):
-        check = analysis.scale_check(z, K640, T[:3, :3], 0.57, "sensor", sigma)
+        check = _check(z, K640, T[:3, :3], 0.57, "sensor", sigma)
         assert check["model_height_m"] == pytest.approx(h, abs=0.005)
         floor = analysis.own_floor_z(z, K640, T, 0.57, "sensor", sigma)
         assert floor == pytest.approx(float(T[2, 3]) - check["model_height_m"], abs=1e-4)
@@ -184,7 +188,7 @@ def test_a_frame_with_slivers_only_has_no_floor() -> None:
     assert an.own_floor(z, K640, R, 0.37, 0.06) is None
     assert an.own_floor(z, K640, R, None, 0.0) is None
     assert analysis.height_factor(z, K640, R, 0.37) is None
-    check = analysis.scale_check(z, K640, R, 0.37, "monocular")
+    check = _check(z, K640, R, 0.37, "monocular")
     assert check["ratio"] is None and check["floor_inlier_share"] == 0.0
     assert an.floor_verdict("mono", 0.37, 0.03, T, 0.05, z, K640) == an.FloorCheck()
 
@@ -192,95 +196,33 @@ def test_a_frame_with_slivers_only_has_no_floor() -> None:
 # -- the map's floor: a robot on a raised surface --------------------------------------------------
 
 
-def _plane(rng: np.random.Generator, x: tuple[float, float], y: tuple[float, float], z: float
-           ) -> np.ndarray:
-    xs, ys = np.meshgrid(np.arange(*x, 0.02), np.arange(*y, 0.02))
-    return np.column_stack([xs.ravel(), ys.ravel(), z + rng.normal(0, 0.002, xs.size)])
-
-
-def _raised(tmp_path: Path, top_z: float) -> AnchoredMap:
-    """A map whose frame priors fixed: a 0.5 m worktop at ``top_z`` seen from a base camera 0.5 m
-    and a wrist camera 0.3 m above z 0, counters 0.2 m below the top with 30 times its area, the
-    room's floor 1.1 m below it."""
-    rng = np.random.default_rng(1)
-    m = AnchoredMap(tmp_path / f"m{top_z}")
-    m.created_with = "metric"
-    for i, c in enumerate(((0.0, 0.0, 0.5), (0.2, 0.0, 0.3))):
-        T = np.eye(4)
-        T[:3, 3] = c
-        m.keyframes.append(an.Keyframe(f"k{i}", "a", "cam", K640, T, 0.02, 1.0, "fused", None,
-                                       "sensor"))
-    pts = np.vstack([_plane(rng, (-0.25, 0.25), (-0.25, 0.25), top_z),
-                     _plane(rng, (-3.0, 3.0), (-2.5, -1.0), top_z - 0.2),
-                     _plane(rng, (1.0, 3.0), (-1.0, 2.5), top_z - 0.2),
-                     _plane(rng, (-3.0, 1.0), (1.0, 2.5), top_z - 1.1)])
-    m.cloud.add(pts, np.zeros((len(pts), 3)))
-    return m
-
-
-def test_the_map_s_floor_is_the_plane_nearest_z_0_whatever_its_size(tmp_path: Path) -> None:
-    """map.md §6, priors fixed the frame: the large horizontal plane nearest z 0, also when
-    another one holds 30 times its points (before: no candidate under half the best one's
-    points, so the counters, −0.2 m). An arm whose origin is 0.15 m above its worktop still gets
-    the worktop (before: the counters, −0.35 m)."""
-    m = _raised(tmp_path, 0.0)
-    assert m._floor_estimate()[0] == 0.0
-    m.begin_job()
-    assert (m.floor_z, m.floor_z_sigma) == (0.0, 0.0)
-    assert m.height_gate(0.3, 0.01, m.keyframes[1].T, 0.02)  # the wrist frame's sent height
-    assert _raised(tmp_path, -0.15)._floor_estimate()[0] == pytest.approx(-0.15, abs=0.005)
-
-
-def test_a_surface_seen_only_past_the_edge_is_not_the_floor(tmp_path: Path) -> None:
-    """map.md §6 "Other planes, such as the room floor seen past a worktop's edge, are support
-    surfaces": the floor is looked for under the robot, within ``FLOOR_NEAR_M`` of its cameras.
-    A base camera that sees only the counters 1.5 m away and 0.2 m lower keeps z 0 (before:
-    the counters, the plane nearest z 0, −0.2 m); a ramp under the robot with no plane is its
-    lowest dense layer."""
-    rng = np.random.default_rng(2)
-    m = _raised(tmp_path, 0.0)
-    far = np.vstack([_plane(rng, (-3.0, 3.0), (-2.5, -1.5), -0.2),
-                     _plane(rng, (1.5, 3.0), (-1.5, 2.5), -0.2)])
-    m.cloud = an.Cloud()
-    m.cloud.add(far, np.zeros((len(far), 3)))
-    assert m._floor_estimate()[0] == 0.0
-    xs, ys = np.meshgrid(np.arange(-0.6, 0.6, 0.02), np.arange(-0.6, 0.6, 0.02))
-    ramp = np.column_stack([xs.ravel(), ys.ravel(), -0.5 + 0.5 * xs.ravel()])  # 27 deg
-    m.cloud.add(ramp, np.zeros((len(ramp), 3)))
-    z = m._floor_estimate()[0]
-    assert z is not None and -0.8 < z < -0.2
-
-
 # the room of the engine test: the robot on a 0.9 x 0.8 m worktop 1.1 m up, counters 0.9 m high
 # along the four walls
-test_round14.ROOMS["worktop"] = Room(boxes=[((-0.45, -0.4, 0.0), (0.45, 0.4, 1.1)),
-                                            ((1.5, -2.5, 0.0), (3.0, 2.5, 0.9)),
-                                            ((-3.0, -2.5, 0.0), (-1.5, 2.5, 0.9)),
-                                            ((-1.5, 1.4, 0.0), (1.5, 2.5, 0.9)),
-                                            ((-1.5, -2.5, 0.0), (1.5, -1.4, 0.9))])
-UP = 1.1  # the worktop's height in the room: the map's z 0 (the odometry's) is its top
+ON_TOP = Room(boxes=[((-0.45, -0.4, 0.0), (0.45, 0.4, 1.1)), ((1.5, -2.5, 0.0), (3.0, 2.5, 0.9)),
+                     ((-3.0, -2.5, 0.0), (-1.5, 2.5, 0.9)), ((-1.5, 1.4, 0.0), (1.5, 2.5, 0.9)),
+                     ((-1.5, -2.5, 0.0), (1.5, -1.4, 0.9))])
+UP = 1.1  # the worktop's height in the room
 
 
 def _on_top(name: str, T: np.ndarray, height: float | None) -> an.FrameIn:
-    P = T.copy()
-    P[2, 3] -= UP
-    return frame(name, T, p=prior(P), height=height, hs=0.01, room="worktop")
+    img, z = render(ON_TOP, T, K)
+    return an.FrameIn(name, "cam", img, K, z, None, height, 0.01,
+                      lambda: (z, K, None, T[2, :3]))
 
 
 def test_a_robot_on_a_worktop_keeps_its_floor_and_its_wrist_frames(tmp_path: Path) -> None:
-    """The raised-surface scene through the engine (depth images, metric priors with the
-    worktop at z 0): a base camera 0.5 m up turning in place sees the counters widely, a wrist
-    camera 0.35 m up (sent as its height) sees the top. The floor is z 0, and a wrist frame of a
-    later update passes the height gate and gives content (before: floor −0.2 m, the frame
-    0.2 m off its sent height, left out, so nothing on the top reached the map)."""
+    """The raised-surface scene through the engine (depth images): a wrist camera 0.35 m above
+    the worktop (sent as its height) starts the map and sees the top, a base camera 0.5 m up
+    turning in place sees the counters widely. The floor stays the worktop's z 0, and a wrist
+    frame of a later update passes the height gate and gives content."""
     m = AnchoredMap(tmp_path / "m")
+    wrist = [_on_top(f"a{i}", look(yaw, (0.0, 0.0, UP + 0.35), -40.0), 0.35)
+             for i, yaw in enumerate((15.0, 45.0, 75.0))]
     base = [_on_top(f"b{i}", base_pose(yaw, height=UP + 0.5, pitch_deg=0.0), None)
             for i, yaw in enumerate((0.0, 30.0, 60.0, 90.0))]
-    wrist = [_on_top(f"w{i}", look(yaw, (0.0, 0.0, UP + 0.35), -40.0), 0.35)
-             for i, yaw in enumerate((15.0, 45.0, 75.0))]
-    pls = m.update([*base, *wrist])
+    pls = m.update([*wrist, *base])
     assert [p.status for p in pls] == ["registered"] * 7
-    assert m.floor()[0] == 0.0
+    assert m.floor()[0] == pytest.approx(0.0, abs=0.01)
     assert m.height_inconsistent == [] and m.floor_inconsistent == []
     m.save()
     m = AnchoredMap.load(m.root)
@@ -288,13 +230,13 @@ def test_a_robot_on_a_worktop_keeps_its_floor_and_its_wrist_frames(tmp_path: Pat
     assert later.status == "registered" and later.keyframe is not None
     assert m.height_inconsistent == [] and m.floor_inconsistent == []
     kf = m.keyframe(later.keyframe)
-    assert kf is not None and kf.height_ok and kf.contributes() and kf.detects()
-    assert m.floor()[0] == 0.0
+    assert kf is not None and kf.height_ok and kf.contributes()
+    assert m.floor()[0] == pytest.approx(0.0, abs=0.01)
 
 
 # -- the raised-surface scene through the service: objects on the worktop ----------------------
 
-# the robot on a 0.9 x 0.8 m worktop 1.1 m up (the priors' z 0), counters 0.9 m high along the
+# the robot on a 0.9 x 0.8 m worktop 1.1 m up, counters 0.9 m high along the
 # walls; a mug and a box on the worktop 0.2-0.4 m from the base, a kettle and a pot on the
 # counters
 WORKTOP = TableScene(
@@ -302,7 +244,7 @@ WORKTOP = TableScene(
            Item("box", [((0.2, -0.3, UP), (0.38, -0.15, UP + 0.1))], (40, 60, 200)),
            Item("kettle", [((2.0, -0.2, 0.9), (2.25, 0.05, 1.15))], (60, 190, 50)),
            Item("pot", [((-2.25, 0.3, 0.9), (-1.95, 0.6, 1.05))], (200, 200, 40))],
-    room=test_round14.ROOMS["worktop"])
+    room=ON_TOP)
 TABLE_CAM = {"fx": K_TABLE.fx, "fy": K_TABLE.fy, "cx": K_TABLE.cx, "cy": K_TABLE.cy,
              "width": K_TABLE.width, "height": K_TABLE.height}
 
@@ -328,20 +270,17 @@ def client(tmp_path: Path) -> Iterator[Client]:
 
 def _worktop_frames(c: Client, tag: str, poses: list[np.ndarray], height: float | None
                     ) -> tuple[list[dict[str, Any]], dict[str, bytes]]:
-    """Depth-image frames of ``WORKTOP`` with metric priors in the odometry's frame (its z 0 the
-    worktop) and their detections; ``height``: the sent camera height above the worktop."""
+    """Depth-image frames of ``WORKTOP`` and their detections; ``height``: the sent camera height
+    above the worktop."""
     out, files = [], {}
     for i, T in enumerate(poses):
         rgb, z, idx = WORKTOP.render(T)
         img = jpeg(rgb, 95)
-        c.backend.detections[hashlib.sha256(img).hexdigest()] = detections(WORKTOP, idx)
-        P = T.copy()
-        P[2, 3] -= UP
+        sha = hashlib.sha256(img).hexdigest()
+        c.backend.detections[sha], c.backend.ups[sha] = detections(WORKTOP, idx), T[2, :3]
         name = f"{tag}{i}"
         files[name], files[name + "d"] = img, png_depth(z)
-        f: dict[str, Any] = {"name": name, "image": name, "depth": name + "d", "camera_id": "cam",
-                             "prior": {"trust": "metric", "T_map_cam": P.tolist(),
-                                       "sigma_pos_m": 0.02, "sigma_rot_deg": 1.0}}
+        f: dict[str, Any] = {"name": name, "image": name, "depth": name + "d", "camera_id": "cam"}
         if height is not None:
             f["height_above_floor_m"], f["height_sigma_m"] = height, 0.01
         out.append(f)
@@ -349,30 +288,29 @@ def _worktop_frames(c: Client, tag: str, poses: list[np.ndarray], height: float 
 
 
 def test_the_objects_on_the_worktop_reach_the_map(client: Client) -> None:
-    """The client's raised-surface case through the API: the base camera 0.5 m above the
-    worktop, level, looks around first and sees only the counters 0.2 m lower (the worktop is
-    below its view); then the wrist camera 0.35 m above it (its sent height) looks at the
-    worktop. ``floor_z_m`` is the worktop's z 0 after both updates, the wrist frames pass the
-    height gate, the mug and the box on the worktop are objects of the map beside the counters'
-    kettle and pot, and the grid observes the floor on the worktop and marks the counters as
-    drops (oms/2.9). Before: the counters were the floor (−0.2 m, the plane nearest z 0 among
-    those seen), the wrist frames 0.2 m off their sent height above it were left out (two even
-    rejected as prior conflicts), and nothing on the worktop reached the map."""
+    """The client's raised-surface case through the API: the wrist camera 0.35 m above the
+    worktop (its sent height) looks at the worktop; then the base camera 0.5 m above it, level,
+    looks around and sees only the counters 0.2 m lower. ``floor_z_m`` is the worktop's z 0
+    after both updates, the wrist frames pass the height gate, the mug and the box on the
+    worktop are objects of the map beside the counters' kettle and pot, and the grid observes the
+    floor on the worktop and marks the counters as drops."""
     base = [look(yaw, (0.0, 0.0, UP + 0.5), 0.0) for yaw in range(0, 360, 45)]
     wrist = [look(yaw, (0.05, 0.0, UP + 0.35), -45.0) for yaw in (-60.0, -30.0, 0.0, 30.0, 60.0)]
-    for tag, poses, height in (("b", base, None), ("w", wrist, 0.35)):
+    for tag, poses, height in (("w", wrist, 0.35), ("b", base, None)):
         frames, files = _worktop_frames(client, tag, poses, height)
         job = client.update("top", frames, files, cameras={"cam": TABLE_CAM})
         assert job["state"] == "committed", job
         assert {i["status"] for i in job["inputs"]} == {"registered"}
         assert job["quality"]["height_inconsistent"] == []
-        assert client.get("/api/maps/top", "MapSummary")["floor_z_m"] == 0.0
+        assert client.get("/api/maps/top", "MapSummary")["floor_z_m"] == pytest.approx(
+            0.0, abs=0.01)
     doc = client.get("/api/maps/top/objects", "Objects")
     assert sorted(o["label"] for o in doc["objects"]) == ["box", "kettle", "mug", "pot"]
     g = client.get("/api/maps/top/grid?z_max=1.0", "Grid")  # below the ceiling
     floor = decode(g["layers"]["floor_observed"])
 
-    def at(x: float, y: float) -> int:
+    def at(x: float, y: float) -> int:  # a point of the room
+        x, y = (room_to_map(wrist[0]) @ [x, y, UP, 1.0])[:2]
         return int(floor[int((y - g["origin_m"][1]) / g["cell_m"]),
                          int((x - g["origin_m"][0]) / g["cell_m"])])
 
