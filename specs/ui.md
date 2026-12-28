@@ -35,13 +35,10 @@ locates images in one (§13).
     opens the console.
   * An unknown file answers 404, another method 405, both as api.md §2 says. A path that
     leaves the console's folder (`..`, encoded or not) answers 404.
-* **Files.** The console is static files inside the package, under `service/ui/`: HTML, CSS,
-  JavaScript modules, images, and its texts as JSON (§7). The `service` module owns and serves
-  them (high_level_spec.md §10). There is no build step: the files served are the files of the
-  repository, with no transpiler, bundler or package manager at build time or at run time.
-* **Self-contained.** The page loads nothing from another origin: no script, style, font,
-  image or map tile. A robot's LAN may have no internet. Third-party code is vendored under
-  `service/ui/vendor/` and listed with its version and licence in `THIRD_PARTY_LICENSES.md`.
+* **Self-contained.** The console comes with the service, with nothing more to install or build. The
+  page loads nothing from another origin: no script, style, font, image or map tile. A robot's LAN
+  may have no internet. Third-party code in it is listed with its version and licence in
+  `THIRD_PARTY_LICENSES.md`.
 * **Size.** All the console's files together are at most 2 MiB, uncompressed.
 * **Headers.** Every `/ui/` response carries:
   * `Content-Security-Policy: default-src 'self'; img-src 'self' blob: data:; object-src
@@ -147,11 +144,11 @@ The map seen from above: map +x to the right, +y up, as the bird's-eye image.
 * **Measuring.** Two points give their distance in metres and the bearing from the first to
   the second in degrees (counter-clockwise from +x), with `± distance × scale_sigma_rel`
   beside the distance.
-* **Grid parameters.** The console loads the grid with no parameter: the default grid, which
-  the service prepares at commit. A form (`cell_m`, `z_min`, `z_max`, `footprint_radius_m`,
-  `blind_disc`, `height_cap_m`) sends one custom read when the operator applies it, never
-  while a value is being typed or dragged. The header's echo (`cell_m`, `z_band_m`,
-  `floor_z_m`, `floor_sigma_m`, `height_cap_m`, `blind_disc`) is shown beside the layer.
+* **Grid parameters.** The console loads the grid with no parameter: the default grid. A form
+  (`cell_m`, `z_min`, `z_max`, `footprint_radius_m`, `blind_disc`, `height_cap_m`) sends one custom
+  read when the operator applies it, never while a value is being typed or dragged. The header's
+  echo (`cell_m`, `z_band_m`, `floor_z_m`, `floor_sigma_m`, `height_cap_m`, `blind_disc`) is shown
+  beside the layer.
 * **Moving about.** Pan, zoom by wheel or pinch, and a reset that fits `bounds_m`.
 
 ## 5. 3-D view
@@ -205,7 +202,7 @@ The map in three dimensions, z up.
   support surface and a passage, each uncertainty is shown beside the estimate it belongs to,
   never the estimate alone (high_level_spec.md §9): `height_m` with `sigma_height_m`, `polygon_m`
   with `sigma_polygon_m`, `centre_m` with `sigma_centre_m`, `width_m` with `sigma_width_m`, and
-  `jambs_m` with `sigma_jambs_m` (when those sigma fields are present).
+  `jambs_m` with `sigma_jambs_m`.
 * **Camera model.** The summary's record of a camera, which has no position: intrinsics, image
   size, `distortion` and `height_above_floor_m` with `height_sigma_m`.
 
@@ -220,20 +217,18 @@ The map in three dimensions, z up.
   * `focal_warnings`, when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
-  (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, `inliers`, the sigmas,
-  `inlier_floor_share`, `depth_scale`, and the fields a reason brings (`min_distance_m`,
-  `scene_distance_m`, `duplicate_of`), a null one with what it means. Its `T_map_cam` is not shown,
-  in the row or in the raw body, but for the input images' (§13): those of the last update are in
-  the last cameras' panel (§14).
+  (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, the sigmas, and the fields a reason
+  brings (`min_distance_m`, `scene_distance_m`, `duplicate_of`), a null one with what it means. Its
+  `T_map_cam` is not shown, in the row or in the raw body, but for the input images' (§13): those of
+  the last update are in the last cameras' panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
   * `status`, `reason` and `detail` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
 * **Quality report.** `accepted` and `failed_checks` first, then every field of `quality`
-  (map.md §4), numbers with their units, and its lists (`rotation_pairs`,
-  `height_inconsistent`) as tables.
-* **Texts.** The plain words for each value of a job's state, an input's `status`, `reason` and
-  `detail`, `failed_checks`, a locate's `reason`, an object's `state` and a passage's `kind` are
-  data, one JSON file of the console. Every value the schema lists has an entry (§11).
+  (map.md §4), numbers with their units, and its list `height_inconsistent` as a table.
+* **Texts.** There are plain words for every value the schema lists of a job's state, an input's
+  `status`, `reason` and `detail`, `failed_checks`, a locate's `reason`, an object's `state` and a
+  passage's `kind`.
 * **Active jobs.** A queued or running job is polled (§9). It can be cancelled (§12).
 * **No commit.** A job that ended without a commit is followed by what to try, in plain words
   chosen from its inputs' reasons and `failed_checks`; one that was to make a new map says that
@@ -244,8 +239,7 @@ The map in three dimensions, z up.
 From `GET /api/health`:
 * the service state and its build `version`;
 * the inference server's state, device, memory in use against its cap, and error;
-* each reported lane's state, queue length and oldest item's age (`worker` alone suffices
-  before `O3` is claimed, inference.md);
+* each reported lane's state, queue length and oldest item's age (inference.md, Health);
 * `capabilities`;
 * `timings`: per kind, median, p90, count and source.
 
@@ -254,8 +248,8 @@ From `GET /api/health`:
 The console must never slow the robot's client. These limits hold per open page.
 
 * **Viewing only reads.** Apart from the actions of §12 and §13, every request is a `GET` of a
-  route of api.md §2. So viewing never enters a lane, never needs the inference server and never
-  waits for an update (high_level_spec.md §8).
+  route of api.md §2. So viewing never needs the inference server and never waits for an update
+  (high_level_spec.md §8).
 * **No held requests.** The console never sends `wait_s`.
 * **Light reads** are the only ones polled: health, the map list, the selected map's summary,
   the job list and the watched job.
@@ -325,111 +319,16 @@ The console must never slow the robot's client. These limits hold per open page.
 
 ## 11. Tests
 
-The console's scripts are not part of the Python coverage measure (high_level_spec.md §10).
-They are tested in three ways.
-
-* **Served files** (offline unit tests of the package, no browser):
-  * the routes, media types and headers of §2, the redirect, 404, 405 and the escaping path;
-  * no file of the console names another origin (a `src`, `href`, `url(` or address with a
-    scheme or `//`), XML namespace names and vendored files' comments apart;
-  * the console's own scripts send requests through two functions of one module: one issues a
-    `GET`, the other only the writes of §12 and the locate of §13; nothing else calls `fetch`,
-    `XMLHttpRequest`, `WebSocket`, `EventSource` or `sendBeacon`, the page has no form, and no
-    script names `wait_s`;
-  * the size limit, and every vendored file listed in `THIRD_PARTY_LICENSES.md`;
-  * the texts file has an entry for every value the schema lists for the fields of §7;
-  * the limits of §12 the page applies itself (request size, map name) are the service's;
-  * `O11` in `capabilities`, the operator reads in `/api/openapi.json`, the console's line in
-    `SKILL.md` (api.md §10).
-* **Logic** (Node's built-in test runner, version 20 or later, with no package installed;
-  started by a test of the offline suite, skipped when `node` is not installed). Everything
-  the console computes from a body lives in modules that touch no page element, and is tested
-  there:
-  * decoding a binary array of every `dtype`, with its shape, NaN included;
-  * the grid cell under a map point; map to screen and back, and a grid layer and the bird's-eye
-    image placed on the screen, at several zooms, within the accuracy of §4;
-  * the bird's-eye image's place and `updated_at` read from the PNG's own text metadata, also when
-    a commit between the two reads gave the metadata read another `pixel_to_map` and `updated_at`;
-  * heading, pitch, roll and height of §6, the near-vertical case included;
-  * an object's footprint and box corners;
-  * of §15: a frustum's apex and corners in the map from a pose and a lens, for a camera that looks
-    level, straight down, straight up and one that is rolled; the same corners whatever the pan,
-    zoom or orbit of the view; its edges in the plan, their length in step with the plan's scale;
-    each source of the lens, with a map of one camera and of several; what a click selects inside
-    one frustum, on its edge, beside it, and where several lie; the dash of a camera that is stale
-    and of one that is not, and the fill of each kind;
-  * the labels left out where they would overlap (§4), the layers of §5, and that nothing of a map
-    stays when another is selected, their `updated_at` and object counts equal, or when it is made
-    again under its name (§9);
-  * the measured distance with its sigma (§4);
-  * the `voxel_m` of §5 and the number formats of §10;
-  * the fragment of §3, written and read back, with names that hold `&`, `#`, `/`, spaces and
-    non-ASCII letters, and the switch of §14 on, off, absent and with an unknown value;
-  * what is current and what is stale (§3), from answers whose `updated_at` differ and arrive in
-    any order;
-  * the limits of §9 against a fake clock and a fake `fetch`: periods, the hidden page, the
-    back-off, one heavy read at a time, 4 in flight, the 5 s and 30 s spacings, no second
-    request for a kept answer, the cancelled selection, and every path within api.md §2;
-  * an unknown field and an unknown enum value are shown, not dropped, and the console knows every
-    field the schema gives a job and an input status;
-  * of §12: the size, focal length and orientation read from JPEG and PNG headers; the cameras
-    proposed, one per image size, and a map's own reused; the order of the names; the checks of
-    a map name, labels and a height; the request built, valid against the
-    schema; the split, its order and its stop at a failure; what disables each write; the
-    dialogs' confirmations, a single submission, and the content kept after an error;
-  * of §13: the request built for one image and for several, with the option off and on, valid
-    against the schema; images over the request limit; for one image and for several with
-    different outcomes, the list, the part shown and the pose drawn after each outcome of the
-    locate and of the job, a job the gate rejected with a pose in its input included; an error
-    and a missing answer, which draw nothing new; what clears them, all together, and what marks
-    each stale, one that the job did not place beside others that it did included; the form emptied
-    by the job's commit whatever is drawn by then, and kept when changed since;
-  * of §14: the job chosen from a job list, with rejected, failed, cancelled and active jobs, a
-    newest job that placed no image, and a job of a deleted map of the same name; the image drawn
-    for each camera, with one camera and with several whose images alternate, a camera's newest
-    image rejected, all of a camera's rejected, and a rejected image with the name of another; all
-    of them replaced by a newer job's; the panel's list with the images it says are drawn, its
-    choice of a drawn one, with and without newer rejected images of its camera, of a placed one
-    that is not drawn, the newer one named and no frustum selected, and of a rejected one, and what
-    it shows after a newer update; the names written for one camera and for several; the line beside
-    the switch, with as many images as cameras and with more; each reason there is none, with the
-    list or the chosen job's read pending and failed, an empty list, and only jobs that did not
-    commit; when they are stale; the poses in the raw body of their panel and of the jobs view; with
-    the switch off no request for them, with it on one read of each job and one job list polled at a
-    time.
-* **In a browser** (the `browser` marker, through Playwright, skipped when it or the browser is
-  missing), against the service with its offline mapper double:
-  * every view draws with no script error and no refused load;
-  * on the `image` base layer an object's overlay lies on the footprint the bird's-eye image
-    draws, within 2 pixels of the image (measured with one image pixel drawn as one screen
-    pixel: the image's own outline is no finer than its pixels);
-  * a map with neither an input image nor a last camera shows no camera in the plan, in 3-D or in
-    a list; two images located together without the option show both cameras in both views and
-    leave the map's `updated_at` as it was; with the option their job is in the jobs view, and
-    after the commit both poses drawn are the job's, with a last camera at the place of each
-    camera's newest one and the panels of all within reach; a rejected image shows its reason and no
-    camera;
-  * after an update of twelve images, six of each of two cameras, sent by another client, two last
-    cameras are drawn in both views, each at its camera's last image, with their legend entry and
-    panel, each selectable in both, and the views show the new state; the panel lists the twelve,
-    and choosing one that is not drawn draws nothing more; a second update, with the newest image of
-    one camera rejected, replaces both, that camera at its newest placed image, with no action of
-    the operator. Switched off in one view, the cameras are gone from both, also after a reload,
-    until they are switched on;
-  * panning and zooming the plan, and orbiting, panning and zooming in 3-D, leave every frustum on
-    the map points it had, those points projected as any other of the map;
-  * in 3-D a camera behind a wall is seen through it, fainter;
-  * a frame name and a label that hold markup are shown as text;
-  * a link restores its selection;
-  * the requests of a session that only views are all `GET` and within the reference session of §9;
-  * every control is reached with the keyboard;
-  * a map is created from files, extended and deleted through the dialogs of §12, a dialog keeps
-    the focus and gives it back, and a queued job is cancelled;
-  * the first view of §10: a link to a map of 500 keyframes (a synthetic one, committed through
-    the mapper double) has its plan view drawn with its objects within 3 s of the navigation's
-    start.
-* **Measured from a client** (evaluation.md): `operator.lists_latency` and
-  `operator.console_load`.
+The console's scripts are not part of the Python coverage measure (high_level_spec.md §10). What §2 to
+§15 expect of the console, and so the rows U1–U10 of the operator contract, is tested in three ways:
+* **offline**, with no browser: what is served (§2), what the console computes from a body, the
+  requests it sends and their limits (§9, §12, §13), its texts (§7), and the reads and the
+  capability of `O11`;
+* **in a browser**, against the service with a stand-in for the models: the views, panels and
+  dialogs, the links, the keyboard, and the first view (§10) with a map of 500 keyframes. On the
+  `image` base layer an object's overlay lies on the footprint the bird's-eye image draws within 2
+  pixels of that image;
+* **from a client** (evaluation.md): `operator.lists_latency` and `operator.console_load`.
 
 ## 12. Changing maps
 
@@ -451,8 +350,8 @@ a request of the public API, sent only when the operator uses the control that n
 
 **Update form.** One form serves a new map and an existing one.
 
-* **Name.** Checked by the service's rule. A name already taken is refused, one that differs only
-  by case included, and adding to that map is offered.
+* **Name.** Checked by the service's rule (api.md §2). A name already taken is refused, one that
+  differs only by case included, and adding to that map is offered.
 * **Images.** Chosen or dropped, JPEG or PNG, listed with a thumbnail, size and a control to
   remove each. They are sent in the natural order of their file names or its reverse, since a
   later frame wins (api.md §3). A name can be changed: the check and the job tell one the map
@@ -469,10 +368,9 @@ a request of the public API, sent only when the operator uses the control that n
   are kept, so that name goes to the image most others overlap.
 * **Labels.** Optional, as api.md §3.
 * **Check first.** The dry run shows each image's prediction in one short plain line,
-  whether the update would be accepted, and what to try. Mark each `prediction_uncertain`
-  image and warn beside the overall prediction that the full pose check may change acceptance.
-  The check is marked outdated once the form
-  changes.
+  whether the update would be accepted, and what to try. Each `prediction_uncertain` image is
+  marked, and beside the overall prediction a warning says that the update may end otherwise. The
+  check is marked outdated once the form changes.
 * **Always in sight.** What the form is doing, the result of a check, an error and why a button
   is disabled are told beside the buttons, whatever is scrolled; the details are brought into
   view when they arrive.

@@ -26,23 +26,16 @@ server.sh --status | --stop
     file, referenced from the JSON by its part name. Every part other than `request` must be
     referenced by at least one file field of that JSON (`PartName` fields: `image`, `ignore_mask`
     and a frame analysis's `depth`); an unreferenced part is `invalid_request` with `details.field`
-    equal to that part's name (the first unreferenced part in multipart order), on updates
-    (`dry_run` 0 or 1), locate and analyse alike, once `request` and the parts it references have
-    been checked. Parts are identified by their multipart `name`: a `filename` parameter in
-    `Content-Disposition` is not required on a file part and, when present, is transport metadata
-    whose value need not equal the part name; the `request` part needs no `filename` either.
+    equal to that part's name (the first unreferenced part in multipart order), once `request` and
+    the parts it references have been checked. A part is identified by its multipart `name`; no part
+    needs a `filename`, and one that is given is ignored.
   * All other requests are `application/json`.
 * **Responses.**
   * Every JSON response carries `schema` (the schema version, e.g. `"oms/4.0"`), except
     `/api/openapi.json`, which is an OpenAPI document.
-  * Every response carries per-stage timings in a `Server-Timing` header. `Server-Timing` is
-    diagnostic request telemetry for operators and profilers, and is the stated exception to
-    the rule below: a per-request HTTP stage such as `upload`, `validate` or `total` need not
-    have a body field. Where a body reports durations too, each body field keeps its own scope
-    (`Job.timings_s` the job's execution stages, `Health.timings` rolling summaries,
-    `DryRun.predicted_s` predictions); a header figure that measures the same stage is the same
-    measurement in the header's unit, not an independent timing, and no client-decision fact or
-    estimate is taken from the header.
+  * Every response carries the timings of the request in a `Server-Timing` header, for diagnosis
+    only: it is the exception to the rule below. A figure that a body reports too is the same
+    measurement.
   * No information the client acts on or uses to interpret an answer — a map name or its
     `updated_at`, job id or state, pose, scale, object, grid value, status, uncertainty or error fact — is carried
     only in headers. Other headers serve transport (`Location`, which duplicates `job_id` in
@@ -60,8 +53,8 @@ serves them, in no group. Each other endpoint's group or groups are named below 
 
 | Method and path | Purpose | Body → response |
 | --- | --- | --- |
-| `GET /api/health` | Service, inference server and lane states | → [`Health`] |
-| `GET /api/openapi.json` | This API, generated from its definitions (base) | → OpenAPI 3.1 |
+| `GET /api/health` | State of the service and the inference server, and the waiting work | → [`Health`] |
+| `GET /api/openapi.json` | This API (base) | → OpenAPI 3.1 |
 | `GET /api/maps` | The maps of the data folder (O11) | → [`Maps`] |
 | `GET /api/jobs` | The jobs still kept (O11) | → [`Jobs`] |
 | `POST /api/maps/{name}/updates` | Start an update job (creates the map) (O1, O4; job and gate groups below) | [`UpdateRequest`] → 202 [`Job`] |
@@ -71,7 +64,7 @@ serves them, in no group. Each other endpoint's group or groups are named below 
 | `GET /api/maps/{name}` | Map summary, with the map's label vocabulary (O1) | → [`MapSummary`] |
 | `GET /api/maps/{name}/objects` | Object records (O8) | → [`Objects`] |
 | `GET /api/maps/{name}/grid` | Navigation grid (O6) | → [`Grid`] |
-| `GET /api/maps/{name}/points` | Fused points inside a box (O6) | → [`Points`] |
+| `GET /api/maps/{name}/points` | The map's points inside a box (O6) | → [`Points`] |
 | `GET /api/maps/{name}/birdseye.png` | Bird's-eye image (O1) | → `image/png` |
 | `GET /api/maps/{name}/birdseye` | Its metadata (O1) | → [`Birdseye`] |
 | `POST /api/maps/{name}/locate` | Locate frames in the map (O5); with `update_map`, also start an update with them (§6; the update's groups too) | [`LocateRequest`] → [`Locate`] |
@@ -86,10 +79,12 @@ anchored map and returns `O4` per-input statuses in `inputs[]`. When it runs an 
 that behaviour belongs to `O3`, or to its part `O3-jobs` (high_level_spec.md §12); `capabilities`
 lists `O3-jobs` instead of `O3` for that subset, and either entry serves `GET /api/jobs/{id}`,
 `DELETE /api/jobs/{id}` and polling the update. With neither `O3` nor `O3-jobs` an update commits
-once, after a fusion that blocks, before answering `202` with that job
-(high_level_spec.md §12), so its `inputs[]` are in the `202` body. `accept_if` is `O9` (map.md §4),
+before it answers `202` with its job, so its `inputs[]` are in the `202` body. `accept_if` is `O9` (map.md §4),
 and `?dry_run=1` is `O10`. `O4` is per-input status in update and dry-run results; map deletion is
 `O2` (§5).
+
+A map's `{name}` is 1–64 letters (A–Z, a–z), digits, `.`, `_` and `-`, starting with a letter or
+digit, and is matched exactly. Another name is `invalid_request`.
 
 Every `GET` under `/api/maps/{name}`, a locate and a dry run answer from the map's current state and
 name it in `updated_at` (map.md §2, `updated_at` and Reads). No parameter or field asks for an
@@ -115,8 +110,7 @@ error code `invalid_request` (§9).
   never change afterwards (map.md §1); the content does, where later images show something else
   (map.md §3). What a place says (§12) is a client's note, used for no pose.
 * **The first update fixes the scale**, `scale_source` and `scale_sigma_rel` (map.md §1, Scale). A
-  camera height with the floor in view belongs in it: sent later it does not correct the map. The
-  heights of several cameras are pooled by their sigmas (map.md §1, Pooled heights). A map
+  camera height with the floor in view belongs in it: sent later it does not correct the map. A map
   that answers `monocular` and must be driven on is deleted (§5) and made again with it.
 * **`frames[]`** — each [`FrameInput`] has:
   * `name`, unique within the map: a name the map or the request already holds is rejected
@@ -124,8 +118,8 @@ error code `invalid_request` (§9).
   * `image`, a part name;
   * `camera_id`;
   * an optional `height_above_floor_m` with `height_sigma_m`, overriding the camera's. For a height
-    sent without a sigma, or with 0, a camera's too, the scale takes the default in `README.md`, that
-    of a height known well: a client less sure of a height sends its sigma. The floor is
+    sent without a sigma, or with 0, a camera's too, the scale takes the default in `README.md`,
+    that of a height known well: a client less sure of a height sends its sigma. The floor is
     the surface the robot stands on, for an arm on a table the table top. A map has one floor, and
     every height sent for it is above that surface. A room's floor below the table is then a lower
     surface, and the cells past the table's edge that show it are drops (map.md §6). This holds
@@ -148,9 +142,6 @@ error code `invalid_request` (§9).
 
 ## 4. Updates (O3, O4, O9, O10)
 
-Only `O3` itself requires two phases, provisional frames and commits during fusion (map.md §3).
-With `O3-jobs` a job commits once, after fusion.
-
 * **Starting a job.** `POST /api/maps/{name}/updates` creates the map if it does not exist. It
   answers `202` with the [`Job`] in state `queued`, and a `Location: /api/jobs/{id}` header that
   duplicates `job_id`. A locate with `update_map` also starts one (§6).
@@ -158,44 +149,35 @@ With `O3-jobs` a job commits once, after fusion.
   * its state, `progress` and `eta_s`;
   * `updated_at`, the map's `updated_at` (map.md §2) that its last commit made; null while it has
     committed nothing, so also in a job that ended without a commit;
-  * `created_at` and `ended_at`. Once registration has run, the job also carries
-  `inputs[]` and `quality`.
-  * `timings_s`, the seconds the job spent per execution stage, a map of stage name to seconds.
-    Stages are additive and a consumer ignores those it does not know. `stored_pairs`
-    is the time spent measuring stored-to-stored pairs for the cycle rule (map.md §1, Measurable
-    pair); it is 0 when no such pair was measured, and cached pairs cost nothing. An HTTP
-    request's `upload` and `validate` stages run before the job is submitted, and its request
-    `total` spans the HTTP request: neither is a job execution stage, so they are not added to
-    `timings_s` or folded into its `total` (they are reported in `Server-Timing`, §1, for the
-    requests that measure them).
-    When an external multi-view engine is selected, `multiview_<engine>` totals seconds
-    spent calling each engine attempted, including failed attempts and retries.
-    `multiview_mapanything` then signals fallback. These stages are part of registration;
-    they do not identify which frames were placed.
-  * `focal_warnings`, optional on the job, including a rejected job. For each
-    multi-view call that estimates focal length independently, group distinct views by
-    `camera_id` before placement checks. Convert estimated horizontal focal lengths to
-    rectified input pixels (undo crop and resize). With at least 8 finite positive estimates,
-    let m be their median. If their median absolute deviation is ≤ 3% of m and
-    `abs(m / stated_fx_px − 1) > 0.08`, report `{camera_id, stated_fx_px, estimated_fx_px,
-    views}` with estimate m and the number of valid views. Keep one warning per camera
-    (largest absolute ratio deviation, first on ties); omit the field if none qualify.
-    This suggests checking calibration. It changes no intrinsics, checks or statuses.
-  * An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
-    passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
-    answers at once, whatever `wait_s`.
-  * Jobs are kept for 24 hours after they end, so that the client that sent one can read its
-    answer; the poses in its `inputs[]` are given only there. A job stored in a format the service
-    does not read is not kept (`job_not_found`).
+  * `created_at` and `ended_at`;
+  * `inputs[]` and `quality`, once registration has run;
+  * `scale_source` and `scale_sigma_rel`, the map's: set whenever `inputs[]` holds a pose, null while
+    there are no `inputs[]`;
+  * `error`, null unless the job `failed`;
+  * `timings_s`, the seconds the job spent, a map of stage name to seconds. It holds `fusion` once
+    that has run; a consumer ignores the stages it does not know. The upload and the validation of the
+    request come before the job and are not in it;
+  * `focal_warnings`, optional, a rejected job's included: `{camera_id, stated_fx_px,
+    estimated_fx_px, views}` for each camera whose images show another focal length than the one
+    sent, by more than 8 %, with the number of images behind the estimate (at least 8). None is given
+    where the service's estimate is not reliable, so its absence confirms nothing. It suggests
+    checking the calibration, and changes nothing else in the answer or the map.
+
+  An optional `?wait_s=<s>` (≤ 30) holds the answer until the state changes or the time
+  passes. A job already in a terminal state (`committed`, `rejected`, `cancelled`, `failed`)
+  answers at once, whatever `wait_s`.
+* **Kept jobs.** Jobs are kept for 24 hours after they end, so that the client that sent one can read
+  its answer; the poses in its `inputs[]` are given only there. A job stored in a format the service
+  does not read is not kept (`job_not_found`).
 * **Cancelling a job.** `DELETE /api/jobs/{id}` answers `200` with the [`Job`] as it is at
   that moment, at once: it never waits for the job to end (map.md §3, Cancel).
   * A `queued` job is `cancelled` in that answer.
-  * A running job is asked to stop and may still be in its running state in the answer. It
-    ends `cancelled` at its next checkpoint, within one step of its work; the client polls
-    `GET /api/jobs/{id}` for the terminal state.
-  * A cancel that arrives after the job's last checkpoint, or after the job ended, changes
-    nothing and is no error: the answer is the job, in the state it ended or will end in. A
-    client may therefore repeat a cancel, and reads `state` to learn what became of the job.
+  * A running job may still be in its running state in the answer. It ends `cancelled` within a second
+    or, if that is later, once the frame in hand is done, never waiting for the rest of its frames.
+    The client polls `GET /api/jobs/{id}` for the terminal state.
+  * A cancel that arrives too late to stop the job, or after it ended, changes nothing and is no
+    error: the answer is the job as it is. A client may therefore repeat a cancel, and reads
+    `state` to learn what became of the job.
   * An id the service does not keep is `job_not_found`.
 * **Inputs.** `inputs[]` has one [`InputStatus`] per frame sent, in request order:
 
@@ -203,119 +185,79 @@ With `O3-jobs` a job commits once, after fusion.
   | --- | --- |
   | `name` | The frame's name. |
   | `camera_id` | The `camera_id` the request gave for the frame, whatever the frame's `status`. Once the job has committed, it is the camera of that id in the map summary's `cameras`. |
-  | `status` | `registered`, `provisional` (registered, not yet fused: the O3 two-phase state) or `rejected` (Choosing a status, below). A `rejected` frame is no part of the map. |
-  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate`, `unusable_image` or `rotation_inconsistent` (map.md §4, Repair). |
-  | `inliers` | Number of inliers. |
+  | `status` | `registered`, `provisional` (registered, its points, grid and objects not yet in the map; only with `O3`) or `rejected` (Choosing a status, below). A `rejected` frame is no part of the map. |
+  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate`, `unusable_image` or `rotation_inconsistent`. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. In a job that ends `rejected` (map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
-  | `depth_scale` | Optional. The factor applied to the frame's raw depth for its content in place of the map's k: the floor check's scale (map.md §2, Floor check). Absent otherwise, including `detail` `floor_not_judged`. |
-  | `inlier_floor_share` | Optional. The share of the inliers of the frame's pose that are floor points (map.md §2, Texture-aliasing guards): near 1 when the pose rests on the floor's texture. Null when the frame has no points fit (no pose, a rotation-only fit) or the map has no floor. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
-  | `detail` | `floor_not_judged` for a `registered` or `provisional` frame the floor check did not judge (map.md §2, Floor check): it has no `depth_scale` and keeps its pose, and its content is withheld. Null for every other frame. |
+  | `detail` | `floor_not_judged` for a `registered` or `provisional` frame that adds nothing to the map but its place, because the floor it shows, in the map's metres, contradicts its sent height (map.md §2, Content withheld). Null for every other frame. |
 
-  **Choosing a status.** Registration runs over the job's match graph (map.md §2, Match graph),
-  which gives each frame its fitted pose, or none. The outcome does not depend on frame order,
-  and a dry run predicts the same statuses subject to the limits under Dry run below. The images
-  alone place a frame: one they do not place is `rejected`, never put at a guessed place. These
-  rules give the status:
-  * `registered`: the frame passes the checks below, and its images tie it to the map, directly or
-    through other frames of the job (map.md §2). On a map's first update the first frame in
-    canonical name order (map.md §2, Match graph) that ends `registered` fixes the map frame (map.md
-    §1), and the frames tied to it are the map. The order of the request plays no part in this: the
-    client gives the first name to the image that most others overlap, since the images not tied to
-    it are `rejected`.
-  * `no_overlap`: the frame passes the checks, but nothing ties its images to the map. So end
-    * the frames of a first update that are not tied to its first registered frame, even when they
-      are tied to each other;
+  **Choosing a status.** Only its images decide whether a frame is placed (map.md §1). A frame **can
+  be used** when it is none of `unusable_image`, `duplicate`, `too_close`, `plain`, `blur` and
+  `few_features`:
+  * `registered`: the frame can be used, and its images tie it to the map, directly or through other
+    frames of the job. A map's first update keeps the image that fixes the map frame (map.md §1) and
+    the frames tied to it; the others are `rejected`. The name order chooses that image, so the client
+    gives the first name to the image that most others overlap.
+  * `no_overlap`: the frame can be used, but nothing ties its images to the map. So end
+    * the frames of a first update that are not tied to the image that fixes the map frame, even when
+      they are tied to each other;
     * every frame of a later update that shows nothing the map holds;
     * the frames of one of a robot's cameras while they share nothing with the map, whatever its
       other cameras see.
 
-    Nothing of a rejected frame is stored: the client can send it again under the same name, once
-    the map holds what joins it. A map is always one connected whole: past a stretch that gives no
-    pose, such as a bare corridor, every image is `no_overlap` until one shares enough with an
-    image of the map. The client then goes back to what the map holds and sends images that
-    overlap from there on.
-  * A camera that turns on the spot is placed by its rotation, at one common centre (map.md §1),
-    in a first update too. The metres of such an update come, as any first update's, from the sent
-    camera heights, else from the monocular model with its wide `scale_sigma_rel` (map.md §1,
-    Scale).
+    The client can send such a frame again under the same name, once the map holds what joins it.
+    Past a stretch that gives no pose, such as a bare corridor, every image is `no_overlap` until one
+    shares enough with an image of the map: the client goes back to what the map holds and sends
+    images that overlap from there on.
   * `unusable_image`: the image does not decode, or its size is not the camera's.
-  * `too_close`, `plain`, `blur`, `few_features`: the frame fails a check; the reason is the first
-    that fails in this order. `few_features` is fewer keypoints than the registration minimum (§6);
-    one `README.md` constant serves both.
-  * `rotation_inconsistent`: repair dropped the frame for contradictory rotation measurements or
-    loss of connectivity during repair (map.md §4). Only failure of the update's combined repair or
-    final check puts this reason in `quality.failed_checks`.
-  * The job of an update that registers no frame is `rejected`, `quality.failed_checks` holding
-    `hard_limit` (map.md §4); when it was the map's first, no map is created.
-  * `duplicate`: a name duplicate, or a pose duplicate whose image agrees. `duplicate_of` names
-    the frame it duplicates.
-    * A name duplicate holds a name the map or the request already holds (§3). It is always
-      rejected.
-    * A pose duplicate lies within 0.02 m and 2° of a stored keyframe of the same camera,
-      or of another frame registered in the same job with the same camera. The one
-      pose-duplicate pass, and the single re-run that may follow it, are defined in map.md §2
-      (Match graph). The pose test uses the frame's registered pose: a frame that does
-      not register can be a duplicate only by name. A pose duplicate is rejected only when its
-      image also agrees with that keyframe: at least 90 % of its features re-matched. That
-      agreement test uses feature re-matches alone and runs no object detection of its own. The
-      job's object detection may run earlier and overlap registration and this pass; a frame
-      rejected as a duplicate has any such detections discarded, and they never enter object
-      records, `detection_votes`, object ids or content, consume no persistent object id, and
-      change neither its `rejected` status nor its first `duplicate_of`. A name duplicate or
-      unusable image already rejected before detection is not detected for the map. The
-      committed result is the same whether detection ran early or after the pass, and lane
-      rules (inference.md) apply. Otherwise it is `registered`, and the later observation wins
-      (map.md §3, C13).
-    * 0.02 m and 2° are defaults; `README.md` may raise them up to, but not reaching, 0.05 m
-      and 5°, so a frame 0.05 m or 5° away is never a duplicate. A view the map already has,
-      beyond those limits, is `registered`.
-  * `too_close` is only the camera-to-scene distance limit, with `min_distance_m` and
-    `scene_distance_m`. A frame with at least 300 image feature inliers to neighbouring keyframes is
-    never rejected for distance alone; nothing else overrides the limit.
+  * `too_close`, `plain`, `blur`, `few_features`: the image cannot be used; the reason is the first
+    that holds, in this order. `too_close`: the camera is nearer to the scene than
+    `min_distance_m`; a frame that other images clearly confirm (a limit in `README.md`) is never
+    rejected for distance. `plain`: a bare surface. `blur`: not sharp. `few_features`: too little
+    detail to be placed by.
+  * `rotation_inconsistent`: the images of the frame contradict the others, or the map, on how its
+    camera is turned (map.md §4, Hard limits).
+  * `duplicate`: `duplicate_of` names the frame it duplicates.
+    * A frame whose name the map or the request already holds is always rejected (§3): of two frames
+      of one request with the same name, the later in the request.
+    * So is a view the map already has: a frame that lies within 0.02 m and 2° of a frame of the map,
+      or of the same job, taken with the same camera, and that shows the same. Of two frames of one
+      job the later in name order is the duplicate. One that shows something else there is
+      `registered`, and the later observation wins (map.md §3, C13).
+    * 0.02 m and 2° are defaults: `README.md` may raise them, but never to 0.05 m or 5°.
 
-  **Pose sigmas** (`sigma_pos_m`, `sigma_rot_deg`) include the
-  image-registration noise, calibrated so that the containment targets
-  (`update.sigma_containment`, evaluation.md) are met. A registered frame's
-  sigmas (map.md §2, Reference sigma) also carry its references' own: a frame resting on a loosely
-  placed keyframe reports that looseness. All sigmas are 3-D RMS (§6) and mean the same for every engine.
+  The job of an update that registers no frame is `rejected`, `quality.failed_checks` holding
+  `hard_limit` (map.md §4); when it was the map's first, no map is created.
 
-  **Scale check.** `quality.scale_check` compares the camera heights the client sent with what the
-  frames' own depth measures: `{median_ratio, spread, frames}`, over the job's frames that carry a
-  sent height (`height_above_floor_m`, per frame or per camera) and show a measurable floor plane of
-  their own (map.md §2), whether or not the floor check judged them: the `registered` and
-  `provisional` frames of the job. A frame's ratio is H / h_f: its sent height over its own floor
-  height in its raw depth (map.md §1, Depth of a keyframe). `median_ratio` is their median, `spread`
-  1.4826 × their median absolute deviation over `median_ratio`, `frames` their count. Null when no
-  frame qualifies.
-  A ratio far from 1 means the sent height and the depth disagree: a wrong height, or the model's
-  scale error.
+  **Pose sigmas.** `sigma_pos_m` and `sigma_rot_deg` say how far the pose may be from the truth in
+  the map frame: `update.sigma_containment` and `update.sigma_tightness_bound` (evaluation.md) judge
+  them. A frame placed by a loosely placed one is no surer than it, and one that rests mostly on
+  repeated floor texture is not given as sure (map.md §1). All sigmas are 3-D RMS (§6).
+
+  **Scale check.** `quality.scale_check` compares the camera heights the client sent with the heights
+  that the images show in the service's own estimate of metres: `{median_ratio, spread, frames}`, over
+  the job's `registered` and `provisional` frames that have a sent height and show the floor. A
+  frame's ratio is its sent height over the height its image shows. `median_ratio` is their median,
+  `spread` a robust relative standard deviation of them, `frames` their count. Null when there is no
+  such frame. A ratio far from 1 means a wrong height, or an error of the estimate.
 
 * **Gate.** `accept_if` ([`AcceptIf`]) gates the job. The quality report and the gate are
   defined in map.md §4.
-* **Dry run.** `?dry_run=1` answers synchronously with a [`DryRun`] and writes nothing. It never
-  waits behind fusion: it runs on the interactive lane (required once `O3` is claimed), or ahead of
-  fusion on a single worker before `O3` (inference.md). It predicts with the procedure of map.md §2
-  (Match graph), within the limit documented there for the frames a job places with the multi-view
-  engine. On first and later updates it applies the input checks, and predicts pose duplicates for
-  the frames predicted `registered` by the rules above, at its predicted poses. Per frame it gives:
-  * `features`;
-  * the predicted link to the map: `map_inliers`, `predicted_status` (`registered` or
-    `rejected`), `predicted_reason`;
-  * `prediction_uncertain: true` whenever the job may use the multi-view engine for
-    this frame but the dry run uses geometry alone (map.md §2, Match graph).
-    Omit otherwise. Even a predicted `registered` frame may be rejected and the update's
-    predicted acceptance may change;
-  * the predicted links to its neighbours in the request: `neighbour_inliers[]`;
+* **Dry run.** `?dry_run=1` answers synchronously with a [`DryRun`] and writes nothing. It predicts,
+  per frame, what the update would answer:
+  * `predicted_status` (`registered` or `rejected`) and `predicted_reason`;
   * the flags `plain` and `too_close`;
+  * `prediction_uncertain: true` when the update may answer something else for this frame, and so for
+    the whole update. A frame without it gets the predicted status from the same request, as long as
+    the map does not change;
   * with `predicted_reason` `duplicate`: `duplicate_of`, as in `inputs[]`;
   * with `predicted_reason` `too_close`: `min_distance_m` and `scene_distance_m`, as in
     `inputs[]`.
 
-  It also gives a predicted `quality`, without fusion, `scale_source` and `scale_sigma_rel`, and
-  `updated_at` (null for a new map). It accepts `labels` and reports in `labels` the vocabulary it
-  would use (map.md §5).
+  It also gives a predicted `quality`, `scale_source` and `scale_sigma_rel`, and `updated_at` (null
+  for a new map). It accepts `labels` and reports in `labels` the vocabulary it would use (map.md
+  §5).
 
 ## 5. Deleting a map (O2)
 
@@ -327,8 +269,8 @@ With `O3-jobs` a job commits once, after fusion.
 
 ## 6. Locate (O5)
 
-* **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, update_map?}` registers each frame
-  against the map's current state. The map does not change unless `update_map` is true (Adding the
+* **Request.** `POST /api/maps/{name}/locate {frames[], cameras?, update_map?}` finds where each frame
+  was taken in the map's current state. The map does not change unless `update_map` is true (Adding the
   frames to the map, below). Unlike an update, locate answers `invalid_request` for a frame whose
   image does not decode or is not its camera's size (`details.field` `frames[i].image`), and for a
   `name` repeated in the request (`frames[i].name`).
@@ -340,110 +282,40 @@ With `O3-jobs` a job commits once, after fusion.
   | `name` | The frame's name. |
   | `status` | `located` or `rejected`. |
   | `reason` | When rejected: `no_overlap`, `few_features`, `plain` or `blur`; otherwise null. |
-  | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. The sigmas describe the chosen hypothesis only, not the spread of rivals; they include the image-registration noise, calibrated so that `locate.sigma_containment` (evaluation.md) is met. |
-  | `inlier_ratio` | The share of inliers. |
-  | `ambiguity` | `{pos_m, rot_deg}` of the strongest supported rival, or null; see below. |
-  | `rivals` | `[{pos_m, rot_deg, support}]`, every supported rival; empty when none. |
-  | `height_consistent` | With a camera-height scale (see below): whether the located camera height agrees with the expected one within 3 sigma; null otherwise. |
-  | `inlier_floor_share` | Optional. The share of the located pose's inliers that are floor points (Floor points, below); null for a turn fit, without a pose or without a map floor. |
+  | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty; null when rejected. The sigmas are those of the reported pose, not of its rivals. |
+  | `ambiguity` | `{pos_m, rot_deg}` of the strongest rival, or null; see below. |
+  | `rivals` | `[{pos_m, rot_deg, support}]`, every rival; empty when none. |
+  | `height_consistent` | Whether the located camera height agrees with the expected one (Camera height, below); null without one. |
 
-* **The reported pose** is the hypothesis with the most support (Ambiguity, below), one that
-  disagrees with the expected camera height ranking below every supported one that agrees
-  (Camera-height scale, below).
+* **The reported pose** is the place the images support most, one that disagrees with the expected
+  camera height ranking below every one that agrees (Camera height, below). For a place that
+  repeated floor texture supports, map.md §1 applies.
 * **Sigma convention.** `sigma_pos_m` and `sigma_rot_deg` are 3-D RMS, for update and locate
   alike: σ² is the trace of the position or rotation covariance.
-* **Locate sigmas.** A located pose's sigmas come from the images, the map and, on a `camera_height`
-  map, the camera height, never from an estimate of where the camera is, so a client may fuse the
-  answer with its own.
-  * σ_rel = hypot(scale × covariance σ, noise floor), for position and rotation separately: the
-    registration covariance sigma in map metres, and a noise floor of 0.15 m / 2.1° (defaults,
-    tunable in `README.md`).
-  * **Reference scale.** When the located pose rests on points lifted from stored
-    depth, the position sigma also holds the reference depth's scale error: hypot(σ_rel,
-    s × d), with s the `scale_sigma_rel` of the depth those points came from (the map's, or the
-    keyframe's own; over the pose's inliers, the mean, a triangulated point or a depth
-    point rescaled to triangulated ones counting 0) and d the median distance from the located
-    camera to its inlier points. A pose on triangulated points only has no such term. After this
-    bullet and the map-sigma bullet below, σ_rel denotes the updated position and rotation
-    sigmas, so weak consensus and camera-height scale below apply to them.
-  * **Reference map sigmas** (`OH_MY_SLAM_LOCATE_MAP_SIGMA`, a deployment switch). For a
-    points-fit pose, the reference map-sigma term is the inlier-count-weighted root mean square
-    of the matched reference keyframes' committed sigmas (their inliers' counts weighting each
-    keyframe, position and rotation separately). When the switch is on, σ_rel becomes
-    hypot(σ_rel, that term) for position and for rotation; when it is off, that term is 0 and
-    σ_rel is unchanged. The switch is process-wide configuration read from the environment:
-    `1` (also `true`, `yes`, `on`) turns it on, `0` (also `false`, `no`, `off`) or an unset
-    variable turns it off (**default off**); an invalid value is a configuration error.
-    * The operator turns it on only after the replay evaluator, run with the switch on, passes
-      both `locate.sigma_containment` and `locate.sigma_tightness_bound` (both `pos` and `rot`
-      parts, evaluation.md's monocular lower-bound exemption applied, thresholds from
-      `examples/targets.json`) for the deployment's maps, scale sources and cameras. When
-      those metrics have not been shown to pass, or a later replay fails them, the operator
-      sets the switch off (`σ_rel` alone) and re-verifies before enabling it again.
-    * The service never reads replay or evaluation report files (no per-map or per-machine
-      metrics JSON is a source of truth at runtime), never infers ground-truth tightness or
-      containment online, and never turns the switch on or off per frame, per request or per
-      map. Tightness and containment are aggregate replay metrics, not per-pose quantities;
-      there is no per-pose "tightness below lower bound" fallback. Ground-truth metrics belong
-      to client-side evaluators (high_level_spec.md §11), which the service never depends on.
-  * **Weak consensus.** When the located pose explains less than 40 % of the frame's matched
-    keypoints (`inlier_ratio` below 0.4), most matches are unexplained and the covariance of
-    the inliers alone is not trusted: the reported sigmas are then at least 0.05 m and 1.0°.
-    These are defaults, tunable in `README.md`.
-  * **Camera-height scale.** When the map's `scale_source` is `camera_height`, the reported
-    position sigma is hypot(σ_rel, |z_located − z_expected|).
-    * z_expected is the floor height plus the locate frame's `height_above_floor_m`, or else
-      the camera's registered height in the map.
-    * Without any height, `height_consistent` is null and the position sigma is σ_rel.
-    * `height_consistent` is false when |z_located − z_expected| > 3 × sqrt(height_sigma² +
-      σ_z²), with σ_z = σ_rel / √3 (the sigmas are 3-D RMS). height_sigma is, in this order:
-      1. the locate frame's own `height_sigma_m`;
-      2. else the median `height_sigma_m` that the answer's reference keyframes carried when
-         they were sent (the map frames' `height_sigma_m`);
-      3. else, when none of them carries one, the median of those reference keyframes'
-         `sigma_pos_m` / √3;
-      4. else the default recorded in `README.md`.
-    * Such a hypothesis ranks below any height-consistent rival.
-* **Floor points.** Of registration's texture-aliasing guards (map.md §2) only the floor guard
-  applies to a locate frame. With a map floor (`floor_z_m`, when the map has one), a map point
-  within max(0.06 m, 3 × hypot(`floor_sigma_m`, its height sigma)) of it is a floor point, its
-  height sigma as registration takes it. Repeated floor texture (planks, tiles, carpet) must not
-  place a frame alone:
-  * the hypotheses also include a fit on the off-floor correspondences alone;
-  * only a hypothesis with at least the registration minimum of off-floor inliers can be the
-    reported pose; support is as below, counted against the best such hypothesis;
-  * every other supported hypothesis, a fit dominated by floor points included, can be a rival:
-    one that disagrees with the reported pose by more than the rival distances makes it
-    `ambiguity`;
-  * when no hypothesis qualifies, a floor-only fit is no pose: the frame is `rejected`
-    `no_overlap`.
-
-  Without a map floor there are no floor points and this rule does not apply. The locate
-  index's points are lifted from each keyframe's depth at the scale of its content (map.md §2, Floor
-  check), so its floor lies at the map floor: unlike registration, which lifts at the map's k, no
-  per-keyframe floor ratio remains.
-* **Ambiguity.** `ambiguity` is non-null whenever a supported rival hypothesis exists.
-  * A rival is a pose hypothesis, other than the reported one, farther than 0.10 m or 5° from
-    it. Hypotheses come from separate groups of reference keyframes, each
-    solved on its own correspondences, as well as from subsets of one group, so that one biased
-    solution meets a rival when another group of references disagrees.
-  * A hypothesis's support is its inlier count over the best hypothesis's inlier count (at most
-    1). A rival is supported when its support is at least 0.25, whatever else its inliers
-    explain.
-  * `pos_m` and `rot_deg` are the distance from the best-supported rival to the reported pose.
-  * `rivals` lists every supported rival with its distance and support, strongest first;
-    `ambiguity` repeats its first entry. Rivals within 0.10 m and 5° of each other are one
-    rival: only the strongest of them is listed.
-* **Reasons.**
-  * `few_features`: the frame has fewer keypoints than a pose needs inliers, counted as
-    registration extracts them (SIFT at registration's contrast threshold, outside the
-    ignored pixels, `README.md`). That minimum is the registration minimum, an implementation
-    constant recorded in `README.md`.
-  * `no_overlap`: the frame has enough keypoints but gets no pose.
-* **Provisional frames (required once `O3` is claimed).** Locate works against a map
-  whose newest frames are still provisional, and uses them as references.
-* **Frames the floor check did not judge.** A keyframe with `detail` `floor_not_judged`
-  (map.md §2) stays a reference with its features; its depth lifts no point.
+* **Locate sigmas** come from the images, the map and, on a `camera_height` map, the camera height,
+  never from an estimate of where the camera is, so a client may fuse the answer with its own.
+  `locate.sigma_containment` and `locate.sigma_tightness_bound` (evaluation.md) judge them.
+* **Camera height.** On a map whose `scale_source` is `camera_height`, the expected height is the
+  floor's plus the frame's `height_above_floor_m`, or else that of its camera, as the map holds it
+  or, for a camera the map does not hold, as the request sends it.
+  * `height_consistent` is false when the located height differs from it by more than three times
+    the combined sigma of the expected height and of the height that the images alone give.
+  * The sigma of the expected height is the `height_sigma_m` of the frame or, when the height is that
+    of a camera the map does not hold, of that camera; else that of the heights which the map's images
+    of that place were sent with; else how surely those images are placed; else the default in
+    `README.md`.
+  * `sigma_pos_m`, as reported, is then widened: it is never below that difference.
+  * Without any height, `height_consistent` is null.
+* **Ambiguity.** `ambiguity` is non-null whenever another place fits the image too.
+  * A rival is a place farther than 0.10 m or 5° from the reported pose whose `support` is at least
+    0.25. `support` is how strongly the image confirms it, over the best-confirmed place (at most 1).
+  * `pos_m` and `rot_deg` are the distance from the rival to the reported pose.
+  * `rivals` lists every rival, strongest first; `ambiguity` repeats its first entry. Rivals
+    within 0.10 m and 5° of each other are one rival: only the strongest of them is listed.
+* **Reasons.** `few_features`: the image has too little detail to be placed by. `no_overlap`: it has
+  enough, but no place in the map fits. `plain` and `blur` are those of an update (§4).
+* **Provisional frames (required once `O3` is claimed).** Locate also finds a place that only
+  frames still provisional show.
 * **Nothing located** is a `200` response with every frame `rejected`, not an error.
 * **Adding the frames to the map.** With `update_map: true` (default false) the request
   also starts an ordinary update (§4) of the map, with the same cameras and frames: each frame's
@@ -478,9 +350,8 @@ With `O3-jobs` a job commits once, after fusion.
   as they remove the image's.
 * **Frame of the outputs.** Every output is in the **level camera frame** of the image, but for
   what is named in pixels or in the camera frame. Its origin is the camera's optical centre, z is
-  up, and +x is the camera's heading (high_level_spec.md §3). Up is the gravity estimated from the
-  image, refined by the floor plane of the frame's depth when it shows one (`README.md`); the
-  depth is used as measured.
+  up as the image, and the floor in it when it shows one, tell it, and +x is the camera's heading
+  (high_level_spec.md §3).
   * `T_level_cam` is the pose of the camera's optical frame in it; its translation is 0.
   * **On the map.** With the pose `T_map_cam` that locate gives for the same image (§6),
     T_map_cam · T_level_cam⁻¹ takes a point, an object's centre or a beam's direction into the map
@@ -503,19 +374,21 @@ With `O3-jobs` a job commits once, after fusion.
     * `unseen`.
 
     `z_band_m` is `[bottom, top]` in metres above the floor under the camera, not above the camera.
-    That floor is the floor plane the frame's depth shows, else the plane that lies the sent
+    That floor is the one the frame shows, else the plane that lies the sent
     `height_above_floor_m` below the camera. With neither, the floor is unknown and every beam is
     `unseen`: a client that sends the camera height always has a floor.
   * `depth` — the frame's depth at the image's size, as a base64 `uint16` array (rows ×
     columns), metres = value × 0.001, 0 = no value (also for a non-finite value), 65 535 beyond
-    65.535 m: the input depth when given, else the model's.
+    65.535 m: the input depth when given, else the service's estimate;
+  * `depth_sigma` — σ(ln z) per pixel of `depth`, base64 `uint16`, value × 0.001, 0 where `depth`
+    is 0, the scale's sigma included.
 * **Labels.** `labels` are text prompts with the rules of an update's labels (§3): at
   most 64 entries, each 1–64 characters after trimming, compared as map.md §5 defines; an invalid
-  label refuses the request with `invalid_request` (`details.field: "labels"`). Detection prompts
-  with the default vocabulary (`README.md`), the map's vocabulary when `map` is given, and
-  `labels`, duplicates removed; with `labels_only: true` (default false) it prompts with `labels`
-  alone, and `labels_only` without `labels`, or with an empty list, is `invalid_request`. A detection's `label` is the
-  prompt it was detected as, in the client's form when it equals one of the request's `labels`.
+  label refuses the request with `invalid_request` (`details.field: "labels"`). Objects are looked
+  for by the default vocabulary (`README.md`), the map's vocabulary when `map` is given, and
+  `labels`; with `labels_only: true` (default false) by `labels` alone, and `labels_only` without
+  `labels`, or with an empty list, is `invalid_request`. An object's `label` is the one it was
+  detected as, in the client's form when it equals one of the request's `labels`.
 * **Matches.** When `labels` is given, the response carries `matches`, one entry per
   client label in request order: `{label, object_id, score}`, the returned object (score at
   least `min_score`) whose `label` equals that label with the highest `score`, ties broken by
@@ -528,7 +401,7 @@ With `O3-jobs` a job commits once, after fusion.
 * **Object ids.** Every detection gets an id of that answer alone, from 1 000 000 up, in `objects`
   and in the points' `object_id`: it names no object of a map. `object_id` 0 means no object.
   Points carry non-zero ids only when the request also asks for objects (`objects`, `masks` or
-  `labels`): `points` alone runs no detector.
+  `labels`).
 * **Range-scan bearings.** The scan lists the whole circle, bearings k × `bearing_step_deg` in
   (−180°, 180°]; a bearing outside the camera's view is `unseen`. `bearing_step_deg` is at least
   0.1° (at most 3 600 beams), and `z_band_m`'s top must be above its bottom; otherwise
@@ -536,31 +409,26 @@ With `O3-jobs` a job commits once, after fusion.
   * `bearing_deg` is counter-clockwise from the camera's heading, and `range_m` is measured from
     the camera's position projected on the floor.
 * **Scale check.** When the camera gives `height_above_floor_m`, the response carries
-  `scale_check`: `{sent_height_m, model_height_m, ratio, floor_inlier_share, depth_source,
-  floor_tilt_deg}`. `model_height_m` is the camera's height above the frame's own floor plane in
-  the raw depth (`depth_source` `sensor` with a depth image, else `monocular`, the model's own
-  metres, before the sent height rescales it); `ratio` is `sent_height_m / model_height_m`;
-  `floor_tilt_deg` is the angle between the frame's floor normal in the raw depth and the gravity
-  estimated from the image alone, before the floor plane refines it: how far the depth and the image
-  disagree on what is level, null without a floor plane; `floor_inlier_share` is the share of the
-  frame's valid depth pixels on that plane. With no measurable floor plane, `model_height_m` and
-  `ratio` are null and `floor_inlier_share` is 0. Absent without a sent height.
-* **Depth sigma.** The output `depth_sigma` is σ(ln z) per pixel of `depth`, base64 `uint16`,
-  value × 0.001, 0 where `depth` is 0: the scale's sigma combined with the frame's own spread.
-* **Unsupported beams.** A range-scan beam's nearest return counts only when it is
-  held by at least a minimum number of valid pixels (a constant in `README.md`), none of them
-  the model's low-confidence pixels, depth edges or image-border pixels; a beam whose returns
-  are all unsupported is `unseen`, never a short-range `obstacle`. Each beam carries `support`,
-  the number of pixels holding its return (for `floor_end`, the beam's supported floor pixels; 0
-  for `unseen`). The model's low-confidence pixels are those without depth and a margin around
-  them (a constant in `README.md`). The ignored pixels' border (§3 `ignore_mask`) is a depth
-  edge: the model saw the robot's body there unaltered (map.md §2, Ignored pixels), so the pixels
-  next to it hold no return either.
+  `scale_check`: that height against the one the frame shows, before the sent height rescales it.
+  * `sent_height_m`; `model_height_m`, the camera's height above the floor in the frame's own depth;
+    `ratio`, the first over the second;
+  * `depth_source`: `sensor` with a depth image, else `monocular`, the service's estimate;
+  * `floor_inlier_share`: the share of the frame's valid depth pixels that lie on the floor;
+  * `floor_tilt_deg`: the angle between that floor and level as the image alone shows it: how far
+    the depth and the image disagree on what is level.
+
+  Without a floor in view, `model_height_m`, `ratio` and `floor_tilt_deg` are null and
+  `floor_inlier_share` is 0. Absent without a sent height.
+* **Beams that are not sure.** A range-scan beam reports a return only when enough pixels hold it (a
+  minimum in `README.md`), and none at an edge: of the depth, of the image, of a part without
+  depth or of the ignored pixels. Otherwise it is `unseen`, never a short-range `obstacle`. Each beam
+  carries `support`, the number of pixels holding its return (for `floor_end`, the beam's floor
+  pixels; 0 for `unseen`).
 * **Upload.** An analysis stores nothing: only the upload cap applies (`payload_too_large`), not
   the free-disk rule of an update.
 * **Scale.** The response carries `scale_source` and `scale_sigma_rel`: `depth` with the frame's
-  depth, else `camera_height` when the camera gives its height and the frame shows a measurable
-  floor plane, else `monocular`.
+  depth, else `camera_height` when the camera gives its height and the frame shows the floor,
+  else `monocular`.
 
 ## 8. Expected durations
 
@@ -578,7 +446,7 @@ With `O3-jobs` a job commits once, after fusion.
 
 ## 9. Errors
 
-* **Error body.** Every error answers an [`Error`]:
+* **Error body.** Every error answers an [`ErrorBody`]: `schema`, and `error`, an [`Error`] with:
   * `code`, from a fixed list;
   * `message`, which says what to do;
   * `retryable`;
@@ -627,15 +495,14 @@ where to look at the map.
   | `running_job` | As the map summary's. |
   | `active_jobs` | The map's queued and running jobs. |
 
-  * It is answered from the store's index: it reads no map's content, so its time does not
-    grow with the maps' sizes.
+  * Its time does not grow with the maps' sizes.
   * A data folder without maps answers an empty list, not an error.
   * A map whose first job has not committed is not listed: its job is in the job list.
   * An entry carries no map-frame metres, so no scale; the map summary has it.
   * There is no paging.
 * **Job list.** `GET /api/jobs?map=<name>&limit=<n>` answers [`Jobs`]: the jobs the service
   still keeps (§4), queued and running ones included, newest `created_at` first.
-  * `map` keeps one map's jobs. A name that is not a valid map name is `invalid_request`; a
+  * `map` keeps one map's jobs. A name that is not a valid map name (§2) is `invalid_request`; a
     valid name with no job, or of a map that does not exist, answers an empty list.
   * `limit` (default 50, at most 500) caps the list, and `truncated` says whether it did.
   * Each [`JobEntry`] is the job without its `inputs`, `quality`, `focal_warnings`,
@@ -693,8 +560,7 @@ judges, changes or removes one by itself.
 * **Write.** `PUT /api/maps/{name}/places/{id}` with a [`PlaceWrite`] makes the place of that id,
   or replaces it whole: a field left out is empty afterwards, whatever it was. It answers `200` with
   the [`Place`] as written.
-  * The client chooses the `id`; it has the form of a map name (1–64 letters, digits, `.`, `_`,
-    `-`, starting with a letter or digit) and is matched exactly.
+  * The client chooses the `id`; it has the form of a map name (§2) and is matched exactly.
   * Of two writes of one id the later one wins. Writes of different ids never undo each other.
 * **Delete.** `DELETE /api/maps/{name}/places/{id}` answers `204`, or `place_not_found` when the
   map holds no place of that id. It acts on the map that has the name when it arrives.

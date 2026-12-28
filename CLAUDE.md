@@ -106,6 +106,11 @@ which wrote none of it, checks it; findings go back to the optimizer until the e
 The agents are Opus 5.6 at high effort.
 
 1. **Specs.** The evaluator checks that they
+   - state only what is expected from the project, never how the code is built: no engine or model
+     name, algorithm, matching step, fallback model, internal constant or process layout. Methods
+     belong in `README.md` and the code;
+   - were not changed to fit an engine. When an engine cannot do what the specs say, stop, tell the
+     user with numbers, and let them decide;
    - make sense and are clear, concise and effective, each rule stated once and testable;
    - hold no redundant or useless instruction, and no history: that belongs in `README.md`;
    - keep no trace of what was removed, nor of what existed only for it;

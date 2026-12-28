@@ -8,9 +8,9 @@ Two evaluators measure the client contract, C15 apart (high_level_spec.md §11),
 the operator contract that a client can measure (high_level_spec.md §2). Both are client-side
 tools under `tools/` that use only the public API; they are outside the service's scope
 (high_level_spec.md §11).
-* **Replay evaluator.** `tools/replay_eval/` is a standalone client of the public API: stdlib,
-  numpy and requests only, no import from the service's code. It runs on the machine that holds
-  the episodes and the simulator truth:
+* **Replay evaluator.** `tools/replay_eval/` is a standalone client of the public API. It needs
+  nothing of the service's code, and runs on the machine that holds the episodes and the simulator
+  truth, with only Python, numpy and requests installed:
   `python tools/replay_eval/replay_eval.py --server URL --episodes DIR --house PATH
   --map-prefix NAME --out FILE.json`. Accuracy against simulator truth comes only from it.
 * **Reference evaluator.** `tools/evaluate/`: `python tools/evaluate/evaluate.py [--url URL]
@@ -80,19 +80,19 @@ up to 500 keyframes.
 | --- | --- | --- |
 | `locate.recall` | C8 | Share of frames within 0.3 m and 15° of a keyframe that are located |
 | `locate.median_pos_error` | C8 | Median position error of located frames |
-| `locate.ambiguity_flagged` | C8 | Share of located frames whose pose error exceeds 0.10 m or 5° that carry a non-null `ambiguity` (a supported rival beyond 0.10 m or 5° is never silent, api.md §6) |
+| `locate.ambiguity_flagged` | C8 | Share of located frames whose pose error exceeds 0.10 m or 5° that carry a non-null `ambiguity` (a rival, api.md §6, is never silent) |
 | `locate.sigma_right_median` | C8 | Median `sigma_pos_m` of located frames within 0.05 m of the truth, on a clear match (`rivals` empty) |
 | `locate.sigma_containment` | C8 | Share of located frames whose position error ≤ 3 × `sigma_pos_m` and rotation error ≤ 3 × `sigma_rot_deg` |
 | `locate.sigma_tightness` | C8 | Information, no target: median over located frames of error / sigma (position and rotation reported separately); near 1 means sigmas neither over- nor under-confident |
-| `locate.sigma_tightness_bound` | C8 | Median over located frames of error / sigma, position and rotation separately, two-sided; maps whose `scale_source` is `monocular` are exempt from the lower bound, their scale sigma being a deliberately conservative constant (map.md §1) |
+| `locate.sigma_tightness_bound` | C8 | Median over located frames of error / sigma, position and rotation separately, two-sided; maps whose `scale_source` is `monocular` are exempt from the lower bound, their scale sigma being one constant for all maps (map.md §1) |
 | `update.sigma_tightness` | C1, C4 | Information, no target: median over registered update frames only of error / sigma (position and rotation separately) |
 | `update.sigma_tightness_bound` | C1, C4 | Median over registered update frames only of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_containment` | C1, C4 | Share of registered update frames whose committed-pose position error ≤ 3 × its position sigma and rotation error ≤ 3 × its rotation sigma |
 | `scale.error_camera_height` | C2 | Scale error of maps whose `scale_source` is `camera_height` |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, when a camera height fixed z = 0 (map.md §1), \|`floor_z_m`\| ≤ 0.02 m |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
-| `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the registration's commit with `O3`, the only one with `O3-jobs`) |
-| `fusion.time_per_frame` | C3 | Fusion time per new frame, maps up to 500 keyframes |
+| `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the first of several with `O3`, the only one with `O3-jobs`) |
+| `fusion.time_per_frame` | C3 | Fusion time (`timings_s` `fusion`, api.md §4) per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads sent during an update that answer from one state (Atomic reads, below) |
 | `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time |
 | `fusion.intermediate_interval` | C3 | Only when `O3` itself is claimed: longest interval between commits while fusion lasts longer than it |
@@ -110,7 +110,7 @@ up to 500 keyframes.
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
 | `grid.band_occupied` | C9 | Share of cells holding an obstacle between the band's `z_min` and the requested `z_max` marked `occupied` |
 | `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): when a camera height fixed z = 0 (map.md §1), the floor below the camera that fixed it; otherwise the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
-| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. Precomputing the locate index and read answers at commit counts toward `update.readable_latency`, not this metric |
+| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. What a commit prepares for later reads counts toward `update.readable_latency`, not this metric |
 | `objects.support_height` | C10 | Support height error of objects on a surface (`supported_by` surface `height_m`) |
 | `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |
@@ -128,7 +128,7 @@ image the evaluator sent:
 * **In the map frame**, where a metric needs an image's pose (the alignment to the truth, the
   sigma, scale and camera-cell metrics, the alignment of split runs), it is the `T_map_cam` the
   update answered for that image in its `inputs[]`. It holds for every later state of the map
-  (map.md §1, What is placed stays).
+  (map.md §1, Fixed once).
 * **`frame.shift`** locates images of earlier updates before each update and
   after its commit: at least 5 per update, spread over the updates the map then holds, or all when
   it holds fewer. An image not located both times is left out, and the result states how many were.
@@ -149,14 +149,11 @@ two target parts `ratio` and `abs_s` in `examples/targets.json`; O10 has no sepa
 Dry runs are sent as one-frame dry runs and timed per frame (one frame's seconds per dry run).
 Each operation with both idle and busy samples — locate, analyse and dry runs (`O10` claimed) —
 contributes a ratio sample `median(busy latency) / median(idle latency)`, and `ratio` is the
-largest of those samples (its max reduction). `abs_s` is the p90 of the contributed busy
+largest of those samples. `abs_s` is the p90 of the contributed busy
 per-frame latencies, subject to **While an update runs** below for the update beside console
 sessions (whose own samples there are locates, and dry runs still contribute outside that
 session group). An operation whose group (`O5`, `O7` or `O10`) is not in `capabilities`
 contributes no samples. Both parts are measured and judged by the evaluators from LAN timings.
-An offline unit test checks only the absolute per-frame bound while fusion is held (and that an
-update never blocks a dry run): it does not assert a busy/idle ratio on fake or millisecond
-timings, which would be flaky.
 
 **Gate parameters.** The C6 metrics send `accept_if {max_residual_m: 0.10, max_gauge_shift_m:
 0.05, max_displacement_m: 0.10, max_displacement_deg: 3, max_rejected_share: 0.5}`, the
@@ -215,10 +212,9 @@ The reference captures in `examples/` are of one camera, with EXIF or the calibr
 * `ainex-captures/`: turning in place, headings from file names (README "The ainex-captures file
   names").
 * `camera/`: wide-angle lens, turning in place. Its camera is sent with an OpenCV distortion,
-  the only capture that sends one. No measured calibration of this lens exists: the lens in
-  `README.md` is the mapper's own fit of this camera, so the capture tests that the service
-  uses a sent distortion (C1, C8), not how accurate that lens is. A measured calibration
-  replaces it when one exists.
+  the only capture that sends one. No measured calibration of this lens exists, only the estimate in
+  `README.md`: the capture tests that the service uses a sent distortion (C1, C8), not how accurate
+  that lens is. A measured calibration replaces it when one exists.
 
 Each runs in one job and split into several. The split runs include one frame per job and an
 interleaved split.

@@ -48,14 +48,15 @@ things are outside this rule:
   it tells which of the map's cameras took an image, so the console can draw each camera at
   its newest placed image only (ui.md §14), with its lens (ui.md §15).
 
-This document states requirements. Detailed decisions are recorded in `README.md` and must not
-contradict it. Examples of such decisions: defaults, thresholds, encodings, palette.
+This document and `specs/` state what is expected of the project, seen from outside, never how it is
+built. Detailed decisions are recorded in `README.md` and must not contradict them. Examples of such
+decisions: defaults, thresholds, encodings, palette.
 
 | File | Contents |
 | --- | --- |
 | [specs/api.md](specs/api.md) | HTTP API: endpoints, requests, responses, errors |
 | [specs/map.md](specs/map.md) | Map model: frame, state, update jobs, quality gate, objects, grid |
-| [specs/inference.md](specs/inference.md) | Inference server and its lanes |
+| [specs/inference.md](specs/inference.md) | Inference server: health, and what happens without it |
 | [specs/ui.md](specs/ui.md) | Operator console: what it shows, how it is served, its load limits and tests |
 | [specs/evaluation.md](specs/evaluation.md) | Replay evaluator and targets |
 | [specs/api.schema.json](specs/api.schema.json) | JSON Schema (2020-12) of every request and response body |
@@ -70,7 +71,7 @@ used.
 | --- | --- | --- |
 | C1 | One map frame that never jumps: positions it stored before an update are still valid after it. | Anchored map frame (map.md §1) |
 | C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_source`, `scale_sigma_rel` on every metric output |
-| C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state; two-phase update jobs once `O3` is claimed (map.md §2–§3) |
+| C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state, also while an update job runs (map.md §2–§3) |
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
 | C6 | To reject an update automatically when it would damage the map. | Quality report, `accept_if` gate and hard limits (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
@@ -78,7 +79,7 @@ used.
 | C9 | Where the robot can go: free, occupied and unknown floor, the frontiers, rooms and doorways. | Navigation grid (map.md §6) |
 | C10 | The objects of the scene: what, where, how big, their real colour, whether they moved. | Object records (map.md §5) |
 | C11 | What the camera sees now, without changing the map: objects, points, and a range scan. | Frame analysis (api.md §7) |
-| C12 | Locate, frame analysis and dry runs answered within seconds even while an update runs. | Inference priority; lanes required once `O3` is claimed (inference.md) |
+| C12 | Locate, frame analysis and dry runs answered within seconds even while an update runs. | Answers while an update runs (§8) |
 | C13 | A map that shows what is there now: a later observation wins over an earlier one, and what it shows to be gone is no longer in the map. | Update semantics (map.md §3, §5); example in api.md §11 |
 | C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
 | C15 | To leave on the map, for other robots and later sessions, the things it confirmed and the rooms it knows, by name, with where it stood and how it got there; and to read them from the map with no memory of its own. | Places (api.md §12) |
@@ -125,16 +126,15 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   * distortion: the OpenCV model, or none;
   * optional ignore mask, for pixels showing the robot itself. A frame may add its own mask,
     for example the arms in a head camera or a held object in a wrist camera. The two masks are
-    combined, and a pixel in their union contributes nothing anywhere, on every engine, in every
-    use (map.md §2, Ignored pixels);
+    combined, and a pixel in their union contributes nothing anywhere (map.md §2, Ignored pixels);
   * optional height of the optical centre above the floor, the surface the robot stands on
     (map.md §6), with a sigma: an anchor of the scale and the floor. A frame may carry its own
     height, with a sigma, which overrides the camera's: a camera on a pan-tilt head or a wrist
     moves with the robot's joints.
 * **No poses.** No input says where a camera or the robot is or how it moved, or how a camera sits
-  on the robot, its height above the floor apart. The service finds the cameras from the images and
-  the camera heights alone, and an image that they do not place is not in the map (map.md §2). There
-  is no IMU, odometry, stereo or LiDAR input.
+  on the robot, its height above the floor apart. Only its images decide whether a frame is in the
+  map, and where, but for the height of its camera above the floor, which a height sent with its sigma
+  may correct (map.md §1). There is no IMU, odometry, stereo or LiDAR input.
 * There is no video input. The client samples its own frames.
 
 ## 5. Map model and lifecycle
@@ -143,20 +143,16 @@ A map is created by its first committed update. It has one current **state**, wh
 commit replaces as a whole. No request can ask for an earlier state, compare with it or restore it.
 * Reads are atomic: each answer comes from one state, the current one when the request arrives, and
   names it by `updated_at`, the instant of the map's last commit (map.md §2).
-* `O3-jobs` runs an asynchronous **job** with one commit after fusion. The two phases
-  and their separate commits are required once `O3` itself is claimed (§12):
-  * **registration** adds the new frames to the map, provisionally, within seconds;
-  * **fusion** then fuses their depth and objects.
-
-  Each phase that succeeds commits.
+* An update is an asynchronous **job** (map.md §3). It places its frames in the map (**registration**)
+  and adds their points, grid and objects (**fusion**).
 * An update can be checked first (dry run) and gated (`accept_if`). A dry run, and a job that ends
   without a commit, leave the map exactly as it was.
 * **Camera poses.** The only camera pose an answer gives is that of an image of the request itself
   (for a job, of the update that made it); no request carries one (§4). The camera poses of earlier
-  requests are the mapper's internal working data: no request asks for them, and no answer, image
-  or list gives them. The console shows only the camera poses of the images the operator gives
-  (ui.md §13) and of those of the map's last update, read from that update's own job, and of the
-  latter draws each camera at its newest placed image only (ui.md §14).
+  requests are internal: no request asks for them, and no answer, image or list gives them. The
+  console shows only the camera poses of the images the operator gives (ui.md §13) and of those of
+  the map's last update, read from that update's own job, and of the latter draws each camera at its
+  newest placed image only (ui.md §14).
 * A map is deleted only by its delete request.
 
 The details are in [specs/map.md](specs/map.md).
@@ -167,7 +163,6 @@ One long-lived service, `server.sh`, serves the whole API under `/api/`. [specs/
 defines it, and `/api/openapi.json` describes it.
 * It listens on a fixed default port, **9091**.
 * It is reachable from the LAN and from Docker containers using host networking.
-* It owns no model: the inference server (§8) does.
 * It also serves the operator console at `/ui/`, and `/` redirects there
   ([specs/ui.md](specs/ui.md) §2). The console is not part of the API.
 
@@ -189,19 +184,17 @@ against this schema.
 * **Reads.** Reads never wait for an update. These are map summary, objects, grid, points,
   bird's-eye image and jobs, the places (O12), whose writes do not wait either (api.md §12), and
   the operator reads (O11): map list and job list.
-* **Interactive and bulk work.** Once `O3` is claimed, locate, frame analysis, dry runs and
-  job registration run in the interactive lane, with priority over fusion in the bulk lane.
-  Before `O3`, including `O3-jobs`, a single worker may instead give locate, frame analysis
-  and dry runs priority over fusion. C12 applies in either case (inference.md).
+* **Answers while an update runs.** Locate, frame analysis and dry runs are answered within seconds
+  also while an update runs: they never wait for the end of its registration or its fusion (C12;
+  `interactive.latency_under_load`).
 * **Ordering.** One job writes a given map at a time. A map's further jobs queue in arrival
   order.
 * **Disconnects.** A job continues when its client disconnects. Only a cancel request or a stop
   of the service ends it.
-* **Operator console.** Viewing only reads, within the per-page bounds of ui.md §9, and enters no
-  lane. The robot's client is measured with consoles open: `operator.console_load`
-  (specs/evaluation.md). An update, a dry run or a locate the operator sends has no lane of its
-  own: it takes its turn with the robot's. Before an update the console shows the active jobs and
-  warns (ui.md §12).
+* **Operator console.** Viewing only reads, within the per-page bounds of ui.md §9. The robot's client
+  is measured with consoles open: `operator.console_load` (specs/evaluation.md). An update, a dry run
+  or a locate the operator sends takes its turn with the robot's. Before an update the console shows
+  the active jobs and warns (ui.md §12).
 * **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
   * upload to a map that holds the frame: `update.readable_latency`;
   * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
@@ -210,7 +203,7 @@ against this schema.
 
 Every estimate the skill acts on carries its uncertainty in the same response:
 * the camera pose of an image of the request: position and rotation sigmas;
-* a located camera: also its ambiguity, the distance to the second-best hypothesis;
+* a located camera: also its ambiguity, the distance to the next best place;
 * object centres: a sigma, and whether each extent was seen in full or partially;
 * the map scale: its source and relative sigma;
 * grid cells: an observation count, with the unknown state kept distinct from free;
@@ -226,20 +219,12 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
 
 ## 10. Constraints
 
-* **Ownership.** Each concern has a single owner module, and none of it is reimplemented
-  elsewhere:
+* **Ownership.** Each concern has a single owner module, checked automatically, and none of it is
+  reimplemented elsewhere, by the console either:
   * depth and point-cloud generation;
   * segmentation, box fitting and colour;
-  * mapping (registration, fusion, objects, grid, the mapper's own map);
-  * the service layer: HTTP, jobs and the map store (commits, reads of the current state,
-    deletion, places). It also owns the console's files and serves them.
-
-  The ownership is enforced by import contracts.
-* **Code.** Shared logic lives in one package. Any language or runtime that serves the
-  targets is allowed, CUDA included. Models adapted for another runtime are third-party
-  components like any other.
-* **Console.** The console is static files inside the package (ui.md §2). It reads and
-  changes maps only through the public API, so it reimplements no concern of an owner module.
+  * mapping: where the cameras are, the map's content, objects and grid;
+  * the service: HTTP, jobs, the map store, places, and the console's files.
 * **Platforms.**
   * **The serving machine is where targets are measured.** It is the Mac that serves the
     episodes: an Apple M3 Pro with 18 GB, at 192.168.0.106 on the user's LAN. Every target holds
@@ -250,12 +235,10 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
 * **Errors.** Each error carries a typed, machine-readable code that says whether a retry can
   succeed (api.md §9). An input that cannot be used, such as a frame that cannot be located, is
   a per-input status in a successful response, never an error (exceptions: api.md §9).
-* **Tests.** Every module is covered by offline unit tests: no network, no model weights, no
-  running inference server, with models replaced by test doubles. The build fails below 100 %
-  line and branch coverage of the whole package, models included. The evaluators are not part
-  of the package (§11). The console's scripts are not Python and are outside that measure: the
-  Python that serves them is covered like any module, and the scripts have their own tests
-  (ui.md §11).
+* **Tests.** Offline unit tests, with no network, model weights or running inference server, cover
+  100 % of the lines and branches of the whole package, models included; the build fails below that.
+  The evaluators are not part of the package (§11). The console's scripts are outside that measure
+  and have their own tests (ui.md §11).
 * **Licences.** Licences are not a blocker: the project is for personal and research use.
   Every third-party component and its licence is listed in `THIRD_PARTY_LICENSES.md`.
 
@@ -282,28 +265,26 @@ the arm, against the simulator's ground truth.
 The details, with the metrics and the outputs, are in
 [specs/evaluation.md](specs/evaluation.md).
 
-## 12. Order of work and capabilities
+## 12. Capabilities
 
-This order of work is guidance, so a robot can run on the API as early as possible. A group is
-claimed when it is served and passes its tests, whatever the order:
-1. O1 + O4;
-2. O5 + O6: a wheeled base can then run a whole episode;
-3. O7: needed by the camera-only humanoid and the arm;
-4. O2 + O3;
-5. O8–O10;
-6. O11, the operator console and its reads. It shows only what the running service's
-   `capabilities` serve, so it can be claimed before every other group is;
-7. O12, the places (api.md §12).
+`GET /api/health` lists in `capabilities` the groups the running service implements, so the client can
+refuse what is missing instead of failing. A group is claimed when it is served and passes its tests.
 
-Until `O3` lands, an update commits once and fusion blocks it. `O2` is the map's state (map.md §2)
-and its deletion (api.md §5).
-`GET /api/health` lists the groups the running service implements in `capabilities` (`O1` …
-`O12`), so the client can refuse what is missing instead of failing. A partly served group is
-named by its part: `O3-jobs` means asynchronous jobs (202, then poll) and their cancel
-(api.md §4), without the provisional phase, the commits during fusion or lanes: the rules of
-map.md §3 that describe those bind once `O3` itself is claimed. O10 may be claimed without lanes,
-provided a dry run never waits behind fusion; the C12 latency target stays its test.
+| Group | What it is |
+| --- | --- |
+| `O1` | Updates that build the anchored map, its summary and its bird's-eye image (map.md §1, §8) |
+| `O2` | The map's state (map.md §2) and its deletion (api.md §5) |
+| `O3` | Update jobs with provisional frames and commits during fusion (map.md §3) |
+| `O3-jobs` | The part of `O3` without these: jobs (202, then poll) and their cancel (api.md §4), with one commit |
+| `O4` | Per-input status (api.md §4) |
+| `O5` | Locate (api.md §6) |
+| `O6` | Navigation grid and points (map.md §6, §7) |
+| `O7` | Frame analysis (api.md §7) |
+| `O8` | Objects and support surfaces (map.md §5) |
+| `O9` | Quality report and gate (map.md §4) |
+| `O10` | Dry run (api.md §4) |
+| `O11` | The operator console and its reads (ui.md, api.md §10). It shows only what the other claimed groups serve |
+| `O12` | Places (api.md §12) |
 
-Health, `GET /api/openapi.json`, timings and errors are base: every implementation serves
-them, in no group. The group or groups of every other endpoint are named in api.md or map.md;
-the bird's-eye reads belong to step 1.
+A service never claims both `O3` and `O3-jobs`; the rules that need `O3` say so. Health,
+`GET /api/openapi.json`, timings and errors belong to no group: every implementation serves them.
