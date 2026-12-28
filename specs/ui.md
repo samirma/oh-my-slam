@@ -465,8 +465,8 @@ a request of the public API, sent only when the operator uses the control that n
   camera gets an id of its own values, so it never conflicts with one the map holds.
 * **What the images must share.** The form says in plain words that images alone place a camera:
   each must overlap the map or another image that does, and the rest are rejected (api.md §4,
-  `no_overlap`). For a new map it says that the first usable image by name decides which images
-  are kept, so that name goes to the image most others overlap.
+  `no_overlap`). For a new map it says that only the largest group of images that overlap
+  each other is kept.
 * **Labels.** Optional, as api.md §3.
 * **Check first.** The dry run shows each image's prediction in one short plain line,
   whether the update would be accepted, and what to try. Mark each `prediction_uncertain`

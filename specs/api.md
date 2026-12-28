@@ -218,14 +218,12 @@ With `O3-jobs` a job commits once, after fusion.
   alone place a frame: one they do not place is `rejected`, never put at a guessed place. These
   rules give the status:
   * `registered`: the frame passes the checks below, and its images tie it to the map, directly or
-    through other frames of the job (map.md §2). On a map's first update the first frame in
-    canonical name order (map.md §2, Match graph) that ends `registered` fixes the map frame (map.md
-    §1), and the frames tied to it are the map. The order of the request plays no part in this: the
-    client gives the first name to the image that most others overlap, since the images not tied to
-    it are `rejected`.
+    through other frames of the job (map.md §2). On a map's first update the largest group
+    of images tied to each other becomes the map, and its first frame by name fixes the map frame
+    (map.md §1). The order of the request plays no part in this.
   * `no_overlap`: the frame passes the checks, but nothing ties its images to the map. So end
-    * the frames of a first update that are not tied to its first registered frame, even when they
-      are tied to each other;
+    * the frames of a first update outside its largest group, even when they are tied to each
+      other;
     * every frame of a later update that shows nothing the map holds;
     * the frames of one of a robot's cameras while they share nothing with the map, whatever its
       other cameras see.

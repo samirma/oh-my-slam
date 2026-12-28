@@ -325,8 +325,8 @@ the new state. A rejected or failed job leaves the map as it was.
     `anchored_objects.masked_by` (`MapObject.masked`, on the box as fitted and again as it rests
     on its support; `detection_votes`, `extent_seen`).
 * **The map frame.** Fixed by a map's first update and never moved (map.md §1): poses are stored
-  in it directly, and no later update moves a stored keyframe. The first registered frame in
-  canonical name order fixes it (`AnchoredMap._origin`, `first_camera`): the origin at its optical
+  in it directly, and no later update moves a stored keyframe. The first frame by name of
+  that update's largest group fixes it (`AnchoredMap._origin`, `first_camera`): the origin at its optical
   centre, or with a camera height, on a map that is not `monocular`, the floor that far straight
   below it, +z up, +x its heading. A
   camera whose optical axis lies within **5°** of the vertical has no heading of its own: its
@@ -511,11 +511,9 @@ evaluator, not offline.
     map from another one exposed at the same instant, so by no image of its own, and the images
     alone place a frame. Two cameras of one robot are therefore tied only by what their images
     share.
-  * *The first photo decides.* A first update's map is the group of its first registered frame
-    (natural name order), even when another group is larger: the rule needs no comparison of
-    groups, and the client chooses the frame by its name. A first photo that nothing else overlaps
-    makes a map of one photo, the others `no_overlap`: the client deletes the map, or sends the
-    others again after an image that joins them.
+  * *The largest group decides.* A first update's map is its largest group of images tied to each
+    other (map.md §1), not the group of its first photo: a first photo that nothing overlaps would
+    make a map of one photo and lose all others.
   * *One centre.* When a first update's standpoint group holds the origin, its centre is the origin's
     own, so the origin stays where it defines the frame (map.md §1).
   * *Fusion at the end.* Keyframes are fused into the cloud once the job's statuses are final

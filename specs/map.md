@@ -8,10 +8,11 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
 * **When the frame is fixed.** The map frame is fixed by the first committed update and never
   changes afterwards. No re-gauging.
 * **How it is fixed.** By one frame of that update: the first, in canonical name order (§2, Match
-  graph), that passes the input checks, is not `too_close` (api.md §4) and is not rejected by a
-  later step of the job (Depth consistency or Repair, §4). When such a step rejects it, the
-  registration that then runs again takes the next such frame, and what is tied to the map is judged
-  anew from that one.
+  graph), of the largest group. A group is the frames that measurable pairs (below) join, directly
+  or through each other, among those that pass the input checks and are not `too_close`
+  (api.md §4); of groups of one size, the one with the first name. When a later step of the job
+  (Depth consistency or Repair, §4) rejects that frame, the registration that then runs again
+  judges the groups anew without it.
   * With a sent camera height (`height_above_floor_m`) for that frame, on a map whose `scale_source`
     is not `monocular` (Scale, below), z = 0 is the floor and the origin is the floor point straight
     below its optical centre. Otherwise the origin is its optical centre.
@@ -62,6 +63,10 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
     a lattice pose can be neither measured nor registered. Its agreement threshold is a constant in
     `README.md`. It never uses the depth of a `floor_not_judged` keyframe (§2, the references
     bullet): against such a reference it is the case of a reference without depth.
+  * When exactly one frame of the pair carries a depth image, the pair's relative pose is the points
+    fit of that frame's depth-lifted matches in the other image, with at least the registration
+    minimum of inliers (§2, Match graph). The epipolar inliers and the overlap are counted for that
+    pose. Without such a fit the pair is not measurable.
   * **Depth agreement.** Points of one view's depth image are mapped into the other view under
     the candidate pose. A point is a contradiction only if the other view would see through
     it: it lies in front of the surface that view measures along that ray. A point behind
@@ -374,7 +379,15 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        of a frame that carries depth images, against a reference that carries them (not a
        `floor_not_judged` one, whose depth is not used: above), is placed only if it passes the
        depth confirmation of §1 (Measurable pair); a candidate failing it is not a placement. A
-       points fit is a candidate only once it passes the texture-aliasing guards (above). When two
+       points fit is a candidate only once it passes the texture-aliasing guards (above). It is a
+       placement only with **support**: one pair of the frame and a reference with at least the
+       measurable-pair count of inliers (§1) agrees with it, or two pairs with different references
+       do. Each pair is fitted alone, lifted by the depth image of the frame or of the reference; with
+       depth images on both sides it passes the depth confirmation, and with none the fits lifted
+       from either side agree within a constant in `README.md`. A pair agrees when the two poses
+       differ by at most 3 × their combined sigmas. A rotation-only fit is a placement only against a
+       reference with which the frame forms one standpoint group (§1), whose centre it takes. The
+       geometric engine leaves a frame without a placement to the multi-view engine (item 7). When two
        distinct candidate poses of a frame against one reference both pass it (§1, Symmetric
        scenes), the pair is ambiguous and that reference alone places the frame in neither, unless
        the parallax separates them. Two that share the rotation but lie far apart (§1, Translational
@@ -385,8 +398,8 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
        separate them or, for rotations at least 10° apart, is implausible.
     3. Registration repeats until no further frame can be placed: a frame that only another frame
        of the job ties to the map registers through it. What is left is `rejected`, reason
-       `no_overlap`, whatever ties those frames to each other: on a first update every group but
-       that of the frame that fixes the map frame (§1), on a later one every group that shares
+       `no_overlap`, whatever ties those frames to each other: on a first update every frame not
+       tied to the one that fixes the map frame (§1), on a later one every group that shares
        nothing with the map.
     4. A removal (a pose duplicate, below; Depth consistency and Repair, §4) leaves registered
        only what is still tied to the map without the removed frame: on a first update, to the
@@ -601,7 +614,7 @@ becomes a job with a `job_id`. A job goes through these states:
     or by more than 10° on any single pair.
     * Overlapping neighbours: pairs whose overlap (§1, Overlap) is at least 10 %.
     * Image-measured: each pair's own two-view relative rotation: the measurement is never seeded
-      from, nor refined toward, the committed poses. It uses the pair's images, its depth images when both frames carry them,
+      from, nor refined toward, the committed poses. It uses the pair's images, its depth images, of both frames or of the one that carries one,
       and the cycle-consistency rule (§1, Measurable pair), nothing else.
     * **Repair.** After depth resolution, unless it rejects the whole update,
       the geometric and multi-view engines together check all registered frames of the
