@@ -38,7 +38,7 @@ from oh_my_slam.mapping.register import (
     register,
 )
 from oh_my_slam.reconstruction.multiview import Answer
-from oh_my_slam.segmentation.detect import normalize_label, vocabulary
+from oh_my_slam.segmentation.detect import Detection, normalize_label, vocabulary
 from oh_my_slam.service import focal_check
 from oh_my_slam.service.backend import Backend, detection_grid
 from oh_my_slam.service.cameras import Camera, decode_mask, decode_rgb, photo, same_camera
@@ -192,6 +192,7 @@ class Updater:
         job.state = "registering"
         workdir = self.store.work / job.id
         tm = job.timings_s
+        asking = ThreadPoolExecutor(1)  # the job's questions to the models beside its own work
         changed()
         try:
             # its base state, the current one as it starts, kept until it ends (map.md §2)
@@ -199,10 +200,11 @@ class Updater:
                 if w.map_created_at is not None:
                     self.store.require(w.map, w.map_created_at)
                 self.backend.require_inference()
-                state = self._run(job, w, base, workdir, changed)
+                state = self._run(job, w, base, workdir, changed, asking)
         except ApiError as exc:
             state, job.error = "failed", exc.body()
         finally:
+            asking.shutdown(wait=False, cancel_futures=True)
             shutil.rmtree(workdir, ignore_errors=True)
             tm["total"] = round(time.perf_counter() - t0, 3)
         job.state = state  # the last: the job is complete by then
@@ -213,7 +215,7 @@ class Updater:
     # -- the job -------------------------------------------------------------------------------
 
     def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
-             changed: Callable[[], None]) -> str:
+             changed: Callable[[], None], asking: ThreadPoolExecutor) -> str:
         """The job's work; the state it ends in."""
         tm = job.timings_s
         mapper = workdir / "mapper"
@@ -222,14 +224,20 @@ class Updater:
             mapper.rmdir()
             clone_tree(base.mapper, mapper)
         job.progress = 0.05
-        placing = self.place(w, base, mapper, workdir, self.backend, tm, changed, job.cancelling)
+        labels = map_labels(None if base is None else base.record, w.labels)
+        found: dict[str, Future[list[Detection]]] = {}
+
+        def look(p: Photo) -> None:  # the objects are looked for while the images are matched
+            found[p.name] = asking.submit(self.backend.detect, p.path, detection_grid(p.K), labels)
+
+        placing = self.place(w, base, mapper, workdir, self.backend, tm, changed, job.cancelling,
+                             look)
         fm, reg, kept = placing.map, placing.reg, placing.kept
         job.progress = 0.5
         cameras = {**({} if base is None else base.cameras), **w.cameras}
         for call in reg.focal:
             job.focal_warnings = focal_check.merged(job.focal_warnings,
                                                     focal_check.of_call(call, cameras))
-        labels = map_labels(None if base is None else base.record, w.labels)
         if base is None:
             fm.scale_source, fm.scale_sigma_rel = reg.scale_source, reg.scale_sigma_rel
             fm.on_floor = reg.on_floor
@@ -241,7 +249,7 @@ class Updater:
             changed()  # the last checkpoint before a cancel ends the job with its report
             t = time.perf_counter()
             fm.stop = job.cancelling
-            om, ratios = self._fuse(fm, placing, labels, heights, job)
+            om, ratios = self._fuse(fm, placing, labels, found, heights, job, asking)
             if om is not None:
                 fm.save()
                 om.save()
@@ -281,26 +289,24 @@ class Updater:
         return "committed"
 
     def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
-              heights: Callable[[], list[float]], job: Job
-              ) -> tuple[ObjectMap | None, list[float]]:
-        """The placed frames into the map ``fm``: their points, then their objects; with the
-        answer of ``heights`` (``height_ratios``). A cancel ends it at once, without objects when
+              found: dict[str, Future[list[Detection]]], heights: Callable[[], list[float]],
+              job: Job, asking: ThreadPoolExecutor) -> tuple[ObjectMap | None, list[float]]:
+        """The placed frames into the map ``fm``: their points, then their objects, ``found`` in
+        each image by its name; with the answer of ``heights`` (``height_ratios``). A cancel ends it at once, without objects when
         all that ``quality`` needs is known, else with the job: what still runs is left to itself,
         on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
-        # the models look for the objects, then at the heights, while the points are fused
-        asking, fusing = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
-        found = [(k, p.path, asking.submit(self.backend.detect, p.path, detection_grid(p.K),
-                                           labels)) for k, p in photos if k.contributes()]
-        ratios = asking.submit(heights)
+        seen = [(k, p.path, found[p.name]) for k, p in photos if k.contributes()]
+        fusing = ThreadPoolExecutor(1)
+        ratios = asking.submit(heights)  # while the points are fused
 
         def fuse() -> tuple[ObjectMap, float]:
             for k, _ in photos:
                 if not fm.stop():
                     fm.add(k)
             t = time.perf_counter()
-            om = fuse_objects(fm, found, functools.partial(self.backend.look_closer,
+            om = fuse_objects(fm, seen, functools.partial(self.backend.look_closer,
                                                            labels=labels), asked=labels)
             return om, round(time.perf_counter() - t, 3)
 
@@ -315,16 +321,17 @@ class Updater:
             om, job.timings_s["objects"] = fused.result()
             return om, ratios.result()
         finally:
-            for pool in (asking, fusing):
-                pool.shutdown(wait=False, cancel_futures=True)
+            fusing.shutdown(wait=False, cancel_futures=True)
 
     # -- where the frames are ------------------------------------------------------------------
 
     def place(self, w: UpdateWork, base: State | None, mapper: Path, workdir: Path,
               backend: Backend, tm: dict[str, float], changed: Callable[[], None] = lambda: None,
-              stop: Callable[[], bool] = lambda: False) -> _Placing:
+              stop: Callable[[], bool] = lambda: False,
+              look: Callable[[Photo], None] = lambda p: None) -> _Placing:
         """The request's frames, checked and placed on the map of the mapper folder ``mapper``
-        (without ``base``: a new one), of which nothing changes."""
+        (without ``base``: a new one), of which nothing changes. ``look`` is told of each image
+        that passed the checks before they are placed."""
         t = time.perf_counter()
         frames, masks = self._frames(w, base)
         (workdir / "in").mkdir(parents=True)
@@ -337,6 +344,8 @@ class Updater:
         good = [fr.photo for fr in frames
                 if fr.photo is not None and fr.result.reason in (None, "few_features")
                 and fr.photo.can_match]
+        for p in good:
+            look(p)
         reg = register(fm, good, models)
         for fr in frames:
             if fr.photo is not None and fr.work.name in reg.placed:

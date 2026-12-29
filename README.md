@@ -476,9 +476,10 @@ only when given:
 `GET /api/maps/{name}/objects` [`Objects`] (`mapping.map_objects`, called by `service.update`
 once the update's frames are placed):
 
-* **Detections.** Every placed frame that gives content is segmented (YOLOE-26x + MobileCLIP2 in the
-  inference server, `segmentation.api.detect_on_grid`) while the points are fused, masks on a grid
-  of 640 px on the long side, and brought onto the keyframe's depth grid. Each detection is lifted
+* **Detections.** Every frame that passes the checks is segmented (YOLOE-26x + MobileCLIP2 in the
+  inference server, `segmentation.api.detect_on_grid`) while it is matched with the map's images,
+  masks on a grid of 640 px on the long side. Those of a placed frame that gives content are
+  brought onto the keyframe's depth grid. Each detection is lifted
   on the keyframe's fused depth into the map frame (`lift_on_grid`, without the support its mask
   bled onto, without the floor named as an object: a floor-standing class with more than 75 % of its
   points within the floor band of the map's floor, max(0.06 m, 3 × `floor_sigma_m`), the grid's
