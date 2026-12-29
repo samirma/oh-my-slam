@@ -347,6 +347,7 @@ class Updater:
         for p in good:
             look(p)
         reg = register(fm, good, models)
+        changed()  # a cancel stops it at once, whatever it found by then
         for fr in frames:
             if fr.photo is not None and fr.work.name in reg.placed:
                 fr.result = reg.placed[fr.work.name]

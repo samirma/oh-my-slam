@@ -12,6 +12,7 @@ import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Protocol
 
@@ -39,7 +40,6 @@ OLD_MIN, OLD_MAX = 4, 8  # old images that go along: as many as new ones, within
 MATCH_THREADS = 8  # old images matched at once (OpenCV and numpy release the GIL)
 FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
 MEETING = 3  # matches that lie where the answer puts them: details two images share
-SURFACE = 0.1  # of an image that another sees too: a surface they share
 CONFIRMED_BY = 2  # an image that holds together with this many others is never ``too_close``
 DUPLICATE_M, DUPLICATE_DEG = 0.02, 2.0  # api.md §4
 HEIGHTS_SIGMA_REL = 0.03  # of a map's metres from camera heights, at least (README "Scale")
@@ -195,11 +195,11 @@ def _fits(fm: FusedMap, call: _Call, photos: Sequence[Photo]) -> list[at.Fit]:
 def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
            seen: Sequence[tuple[Features, Intrinsics]], stop: Callable[[], bool]) -> None:
     """Take from ``tied`` what the model's two passes agree on though the images, of which the
-    first ``n`` are old, show nothing in common: a place found that way is often wrong. A new
-    image shares a surface with one it holds together with, or details with any; of new images that
-    hold together with each other, one at least shares details with an old one."""
+    first ``n`` are old, share no details: a place found that way is often wrong. Each new image
+    shares some with another; of new images that hold together, one at least with an old one."""
 
-    def details(i: int, j: int) -> bool:
+    @cache
+    def share(i: int, j: int) -> bool:
         if stop():
             return False
         (f, K), (g, L) = seen[i], seen[j]
@@ -208,14 +208,13 @@ def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
 
     everything = range(len(seen))
     alone = [i for i in everything[n:] if tied[i].any()
-             and not any(at.common(views[i], views[j]) >= SURFACE for j in np.flatnonzero(tied[i]))
-             and not any(details(i, j) for j in everything if j != i)]
+             and not any(share(min(i, j), max(i, j)) for j in everything if j != i)]
     tied[alone] = tied[:, alone] = False
     left = set(everything[n:])
     while left:
         group = sorted(at.joined(tied, [min(left)], left))
         left -= set(group)
-        if tied[group, :n].any() and not any(details(i, o) for o in range(n) for i in group):
+        if tied[group, :n].any() and not any(share(o, i) for o in range(n) for i in group):
             tied[group, :n] = tied[:n, group] = False
 
 

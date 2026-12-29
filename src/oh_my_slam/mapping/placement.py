@@ -35,7 +35,6 @@ SHIFT = 0.02  # ... and relative position, as a share of the scene's median dept
 AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn, ...
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
-SAME_DEPTH = 0.05  # two images see the same surface: their depths of it, apart
 MEET = 0.05  # a match lies where the answer puts it: rays apart, about ``AGREE_DEG``
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
@@ -162,42 +161,20 @@ def ties(views: Sequence[View], turn: float = TURN_DEG, shift: float = SHIFT
     return out
 
 
-def _into(a: View, b: View, rays: Array) -> tuple[Array, Array]:
-    """What ``a`` sees along ``rays``, from ``b``: the rays there and the depth (0: nothing, or
-    behind ``b``)."""
-    (h, w), K = a.depth.shape, a.K
-    cols, rows = (rays * K[[0, 1], [0, 1]] + K[:2, 2]).astype(int).T
-    z = a.depth[rows.clip(0, h - 1), cols.clip(0, w - 1)]
-    T = np.linalg.inv(b.T) @ a.T
-    x = (np.column_stack([rays, np.ones(len(rays))]) * z[:, None]) @ T[:3, :3].T + T[:3, 3]
-    front = (z > 0) & (x[:, 2] > 0)
-    return x[:, :2] / np.where(front, x[:, 2], 1.0)[:, None], np.where(front, x[:, 2], 0.0)
-
-
 def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
     """How many matches of two images (their rays, ``Intrinsics.rays``) the answer explains: each
     point, at its depth, is seen from the other image where its partner is (``MEET``)."""
     ok = np.ones(len(rays_a), bool)
     for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
-        at, z = _into(v, w, seen)
-        ok &= (z > 0) & (np.linalg.norm(at - there, axis=1) < MEET)
+        h, width = v.depth.shape
+        cols, rows = (seen * v.K[[0, 1], [0, 1]] + v.K[:2, 2]).astype(int).T
+        z = v.depth[rows.clip(0, h - 1), cols.clip(0, width - 1)]
+        T = np.linalg.inv(w.T) @ v.T
+        x = (np.column_stack([seen, np.ones(len(seen))]) * z[:, None]) @ T[:3, :3].T + T[:3, 3]
+        front = (z > 0) & (x[:, 2] > 0)
+        at = x[:, :2] / np.where(front, x[:, 2], 1.0)[:, None]
+        ok &= front & (np.linalg.norm(at - there, axis=1) < MEET)
     return len(np.unique(rays_a[ok].round(3), axis=0))
-
-
-def common(a: View, b: View) -> float:
-    """The share of one image, of the two the larger, that the other sees too by the answer: the
-    same surface, at the same depth (``SAME_DEPTH``)."""
-    shares = []
-    for v, w in ((a, b), (b, a)):
-        rows, cols = np.nonzero(v.depth[::4, ::4])
-        at, z = _into(v, w, (np.column_stack([cols, rows]) * 4 + 0.5 - v.K[:2, 2])
-                      / v.K[[0, 1], [0, 1]])
-        x, y = np.floor(at * w.K[[0, 1], [0, 1]] + w.K[:2, 2]).T
-        h, width = w.depth.shape
-        seen = (z > 0) & (x >= 0) & (x < width) & (y >= 0) & (y < h)
-        there = w.depth[y[seen].astype(int), x[seen].astype(int)]
-        shares.append(float((abs(there - z[seen]) < SAME_DEPTH * z[seen]).sum()) / max(len(z), 1))
-    return max(shares)
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:

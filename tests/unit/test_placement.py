@@ -142,20 +142,6 @@ def test_matches_meet_where_the_answer_puts_them() -> None:
     assert at.meeting(a, blind, seen, there) == at.meeting(a, behind, seen, there) == 0
 
 
-def test_the_surface_two_images_have_in_common() -> None:
-    lens = np.array([[40.0, 0, 40], [0, 40.0, 30], [0, 0, 1]])
-
-    def wall(x: float, z: float = 2.0) -> at.View:
-        T = np.eye(4)
-        T[0, 3] = x
-        return at.View(T, T, np.full((60, 80), z, np.float32), lens)
-
-    assert at.common(wall(0), wall(0)) == 1.0
-    assert at.common(wall(0), wall(2)) == pytest.approx(0.5, abs=0.06)
-    assert at.common(wall(0), wall(5)) == at.common(wall(0), wall(0, 3.0)) == 0.0
-    assert at.common(wall(0), wall(0, 0.0)) == 0.0  # it is ignored
-
-
 def test_two_places_that_fit_are_two_fits() -> None:
     there = {i: POSES[i] + np.array([[0, 0, 0, 5.0]] + [[0] * 4] * 3) for i in (3, 4)}
     views = [view(T) for T in POSES[:6]]

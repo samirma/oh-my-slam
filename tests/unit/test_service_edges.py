@@ -46,6 +46,7 @@ def test_a_map_is_only_found_under_its_own_spelling(client: Client) -> None:  # 
     assert client.http.delete("/api/maps/home").status_code == 204
 
 
+@pytest.mark.usefixtures("noise_pictures")
 def test_a_waiting_job_s_map_name_is_taken_and_never_deleted_in_other_case(
         client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     go, started = threading.Event(), threading.Event()

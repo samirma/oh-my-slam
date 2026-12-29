@@ -583,7 +583,7 @@ def test_an_image_that_shows_nothing_of_the_others_has_no_place(model: Model, tm
     first = turn(model, tmp_path, 3)
     add(fm, reg.register(fm, first, model))
     other = photo(model, tmp_path, "b", base_pose(200.0, 0.3, 0.0, height=0.5))
-    model.poses[other.path] = base_pose(110.0, 40.0, 0.0, height=0.5)
+    model.poses[other.path] = base_pose(110.0, 0.3, 0.0, height=0.5)
     good = turn(model, tmp_path, 1, 3)
     assert reg.register(fm, [other], model).placed["b"].reason == "no_overlap"
     assert reg.locate(fm, other, model) is None
@@ -596,8 +596,8 @@ def test_an_image_that_shows_nothing_of_the_others_has_no_place(model: Model, tm
     assert reg.register(fm, [other], model).placed["b"].reason == "too_close"
 
 
-def test_new_images_that_see_a_surface_alike_but_no_detail_of_the_map(model: Model, tmp_path: Path
-                                                                      ) -> None:
+def test_new_images_that_share_details_only_with_each_other(model: Model, tmp_path: Path
+                                                            ) -> None:
     """Of images that hold together, one shares details with the map, or none has a place; nothing
     is compared once the answer is not wanted any more."""
     fm = FusedMap(tmp_path)

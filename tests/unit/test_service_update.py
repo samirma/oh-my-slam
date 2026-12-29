@@ -281,6 +281,41 @@ def test_a_cancel_ends_a_job_while_its_images_are_matched(robot: Robot,
     assert robot.get("/api/maps/m", "MapSummary")["frames"] == 3
 
 
+def test_a_cancel_while_the_answer_is_judged_says_nothing_of_the_images(
+        robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, go, real = threading.Event(), threading.Event(), register._doubt
+
+    def doubt(*a: Any) -> None:
+        asked.set()
+        assert go.wait(20)
+        real(*a)
+
+    monkeypatch.setattr(register, "_doubt", doubt)
+    job = robot.post("updates", robot.turn(3), "Job", 202, cameras={"cam": CAM})
+    assert asked.wait(20)
+    robot.http.delete(f"/api/jobs/{job['job_id']}")
+    go.set()
+    job = robot.ended(job)
+    assert job["state"] == "cancelled" and job["inputs"] is None and job["quality"] is None
+
+
+def test_an_image_that_shares_nothing_has_no_place_though_the_model_gives_one(robot: Robot
+                                                                              ) -> None:
+    """map.md §1: in an update, its dry run and a locate, by itself or beside a good one."""
+    robot.update(robot.turn(5), cameras={"cam": CAM})
+    robot.shoot("n", 200.0, 0.02)
+    image, _, depth = _SHOTS[200.0, 0.02, 0.0]
+    robot.images["n"] = robot.backend.add(image, base_pose(110.0, 0.8, 0.5, height=0.5))
+    robot.backend.mono_depth[hashlib.sha256(image).hexdigest()] = depth
+    good = robot.turn(1, 5)
+    for sent in (["n"], ["n", *good]):
+        want = [("rejected", "no_overlap")] + [("registered", None)] * (len(sent) - 1)
+        dry = robot.post("updates?dry_run=1", sent, "DryRun")["frames"]
+        assert statuses(dry, "predicted_status", "predicted_reason") == want
+        assert statuses(robot.post("locate", sent, "Locate")["frames"])[0] == want[0]
+    assert statuses(robot.update(["n", *good])["inputs"]) == want
+
+
 @pytest.mark.parametrize("known", [True, False])
 def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.MonkeyPatch,
                                             known: bool) -> None:
