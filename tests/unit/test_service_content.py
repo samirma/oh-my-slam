@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.core.log import ContextFilter, log_context
-from oh_my_slam.mapping import navgrid
+from oh_my_slam.mapping import map_objects, navgrid
 from oh_my_slam.mapping.fused_map import FusedMap
 from oh_my_slam.segmentation.detect import default_vocabulary
 from oh_my_slam.service.app import CAPABILITIES
@@ -115,9 +115,14 @@ def test_a_frame_s_own_mask_joins_its_camera_s(robot: Robot) -> None:
     assert not seen["f0"][95:].any() and seen["f1"][95:].any()
 
 
-def test_a_wrong_height_withholds_the_content_and_not_the_stand(robot: Robot) -> None:
+def test_a_wrong_height_withholds_the_content_and_not_the_stand(
+        robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §2 "Content withheld", §6 "Free by rule": an image whose floor is not where its
-    height says gives no point and no floor seen, but its camera stood where it stands."""
+    height says gives no point, object or floor seen, but its camera stood where it stands."""
+    seen: list[str] = []
+    real = map_objects.observe
+    monkeypatch.setattr(map_objects, "observe",
+                        lambda view, *a: (seen.append(view.kid), real(view, *a))[1])
     robot.update(robot.turn(3), cameras={"cam": CAM})
     robot.shoot("far", 0.0, -1.2)
     job = robot.ended(send(robot, [frame("far", height_above_floor_m=1.0, height_sigma_m=0.01)]))
@@ -126,7 +131,7 @@ def test_a_wrong_height_withholds_the_content_and_not_the_stand(robot: Robot) ->
     rec = {f["name"]: f for f in state(robot.store).record["frames"]}
     assert not rec["far"]["contributes"] and rec["f0"]["contributes"]
     assert len(observers(list(rec.values()))) == 3  # nor does it count for a passage's sigmas
-    assert [i[0] for i in robot.backend.detected].count("0000.jpg") == 1  # never looked at
+    assert seen == [rec[n]["internal"] for n in ("f0", "f1", "f2")]
     grid = robot.get("/api/maps/m/grid", "Grid")
     at = cell(grid, row["T_map_cam"])
     assert layer(grid, "state")[at] == 1 and layer(grid, "floor_observed")[at] == 2

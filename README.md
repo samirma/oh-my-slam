@@ -325,8 +325,9 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
    their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
-   two share 15 verified matches. An image with few features needs the matches in any case. Of such
-   pairs, 1186 were right and 6 wrong by more than 5° or 0.25 m, none by more than 20° or 0.6 m.
+   two share 15 verified matches. An image with few features needs the matches in any case. On the
+   29 updates below, the 1131 pairs of the first kind were right within 3.6° and 0.16 m, and the 21
+   of the second within 2.0° and 0.22 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
@@ -340,11 +341,12 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
-Measured on 29 updates of a robot's rooms (229 images, M3 Pro, 2026-12-28), against the true camera
-poses: direction 0.61° (median) and 4.1° (worst), position 0.02 m (median), 0.05 m (p90) and 0.24 m
-(worst). 12 % of the wall points lie more than 10 cm off, 11 % with the true poses. 144 images were
-placed, the others `no_overlap`. None of 23 photos of other places was placed. These figures come
-from a prototype of this method; the final code has not been measured on the 29 updates yet.
+Measured on 29 updates of a robot's rooms (229 images, M3 Pro, 2026-12-29), against the true camera
+poses: direction 0.6° (median) and 2.0° (worst), position 0.04 m (median), 0.08 m (p90) and 0.14 m
+(worst). 139 images were placed; 42 were `no_overlap`, 31 `few_features`, 15 `plain` and 2
+`duplicate`. 22 % of the points at wall height lie more than 10 cm from a surface that the robot's
+depth sensor saw. The poses are not the cause: the depths of these images, laid at the true poses,
+give 25 %, at the map's 21 %. Some of these walls the sensor never saw.
 
 **Scale** (`placement.level`, `register._fix`), from all the images that a first update registers,
 once every call has answered. The up direction is that of the level surfaces near
@@ -1660,9 +1662,8 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 
 ## Known limitations
 
-* **Not measured yet with LoopMap**: the example maps against their photos, the replay of the
-  robot's episodes (*The evaluators*) and the accuracy of the final code on the 29 updates (*How
-  images are placed*).
+* **Not measured yet with LoopMap**: the example maps against their photos and the replay of the
+  robot's episodes (*The evaluators*).
 * **Ceilings.** The 3-D view opens at full height, so from above the ceiling hides the rooms; the
   console's *Clip* slider takes it off.
 * **Targets that are missed** (`examples/targets.json`; M3 Pro, 2026-12-28):
