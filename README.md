@@ -338,11 +338,11 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    that is `too_close` gives way to the next.
 
 Measured on 29 updates of a robot's rooms (229 images, M3 Pro, 2026-12-29), against the true camera
-poses: direction 0.6° (median) and 2.0° (worst), position 0.04 m (median), 0.08 m (p90) and 0.14 m
-(worst). 139 images were placed; 42 were `no_overlap`, 31 `few_features`, 15 `plain` and 2
+poses: direction 0.6° (median) and 3.0° (worst), position 0.04 m (median), 0.07 m (p90) and 0.13 m
+(worst). 166 images were placed; 31 were `few_features`, 15 `no_overlap`, 15 `plain` and 2
 `duplicate`. 22 % of the points at wall height lie more than 10 cm from a surface that the robot's
-depth sensor saw. The poses are not the cause: the depths of these images, laid at the true poses,
-give 25 %, at the map's 21 %. Some of these walls the sensor never saw.
+depth sensor saw. LoopMap's depth is the main cause, not the poses: the depths of these images, laid
+at the true poses, give 21 %, at the map's 16 %. Some of these walls the sensor never saw.
 
 **Scale** (`placement.level`, `register._fix`), from all the images that a first update registers,
 once every call has answered. The up direction is that of the level surfaces near
