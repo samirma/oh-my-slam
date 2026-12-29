@@ -291,8 +291,8 @@ def test_locate_adds_its_frames(robot: Robot) -> None:
 
 
 def test_a_job_names_a_camera_whose_focal_length_looks_wrong(robot: Robot) -> None:
-    """The images find a lens 5 % longer, then 20 %: only the second is worth a warning, and with
-    it nothing ties (README "Known limitations")."""
+    """The images find a lens 5 % longer, then 20 %: only the second is worth a warning, and it
+    changes nothing else (api.md §4)."""
     names = robot.turn(8)  # the second call holds four images of the map too
     robot.backend.focal *= 1.05
     assert robot.update(names[:4], cameras={"cam": CAM}).get("focal_warnings", []) == []
@@ -301,7 +301,7 @@ def test_a_job_names_a_camera_whose_focal_length_looks_wrong(robot: Robot) -> No
     [w] = job["focal_warnings"]
     assert (w["camera_id"], w["stated_fx_px"]) == ("cam", 270.0) and w["views"] >= 8
     assert w["estimated_fx_px"] == pytest.approx(324.0, rel=0.01)
-    assert {i["reason"] for i in job["inputs"]} == {"no_overlap"}
+    assert {i["status"] for i in job["inputs"]} == {"registered"}
 
 
 def test_a_misspelt_parameter_is_refused(robot: Robot) -> None:

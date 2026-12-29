@@ -15,14 +15,14 @@ UNIT = 0.5  # metres
 POSES = [pose(10.0 * i, 0.3 * i, 0.1 * i) for i in range(8)]
 
 
-def view(T: np.ndarray, turned: float = 0.0, shifted: float = 0.0, fx: float = 60.0,
+def view(T: np.ndarray, turned: float = 0.0, shifted: float = 0.0,
          depth_m: float = 2.0) -> at.View:
     """An answer on the camera ``T``, whose pass before was turned (deg) and shifted (m)."""
     now = T.copy()
     now[:3, 3] /= UNIT
     before = now @ np.linalg.inv(pose(0, 0, 0)) @ pose(turned, 0, 0)
     before[:3, 3] = now[:3, 3] * 3.0 + [0, 0, shifted / UNIT * 3.0]  # in a unit of its own
-    return at.View(before, now, fx, np.full((48, 64), depth_m / UNIT, np.float32), K)
+    return at.View(before, now, np.full((48, 64), depth_m / UNIT, np.float32), K)
 
 
 def olds(n: int, wrong: dict[int, np.ndarray] | None = None) -> list[at.Old]:
@@ -43,12 +43,12 @@ def test_choose_takes_each_images_best_in_turn_then_the_last_placed() -> None:
     assert at.choose([{}], [], 4) == []
 
 
-def test_images_hold_together_when_the_passes_agree_and_the_lens_is_known() -> None:
+def test_images_hold_together_when_the_passes_agree() -> None:
     views = [view(POSES[0]), view(POSES[1]), view(POSES[2], turned=1.0),
-             view(POSES[3], shifted=0.2), view(POSES[4], fx=70.0), view(POSES[5], fx=62.0)]
+             view(POSES[3], shifted=0.2), view(POSES[4])]
     tied = at.ties(views)
-    assert tied[0, 1] and tied[1, 5] and not tied.diagonal().any()
-    assert not tied[2].any() and not tied[3, :3].any() and not tied[4].any()
+    assert tied[0, 1] and tied[1, 4] and not tied.diagonal().any()
+    assert not tied[2].any() and not tied[3].any()
 
 
 def test_joined_goes_through_other_images() -> None:

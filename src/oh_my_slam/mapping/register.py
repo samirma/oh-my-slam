@@ -141,7 +141,7 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         grids.append(K.resized(a.depth.shape[1], a.depth.shape[0]))
         if (off := on_grid(ignore, a.depth.shape)) is not None:
             a.depth[off] = 0.0
-    views = [at.View(a.before, a.T, a.fx, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
+    views = [at.View(a.before, a.T, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
     return _Call(old, new, views, grids, at.ties(views),
                  [(cid, K, a.fx * K.width / G.width)
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
@@ -262,7 +262,7 @@ def _fix(fm: FusedMap, new: Sequence[Keyframe], photos: Sequence[Photo],
     out.scale_source, out.scale_sigma_rel = "monocular", at.MONOCULAR_SIGMA_REL
     if not new:
         return None
-    level, size = _metres([at.View(k.T, k.T, k.K_grid.fx, fm.depth_of(k), k.K_grid.K())
+    level, size = _metres([at.View(k.T, k.T, fm.depth_of(k), k.K_grid.K())
                            for k in new], photos, alone)
     if level.size is not None:
         known = min((photos[i].height_sigma_m or DEFAULT_HEIGHT_SIGMA_M)

@@ -326,8 +326,7 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    take several calls, in name order; the images one call placed are known to the next, and an
    image nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
-   their relative pose (0.5°, and 2 % of the scene's median depth) and it finds the focal length
-   of both within 8 % of the one sent. Of such pairs, 1186 were right and 6 wrong by more than 5°
+   their relative pose (0.5°, and 2 % of the scene's median depth). Of such pairs, 1186 were right and 6 wrong by more than 5°
    or 0.25 m, none by more than 20° or 0.6 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
@@ -1450,8 +1449,8 @@ only, **the outputs (poses, depth, so the maps built with it) included**.
   (`client.REQUEST_TIMEOUT_S`); the job fails with it.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`): LoopMap's own estimate per
   view against the one sent, both in the terms of the camera's `fx` as sent, over at least 8 views (`MIN_VIEWS`) that agree within 3 %
-  (`MAX_MAD_REL`), warns from 8 % (`MIN_DEVIATION`). An image whose lens is that far off is tied to
-  nothing (*How images are placed*).
+  (`MAX_MAD_REL`), warns from 8 % (`MIN_DEVIATION`). A lens that is off places and
+  rejects no image differently.
 
 ### Ownership
 
@@ -1676,8 +1675,6 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   level, the map is on the wrong floor and in the wrong metres. Images from two heights settle it.
 * **The robot's own body** in the image, and any ignored pixel, is seen by LoopMap as the rest is,
   so it can influence the poses (how much is not measured). Its depth is dropped afterwards.
-* **A lens more than 8 % off the one sent** ties no image: every frame but the first is
-  `no_overlap`, and the job's `focal_warnings` are the only hint.
 * **The sky** gets a depth from LoopMap and is fused where that is within the fusion range.
 * **A small change before a camera that stands still** (a patch under about 35 pixels of 640) may be
   taken for a `duplicate`.

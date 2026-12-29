@@ -557,6 +557,12 @@ def _extent(points: Array) -> float:
     return float(np.max(hi - lo))
 
 
+def _gate(extent: float, box: Box) -> float:
+    """How near its centre a detection of a like label, its points ``extent`` wide, is taken for
+    an object."""
+    return MATCH_CENTRE_M + 0.5 * max(extent, float(np.max(box.size)))
+
+
 def affinity(label: str, points: Array, centre: Array, o: MapObject, cut: bool = False
              ) -> float:
     """How strongly an observation (its label, map-frame points and centre; ``cut``: its mask
@@ -574,7 +580,7 @@ def affinity(label: str, points: Array, centre: Array, o: MapObject, cut: bool =
         back = float(np.mean(np.all((o.points >= lo) & (o.points <= hi), axis=1)))
     if alike(label, o.label) or any(alike(label, k) for k in o.votes):
         a = max(inside, back)
-        gate = MATCH_CENTRE_M + 0.5 * max(_extent(points), float(np.max(o.box.size)))
+        gate = _gate(_extent(points), o.box)
         d = float(np.linalg.norm(centre - o.box.centre))
         if d < gate:
             a = max(a, MATCH_MIN + (1.0 - MATCH_MIN) * (1.0 - d / gate) * 0.5)
@@ -585,6 +591,15 @@ def affinity(label: str, points: Array, centre: Array, o: MapObject, cut: bool =
     return a if a >= MATCH_ANY else 0.0
 
 
+def _reach(o: MapObject) -> tuple[Array, Array]:
+    """The corners of a level box that holds an object's box, however turned, and its points,
+    ``MATCH_GROW_M`` around them included."""
+    assert o.box is not None
+    side = float(np.max(o.box.size))
+    held = np.vstack([o.box.centre - side, o.box.centre + side, o.points.reshape(-1, 3)])
+    return held.min(0) - 2 * MATCH_GROW_M, held.max(0) + 2 * MATCH_GROW_M
+
+
 def match(obs: list[tuple[str, Array, Array]], objects: list[MapObject],
           cut: list[bool] | None = None) -> list[int | None]:
     """The object id of each observation (label, map-frame points, centre; ``cut``: its mask
@@ -592,8 +607,16 @@ def match(obs: list[tuple[str, Array, Array]], objects: list[MapObject],
     observation and one observation per object. Frame analysis (O7) gives its detections the ids
     of the map objects they match."""
     pairs = []
+    reach = [(o, *_reach(o)) for o in objects if o.box is not None]
     for i, (label, pts, c) in enumerate(obs):
-        for o in objects:
+        lo, hi = (pts.min(0), pts.max(0)) if len(pts) else (c, c)
+        extent = _extent(pts)
+        for o, low, high in reach:
+            # what neither reaches its points nor lies within its gate has no affinity
+            if (lo > high).any() or (hi < low).any():
+                assert o.box is not None
+                if float(np.linalg.norm(c - o.box.centre)) >= _gate(extent, o.box):
+                    continue
             a = affinity(label, pts, c, o, bool(cut[i]) if cut is not None else False)
             if a > 0:
                 pairs.append((-a, i, o.id))

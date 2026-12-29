@@ -6,8 +6,7 @@ lies on the map (``fits``), and what a new map's level and metres are (``level``
 state: ``mapping.register`` calls the model and keeps the results.
 
 * **Which images hold together.** The model improves its poses pass by pass. Two images hold
-  together when its last two passes agree on their relative pose (``TURN_DEG``, ``SHIFT``) and it
-  finds the lens of both as it is known (``LENS``).
+  together when its last two passes agree on their relative pose (``TURN_DEG``, ``SHIFT``).
 * **How the answer lies on the map.** Each old image that holds together with another gives one
   similarity: its stored pose, and its stored depth over the new one. The images the largest
   agreeing set of old ones holds, directly or through each other, are placed by it; nothing else
@@ -33,7 +32,6 @@ Array = NDArray[np.float64]
 
 TURN_DEG = 0.5  # the last two passes agree on two images' relative turn ...
 SHIFT = 0.02  # ... and relative position, as a share of the scene's median depth
-LENS = 0.08  # the focal length found against the known one (ln)
 AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn, ...
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
@@ -54,17 +52,12 @@ MONOCULAR_SIGMA_REL = 0.65  # the metres the monocular model sees, as measured (
 @dataclass
 class View:
     """One image of an answer: its camera-to-world pose in the last pass and in the one before,
-    the horizontal focal length found and the known lens ``K`` on the grid of its ``depth`` (0: an
-    ignored pixel)."""
+    and the lens ``K`` on the grid of its ``depth`` (0: an ignored pixel)."""
 
     before: Array
     T: Array
-    fx: float
     depth: NDArray[np.float32]
     K: Array
-
-    def knows_lens(self) -> bool:
-        return abs(math.log(self.fx / self.K[0, 0])) <= LENS
 
 
 @dataclass
@@ -155,10 +148,9 @@ def ties(views: Sequence[View]) -> NDArray[np.bool_]:
 
     a[:, :3, 3] *= spread(b) / max(spread(a), 1e-9)  # each pass has its own unit
     depth = scene_depth(views)
-    n, lens = len(views), [v.knows_lens() for v in views]
+    n = len(views)
     out = np.zeros((n, n), bool)
-    pairs = [(i, j) for i in range(n) for j in range(i) if lens[i] and lens[j]]
-    for p, q in pairs:
+    for p, q in ((i, j) for i in range(n) for j in range(i)):
         moved = [(np.linalg.inv(a[i]) @ a[j], np.linalg.inv(b[i]) @ b[j])
                  for i, j in ((p, q), (q, p))]
         out[p, q] = out[q, p] = turn_deg(moved[0][0][:3, :3].T @ moved[0][1][:3, :3]) <= TURN_DEG \

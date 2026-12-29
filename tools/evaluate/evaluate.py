@@ -1202,7 +1202,8 @@ def local_service(server_sh: Path, timeout_s: float = 900.0) -> Iterator[str]:
             if proc.poll() is not None:
                 raise SystemExit(f"evaluate: {server_sh} exited with {proc.returncode}")
             try:
-                if requests.get(url + "/api/health", timeout=5).ok:
+                health = requests.get(url + "/api/health", timeout=5).json()
+                if health["inference"]["state"] == "ready":  # its models are loaded
                     break
             except requests.RequestException:
                 pass
