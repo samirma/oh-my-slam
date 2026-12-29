@@ -1496,8 +1496,8 @@ class ObjectMap:
             if p is o or p.box is None:
                 continue
             vol = float(np.prod(p.box.size))
-            if size < vol < least and p.label in CONTAINERS \
-                    and p.box.contains(box.centre[None], 0.01)[0]:
+            if size < vol < least and p.box.contains(box.centre[None], 0.01)[0] \
+                    and p.label in CONTAINERS:  # the label last: it takes the longest
                 inside, least = p, vol
         support: tuple[str, int, float] | None = None
         if inside is not None:
@@ -1518,12 +1518,12 @@ class ObjectMap:
             area = float(box.size[0] * box.size[1])
             for p in live:
                 if p is o or p.box is None or p.box.top > box.top or \
-                        float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area or \
-                        p.label in FLOOR_COVERINGS:
+                        float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area:
                     continue
                 gap = box.bottom - p.box.top
                 if -SUPPORT_TOL_M <= gap <= reach and p.box.footprint_contains(box.centre) and (
-                        best_o is None or abs(gap) < abs(best_o[1])):
+                        best_o is None or abs(gap) < abs(best_o[1])) and \
+                        p.label not in FLOOR_COVERINGS:
                     best_o = (p, gap)
             if best_o is not None and (best_s is None or (
                     abs(best_o[1]) + SUPPORT_PREFER_OBJECT_M < abs(best_s[1])

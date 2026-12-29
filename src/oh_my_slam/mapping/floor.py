@@ -169,7 +169,7 @@ def horizontal_plane(q: Array, h0: float) -> tuple[Array, float, int, float, int
 def near_cameras(pts: Array, centres: Array) -> NDArray[np.bool_]:
     """The points of ``pts`` within ``FLOOR_NEAR_M`` horizontally of a camera centre of
     ``centres`` (none without one)."""
-    away, _ = cKDTree(centres[:, :2]).query(pts[:, :2])
+    away, _ = cKDTree(centres[:, :2]).query(pts[:, :2], workers=-1)
     return np.asarray(away <= FLOOR_NEAR_M)
 
 
