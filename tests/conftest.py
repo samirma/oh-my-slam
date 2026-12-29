@@ -52,6 +52,15 @@ def is_local(family: int, address: Any) -> bool:
     return ip.is_loopback or ip.is_unspecified
 
 
+@pytest.fixture
+def noise_pictures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests whose pictures are noise (``fakes.service.textured``), which show nothing of each
+    other wherever the fake model puts them: an image needs to show nothing of the map."""
+    from oh_my_slam.mapping import register
+
+    monkeypatch.setattr(register, "MEETING", 0)
+
+
 @pytest.fixture(autouse=True)
 def _offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse every connection of this process to another machine (``OfflineError``), and give

@@ -41,6 +41,8 @@ from tests.fakes.service import (
 )
 from tests.synth import rooms
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 CAM320 = {"fx": 320.0, "fy": 320.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240}
 ERRORS = {400, 404, 405, 409, 410, 413, 500, 503}
 

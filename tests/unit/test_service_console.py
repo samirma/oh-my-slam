@@ -35,6 +35,8 @@ from tests.fakes.service import (
     sparse,
 )
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "src" / "oh_my_slam" / "service" / "ui"
 CSP = ("default-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'")

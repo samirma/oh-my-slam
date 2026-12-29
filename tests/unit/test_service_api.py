@@ -37,6 +37,8 @@ from tests.fakes.service import (
     textured,
 )
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 ERRORS = {400, 404, 405, 409, 410, 413, 500, 503}
 
 

@@ -23,6 +23,8 @@ from oh_my_slam.service.store import Store
 from tests.fakes.service import commit, recommit, state
 from tests.unit.test_service_api import Client, client, frames_of  # noqa: F401
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 URL = "/api/maps/m/places"
 EMPTY = {"other_names": [], "size_m": None, "stand": None, "route_m": None,
          "confirmed_by": None, "robot": None}

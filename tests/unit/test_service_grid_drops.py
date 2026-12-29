@@ -14,6 +14,8 @@ from oh_my_slam.service import schema
 from tests.synth import rooms
 from tests.unit.test_service_nav import CAM320, Nav, decode, nav, scene_frames  # noqa: F401
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 DROP, BY_RULE = 3, 2
 
 
