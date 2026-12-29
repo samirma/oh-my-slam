@@ -337,8 +337,8 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    images give within 10 % of the first set's. The stored cameras stay. Of the new images that hold
    together, one at least must show something of an old one (`_shown`): 3 SIFT matches that lie
    where LoopMap's answer puts them, within 2 % of the focal length. LoopMap's passes can agree on
-   images with nothing in common, and most of those places were metres off; chance gave 1 such match
-   at most in 7281 pairs. Every other image is `no_overlap`.
+   images that match nothing: they did for 23 of 85, and 11 of those places were 0.5 to 7 m off,
+   none with such a match. Chance gave 1 at most in 7281 pairs. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
