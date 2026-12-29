@@ -216,5 +216,6 @@ def masked_views(corners: NDArray[Any], views: Sequence[tuple[NDArray[Any], Intr
     for k in np.flatnonzero((hi > lo).all(1)):  # the rectangle holds pixels of the image
         (x0, y0), (x1, y1) = lo[k].astype(int), hi[k].astype(int)
         i, *_, ign = some[k]
-        out[i] = ign[y0:y1, x0:x1].mean() > IGNORED_DETECTION_MAX_SHARE
+        box = ign[y0:y1, x0:x1]
+        out[i] = np.count_nonzero(box) / box.size > IGNORED_DETECTION_MAX_SHARE
     return out

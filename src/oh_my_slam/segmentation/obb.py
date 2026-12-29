@@ -58,15 +58,12 @@ def fit_upright_obb(points: NDArray[Any], seed: int = 0) -> OBB:
     if len(p) > MAX_FIT_SAMPLES:
         rng = np.random.default_rng(seed)
         sample = p[rng.choice(len(p), MAX_FIT_SAMPLES, replace=False)]
-    xy = sample[:, :2]
+    yaws = _candidate_yaws(sample[:, :2])
+    c, s = np.cos(yaws), np.sin(yaws)
+    along = np.stack([np.stack([c, s], 1), np.stack([-s, c], 1)]) @ sample[:, :2].T
+    lo, hi = np.percentile(along, [LOW_PCT, HIGH_PCT], axis=2)
     best_yaw, best_area = 0.0, np.inf
-    for yaw in _candidate_yaws(xy):
-        c, s = np.cos(yaw), np.sin(yaw)
-        a = xy @ np.array([c, s])
-        b = xy @ np.array([-s, c])
-        lo_a, hi_a = _robust_extent(a)
-        lo_b, hi_b = _robust_extent(b)
-        area = (hi_a - lo_a) * (hi_b - lo_b)
+    for yaw, area in zip(yaws, np.prod(hi - lo, axis=0), strict=True):
         if area < best_area - 1e-12:
             best_area, best_yaw = area, float(yaw)
     c, s = np.cos(best_yaw), np.sin(best_yaw)
