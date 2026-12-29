@@ -333,7 +333,8 @@ class Updater:
         fm = FusedMap(mapper) if base is None else FusedMap.load(mapper)
         models = Models(backend, workdir, changed, stop)
         good = [fr.photo for fr in frames
-                if fr.photo is not None and fr.result.reason in (None, "few_features")]
+                if fr.photo is not None and fr.result.reason in (None, "few_features")
+                and fr.photo.can_match]
         reg = register(fm, good, models)
         for fr in frames:
             if fr.photo is not None and fr.work.name in reg.placed:

@@ -321,6 +321,12 @@ def test_an_image_with_few_features_is_placed_by_what_it_matches(
     locate = robot.post("locate", robot.turn(1, 4), "Locate")["frames"][0]
     assert locate["status"] == "rejected" and locate["reason"] == "few_features"
     assert statuses(robot.update(robot.turn(1, 4))["inputs"]) == [("rejected", "few_features")]
+    # one with too few features to match is not asked about
+    monkeypatch.setattr(register, "MIN_MATCHES", 10 ** 6)
+    monkeypatch.setattr(robot.backend, "views", None)
+    locate = robot.post("locate", robot.turn(1, 5), "Locate")["frames"][0]
+    assert locate["status"] == "rejected" and locate["reason"] == "few_features"
+    assert statuses(robot.update(robot.turn(1, 5))["inputs"]) == [("rejected", "few_features")]
 
 
 def test_locate_adds_its_frames(robot: Robot) -> None:

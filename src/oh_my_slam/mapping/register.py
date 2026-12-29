@@ -30,7 +30,7 @@ from oh_my_slam.mapping.floor import (
     own_floor,
 )
 from oh_my_slam.mapping.fused_map import FusedMap, Keyframe
-from oh_my_slam.mapping.matching import Features, shows_same, verified
+from oh_my_slam.mapping.matching import MIN_MATCHES, Features, shows_same, verified
 from oh_my_slam.reconstruction.multiview import MAX_IMAGES, Answer
 
 Array = NDArray[np.float64]
@@ -58,6 +58,11 @@ class Photo:
     height_m: float | None = None  # of the camera above the floor, as sent; and its sigma
     height_sigma_m: float | None = None
     few: bool = False  # it has ``few_features``: it holds together only with what it matches
+
+    @property
+    def can_match(self) -> bool:
+        """Whether it is worth asking about."""
+        return not self.few or len(self.feats.at) >= MIN_MATCHES
 
 
 @dataclass

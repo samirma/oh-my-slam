@@ -390,7 +390,7 @@ def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> di
     seen = photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb, fr.mask,
                  (fr.height_m, fr.height_sigma_m), path)
     seen.few = few
-    got = register.locate(dv.fused(), seen, models)
+    got = register.locate(dv.fused(), seen, models) if seen.can_match else None
     if got is None:
         return {**out, "reason": out["reason"] or "no_overlap"}
     rivals = [{"pos_m": round(m, 4), "rot_deg": round(deg, 3), "support": round(share, 4)}
