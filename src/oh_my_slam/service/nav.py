@@ -384,12 +384,12 @@ def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> di
                            "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
                            "ambiguity": None, "rivals": [], "height_consistent": None}
     out["reason"] = checks.reason(checks.measure(fr.rgb, fr.mask))
-    few = out["reason"] == "few_features"
-    if out["reason"] is not None and not few:
+    if out["reason"] is not None:
         return out
     seen = photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb, fr.mask,
                  (fr.height_m, fr.height_sigma_m), path)
-    seen.few = few
+    if seen.few:
+        out["reason"] = "few_features"
     got = register.locate(dv.fused(), seen, models) if seen.can_match else None
     if got is None:
         return {**out, "reason": out["reason"] or "no_overlap"}

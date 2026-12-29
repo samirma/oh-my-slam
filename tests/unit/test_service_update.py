@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping import checks, register
+from oh_my_slam.mapping import register
 from oh_my_slam.service import schema, update
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
@@ -351,7 +351,7 @@ def test_a_cancel_ends_a_job_whose_heights_failed(robot: Robot, monkeypatch: pyt
 def test_an_image_with_few_features_is_placed_by_what_it_matches(
         robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
     robot.update(robot.turn(3), cameras={"cam": CAM})
-    monkeypatch.setattr(checks, "FEW_FEATURES", 10 ** 6)
+    monkeypatch.setattr(register, "FEW_FEATURES", 10 ** 6)
     locate = robot.post("locate", robot.turn(1, 3), "Locate")["frames"][0]
     assert locate["status"] == "located" and locate["reason"] is None
     assert statuses(robot.update(robot.turn(1, 3))["inputs"]) == [("registered", None)]

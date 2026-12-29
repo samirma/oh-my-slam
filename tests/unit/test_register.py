@@ -502,7 +502,7 @@ def test_an_image_with_few_features_is_held_by_what_it_matches(
         return [got[p.name].reason for p in photos]
 
     photos = turn(model, tmp_path, 3)
-    photos[0].few = photos[1].few = True
+    monkeypatch.setattr(reg.Photo, "few", property(lambda p: p.name in ("a0", "a1")))
     assert reasons(photos) == [None, None, None]
     real, bare = reg.verified, photos[0].feats
     monkeypatch.setattr(reg, "verified", lambda a, Ka, b, Kb: 0 if a is bare or b is bare

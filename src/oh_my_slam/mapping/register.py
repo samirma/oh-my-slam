@@ -37,6 +37,7 @@ Array = NDArray[np.float64]
 
 OLD_MIN, OLD_MAX = 4, 8  # old images that go along: as many as new ones, within these
 MATCH_THREADS = 8  # old images matched at once (OpenCV and numpy release the GIL)
+FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
 CONFIRMED_BY = 2  # an image that holds together with this many others is never ``too_close``
 DUPLICATE_M, DUPLICATE_DEG = 0.02, 2.0  # api.md §4
 HEIGHTS_SIGMA_REL = 0.03  # of a map's metres from camera heights, at least (README "Scale")
@@ -57,7 +58,11 @@ class Photo:
     ignore: NDArray[np.bool_] | None = None
     height_m: float | None = None  # of the camera above the floor, as sent; and its sigma
     height_sigma_m: float | None = None
-    few: bool = False  # it has ``few_features``: it holds together only with what it matches
+
+    @property
+    def few(self) -> bool:
+        """Whether it has ``few_features``: it holds together only with what it matches."""
+        return len(self.feats.at) < FEW_FEATURES
 
     @property
     def can_match(self) -> bool:

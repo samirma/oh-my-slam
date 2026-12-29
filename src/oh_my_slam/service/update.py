@@ -418,7 +418,8 @@ class Updater:
         fr.photo = photo(f.name, f.camera_id, fr.cam, f.image, rgb, mask,
                          sent_height(fr.cam, f.height_m, f.height_sigma_m),
                          indir / f"{f.index:04d}.jpg")
-        fr.photo.few = fr.result.reason == "few_features"
+        if fr.result.reason is None and fr.photo.few:
+            fr.result.reason = "few_features"
 
     # -- a dry run -----------------------------------------------------------------------------
 

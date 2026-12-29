@@ -3,8 +3,6 @@
 
 Every frame of an update is measured before it reaches the mapper:
 
-* ``features`` — SIFT keypoints on the image scaled to at most ``WORK_SIDE`` px:
-  ``few_features`` asks whether it has enough detail to be placed by;
 * ``texture`` — the share of pixels whose intensity gradient exceeds ``TEXTURE_GRADIENT`` grey
   levels per pixel, at ``TEXTURE_SIDE`` px: a bare wall or ceiling has almost none;
 * ``sharpness`` — the variance of the Laplacian at the working size over its variance at a
@@ -12,15 +10,13 @@ Every frame of an update is measured before it reaches the mapper:
   depend on the scene's content as the plain variance of the Laplacian does;
 * the median depth (``median_depth``), of the monocular model or of the multi-view one.
 
-A frame cannot be used when it is ``plain``, ``blur`` or has ``few_features``, in that order (api.md
-§4): it is rejected before mapping, but for one with ``few_features`` that enough verified matches
-tie to another (``register.Photo.few``). ``too_close`` (``TOO_CLOSE_M``) comes before them for such a
-frame, and is decided with its place for every other."""
+A frame cannot be used when it is ``plain`` or ``blur``, in that order (api.md §4): it is rejected
+before mapping. ``too_close`` (``TOO_CLOSE_M``) comes before them for such a frame, and is decided
+with its place for every other, as is ``few_features`` (``register.Photo.few``)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import cv2
 import numpy as np
@@ -31,15 +27,11 @@ TEXTURE_SIDE = 512
 TEXTURE_GRADIENT = 4.0  # grey levels per pixel (Sobel / 8)
 PLAIN_TEXTURE = 0.01  # bare walls 0.0003-0.0024; the 128 reference frames >= 0.0395
 BLUR_SHARPNESS = 0.035  # the reference frames >= 0.12; a Gaussian blur of >= 1.2 px < 0.035
-FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
-# a quarter of OpenCV's default
-SIFT_CONTRAST = 0.01
 TOO_CLOSE_M = 0.30  # median depth along the optical axis
 
 
 @dataclass(frozen=True)
 class Measures:
-    features: int
     texture: float
     sharpness: float
 
@@ -60,13 +52,10 @@ def measure(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None = None) -> 
     keep = None
     if ignore is not None and ignore.any():
         # a work pixel is kept only when the image area it is averaged from holds no ignored
-        # pixel (map.md §2, Ignored pixels: none to the keypoints or the blur check), as the
+        # pixel (map.md §2, Ignored pixels: none to the blur check), as the
         # gray image is resampled
         keep = cv2.resize((~ignore).astype(np.float32), (work.shape[1], work.shape[0]),
                           interpolation=cv2.INTER_AREA) > 0.999
-    mask = None if keep is None else keep.astype(np.uint8) * 255
-    low: Any = cv2.SIFT_create(contrastThreshold=SIFT_CONTRAST)  # type: ignore[attr-defined]
-    kps = low.detect(work, mask)
     tex = _scaled(gray, TEXTURE_SIDE).astype(np.float32)
     mag = np.hypot(cv2.Sobel(tex, cv2.CV_32F, 1, 0), cv2.Sobel(tex, cv2.CV_32F, 0, 1)) / 8.0
     if ignore is not None and ignore.any():
@@ -84,7 +73,7 @@ def measure(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None = None) -> 
         cv2.resize(keep.astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.999
     fine = _laplacian_var(work, keep)
     coarse = _laplacian_var(small, small_keep)
-    return Measures(len(kps), texture, fine / coarse if coarse > 1e-6 else 0.0)
+    return Measures(texture, fine / coarse if coarse > 1e-6 else 0.0)
 
 
 def _laplacian_var(img: NDArray[np.uint8], keep: NDArray[np.bool_] | None) -> float:
@@ -112,6 +101,4 @@ def reason(m: Measures) -> str | None:
         return "plain"
     if m.sharpness < BLUR_SHARPNESS:
         return "blur"
-    if m.features < FEW_FEATURES:
-        return "few_features"
     return None

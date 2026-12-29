@@ -163,19 +163,15 @@ def _rgb(data: bytes) -> np.ndarray:
     return np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
 
 
-def test_measures_tell_texture_blur_and_features() -> None:
+def test_measures_tell_texture_and_blur() -> None:
     sharp = _rgb(textured(5, 1600, 1200))  # scaled down to the working size
     m = checks.measure(sharp)
-    assert m.features > 200 and m.texture > 0.1 and m.sharpness > checks.BLUR_SHARPNESS
+    assert m.texture > 0.1 and m.sharpness > checks.BLUR_SHARPNESS
     assert checks.reason(m) is None
     blur = checks.measure(cv2.GaussianBlur(sharp, (0, 0), 6))
     assert checks.reason(blur) == "blur"
     wall = checks.measure(np.full((240, 320, 3), 180, np.uint8))
     assert checks.reason(wall) == "plain" and wall.sharpness == 0
-    few = checks.Measures(5, 0.2, 0.3)
-    assert checks.reason(few) == "few_features"
-    assert checks.reason(checks.Measures(59, 0.2, 0.3)) == "few_features"
-    assert checks.reason(checks.Measures(60, 0.2, 0.3)) is None
 
 
 def test_ignored_pixels_take_no_part() -> None:
@@ -196,8 +192,7 @@ def test_ignored_pixels_below_the_working_size_take_no_part() -> None:
     ignore = np.zeros(rgb.shape[:2], bool)
     ignore[:, 1::2] = True
     got = checks.measure(rgb, ignore)
-    assert got.features == 0 and got.sharpness == 0.0
-    assert checks.measure(rgb).features > 0
+    assert got.sharpness == 0.0 and checks.measure(rgb).sharpness > 0.0
 
 
 def test_ignored_neighbours_give_no_texture() -> None:
