@@ -42,7 +42,7 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping import checks
+from oh_my_slam.mapping import checks, register
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.backend import Cloud
 from oh_my_slam.service.derived import Derived
@@ -191,6 +191,14 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
         thread.join(timeout=10)
     jobs.stop(timeout=10)
     derived.stop()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _noise_pictures() -> Iterator[None]:
+    """The sites' pictures are noise, which shows nothing of each other (``noise_pictures``)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(register, "MEETING", 0)
+        yield
 
 
 @pytest.fixture(scope="module")
