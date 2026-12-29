@@ -382,8 +382,8 @@ by more than 15 grey levels in at most 0.1 % of the pixels. Photos of a camera s
 by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more. Of two
 frames of one job the later in name order is the duplicate, whatever call placed it, and what only it
 held is not on the map (`_Links.settle`). Where the earlier one is on the map by the later alone, the
-earlier is the duplicate: else neither could be. Where several such pairs hang together, the first
-names are chosen first.
+earlier is the duplicate: else neither could be. Where several such pairs depend on each
+other, the first names stay as a rule.
 
 **Fusion range** (`FusedMap`, `fusion_range_m`). A frame's depth is LoopMap's from the call that placed
 it. It is fused up to 2.5 times its median depth, at least 6 m and at most 30 m: LoopMap's depth does
@@ -1678,6 +1678,10 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **A map that contradicts itself.** Where the map has drifted, or holds one misplaced image, new
   images that see both sides of the fault are `no_overlap`, though they do overlap the map (*How
   images are placed*, step 4), each time they are sent.
+* **An earlier image as the duplicate of a later one**, where it is on the map by that one alone, and
+  in rare cases of several equal images that depend on each other (*Duplicates*).
+* **No `quality` in a job cancelled early in its fusion**: it ends within a second, and the comparison
+  with the sent camera heights is not known yet.
 * **Two floors under cameras of one height.** Only the monocular model's metres tell a table top from
   the room's floor below it (*Scale*). When they are far off and most of what is seen is the other
   level, the map is on the wrong floor and in the wrong metres. Images from two heights settle it.
