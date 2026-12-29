@@ -4,6 +4,7 @@ api.md §4, §6)."""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import placement as at
 from oh_my_slam.mapping import register as reg
 from oh_my_slam.mapping.fused_map import FusedMap
-from oh_my_slam.mapping.matching import features
+from oh_my_slam.mapping.matching import features, verified
 from oh_my_slam.reconstruction.multiview import Answer
 from tests.fakes.service import pose
 from tests.synth.room import Room, base_pose, render
@@ -596,17 +597,32 @@ def test_an_image_that_shows_nothing_of_the_others_has_no_place(model: Model, tm
     assert reg.register(fm, [other], model).placed["b"].reason == "too_close"
 
 
-def test_images_that_match_share_details_though_the_answer_is_a_little_off(model: Model,
-                                                                           tmp_path: Path) -> None:
-    """A wide lens turns the model's answer by more than ``placement.MEET``, all matches with it."""
+@pytest.mark.parametrize(("off_deg", "reason"), [(5.0, None), (20.0, "no_overlap")])
+def test_images_share_details_where_many_matches_lie_near_the_answer(
+        off_deg: float, reason: str | None, model: Model, tmp_path: Path) -> None:
+    """A wide lens turns the model's answer by more than ``placement.MEET``, all matches with it;
+    matches that lie elsewhere say that the place is wrong."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
     (p,) = turn(model, tmp_path, 1, 3)
-    T = model.poses[p.path]
-    a = np.radians(5.0)
-    model.poses[p.path] = T @ np.array([[np.cos(a), 0, np.sin(a), 0], [0, 1, 0, 0],
-                                        [-np.sin(a), 0, np.cos(a), 0], [0, 0, 0, 1]])
-    assert reg.register(fm, [p], model).placed["a3"].reason is None
+    a = np.radians(off_deg)
+    model.poses[p.path] = model.poses[p.path] @ np.array(
+        [[np.cos(a), 0, np.sin(a), 0], [0, 1, 0, 0], [-np.sin(a), 0, np.cos(a), 0], [0, 0, 0, 1]])
+    assert reg.register(fm, [p], model).placed["a3"].reason == reason
+
+
+def test_a_repeated_floor_alone_places_no_image(model: Model, tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1: the images look away from the map's and match them by the tiles only."""
+    monkeypatch.setattr(sys.modules[__name__], "ROOM", Room(floor="tiles"))
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
+    for i in range(4):
+        p = photo(model, tmp_path, f"b{i}", base_pose(170.0 + 10 * i, 0.1, 0.0, height=0.5))
+        assert any(verified(p.feats, p.K, fm.feats_of(k), k.K) for k in fm.keyframes)
+        model.poses[p.path] = base_pose(25.0 * i, 0.1 * i, 0.3, height=0.5)
+        assert reg.register(fm, [p], model).placed[p.name].reason == "no_overlap"
+        assert reg.locate(fm, p, model) is None
 
 
 def test_new_images_that_share_details_only_with_each_other(model: Model, tmp_path: Path

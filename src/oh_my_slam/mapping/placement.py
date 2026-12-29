@@ -161,9 +161,9 @@ def ties(views: Sequence[View], turn: float = TURN_DEG, shift: float = SHIFT
     return out
 
 
-def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
+def meeting(a: View, b: View, rays_a: Array, rays_b: Array, within: float = MEET) -> int:
     """How many matches of two images (their rays, ``Intrinsics.rays``) the answer explains: each
-    point, at its depth, is seen from the other image where its partner is (``MEET``)."""
+    point, at its depth, is seen from the other image where its partner is, or ``within`` it."""
     ok = np.ones(len(rays_a), bool)
     for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
         h, width = v.depth.shape
@@ -173,7 +173,7 @@ def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
         x = (np.column_stack([seen, np.ones(len(seen))]) * z[:, None]) @ T[:3, :3].T + T[:3, 3]
         front = (z > 0) & (x[:, 2] > 0)
         at = x[:, :2] / np.where(front, x[:, 2], 1.0)[:, None]
-        ok &= front & (np.linalg.norm(at - there, axis=1) < MEET)
+        ok &= front & (np.linalg.norm(at - there, axis=1) < within)
     return len(np.unique(rays_a[ok].round(3), axis=0))
 
 
