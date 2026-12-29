@@ -55,10 +55,10 @@ class Model:
             out.append(Answer(before, T, K.fx / 2, self.depth[p] / UNIT))
         return out
 
-    def single(self, photo: reg.Photo) -> reg.Single:
+    def single(self, photo: reg.Photo, up: bool = False) -> reg.Single:
         metres = 0.0 if photo.path in self.blind else self.metres
         return reg.Single(self.depth[photo.path] * np.float32(metres), K.resized(160, 120),
-                          self.poses[photo.path][2, :3])
+                          self.poses[photo.path][2, :3] if up else None)
 
 
 @pytest.fixture

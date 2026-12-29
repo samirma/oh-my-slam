@@ -689,7 +689,7 @@ def test_requests_are_validated(an: An, shot: tuple[bytes, bytes, np.ndarray, li
     by_id = {k: v for k, v in ok.items() if k != "camera"}
     assert field({**by_id, "camera_id": "none", "map": "t"}) == "camera_id"
     assert field({**by_id, "camera_id": "cam", "map": "nowhere"}, status=404) == "None"
-    assert field({**ok, "map": "no/such"}) == "name"
+    assert field({**ok, "map": "no/such"}) == "map"
     # a part no field names (api.md §1): refused on its name, the first in multipart order
     assert field(ok, {**files, "spare": small, "other": small}) == "spare"
     assert field({k: v for k, v in ok.items() if k != "depth"}) == "d"

@@ -86,7 +86,7 @@
     "PartName": {
       "type": "string",
       "minLength": 1,
-      "description": "Name of a multipart file part of the same request."
+      "description": "Name of a multipart file part. In a request: a part of that same request. In an answer: the name an earlier request gave it, no part to send back."
     },
     "ScaleSource": {
       "enum": [
@@ -198,10 +198,11 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "Unique within the map; a name the map or request already holds is rejected duplicate, whatever the image."
+          "description": "Unique within the map; a name the map or request already holds is rejected duplicate, whatever the image. So a request sent again adds nothing twice: each frame the first one added comes back rejected, duplicate_of its own name."
         },
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is rejected with unusable_image."
         },
         "camera_id": {
           "type": "string",
@@ -264,7 +265,8 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Camera"
-          }
+          },
+          "description": "By camera id. Needed the first time an id is used on a map; afterwards leave it out or send the same values. Other values are camera_conflict: give them a new id."
         },
         "frames": {
           "type": "array",
@@ -299,7 +301,7 @@
         "unusable_image",
         "rotation_inconsistent"
       ],
-      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image does not decode or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map. rotation_inconsistent: the images of the frame contradict the others, or the map, on how its camera is turned."
+      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map. rotation_inconsistent: the images of the frame contradict the others, or the map, on how its camera is turned."
     },
     "InputStatus": {
       "type": "object",
@@ -666,7 +668,8 @@
             "rejected",
             "cancelled",
             "failed"
-          ]
+          ],
+          "description": "queued, registering and fusing: still at work. The others are final. committed: the frames that inputs does not reject are in the map. rejected: the gate or a hard limit refused the update; cancelled: a client stopped it; failed: see error. An ended job is kept for 24 hours, then it is job_not_found."
         },
         "progress": {
           "type": "number",
@@ -694,7 +697,7 @@
               "type": "null"
             }
           ],
-          "description": "The map's updated_at that the job's last commit made; null while it has committed nothing, so also when it ended without a commit."
+          "description": "The map's updated_at that the job's last commit made; null while it has committed nothing, so also when it ended without a commit. A failed job that has one did commit: do not send its update again."
         },
         "inputs": {
           "type": [
@@ -703,7 +706,8 @@
           ],
           "items": {
             "$ref": "#/$defs/InputStatus"
-          }
+          },
+          "description": "One entry per frame sent, in request order; null until registration has run. They are in the map only when state is committed."
         },
         "quality": {
           "oneOf": [
@@ -1129,7 +1133,8 @@
         "yaw_deg": {
           "type": "number",
           "exclusiveMinimum": -90,
-          "maximum": 90
+          "maximum": 90,
+          "description": "Direction of the box's x side, counter-clockwise from +x."
         },
         "sigma_centre_m": {
           "type": "number",
@@ -1202,7 +1207,8 @@
             "confirmed",
             "moved",
             "struck"
-          ]
+          ],
+          "description": "confirmed: seen where it is. moved: seen elsewhere than before; moved_from_m is where it was. struck: seen gone, so no longer in the map: do not act on it; the next commit drops the record."
         },
         "moved_from_m": {
           "oneOf": [
@@ -1212,13 +1218,15 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Its earlier centre, for a moved object; else null."
         },
         "region": {
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "description": "Id of the grid region it is in or borders; null when it touches none."
         },
         "supported_by": {
           "oneOf": [
@@ -1243,7 +1251,8 @@
                 }
               }
             }
-          ]
+          ],
+          "description": "The surface or object it rests on, or null."
         },
         "inside_of": {
           "oneOf": [
@@ -1261,7 +1270,8 @@
                 }
               }
             }
-          ]
+          ],
+          "description": "The object whose concave interior holds its centre (a bowl, a drawer, a box), or null."
         },
         "detection_votes": {
           "type": "array",
@@ -1784,13 +1794,17 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique in the request; a repeated name is invalid_request."
         },
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is invalid_request."
         },
         "camera_id": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "height_above_floor_m": {
           "type": "number",
@@ -1818,7 +1832,8 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Camera"
-          }
+          },
+          "description": "By camera id. A camera the map holds may be left out; other values than the map's are camera_conflict."
         },
         "frames": {
           "type": "array",
@@ -2002,7 +2017,8 @@
       "additionalProperties": false,
       "properties": {
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is invalid_request."
         },
         "camera": {
           "$ref": "#/$defs/Camera"
@@ -2012,7 +2028,8 @@
         },
         "map": {
           "type": "string",
-          "description": "With camera_id: take the camera from this map, with the height stored there. With an inline camera: optional, for its labels alone. Its label vocabulary joins the labels looked for. The outputs neither are in the map's frame nor use its scale or objects."
+          "description": "With camera_id: take the camera from this map, with the height stored there. With an inline camera: optional, for its labels alone. Its label vocabulary joins the labels looked for. The outputs neither are in the map's frame nor use its scale or objects.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
         },
         "depth": {
           "$ref": "#/$defs/PartName",
@@ -2114,7 +2131,8 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "Horizontal distance from the camera, metres; null when unseen, which does not mean free."
         },
         "kind": {
           "enum": [
@@ -2173,13 +2191,16 @@
           ],
           "properties": {
             "xyz": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "float32 [N, 3], metres, level camera frame."
             },
             "object_id": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "uint32 [N]: the object each point belongs to, 0 = none; always 0 when objects are not looked for."
             },
             "rgb": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "uint8 [N, 3], sRGB."
             }
           }
         },
@@ -2508,13 +2529,14 @@
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads. Only on places (api.md section 12): place_not_found, the map holds no place of that id; map_replaced, the place is meant for another map than the one that has the name now."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads: delete it and send its images again. Only on places (api.md section 12): place_not_found, the map holds no place of that id; map_replaced, the place is meant for another map than the one that has the name now."
         },
         "message": {
           "type": "string"
         },
         "retryable": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Whether the same request can succeed later."
         },
         "details": {
           "type": "object",
@@ -2527,6 +2549,22 @@
               "type": "string",
               "format": "date-time",
               "description": "For map_replaced: the created_at of the map that has the name now."
+            },
+            "camera_id": {
+              "type": "string",
+              "description": "For camera_conflict: the camera."
+            },
+            "known": {
+              "$ref": "#/$defs/Camera",
+              "description": "For camera_conflict: the values the map holds."
+            },
+            "cap_bytes": {
+              "type": "integer",
+              "description": "For payload_too_large: the most a body may hold."
+            },
+            "free_bytes": {
+              "type": "integer",
+              "description": "For payload_too_large when the data disk is short of room: what is free."
             }
           },
           "description": "Machine-readable context; internal names the failing stage."
@@ -2591,13 +2629,16 @@
           "description": "True when max_points cut the result; the kept points are spread evenly over the box."
         },
         "xyz": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "float32 [N, 3], metres, map frame."
         },
         "object_id": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "uint32 [N]: the object each point belongs to, 0 = none."
         },
         "rgb": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "uint8 [N, 3], sRGB."
         }
       }
     },
@@ -2617,7 +2658,8 @@
           "description": "Surface id: unique over the map's life, never reused."
         },
         "height_m": {
-          "type": "number"
+          "type": "number",
+          "description": "z in the map frame, not a height above floor_z_m."
         },
         "polygon_m": {
           "$ref": "#/$defs/Polygon"
@@ -2903,7 +2945,7 @@
         "map_created_at": {
           "type": "string",
           "format": "date-time",
-          "description": "The created_at of the map the place is meant for, as the service gave it (map summary, map list or Places); another value than the present map's is refused with map_replaced."
+          "description": "The created_at of the map the place is meant for, character for character as the service gave it (map summary, map list or Places); another value than the present map's is refused with map_replaced."
         },
         "name": {
           "type": "string",

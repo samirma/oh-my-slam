@@ -194,9 +194,8 @@ against this schema.
   is measured with consoles open: `operator.console_load` (specs/evaluation.md). An update, a dry run
   or a locate the operator sends takes its turn with the robot's. Before an update the console shows
   the active jobs and warns (ui.md §12).
-* **Latency targets** (specs/evaluation.md; thresholds in `examples/targets.json`):
-  * upload to a map that holds the frame: `update.readable_latency`;
-  * fusion per new frame, for maps up to 500 keyframes: `fusion.time_per_frame`.
+* **Fusion time** per new frame has a target for maps up to 500 keyframes: `fusion.time_per_frame`
+  (specs/evaluation.md; threshold in `examples/targets.json`).
 
 ## 9. Uncertainty
 

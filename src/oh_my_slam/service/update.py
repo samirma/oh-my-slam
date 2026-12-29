@@ -110,10 +110,9 @@ class Models:
         finally:
             shutil.rmtree(out_dir, ignore_errors=True)
 
-    def single(self, photo: Photo) -> Single:
+    def single(self, photo: Photo, up: bool = False) -> Single:
         self.checkpoint()
-        got = self.backend.infer(photo.path, photo.K, True, photo.ignore)
-        assert got.up_cam is not None  # asked for
+        got = self.backend.infer(photo.path, photo.K, up, photo.ignore)
         ignored = on_grid(photo.ignore, got.depth.shape)
         depth = got.depth if ignored is None else np.where(ignored, np.float32(0), got.depth)
         return Single(depth, got.K_grid, got.up_cam)

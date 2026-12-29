@@ -224,10 +224,10 @@ def test_retry_timeout_and_monocular(base_episode: tuple[Path, synth.Synth],
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--no-height",
                   "--retry-wait-s", "0", "--targets", str(write(tmp_path / "t.json", {"metrics": {
-                      "update.readable_latency": {"op": "<=", "value": 1e-9}}})))
+                      "fusion.time_per_frame": {"op": "<=", "value": 1e-9}}})))
     ov = res["overall"]
     assert ov["diag.scale_error_monocular"]["status"] == "info"
-    assert ov["update.readable_latency"]["status"] == "fail"
+    assert ov["fusion.time_per_frame"]["status"] == "fail"
     assert "error" not in res["episodes"]["e041"]["run"]  # the first answer was retried
     cfg = base_config(syn, durations=(0.0, 0.05, 30.0))
     with Fake(cfg) as fake:

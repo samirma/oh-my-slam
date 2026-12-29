@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from oh_my_slam.core.constants import REGISTRATION_MIN
 from oh_my_slam.core.images import filled
 from oh_my_slam.mapping import checks
 from oh_my_slam.service import schema
@@ -175,10 +174,8 @@ def test_measures_tell_texture_blur_and_features() -> None:
     assert checks.reason(wall) == "plain" and wall.sharpness == 0
     few = checks.Measures(5, 0.2, 0.3)
     assert checks.reason(few) == "few_features"
-    # api.md §4, §6: the check asks the registration minimum, one constant for both
-    assert checks.FEW_FEATURES == REGISTRATION_MIN == 15
-    assert checks.reason(checks.Measures(14, 0.2, 0.3)) == "few_features"
-    assert checks.reason(checks.Measures(15, 0.2, 0.3)) is None
+    assert checks.reason(checks.Measures(59, 0.2, 0.3)) == "few_features"
+    assert checks.reason(checks.Measures(60, 0.2, 0.3)) is None
 
 
 def test_ignored_pixels_take_no_part() -> None:

@@ -206,9 +206,9 @@ def masked_view(corners_cam: NDArray[Any], K: Intrinsics, ignore: NDArray[np.boo
     u, v = K.fx * c[:, 0] / c[:, 2] + K.cx, K.fy * c[:, 1] / c[:, 2] + K.cy
     h, w = ignore.shape[:2]
     sx, sy = w / K.width, h / K.height
-    x0, x1 = (int(np.clip(math.floor(float(u.min()) * sx), 0, w)),
-              int(np.clip(math.ceil(float(u.max()) * sx), 0, w)))
-    y0, y1 = (int(np.clip(math.floor(float(v.min()) * sy), 0, h)),
-              int(np.clip(math.ceil(float(v.max()) * sy), 0, h)))
+    x0, x1 = (min(max(math.floor(float(u.min()) * sx), 0), w),
+              min(max(math.ceil(float(u.max()) * sx), 0), w))
+    y0, y1 = (min(max(math.floor(float(v.min()) * sy), 0), h),
+              min(max(math.ceil(float(v.max()) * sy), 0), h))
     area = ignore[y0:y1, x0:x1]
     return bool(area.size) and float(area.mean()) > IGNORED_DETECTION_MAX_SHARE

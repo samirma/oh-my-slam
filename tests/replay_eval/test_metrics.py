@@ -119,7 +119,6 @@ def test_latency_inputs_and_contracts(world: Any) -> None:
     long = job(names)
     long.t_fusing, long.t_end, long.eta_queued = 1.0, 30.0, None
     rejected = job(names, state="rejected")
-    rejected.t_readable = None
     other = syn.names["r2/start"][0]
     ins = job([*names, "ghost"], inputs=[
         {"name": names[0], "status": "rejected", "reason": "blur"},
@@ -140,7 +139,6 @@ def test_latency_inputs_and_contracts(world: Any) -> None:
     assert "fusion.intermediate_interval" not in measure(
         rec, ep, log=log, probe_interval_s=0.5, intermediate_interval_s=30.0).values
     assert "jobs.eta_accuracy" not in s.values
-    assert s.values["update.readable_latency"] == [0.5, 0.5]
     assert s.values["inputs.reason_agreement"] == [1.0]  # r2's first frame: no overlap
     assert s.values["contract.schema_valid"] == [0.0]
     assert s.values["contract.server_timing"] == [0.0, 1.0]
@@ -307,10 +305,10 @@ def test_frame_shift_from_the_located_images(world: Any) -> None:
 
 
 def test_verdicts_and_overall() -> None:
-    t = Targets({"update.readable_latency": {"op": "<=", "value": 2.0},
+    t = Targets({"fusion.time_per_frame": {"op": "<=", "value": 2.0},
                  "frame.shift": {"parts": {"pos_m": {"op": "<=", "value": 0.02},
                                            "rot_deg": {"op": "<=", "value": 0.5}}}})
-    d = rm.BY_ID["update.readable_latency"]
+    d = rm.BY_ID["fusion.time_per_frame"]
     assert rm.verdict(d, {d.id: [1.0, 3.0]}, None, t)["status"] == "fail"
     assert rm.verdict(d, {}, None, t)["status"] == "no_samples"
     assert rm.verdict(d, {d.id: [1.0]}, None, Targets({}))["status"] == "no_target"
@@ -330,9 +328,9 @@ def test_verdicts_and_overall() -> None:
     na = rm.verdict(d, None, "capability O3", t)
     smp = rm.Samples()
     smp.add("frame.shift#pos_m", 0.01)
-    out = rm.overall([(smp, {"update.readable_latency": na,
+    out = rm.overall([(smp, {"fusion.time_per_frame": na,
                              "frame.shift": rm.verdict(shift, smp.values, None, t)})], t)
-    assert out["update.readable_latency"]["status"] == "not_measurable"
+    assert out["fusion.time_per_frame"]["status"] == "not_measurable"
     assert out["frame.shift"]["value"]["pos_m"] == 0.01
     rule = rm.Params().labels
     assert rule.same("DiningTable", "table") and not rule.same("", "x")

@@ -20,10 +20,6 @@ MAX_GRID_SIDE = 1024
 # far two views of one surface differ, which was (``fused_map.DEPTH_REL``)
 MAP_DEPTH_REL = 0.05
 
-# The registration minimum (api.md §4, §6): two images show the same from this many verified
-# matches, and the ``few_features`` check of an update and a locate asks this many keypoints.
-REGISTRATION_MIN = 15
-
 # The floor band (map.md §5-§6): a surface within max(FLOOR_BAND_MIN_M, FLOOR_BAND_SIGMAS x the
 # floor's height sigma) of the floor estimate is floor: it never makes an occupied cell, a
 # passage or a floor-standing object. FLOOR_SIGMA_DEFAULT_M: the sigma of a floor nothing

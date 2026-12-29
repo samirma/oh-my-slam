@@ -472,7 +472,7 @@ def test_the_console_logic_passes_node_s_test_runner() -> None:
 
 
 def test_the_limits_the_form_applies_are_the_service_s() -> None:
-    from oh_my_slam.service.app import UPLOAD_CAP_BYTES
+    from oh_my_slam.service.routes import UPLOAD_CAP_BYTES
     from oh_my_slam.service.store import NAME
 
     text = _text(UI / "js" / "compose.mjs")

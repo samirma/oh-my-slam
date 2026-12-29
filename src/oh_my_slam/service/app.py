@@ -33,7 +33,7 @@ from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.places import BODY_CAP_BYTES, Places, check_id
-from oh_my_slam.service.routes import ENDPOINTS, Endpoint
+from oh_my_slam.service.routes import ENDPOINTS, UPLOAD_CAP_BYTES, Endpoint
 from oh_my_slam.service.schema import SCHEMA_VERSION
 from oh_my_slam.service.store import NAME, State, Store, check_name
 from oh_my_slam.service.timings import Timings
@@ -45,7 +45,6 @@ log = get_logger("oh_my_slam.service.app")
 CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11",
                 "O12"]
 JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md §10)
-UPLOAD_CAP_BYTES = 512 * 1024 * 1024  # one request's body
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
 
 GRIDS_KEPT = 2  # the grids prepared after a commit: the robot's and an operator's console's
@@ -585,7 +584,7 @@ class Api:
             raise schema.label_error(exc) from exc
         state = None
         if "map" in req:  # its cameras and label vocabulary
-            state = self._hold(request, self.s.store.reading(check_name(req["map"])))
+            state = self._hold(request, self.s.store.reading(req["map"]))
         work = await run_in_threadpool(analyse.work, state, req, parts)
         _stage(request, "validate", t0)
         t0 = time.perf_counter()

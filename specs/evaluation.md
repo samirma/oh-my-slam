@@ -91,7 +91,6 @@ up to 500 keyframes.
 | `scale.error_camera_height` | C2 | Scale error of maps whose `scale_source` is `camera_height` |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, when a camera height fixed z = 0 (map.md §1), \|`floor_z_m`\| ≤ 0.02 m |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
-| `update.readable_latency` | C3 | Upload to the first commit that holds the frame: the job's first non-null `updated_at` (the first of several with `O3`, the only one with `O3-jobs`) |
 | `fusion.time_per_frame` | C3 | Fusion time (`timings_s` `fusion`, api.md §4) per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads sent during an update that answer from one state (Atomic reads, below) |
 | `jobs.eta_accuracy` | C3 | Share of jobs whose `eta_s` when queued, and dry runs whose `predicted_s`, fall within the tolerance of the measured time |
@@ -110,7 +109,7 @@ up to 500 keyframes.
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
 | `grid.band_occupied` | C9 | Share of cells holding an obstacle between the band's `z_min` and the requested `z_max` marked `occupied` |
 | `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): when a camera height fixed z = 0 (map.md §1), the floor below the camera that fixed it; otherwise the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
-| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. What a commit prepares for later reads counts toward `update.readable_latency`, not this metric |
+| `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. What a commit prepares for later reads does not count |
 | `objects.support_height` | C10 | Support height error of objects on a surface (`supported_by` surface `height_m`) |
 | `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |

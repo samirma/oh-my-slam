@@ -32,7 +32,7 @@ Generated from the API definitions (`python -m oh_my_slam.service.skill`); never
 | `POST /api/maps/{name}/locate` | O5 | Locate frames in the map; the map does not change, unless update_map is true: then an ordinary update with the same frames is queued too, and the answer carries its job | [`LocateRequest`] (multipart: part `request` + file parts) | 200 [`Locate`] |  |
 | `DELETE /api/maps/{name}` | O2 | Delete the map; map_busy while a job of the map is queued or running (never cancels a job) |  | 204 |  |
 | `GET /api/maps/{name}/places` | O12 | The map's places: the things and rooms clients wrote on it for each other, each as it was sent |  | 200 [`Places`] |  |
-| `PUT /api/maps/{name}/places/{id}` | O12 | Write a place, or replace it whole (a field left out is empty afterwards); no job, and updated_at stays | [`PlaceWrite`] (JSON) | 200 [`Place`] |  |
+| `PUT /api/maps/{name}/places/{id}` | O12 | Write a place, or replace it whole (a field left out is empty afterwards); no job, and updated_at stays. A map holds at most 1000 | [`PlaceWrite`] (JSON) | 200 [`Place`] |  |
 | `DELETE /api/maps/{name}/places/{id}` | O12 | Delete a place |  | 204 |  |
 | `POST /api/frames/analyse` | O7 | Analyse one frame, no map change (O7): objects (with labels, the best match per client label), image masks, points, a range scan, depth and its sigma, in the level camera frame (T_level_cam) | [`AnalyseRequest`] (multipart: part `request` + file parts) | 200 [`Analysis`] |  |
 

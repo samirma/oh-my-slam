@@ -169,8 +169,9 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     assert body["properties"]["request"] == {"$ref": "#/components/schemas/UpdateRequest"}
     assert "409" in post["responses"] and "503" in post["responses"]
     put = doc["paths"]["/api/maps/{name}/places/{id}"]["put"]  # a JSON body, no upload
-    assert put["requestBody"]["content"] == {"application/json": {"schema": {
-        "$ref": "#/components/schemas/PlaceWrite"}}} and "description" not in put
+    sent = put["requestBody"]["content"]["application/json"]
+    assert sent["schema"] == {"$ref": "#/components/schemas/PlaceWrite"}
+    assert "multipart/form-data" not in put["requestBody"]["content"] and "description" not in put
     assert doc["paths"]["/api/maps/{name}"]["delete"]["responses"]["204"] == {
         "description": "Delete the map; map_busy while a job of the map is queued "
         "or running (never cancels a job)"}

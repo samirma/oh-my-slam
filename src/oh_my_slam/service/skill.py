@@ -7,6 +7,7 @@ definitions (``routes.ENDPOINTS``), the error table and the schema, as ``/api/op
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,12 @@ from oh_my_slam.service.schema import SCHEMA_VERSION
 
 ROOT = Path(__file__).resolve().parents[3]
 FILE = ROOT / "SKILL.md"
+
+
+def _example(handler: str) -> str:
+    """The example body of an endpoint, as a curl line sends it."""
+    (e,) = (e for e in ENDPOINTS if e.handler == handler)
+    return json.dumps(e.example, separators=(",", ":"))
 
 
 def render() -> str:
@@ -114,10 +121,7 @@ def render() -> str:
         "",
         "```sh",
         "curl -s http://HOST:9091/api/maps/home/updates \\",
-        "  -F 'request={\"cameras\":{\"head\":{\"fx\":525,\"fy\":525,\"cx\":320,\"cy\":240,"
-        "\"width\":640,\"height\":480,\"height_above_floor_m\":0.5}},"
-        "\"frames\":[{\"name\":\"f0\",\"image\":\"f0\",\"camera_id\":\"head\"},"
-        "{\"name\":\"f1\",\"image\":\"f1\",\"camera_id\":\"head\"}]};type=application/json' \\",
+        f"  -F 'request={_example('post_update')};type=application/json' \\",
         "  -F f0=@f0.jpg -F f1=@f1.jpg",
         "curl -s 'http://HOST:9091/api/jobs/JOB_ID?wait_s=30'",
         "```",
@@ -133,8 +137,7 @@ def render() -> str:
         "```sh",
         "# where two images were taken, the map unchanged (cameras the map knows need not be sent)",
         "curl -s http://HOST:9091/api/maps/home/locate \\",
-        "  -F 'request={\"frames\":[{\"name\":\"q1\",\"image\":\"q1\",\"camera_id\":\"head\"},"
-        "{\"name\":\"q2\",\"image\":\"q2\",\"camera_id\":\"head\"}]};type=application/json' \\",
+        f"  -F 'request={_example('post_locate')};type=application/json' \\",
         "  -F q1=@q1.jpg -F q2=@q2.jpg",
         "```",
         "",
@@ -156,9 +159,7 @@ def render() -> str:
         "",
         "```sh",
         "curl -s http://HOST:9091/api/frames/analyse \\",
-        "  -F 'request={\"image\":\"f0\",\"camera_id\":\"head\",\"map\":\"home\","
-        "\"outputs\":[\"objects\",\"range_scan\"],\"labels\":[\"red mug\"]};"
-        "type=application/json' \\",
+        f"  -F 'request={_example('post_analyse')};type=application/json' \\",
         "  -F f0=@f0.jpg",
         "```",
         "",
@@ -174,9 +175,7 @@ def render() -> str:
         "```sh",
         "curl -s -X PUT http://HOST:9091/api/maps/home/places/freezer \\",
         "  -H 'content-type: application/json' \\",
-        "  -d '{\"map_created_at\":\"2026-12-28T10:00:00.000Z\",\"name\":\"freezer\","
-        "\"kind\":\"thing\",\"position_m\":[2.1,0.4,0.9],"
-        "\"stand\":{\"position_m\":[1.2,0.4],\"yaw_deg\":0}}'",
+        f"  -d '{_example('put_place')}'",
         "```",
         "",
         "## Errors",

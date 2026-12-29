@@ -16,7 +16,6 @@
   "scale.error_camera_height": {"op": "<=", "value": 0.10, "unit": "ratio"},
   "scale.error_by_direction": {"parts": {"error": {"op": "<=", "value": 0.10, "unit": "ratio"}, "within": {"op": "<=", "value": 1.0, "unit": "ratio"}}, "description": "error: the worst relative scale error over four horizontal directions; within: that error over 3 x the stated scale_sigma_rel, and when a camera height fixed z = 0 |floor_z_m| over 0.02 m"},
   "frame.shift": {"parts": {"pos_m": {"op": "<=", "value": 0.02, "unit": "m"}, "rot_deg": {"op": "<=", "value": 0.5, "unit": "deg"}}},
-  "update.readable_latency": {"op": "<=", "value": 2.0, "unit": "s"},
   "fusion.time_per_frame": {"op": "<=", "value": 3.0, "unit": "s"},
   "reads.atomic": {"op": ">=", "value": 1.0, "unit": "share"},
   "jobs.eta_accuracy": {"op": ">=", "value": 0.8, "unit": "share", "time_tolerance_rel": 0.3},

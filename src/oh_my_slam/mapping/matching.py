@@ -12,7 +12,6 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from oh_my_slam.core.constants import REGISTRATION_MIN
 from oh_my_slam.core.images import filled, on_grid
 from oh_my_slam.core.types import Intrinsics
 
@@ -21,7 +20,7 @@ SIFT_CONTRAST = 0.02
 ROOTSIFT_QUANT = 512.0
 RATIO = 0.8  # Lowe's ratio test
 EPIPOLAR_THRESHOLD = 1.5 / 600  # of a match to the two-view geometry, in focal lengths
-MIN_MATCHES = REGISTRATION_MIN  # verified matches for an old image to be chosen by
+MIN_MATCHES = 15  # verified matches for an old image to be chosen by
 # two images of a still camera differ by more than this many grey levels in at most this share of
 # their pixels, blurred: 10 levels were measured there, and 20 or more where a patch of 25 x 25
 # pixels of 640 x 480 had changed (README "Duplicates")

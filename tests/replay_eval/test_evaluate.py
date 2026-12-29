@@ -101,7 +101,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert m["update.later_wins"]["value"]["ids_kept"] == 1.0
     assert m["update.later_wins"]["status"] == "fail"
     assert m["locate.recall"]["value"] == 1.0 and m["locate.recall"]["basis"]
-    for mid in ("update.readable_latency", "fusion.time_per_frame", "reads.latency",
+    for mid in ("fusion.time_per_frame", "reads.latency",
                 "locate.latency_idle", "frame.shift", "grid.id_stability", "reads.atomic",
                 "objects.id_stability", "objects.label_agreement", "objects.centre_error",
                 "features.region_set", "grid.camera_cells_free", "jobs.eta_accuracy",
@@ -179,7 +179,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert res["baseline"] == str(base)
     assert res["metrics"]["operator.lists_latency"]["reason"] == \
         "switched off (--lists-maps 0 --lists-jobs 0)"
-    assert res["metrics"]["update.readable_latency"]["baseline"]["regressed"] in (True, False)
+    assert res["metrics"]["fusion.time_per_frame"]["baseline"]["regressed"] in (True, False)
     assert "Baseline" in (out / "summary.md").read_text()
     assert res["machine"] == {"label": "serving", "serving": True, "device": "mps"}
     assert "the serving machine, where targets" in (out / "summary.md").read_text()
@@ -215,7 +215,7 @@ def test_reference_run_without_capabilities(examples: Path, tmp_path: Path) -> N
     m = res["metrics"]
     assert m["locate.recall"]["status"] == "not_measured"
     assert "no samples" in m["locate.recall"]["reason"]
-    assert m["update.readable_latency"]["status"] != "not_measured"
+    assert m["fusion.time_per_frame"]["status"] != "not_measured"
 
 
 def test_a_run_whose_last_job_is_rejected_and_a_commit_without_inputs_fail(
@@ -325,7 +325,6 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
         assert r["set"] == "e041" and r["requests"] == len(lines) + 1
         assert set(r["routes"]) == {"POST updates", "POST locate"}
         assert r["errors"] and "map_not_found" in r["errors"][0]
-        assert res["metrics"]["update.readable_latency"]["n"] >= 1
         assert res["metrics"]["locate.latency_idle"]["n"] == 1
         ev.main(["--url", fake.url, "--out", str(out), "--captures", "", "--requests", str(rec)])
         assert json.loads((out / "result.json").read_text())["requests"][0]["requests"] == \
@@ -527,7 +526,6 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
         "scale.error_camera_height", "scale.error_by_direction", "frame.shift",
-        "update.readable_latency",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",

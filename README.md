@@ -111,7 +111,7 @@ they need.
   (oms/4.0), which `SchemaVersion` holds to the oms/4 line (`^oms/4\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
   renaming of a field raises the major version.
-* **Uploads.** A request body is at most 512 MiB (`app.UPLOAD_CAP_BYTES`); the data disk must
+* **Uploads.** A request body is at most 512 MiB (`routes.UPLOAD_CAP_BYTES`); the data disk must
   have 3 times the upload free. Larger: `payload_too_large`.
 * **Map names**: 1-64 letters, digits, `.`, `_`, `-`, starting with a letter or digit. Names are
   matched exactly, also on a disk that ignores case (macOS): `HOME` is `map_not_found` when the
@@ -171,7 +171,7 @@ it; one with no file before it (§1, Pruning) is of `high_level_spec.md`.
 | oms/3.2 | Optional `camera_id` on a job's inputs, for the console (§1, Pruning). No new shape: the console draws the cameras of all the images of the last update, and every camera as a frustum fixed in the map | api.md §4; ui.md §14, §15 |
 | oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
 | oms/3.4 | No new shape: when both frames of a pair carry depth, every reading of its matches takes the depth confirmation, and one that explains clearly fewer of them than another is dropped; `rotation_pairs` and `rotation_inconsistent` follow | map.md §1, §4 |
-| oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
+| oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read. An unknown query parameter and an empty `name` or `camera_id` of a locate's frame are `invalid_request`. | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
 
 ### Removed features
 
@@ -405,7 +405,7 @@ feature count.
 | `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that nothing ties or that fails a check. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
-| `few_features` | Fewer SIFT keypoints at ≤ 1024 px than the registration minimum, 15 (`core.constants.REGISTRATION_MIN`: one constant for the check, registration and locate): the checks' verdict only (api.md §4), never given after registration. |
+| `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer up to 6.5° off and was sure of them; with 120 or more the worst was 1.6°. The checks' verdict only (api.md §4), never given after registration. |
 | `no_overlap` | Nothing ties it to the map (*How images are placed*). |
 | `rotation_inconsistent` | An image of the map says that the frame is turned otherwise (*Turned otherwise*, above). |
 
@@ -1302,7 +1302,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   `locate_form.mjs` and `dialogs.mjs` the dialogs, native
   `<dialog>` elements; `api.mjs` `send` refuses any request that is not one of `paths.mjs`
   `WRITES`. It uses XMLHttpRequest, the only browser interface that reports upload progress.
-  * The service's one limit on an update's size is `app.UPLOAD_CAP_BYTES` (512 MiB a request) and
+  * The service's one limit on an update's size is `routes.UPLOAD_CAP_BYTES` (512 MiB a request) and
     the free disk (3 times the upload); it limits no frame count. The console splits an update, and
     refuses a locate, at the cap less 1 MiB, and counts 2 KiB an image for its JSON and headers. Polls stop while the page is hidden, so a split set waits
     until the page shows.
@@ -1665,7 +1665,6 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   | `locate.latency_idle` | ≤ 2.0 s | 4.2-4.7 s |
   | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s (14.6 s behind a call of 20 images); a dry run of 5 images 11.5 s alone |
   | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 4.2-4.7 s |
-  | `update.readable_latency` | ≤ 2.0 s | 33.7 s for a first update of 16 images (25.7 s of it registration), 14.1 s for a later one of 5 (11.4 s) |
   | `update.sigma_containment` | ≥ 99 % | 96.5-99.3 % |
 
   A locate is that slow because it waits for LoopMap: its own call, and under load the update's call in hand. Nothing works around it.

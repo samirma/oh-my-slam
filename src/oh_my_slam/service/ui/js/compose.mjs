@@ -6,7 +6,7 @@
 import { cameraOf, typed } from './images.mjs';
 import { JOB_ACTIVE, has, listOf, words } from './fields.mjs';
 
-// The service's cap of one request's body (app.UPLOAD_CAP_BYTES), and what the form keeps free
+// The service's cap of one request's body (routes.UPLOAD_CAP_BYTES), and what the form keeps free
 // of it for the multipart headers.
 export const UPLOAD_CAP_BYTES = 512 * 1024 * 1024;
 const HEADERS_BYTES = 1024 * 1024;

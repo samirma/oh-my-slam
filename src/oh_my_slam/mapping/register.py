@@ -62,11 +62,11 @@ class Photo:
 @dataclass
 class Single:
     """What one image shows by itself: its depth in the monocular model's metres (0: none, or
-    ignored), with the grid's intrinsics, and the up direction in its camera."""
+    ignored), with the grid's intrinsics, and the up direction in its camera when asked for."""
 
     depth: NDArray[np.float32]
     K: Intrinsics
-    up: Array
+    up: Array | None = None
 
 
 class Models(Protocol):
@@ -75,7 +75,7 @@ class Models(Protocol):
 
     def views(self, images: list[Path]) -> list[Answer]: ...
 
-    def single(self, photo: Photo) -> Single: ...
+    def single(self, photo: Photo, up: bool = False) -> Single: ...
 
 
 @dataclass
@@ -191,7 +191,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
 
     def alone(p: Photo) -> Single:
         if p.name not in single:
-            single[p.name] = models.single(p)
+            single[p.name] = models.single(p, up=not stored)  # a new map's level
         return single[p.name]
 
     while len(todo) > idle:
@@ -287,7 +287,8 @@ def _metres(views: Sequence[at.View], photos: Sequence[Photo], alone: Callable[[
     sent, else as the monocular model sees them."""
     singles = [alone(p) for p in photos]
     own = _own_size(views, singles)
-    level = at.level(views, [s.up for s in singles], [p.height_m for p in photos], own)
+    level = at.level(views, [s.up for s in singles if s.up is not None],
+                     [p.height_m for p in photos], own)
     return level, level.size or own
 
 

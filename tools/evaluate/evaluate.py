@@ -64,7 +64,7 @@ LOCATE_BATCH = 8
 
 # How each metric is reduced, and why the reference captures cannot measure the others.
 REDUCE = {
-    "update.readable_latency": "p90", "fusion.time_per_frame": "p90", "reads.atomic": "share",
+    "fusion.time_per_frame": "p90", "reads.atomic": "share",
     "jobs.eta_accuracy": "share", "reads.latency": "max", "locate.latency_idle": "p90",
     "locate.recall": "share", "grid.id_stability": "share", "features.region_set": "share",
     "grid.camera_cells_free": "share", "objects.id_stability": "share",
@@ -704,7 +704,7 @@ class Runner:
             api.session.close()
         t_post = time.monotonic()
         eta, job_id = job.get("eta_s"), str(job["job_id"])
-        t_readable, t_fusing = None, None
+        t_fusing = None
         while job["state"] not in TERMINAL:
             if time.monotonic() - t0 > self.opt.job_timeout_s:
                 break
@@ -713,8 +713,6 @@ class Runner:
             self.beside_job(job, sessions, reads)
             job, _ = self.api.call("GET", f"/api/jobs/{job_id}", "GET job", "Job",
                                    params={"wait_s": self.opt.wait_s})
-            if t_readable is None and job.get("updated_at"):
-                t_readable = time.monotonic()
             if reads is not None:
                 reads.reported(job.get("updated_at"))
             if t_fusing is None and job["state"] == "fusing":
@@ -733,8 +731,6 @@ class Runner:
         if job["state"] == "committed" or job.get("inputs") is not None:  # registration has run
             self.s.check("contract.one_entry_per_image",
                          one_entry_each([p.name for p in paths], job.get("inputs") or []))
-        if t_readable is not None:
-            self.s.add("update.readable_latency", t_readable - t0)
         kept = [i for i in job.get("inputs") or [] if i["status"] != "rejected"]
         if job["state"] == "committed":
             self.frames.append(self.ledger.commit(job))
@@ -1036,7 +1032,7 @@ def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Sample
     """A recorded request set (``requests.jsonl`` and its ``files/``, written by replay_eval
     --record-requests): each request sent again in order, its maps renamed with ``prefix``. A
     job is followed to its end; recorded job reads are skipped (their ids are the recording's).
-    Latencies per route, and update.readable_latency / locate.latency_idle samples."""
+    Latencies per route, and locate.latency_idle samples."""
     lines = [json.loads(x) for x in (folder / "requests.jsonl").read_text().splitlines() if x]
     per: dict[str, list[float]] = {}
     errors = []
@@ -1060,8 +1056,6 @@ def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Sample
             while job["state"] not in TERMINAL and time.monotonic() - t0 < opt.job_timeout_s:
                 job, _ = api.call("GET", f"/api/jobs/{job['job_id']}", "GET job", "Job",
                                   params={"wait_s": opt.wait_s})
-                if job.get("updated_at"):
-                    s.add("update.readable_latency", time.monotonic() - t0)
         elif r["route"] == "POST locate":
             s.add("locate.latency_idle", sec / max(1, len(r["body"]["frames"])))
     return {"set": folder.name, "requests": len(lines), "errors": errors[:50],

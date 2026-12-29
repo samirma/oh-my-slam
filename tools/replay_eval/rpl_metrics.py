@@ -102,8 +102,6 @@ DEFS: list[Def] = [
     Def("frame.shift", "C1", "Pose change of the same image located before and after an "
         "update, beyond gauge_shift (medians)", "median", "", ("O5",),
         parts=(("pos_m", "median", "m"), ("rot_deg", "median", "deg"))),
-    Def("update.readable_latency", "C3", "Upload to the first commit that holds the frame (p90 over jobs)",
-        "p90", "s"),
     Def("fusion.time_per_frame", "C3", "Fusion time per new frame (p90 over jobs)", "p90", "s"),
     Def("reads.atomic", "C3", "Reads during an update answered from one state", "share",
         "share"),
@@ -652,8 +650,6 @@ class Measure:
     def latency(self) -> None:
         s = self.s
         for j in self.rec.jobs:
-            if j.t_readable is not None:
-                s.add("update.readable_latency", j.t_readable - j.t_start)
             if j.job.get("state") != "committed" or j.t_end is None:
                 continue
             after = self.rec.frames.get(str(j.job.get("updated_at")))

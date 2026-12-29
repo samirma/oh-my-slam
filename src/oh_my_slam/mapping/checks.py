@@ -25,14 +25,12 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from oh_my_slam.core.constants import REGISTRATION_MIN
-
 WORK_SIDE = 1024
 TEXTURE_SIDE = 512
 TEXTURE_GRADIENT = 4.0  # grey levels per pixel (Sobel / 8)
 PLAIN_TEXTURE = 0.01  # bare walls 0.0003-0.0024; the 128 reference frames >= 0.0395
 BLUR_SHARPNESS = 0.035  # the reference frames >= 0.12; a Gaussian blur of >= 1.2 px < 0.035
-FEW_FEATURES = REGISTRATION_MIN  # fewer keypoints than two images need to match (api.md §4, §6)
+FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
 # a quarter of OpenCV's default
 SIFT_CONTRAST = 0.01
 TOO_CLOSE_M = 0.30  # median depth along the optical axis

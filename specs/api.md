@@ -30,6 +30,8 @@ server.sh --status | --stop
     the parts it references have been checked. A part is identified by its multipart `name`; no part
     needs a `filename`, and one that is given is ignored.
   * All other requests are `application/json`.
+* **Query parameters.** One that the endpoint does not take is `invalid_request`, `details.field` its
+  name.
 * **Responses.**
   * Every JSON response carries `schema` (the schema version, e.g. `"oms/4.0"`), except
     `/api/openapi.json`, which is an OpenAPI document.
@@ -145,6 +147,8 @@ error code `invalid_request` (§9).
 * **Starting a job.** `POST /api/maps/{name}/updates` creates the map if it does not exist. It
   answers `202` with the [`Job`] in state `queued`, and a `Location: /api/jobs/{id}` header that
   duplicates `job_id`. A locate with `update_map` also starts one (§6).
+* **Sending an update again**, after a lost answer, adds nothing twice: each frame the first one added
+  is `rejected` `duplicate`, `duplicate_of` its own name.
 * **Watching a job.** `GET /api/jobs/{id}` returns:
   * its state, `progress` and `eta_s`;
   * `updated_at`, the map's `updated_at` (map.md §2) that its last commit made; null while it has
@@ -210,7 +214,7 @@ error code `invalid_request` (§9).
     Past a stretch that gives no pose, such as a bare corridor, every image is `no_overlap` until one
     shares enough with an image of the map: the client goes back to what the map holds and sends
     images that overlap from there on.
-  * `unusable_image`: the image does not decode, or its size is not the camera's.
+  * `unusable_image`: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's.
   * `too_close`, `plain`, `blur`, `few_features`: the image cannot be used; the reason is the first
     that holds, in this order. `too_close`: the camera is nearer to the scene than
     `min_distance_m`; a frame that other images clearly confirm (a limit in `README.md`) is never
@@ -569,7 +573,7 @@ judges, changes or removes one by itself.
 
   | Field | In a write | Meaning |
   | --- | --- | --- |
-  | `map_created_at` | required | The `created_at` of the map the place is meant for, as the service gave it (map summary, map list or `Places`). Only in a write. |
+  | `map_created_at` | required | The `created_at` of the map the place is meant for, character for character as the service gave it (map summary, map list or `Places`). Only in a write. |
   | `name` | required | The place's name, 1–200 characters. |
   | `kind` | required | `thing` or `room`. |
   | `position_m` | required | `[x, y, z]`, map frame. |

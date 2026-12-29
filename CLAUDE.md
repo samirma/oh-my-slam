@@ -18,6 +18,9 @@ Commands:
 - Offline tests: `uv run pytest -m "not models" -q --cov=oh_my_slam` (fails below 100 % line and
   branch). Real models: `OH_MY_SLAM_TEST_REAL_SERVER=1 uv run pytest -m models` with the inference
   server running.
+- A single test: `uv run pytest tests/unit/test_register.py -q -k <name> --no-cov`.
+- Console tests: `node --test tests/ui/*.test.mjs`; in a real browser:
+  `uv run --group browser pytest -m browser`.
 - Lint/types/ownership: `uv run ruff check . && uv run mypy src && uv run lint-imports`.
 - `SKILL.md`: `uv run python -m oh_my_slam.service.skill` regenerates it after any API change;
   `tests/unit/test_service_skill.py` fails while it is stale.
@@ -30,7 +33,7 @@ Commands:
   `python tools/evaluate/evaluate.py [--url URL]` (specs/evaluation.md); thresholds in
   `examples/targets.json`, keyed by evaluation.md's metric ids.
 
-torch lives only in the inference server process: never import it in the service. Never edit files in `.staging/` of a map.
+torch lives only in the inference server process: never import it in the service.
 
 ## Spec invariants that span several sections
 
@@ -81,7 +84,7 @@ torch lives only in the inference server process: never import it in the service
 
 ## Machine and tooling facts (verified locally)
 
-- Apple M3 Pro, 18 GiB unified memory, macOS 27.0.1, no CUDA (`sysctl`, `sw_vers`, 2026-10-26).
+- Apple M3 Pro, 18 GiB unified memory, macOS 27.2, no CUDA (`sysctl`, `sw_vers`, 2026-12-29).
   This is the serving machine where targets are measured (high_level_spec.md §10); the M4 Max
   with 36 GB and CUDA hosts must also run the service, their numbers reported separately.
 - **PyTorch MPS:**
@@ -97,7 +100,7 @@ torch lives only in the inference server process: never import it in the service
   `-m models` command goes through one machine lock: `~/oh-my-slam-data/bin/heavy <cmd>` (Python `fcntl.flock` wrapper; macOS has no `flock`).
 - Research subagents verify claims online only: no installs, weight downloads or local benchmarks.
   This machine is the user's daily driver.
-- Only commit when the user requeres to
+- Only commit when the user requests it.
 
 ## Changing the specs and the code
 

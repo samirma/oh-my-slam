@@ -76,10 +76,10 @@ def textured(seed: int, w: int = 320, h: int = 240) -> bytes:
 
 
 def sparse(seed: int, w: int = 320, h: int = 240) -> bytes:
-    """A sharp JPEG with few features (a few dozen), which no other seed's image matches."""
+    """A sharp JPEG with few features (a hundred or two), which no other seed's image matches."""
     rng = np.random.default_rng(seed)
     img = np.full((h, w, 3), 128, np.uint8)
-    for _ in range(18):
+    for _ in range(60):
         x, y = (int(v) for v in rng.integers(10, [w - 40, h - 40]))
         a, b = (int(v) for v in rng.integers(12, 34, 2))
         cv2.rectangle(img, (x, y), (x + a, y + b), tuple(int(c) for c in rng.integers(0, 255, 3)), -1)
