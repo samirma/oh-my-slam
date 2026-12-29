@@ -1684,9 +1684,11 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   a single one placed were within 0.15 m. Their `sigma_pos_m` does not say that another image of the
   map contradicts them; a locate names the other place as a rival.
 * **Strangers of one place beside a good image.** Images that show nothing of the map but share
-  details with each other go in with one that does, when LoopMap holds one of them together with it.
-  An unbroken chain of shared details to the map would refuse them, and 53 of the 172 images that the
-  double-wall episode places rightly.
+  details with each other (one image sent twice is enough) go in with a good one when LoopMap holds
+  one of them together with it, in a first update too. They then stand at a wrong place with a small
+  `sigma_pos_m`. Of 70 updates built that way, LoopMap put such a group wrong in 4, by 0.8 to 5.5 m
+  and up to 178°. Asking for an unbroken chain of shared details or surfaces to the map would refuse
+  all 4, and 14 more of the 172 images that the double-wall episode places rightly.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
