@@ -183,8 +183,8 @@ def _size(old: Old, view: View) -> float:
 def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> list[Fit]:
     """The ways an answer lies on the map, those that two old images or more agree on first, and of
     these the one with the newest image, as later images win (map.md §3); the first ``len(old)``
-    views are of the old images. An answer has one unit: its metres are those that
-    the old images give whose own agree with the first way's."""
+    views are of the old images. An answer has one unit: its metres are the median of what the old
+    images give, without those that differ from the first way's."""
     n, everything = len(old), range(len(views))
 
     def onto(p: int, size: float) -> Similarity:
