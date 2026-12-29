@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping import register
-from oh_my_slam.service import schema
+from oh_my_slam.mapping import checks, register
+from oh_my_slam.service import schema, update
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.errors import ApiError
@@ -279,6 +279,48 @@ def test_a_cancel_ends_a_job_while_its_images_are_matched(robot: Robot,
     assert robot.ended(job)["state"] == "cancelled"
     assert len(pairs) == 1  # of six
     assert robot.get("/api/maps/m", "MapSummary")["frames"] == 3
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.MonkeyPatch,
+                                            known: bool) -> None:
+    """api.md §4: within a second; map.md §4: with its quality only once all of it is known."""
+    fusing, go = threading.Event(), threading.Event()
+    heights = update.height_ratios
+
+    def fuse_objects(*a: Any, **k: Any) -> None:
+        fusing.set()
+        assert go.wait(20)
+
+    monkeypatch.setattr(update, "fuse_objects", fuse_objects)
+    monkeypatch.setattr(update, "height_ratios",
+                        lambda *a: heights(*a) if known else go.wait(20) and [])
+    job = robot.post("updates", robot.turn(3), "Job", 202, cameras={"cam": CAM})
+    assert fusing.wait(20)
+    time.sleep(1.0)  # the heights
+    robot.http.delete(f"/api/jobs/{job['job_id']}")
+    t = time.monotonic()
+    job = robot.ended(job)
+    assert time.monotonic() - t < 1.0 and job["state"] == "cancelled"
+    go.set()
+    if known:
+        assert job["quality"]["scale_check"]["frames"] == 3 and len(job["inputs"]) == 3
+    else:
+        assert job["quality"] is None and job["inputs"] is None
+    assert robot.http.get("/api/maps/m").status_code == 404
+
+
+def test_an_image_with_few_features_is_placed_by_what_it_matches(
+        robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
+    robot.update(robot.turn(3), cameras={"cam": CAM})
+    monkeypatch.setattr(checks, "FEW_FEATURES", 10 ** 6)
+    locate = robot.post("locate", robot.turn(1, 3), "Locate")["frames"][0]
+    assert locate["status"] == "located" and locate["reason"] is None
+    assert statuses(robot.update(robot.turn(1, 3))["inputs"]) == [("registered", None)]
+    monkeypatch.setattr(register, "verified", lambda *a: 0)
+    locate = robot.post("locate", robot.turn(1, 4), "Locate")["frames"][0]
+    assert locate["status"] == "rejected" and locate["reason"] == "few_features"
+    assert statuses(robot.update(robot.turn(1, 4))["inputs"]) == [("rejected", "few_features")]
 
 
 def test_locate_adds_its_frames(robot: Robot) -> None:

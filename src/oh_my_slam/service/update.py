@@ -3,10 +3,9 @@
 1. **Checks** (``Updater._check``). A frame whose name the map or the request already holds is a
    ``duplicate``, one whose image does not decode or does not have its camera's size is
    ``unusable_image``. The others are measured (``mapping.checks``): one that is ``plain``,
-   ``blur`` or has ``few_features`` is not placed.
+   ``blur`` is not placed, one that has ``few_features`` only by what it matches.
 2. **Registration** (``Updater.place``): ``mapping.register`` places the other frames on the map,
-   on their cameras' canonical pinholes (``cameras``); one with ``few_features`` only ties others.
-   A dry run ends here (``Updater.dry_run``).
+   on their cameras' canonical pinholes (``cameras``). A dry run ends here (``Updater.dry_run``).
 3. **Fusion** (``Updater._fuse``), on a clone of the map's mapper folder: the depth of the placed
    frames into the cloud, and their detections into the objects, in request order.
 4. **Quality and commit**: the report, the gate, and the clone as the map's new state."""
@@ -18,8 +17,8 @@ import shutil
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +48,7 @@ from oh_my_slam.service.store import State, Store, clone_tree, cloud_box
 from oh_my_slam.service.timings import Timings
 
 CHECK_THREADS = 4  # frames measured at once (OpenCV releases the GIL)
+CANCEL_S = 0.1  # how often a job that fuses looks for a cancel
 
 
 @dataclass
@@ -233,13 +233,13 @@ class Updater:
             fm.on_floor = reg.on_floor
         om = None
         heights = functools.partial(height_ratios, reg,
-                                    Models(self.backend, workdir, stop=job.cancelling))
+                                    Models(self.backend, workdir, job.checkpoint))
         if kept and not reg.contradicted:
             changed()  # the last checkpoint before a cancel ends the job with its report
             t = time.perf_counter()
             fm.stop = job.cancelling
-            om, ratios = self._fuse(fm, placing, labels, heights, tm)
-            if not job.cancelling():
+            om, ratios = self._fuse(fm, placing, labels, heights, job)
+            if om is not None:
                 fm.save()
                 om.save()
                 tm["fusion"] = round(time.perf_counter() - t, 3)
@@ -278,29 +278,42 @@ class Updater:
         self.timings.add("commit_per_keyframe", tm["commit"] / len(rows))
 
     def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
-              heights: Callable[[], list[float]], tm: dict[str, float]
-              ) -> tuple[ObjectMap, list[float]]:
+              heights: Callable[[], list[float]], job: Job
+              ) -> tuple[ObjectMap | None, list[float]]:
         """The placed frames into the map ``fm``: their points, then their objects; with the
-        answer of ``heights`` (``height_ratios``)."""
+        answer of ``heights`` (``height_ratios``). A cancel ends it at once, without objects when
+        all that ``quality`` needs is known, else with the job: what still runs is left to itself,
+        on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
         # the models look for the objects while the points are fused, and at the heights while the
         # objects are
-        with ThreadPoolExecutor(1) as pool:
-            found = [(k, p.path, pool.submit(self.backend.detect, p.path, detection_grid(p.K),
-                                             labels)) for k, p in photos if k.contributes()]
-            ratios = pool.submit(heights)
-            try:
-                for k, _ in photos:
-                    if fm.stop():
-                        break
+        asking, fusing = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+        found = [(k, p.path, asking.submit(self.backend.detect, p.path, detection_grid(p.K),
+                                           labels)) for k, p in photos if k.contributes()]
+        ratios = asking.submit(heights)
+
+        def fuse() -> tuple[ObjectMap, float]:
+            for k, _ in photos:
+                if not fm.stop():
                     fm.add(k)
-                t = time.perf_counter()
-                om = fuse_objects(fm, found, functools.partial(self.backend.look_closer,
-                                                               labels=labels), asked=labels)
-                tm["objects"] = round(time.perf_counter() - t, 3)
-                return om, [] if fm.stop() else ratios.result()
-            finally:
+            t = time.perf_counter()
+            om = fuse_objects(fm, found, functools.partial(self.backend.look_closer,
+                                                           labels=labels), asked=labels)
+            return om, round(time.perf_counter() - t, 3)
+
+        try:
+            fused = fusing.submit(fuse)
+            running: list[Future[Any]] = [fused, ratios]
+            while wait(running, CANCEL_S).not_done:
+                if job.cancelling():
+                    if placing.reg.heights and not ratios.done():
+                        job.checkpoint()
+                    return None, ratios.result() if ratios.done() else []
+            om, job.timings_s["objects"] = fused.result()
+            return om, ratios.result()
+        finally:
+            for pool in (asking, fusing):
                 pool.shutdown(wait=False, cancel_futures=True)
 
     # -- where the frames are ------------------------------------------------------------------
@@ -319,13 +332,14 @@ class Updater:
         t = time.perf_counter()
         fm = FusedMap(mapper) if base is None else FusedMap.load(mapper)
         models = Models(backend, workdir, changed, stop)
-        good = [fr.photo for fr in frames if fr.result.reason is None and fr.photo is not None]
-        ties = [replace(fr.photo, only_ties=True) for fr in frames
-                if fr.result.reason == "few_features" and fr.photo is not None]
-        reg = register(fm, [*good, *ties] if good else [], models)
+        good = [fr.photo for fr in frames
+                if fr.photo is not None and fr.result.reason in (None, "few_features")]
+        reg = register(fm, good, models)
         for fr in frames:
-            if fr.result.reason is None:
+            if fr.work.name in reg.placed and fr.photo in good:
                 fr.result = reg.placed[fr.work.name]
+                if fr.photo.few and fr.result.reason == "no_overlap":
+                    fr.result.reason = "few_features"
             elif fr.photo is not None:  # an image that fails a check may be too near the scene
                 scene = checks.median_depth(models.single(fr.photo).depth)
                 if scene is not None and scene < checks.TOO_CLOSE_M:
@@ -401,6 +415,7 @@ class Updater:
         fr.photo = photo(f.name, f.camera_id, fr.cam, f.image, rgb, mask,
                          sent_height(fr.cam, f.height_m, f.height_sigma_m),
                          indir / f"{f.index:04d}.jpg")
+        fr.photo.few = fr.result.reason == "few_features"
 
     # -- a dry run -----------------------------------------------------------------------------
 

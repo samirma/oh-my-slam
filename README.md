@@ -272,11 +272,9 @@ submit or start.
 checkpoint (each progress or state change, and just before its commit, `Job.checkpoint`),
 committing nothing, so a cancel takes effect within one work step, not at once. The long steps look
 for it themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a
-second, the fusion between two keyframes and the objects between two images (`FusedMap.stop`), which leave
-the rest out. No checkpoint
-is skipped. Once the job's
-registration is complete (registration and fusion done) its next checkpoint is its last, once the quality report
-exists: a cancel then ends the job there, with its `quality` (map.md §4). A cancel that
+second, and the fusion ten times a second (`Updater._fuse`): the job ends, and what still runs is
+dropped once done. A job cancelled while it fuses has its `inputs` and `quality` (map.md §4) once
+all of the report is known, the camera heights last; before that both are null. A cancel that
 arrives once the job has passed its last checkpoint, or after it ended, changes nothing: the job
 ends as it would have. With one phase (`O3-jobs`) there is no fusion phase to stop, so a
 cancelled job commits nothing.
@@ -326,12 +324,14 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    take several calls, in name order; the images one call placed are known to the next, and an
    image nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
-   their relative pose (0.5°, and 2 % of the scene's median depth). Of 1563 such
-   pairs measured against the true poses, all were right within 2.8° and 0.24 m.
+   their relative pose (0.5°, and 2 % of the scene's median depth). An image with few features must
+   share 15 verified matches with the other besides. Of such pairs, 1186 were right and 6 wrong by more than 5°
+   or 0.25 m, none by more than 20° or 0.6 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
-   together with it, directly or through each other. The stored cameras stay. Every other image is
+   together with it, directly or through each other, but not through one that is itself rejected.
+   The stored cameras stay. Every other image is
    `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
@@ -393,9 +393,8 @@ later view replaces a surface of the same colour up to 20 % behind it.
 ### Per-input status (O4)
 
 `inputs[]` has one entry per frame, in request order: `registered` with `T_map_cam`,
-`sigma_pos_m` and `sigma_rot_deg`, or `rejected` with a reason; with `too_close`, `min_distance_m` (0.30) and `scene_distance_m`. `few_features` is
-only the checks' verdict: a frame that passes them and gets no pose is `no_overlap`, whatever its
-feature count.
+`sigma_pos_m` and `sigma_rot_deg`, or `rejected` with a reason; with `too_close`, `min_distance_m` (0.30) and `scene_distance_m`. A frame
+that passes the checks and gets no pose is `no_overlap`, whatever its feature count.
 
 | Reason | When (`mapping.checks`, `service.update`) |
 | --- | --- |
@@ -404,11 +403,11 @@ feature count.
 | `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that nothing ties or that fails a check. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
-| `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer up to 6.5° off and was sure of them; with 120 or more the worst was 1.6°. The checks' verdict only (api.md §4), never given after registration. In an update such an image still goes into the LoopMap call and may tie others to each other. |
+| `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), and no image it holds together with shares 15 verified matches with it (`matching.MIN_MATCHES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer keypoints up to 9° off and was sure of them; those with such matches were within 0.7°. |
 | `no_overlap` | Nothing ties it to the map (*How images are placed*). |
 | `rotation_inconsistent` | An image of the map says that the frame is turned otherwise (*Turned otherwise*, above). |
 
-`plain`, `blur` and `few_features` reject a frame before mapping (one with `few_features` may still tie others). An update that registers nothing
+`plain` and `blur` reject a frame before mapping. An update that registers nothing
 fails the hard limit on content (`failed_checks: ["hard_limit"]`). `low_confidence_share` counts
 registered frames with `sigma_pos_m` > 0.10 m, over the registered frames. On a job the gate
 rejects, `T_map_cam` and the sigmas are those the job would have committed (the input statuses are

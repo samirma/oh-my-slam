@@ -57,8 +57,7 @@ class Photo:
     ignore: NDArray[np.bool_] | None = None
     height_m: float | None = None  # of the camera above the floor, as sent; and its sigma
     height_sigma_m: float | None = None
-    # it is not placed itself (``few_features``): it only ties others to each other
-    only_ties: bool = False
+    few: bool = False  # it has ``few_features``: it holds together only with what it matches
 
 
 @dataclass
@@ -145,7 +144,11 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         if (off := on_grid(ignore, a.depth.shape)) is not None:
             a.depth[off] = 0.0
     views = [at.View(a.before, a.T, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
-    return _Call(old, new, views, grids, at.ties(views),
+    tied, seen = at.ties(views), [(fm.feats_of(k), k.K) for k in old] + [(p.feats, p.K) for p in new]
+    for i, p in enumerate(new, len(old)):
+        for j in np.flatnonzero(tied[i]) if p.few else ():
+            tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
+    return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
 
@@ -187,7 +190,6 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     out = Registration(scale_source=fm.scale_source, scale_sigma_rel=fm.scale_sigma_rel,
                        on_floor=fm.on_floor)
     held, floor_z = list(fm.keyframes), fm.floor_z
-    out.placed = {p.name: Placed(p.name, "few_features") for p in photos if p.only_ties}
     by_name = {p.name: p for p in photos}
     stored = len(held)
     todo, idle = sorted(photos, key=lambda p: at.natural_key(p.name)), 0
@@ -202,8 +204,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
         batch, todo = todo[:min(room, len(todo) - idle)], todo[min(room, len(todo) - idle):]
         call = _ask(fm, held, batch, models)
         out.focal.append(call.focal)
-        got = _add(fm, call, out) if held else _begin(call, alone, out)
-        held += [k for p in batch if (k := out.placed[p.name].keyframe) is not None]
+        got = _add(fm, call, held, out) if held else _begin(fm, call, alone, held, out)
         left = [p for p in batch if out.placed[p.name].reason == "no_overlap"]
         todo += left
         idle = len(left) if got else idle + len(left)
@@ -213,10 +214,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
         scene = median_depth(alone(p).depth)
         if scene is not None and scene < TOO_CLOSE_M:
             out.placed[p.name] = Placed(p.name, "too_close", scene_m=scene)
-    new = held[stored:]
-    _duplicates(fm, new, out)
-    new = sorted((k for k in new if out.placed[k.name].reason is None),
-                 key=lambda k: at.natural_key(k.name))
+    new = sorted(held[stored:], key=lambda k: at.natural_key(k.name))
     if not stored:
         floor_z = _fix(fm, new, [by_name[k.name] for k in new], alone, out)
     out.heights = [(k, by_name[k.name]) for k in new if k.height_m is not None and (
@@ -226,12 +224,10 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
 
 def height_ratios(reg: Registration, models: Models) -> list[float]:
     """The ratios of ``quality.scale_check`` (api.md §4): each sent camera height over the one the
-    image shows by itself, where it shows the floor; those had when ``models`` stops. Apart from
-    ``register``: an update asks for them while it fuses."""
+    image shows by itself, where it shows the floor. Apart from ``register``: an update asks for
+    them while it fuses."""
     out = []
     for k, p in reg.heights:
-        if models.stop():
-            break
         assert k.height_m is not None
         s = reg.single.get(p.name) or models.single(p)
         shown = own_floor(s.depth, s.K, k.T[:3, :3], k.height_m,
@@ -241,31 +237,48 @@ def height_ratios(reg: Registration, models: Models) -> list[float]:
     return out
 
 
-def _begin(call: _Call, alone: Callable[[Photo], Single], out: Registration) -> bool:
+def _begin(fm: FusedMap, call: _Call, alone: Callable[[Photo], Single], held: list[Keyframe],
+           out: Registration) -> bool:
     """A map's first images: those that hold together with the first one, in the frame of the
     answer. One too near the scene gives way to the next. Whether any was placed."""
-    left = [i for i, p in enumerate(call.new) if not p.only_ties]
-    ties = {i for i, p in enumerate(call.new) if p.only_ties}
-    while left:
-        first = left[0]
-        group = sorted(at.joined(call.tied, [first], ties.union(left)) - ties)
-        photos, views = [call.new[i] for i in group], [call.views[i] for i in group]
-        _, size = _metres(views, photos, alone)
-        onto = at.Similarity(size, np.eye(3), np.zeros(3))
-        kfs = {i: _keyframe(call, i, onto, at.sigma_m(views, size), at.SIGMA_DEG, 0.0)
-               for i in group}
-        near = {i: s for i, k in kfs.items() if (s := _too_near(call, i, k)) is not None}
-        for i, scene in near.items():
-            out.placed[call.new[i].name] = Placed(call.new[i].name, "too_close", scene_m=scene)
-        if first not in near:
-            for i, k in kfs.items():
-                if i not in near:
-                    out.placed[k.name] = Placed(k.name, keyframe=k)
-            break
-        left = [i for i in left if i not in near]
     for p in call.new:
-        out.placed.setdefault(p.name, Placed(p.name, "no_overlap"))
-    return bool(left)
+        out.placed[p.name] = Placed(p.name, "no_overlap")
+    left = [i for i, p in enumerate(call.new) if not p.few or call.tied[i].any()]
+    while left and not held:
+        first = left[0]
+        group = sorted(at.joined(call.tied, [first], left))
+        views = [call.views[i] for i in group]
+        _, size = _metres(views, [call.new[i] for i in group], alone)
+        onto = at.Similarity(size, np.eye(3), np.zeros(3))
+        _keep(fm, call, {i: _keyframe(call, i, onto, at.sigma_m(views, size), at.SIGMA_DEG, 0.0)
+                         for i in group}, set(), held, out)
+        left = [i for i in left if out.placed[call.new[i].name].reason == "no_overlap"]
+    return bool(held)
+
+
+def _keep(fm: FusedMap, call: _Call, new: dict[int, Keyframe], known: set[int],
+          held: list[Keyframe], out: Registration) -> bool:
+    """Add to ``held`` the placed images ``new`` that hold together with ``known`` (none: with the
+    first of them), directly or through each other, in name order; not one too near the scene or
+    that shows what another gives, nor one that only such an image holds (map.md §1). Whether any
+    was added."""
+    left, before = sorted(new, key=lambda i: at.natural_key(new[i].name)), len(held)
+    while (i := next((i for i in left if not known or call.tied[i, list(known)].any()), None)
+           ) is not None:
+        left.remove(i)
+        k = new[i]
+        if (scene := _too_near(call, i - len(call.old), k)) is not None:
+            out.placed[k.name] = Placed(k.name, "too_close", scene_m=scene)
+        elif (o := _shown(fm, k, held)) is not None:
+            out.placed[k.name] = Placed(k.name, "duplicate", duplicate_of=o.name)
+        else:
+            out.placed[k.name] = Placed(k.name, keyframe=k)
+            held.append(k)
+            known = known | {i}
+            continue
+        if not known:
+            break
+    return len(held) > before
 
 
 def _fix(fm: FusedMap, new: Sequence[Keyframe], photos: Sequence[Photo],
@@ -318,43 +331,32 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
     return float(np.median(each)) if each else 1.0
 
 
-def _add(fm: FusedMap, call: _Call, out: Registration) -> bool:
+def _add(fm: FusedMap, call: _Call, held: list[Keyframe], out: Registration) -> bool:
     """New images onto a map, by the old ones that hold together with them; whether any was
     placed. Those an old image says are turned otherwise are not (map.md §4)."""
     for p in call.new:
-        out.placed.setdefault(p.name, Placed(p.name, "no_overlap"))
+        out.placed[p.name] = Placed(p.name, "no_overlap")
     fits = _fits(fm, call)
     if not fits:
         return False
     fit, n = fits[0], len(call.old)
-    keep = at.joined(call.tied, fit.old, fit.new - fit.contradicted) - set(fit.old)
-    ties = {n + i for i, p in enumerate(call.new) if p.only_ties}
-    for j in fit.contradicted - ties:
+    for j in fit.contradicted:
         out.placed[call.new[j - n].name].reason = "rotation_inconsistent"
-    for j in keep - ties:
-        k = _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                      fit.spread_m)
-        scene = _too_near(call, j - n, k)
-        out.placed[k.name] = Placed(k.name, keyframe=k) if scene is None else \
-            Placed(k.name, "too_close", scene_m=scene)
-    return any(out.placed[p.name].keyframe is not None for p in call.new)
+    return _keep(fm, call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
+                                         fit.spread_m) for j in fit.new - fit.contradicted},
+                 set(fit.old), held, out)
 
 
-def _duplicates(fm: FusedMap, new: Sequence[Keyframe], out: Registration) -> None:
-    """Reject the views the map or an earlier image (in name order) already gives (api.md §4,
-    ``duplicate``)."""
-    kept = list(fm.keyframes)
-    for k in sorted(new, key=lambda k: at.natural_key(k.name)):
-        assert k.rgb is not None and k.feats is not None
-        for o in kept:
-            m, deg = at.apart(k.T, o.T)
-            if o.camera_id == k.camera_id and m <= DUPLICATE_M and deg <= DUPLICATE_DEG \
-                    and shows_same(k.rgb, k.feats, fm.image_of(o), fm.feats_of(o), k.ignore,
-                                   fm.ignore_of(o)):
-                out.placed[k.name] = Placed(k.name, "duplicate", duplicate_of=o.name)
-                break
-        else:
-            kept.append(k)
+def _shown(fm: FusedMap, k: Keyframe, held: Sequence[Keyframe]) -> Keyframe | None:
+    """The image of ``held`` that already gives the view of ``k`` (api.md §4, ``duplicate``)."""
+    assert k.rgb is not None and k.feats is not None
+    for o in held:
+        m, deg = at.apart(k.T, o.T)
+        if o.camera_id == k.camera_id and m <= DUPLICATE_M and deg <= DUPLICATE_DEG \
+                and shows_same(k.rgb, k.feats, fm.image_of(o), fm.feats_of(o), k.ignore,
+                               fm.ignore_of(o)):
+            return o
+    return None
 
 
 def _withhold(k: Keyframe, floor_z: float | None) -> bool:

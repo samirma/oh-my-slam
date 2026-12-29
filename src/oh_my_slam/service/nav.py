@@ -384,16 +384,18 @@ def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> di
                            "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
                            "ambiguity": None, "rivals": [], "height_consistent": None}
     out["reason"] = checks.reason(checks.measure(fr.rgb, fr.mask))
-    if out["reason"] is not None:
+    few = out["reason"] == "few_features"
+    if out["reason"] is not None and not few:
         return out
-    got = register.locate(dv.fused(), photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb,
-                                            fr.mask, (fr.height_m, fr.height_sigma_m), path),
-                          models)
+    seen = photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb, fr.mask,
+                 (fr.height_m, fr.height_sigma_m), path)
+    seen.few = few
+    got = register.locate(dv.fused(), seen, models)
     if got is None:
-        return {**out, "reason": "no_overlap"}
+        return {**out, "reason": out["reason"] or "no_overlap"}
     rivals = [{"pos_m": round(m, 4), "rot_deg": round(deg, 3), "support": round(share, 4)}
               for m, deg, share in got.rivals]
-    return {**out, "status": "located", "T_map_cam": got.T.round(6).tolist(),
+    return {**out, "status": "located", "reason": None, "T_map_cam": got.T.round(6).tolist(),
             "sigma_pos_m": round(got.sigma_pos_m, 4), "sigma_rot_deg": round(got.sigma_rot_deg, 3),
             "ambiguity": {k: rivals[0][k] for k in ("pos_m", "rot_deg")} if rivals else None,
             "rivals": rivals, "height_consistent": got.height_consistent}

@@ -117,29 +117,6 @@ def test_a_first_update_with_heights(model: Model, tmp_path: Path) -> None:
     # the sent heights over those of the monocular model
     ratios = reg.height_ratios(got, model)
     assert len(ratios) == 5 and np.median(ratios) == pytest.approx(1.25, rel=0.02)
-    model.stop = lambda: True  # type: ignore[method-assign]
-    assert reg.height_ratios(got, model) == []
-
-
-def test_an_image_that_only_ties_joins_others_and_is_not_placed(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fm = FusedMap(tmp_path)
-    photos = turn(model, tmp_path, 7, height=0.5)
-    for start, end in ((0, 3), (3, 7)):  # a new map, then an update of it
-        photos[start + 1].only_ties = True
-        got = reg.register(fm, photos[start:end], model)
-        assert {n: p.reason for n, p in got.placed.items()} \
-            == {f"a{i}": "few_features" if i == start + 1 else None for i in range(start, end)}
-        assert got.placed[f"a{start + 1}"].keyframe is None
-        assert len(model.calls[-1]) == end - start + len(fm.keyframes)
-        add(fm, got)
-    # each image holds together with the next alone: the one after it is reached through it
-    monkeypatch.setattr(reg.at, "ties", lambda views: np.eye(len(views), k=1, dtype=bool)
-                        | np.eye(len(views), k=-1, dtype=bool))
-    row = turn(model, tmp_path, 3, start=8)
-    row[1].only_ties = True
-    got = reg.register(FusedMap(tmp_path / "row"), row, model)
-    assert [got.placed[f"a{i}"].reason for i in (8, 9, 10)] == [None, "few_features", None]
 
 
 def test_a_first_update_without_heights_takes_the_models_metres(model: Model, tmp_path: Path
@@ -328,6 +305,44 @@ def test_duplicates_show_the_same_from_the_same_place(model: Model, tmp_path: Pa
     got = reg.register(fm, [*again, changed], model)
     assert [(got.placed[n].reason, got.placed[n].duplicate_of) for n in ("b2", "b10", "c")] \
         == [("duplicate", "a1"), ("duplicate", "a1"), (None, None)]
+
+
+def row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each image holds together with the next of the call alone."""
+    monkeypatch.setattr(reg.at, "ties", lambda views: np.eye(len(views), k=1, dtype=bool)
+                        | np.eye(len(views), k=-1, dtype=bool))
+
+
+@pytest.mark.parametrize("reason", ["duplicate", "too_close"])
+def test_only_a_registered_image_ties_another(model: Model, tmp_path: Path, reason: str,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1: one that is rejected ties none."""
+    row(monkeypatch)
+    photos = turn(model, tmp_path, 4)
+    assert not any(p.reason for p in reg.register(FusedMap(tmp_path), photos, model
+                                                  ).placed.values())
+    if reason == "duplicate":
+        photos[1] = photo(model, tmp_path, "a1", model.poses[photos[0].path])
+    else:
+        monkeypatch.setattr(reg, "_too_near", lambda call, i, k: 0.2 if k.name == "a1" else None)
+    got = reg.register(FusedMap(tmp_path), photos, model).placed
+    assert [got[f"a{i}"].reason for i in range(4)] == [None, reason, "no_overlap", "no_overlap"]
+
+
+def test_an_image_with_few_features_is_held_by_what_it_matches(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def reasons(photos: list[reg.Photo]) -> list[str | None]:
+        got = reg.register(FusedMap(tmp_path), photos, model).placed
+        return [got[p.name].reason for p in photos]
+
+    photos = turn(model, tmp_path, 3)
+    photos[0].few = photos[1].few = True
+    assert reasons(photos) == [None, None, None]
+    real, bare = reg.verified, photos[0].feats
+    monkeypatch.setattr(reg, "verified", lambda a, Ka, b, Kb: 0 if a is bare or b is bare
+                        else real(a, Ka, b, Kb))
+    assert reasons(photos) == ["no_overlap", None, None]  # nor does it fix the map's frame
+    assert reasons(photos[:1]) == ["no_overlap"]
 
 
 @pytest.mark.parametrize(("moved_m", "turned_deg", "reason"), [

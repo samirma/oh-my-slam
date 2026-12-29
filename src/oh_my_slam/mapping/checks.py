@@ -12,8 +12,9 @@ Every frame of an update is measured before it reaches the mapper:
   depend on the scene's content as the plain variance of the Laplacian does;
 * the median depth (``median_depth``), of the monocular model or of the multi-view one.
 
-A frame cannot be used when it is ``plain``, ``blur`` or has ``few_features``, in that order: it is
-rejected before mapping (api.md §4). ``too_close`` (``TOO_CLOSE_M``) comes before them for such a
+A frame cannot be used when it is ``plain``, ``blur`` or has ``few_features``, in that order (api.md
+§4): it is rejected before mapping, but for one with ``few_features`` that enough verified matches
+tie to another (``register.Photo.few``). ``too_close`` (``TOO_CLOSE_M``) comes before them for such a
 frame, and is decided with its place for every other."""
 
 from __future__ import annotations
