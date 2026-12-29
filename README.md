@@ -372,10 +372,10 @@ more than 3 sigmas (`height_inconsistent`), and the floor it shows at more than 
 floor; one more than that limit above the map's floor is a thing on it.
 
 **Turned otherwise** (`rotation_inconsistent`). A new image that holds together with another of the
-same update, placed by an earlier call, whose direction differs by more than 10° (`CONTRADICT_DEG`)
-from where the old images that place the new one put the answer, is rejected. When these are more
-than the images placed, over all the calls of an update, the update is. A stored image that says so
-rejects nothing (map.md §3).
+same update, placed by an earlier call from the same images of the map, whose direction differs by
+more than 10° (`CONTRADICT_DEG`) from where the old images that place the new one put the answer, is
+rejected. When these are more than the images placed, over all the calls of an update, the update
+is. A stored image that says so, or one placed from others that do, rejects nothing (map.md §3).
 
 **Duplicates** (`register._equal`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
@@ -1542,10 +1542,12 @@ commit and with nothing else.
   (`tools/replay_eval/README.md`). `analysis.label_match` is measured by the replay only: keyframes
   are analysed with the truth labels of the objects in view.
 * **What the targets measure without poses in the requests.**
-  * `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an update warps by the poses its
-    job answers. A warping update is rejected by `rotation_inconsistent`, `max_rejected_share` or a
-    hard limit only: `max_displacement_m` / `_deg`, `max_residual_m` and `max_gauge_shift_m` read 0,
-    since a stored pose never moves. Nothing detects a slip that keeps the rotations right.
+  * `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an update warps by the poses
+    its job answers. A warping update is rejected by `rotation_inconsistent`, `max_rejected_share`
+    or a hard limit only: `max_displacement_m` / `_deg`, `max_residual_m` and `max_gauge_shift_m`
+    read 0, since a stored pose never moves. `rotation_inconsistent` compares the calls of one
+    update only; nothing detects a slip against the map alone, which goes in as the newest state
+    (map.md §3), nor one that keeps the rotations right.
   * `analysis.range_scan_error` and `analysis.label_match` place an analysis through `T_level_cam`
     and the truth pose, so they measure its own levelling too.
   * A metric that compares the map with the truth uses a transform fitted on the answered poses,

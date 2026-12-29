@@ -88,6 +88,8 @@ def test_one_of_the_same_update_that_says_turned_otherwise_is_a_contradiction() 
     old = olds(4, {3: off})
     assert not any(f.contradicted for f in at.fits(views, old, at.ties(views)))  # a stored one
     old[3].same_update = True
+    assert not any(f.contradicted for f in at.fits(views, old, at.ties(views)))  # by other images
+    old[2].roots = old[3].roots = frozenset({"m"})
     fits = at.fits(views, old, at.ties(views))
     assert [f.old for f in fits] == [[0, 1, 2], [3]] and fits[0].contradicted == {4, 5}
 

@@ -107,8 +107,8 @@ class Placed:
 @dataclass
 class Registration:
     """What ``register`` found: every image by name, the scale (the map's, or the one a first
-    update gives it), whether the images contradict each other beyond repair (map.md §4: more of them
-    are ``rotation_inconsistent`` than placed), the placed images whose sent camera height is
+    update gives it), whether the images contradict each other beyond repair (map.md §4: more
+    of them are ``rotation_inconsistent`` than placed), the placed images whose sent camera height is
     compared (``height_ratios``), what the model said of images by themselves, and per call each
     image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
 
@@ -185,8 +185,9 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
 
 
-def _fits(fm: FusedMap, call: _Call) -> list[at.Fit]:
-    old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i, i >= len(fm.keyframes))
+def _fits(fm: FusedMap, call: _Call, roots: dict[str, frozenset[str]]) -> list[at.Fit]:
+    old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i, i >= len(fm.keyframes),
+                  roots.get(k.name, frozenset({k.name})))
            for k, i in zip(call.old, call.order, strict=True)]
     return at.fits(call.views, old, call.tied)
 
@@ -303,24 +304,27 @@ def _begin(call: _Call, alone: Callable[[Photo], Single], links: _Links, out: Re
 @dataclass
 class _Links:
     """What the calls of an update say together: the images they place, by name, and which hold
-    together with which. ``base``: the map's images, or a new map's first one."""
+    together with which. ``base``: the map's images, or a new map's first one. ``roots``: the
+    images of the map that the place of each comes from ("": a new map's own)."""
 
     fm: FusedMap
     base: list[Keyframe]
     found: dict[str, Keyframe] = field(default_factory=dict)
     ties: dict[str, set[str]] = field(default_factory=dict)
+    roots: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def put(self, call: _Call, new: dict[int, Keyframe], known: set[int],
             out: Registration) -> None:
         """The images ``new`` of a call and what they hold together with, among each other and
         ``known``; not one too near the scene."""
         names = [k.name for k in call.old] + [p.name for p in call.new]
+        roots = frozenset[str]().union(*(self.roots.get(names[i], {names[i]}) for i in known))
         for i, k in new.items():
             if (scene := _too_near(call, i - len(call.old), k)) is not None:
                 out.placed[k.name] = Placed(k.name, "too_close", scene_m=scene)
                 self.found.pop(k.name, None)
                 continue
-            self.found[k.name] = k
+            self.found[k.name], self.roots[k.name] = k, roots or frozenset({""})
             self.ties.setdefault(k.name, set())
             for j in (j for j in known | new.keys() if call.tied[i, j]):
                 self.ties[k.name].add(names[j])
@@ -424,7 +428,7 @@ def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
     one that another of the update says is turned otherwise (map.md §4)."""
     n = len(call.old)
     done: set[int] = set()
-    for fit in _fits(fm, call):
+    for fit in _fits(fm, call, links.roots):
         for j in fit.contradicted - done:
             name = call.new[j - n].name
             out.placed[name].reason = "rotation_inconsistent"
@@ -481,7 +485,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     (api.md §6)."""
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
-    fits = [f for f in _fits(fm, call) if n in f.reach]  # none that ties to it is left out
+    fits = [f for f in _fits(fm, call, {}) if n in f.reach]  # none that ties to it is left out
     if not fits:
         return None
     best = max(len(f.old) for f in fits)

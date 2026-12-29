@@ -594,7 +594,7 @@ def test_images_turned_otherwise_than_others_of_the_update(
     assert not got.contradicted and [p.reason for p in got.placed.values()] == [None] * 2
     whole = at.fits
     monkeypatch.setattr(reg.at, "fits", lambda views, old, tied: whole(
-        views, [replace(o, same_update=True) for o in old], tied))
+        views, [replace(o, same_update=True, roots=frozenset("m")) for o in old], tied))
     got = reg.register(fm, new, model)
     assert got.contradicted  # leaving out more than half would not do
     assert [p.reason for p in got.placed.values()] == ["rotation_inconsistent"] * 2
@@ -624,6 +624,36 @@ def test_the_images_turned_otherwise_count_over_the_whole_update(
     assert [len(c) for c in model.calls[1:]] == [8, 5] and not got.contradicted
     assert [got.placed[f"a{i}"].reason for i in range(4, 9)] \
         == [None] * 4 + ["rotation_inconsistent"]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_photos_that_disagree_only_as_the_map_does_are_placed(
+        split: bool, model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §3: the map's newer pair is turned 23 degrees; b0 ties to that one, b1 to the older
+    pair, both in one call, the others to every image, in the next."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
+    paths = [fm.image_path(k) for k in fm.keyframes]
+    new = [replace(p, name=f"b{i}") for i, p in enumerate(turn(model, tmp_path, 6, 4))]
+    about = cv2.Rodrigues(np.array([0.0, 0.0, 0.4]))[0]
+    for k in fm.keyframes[2:]:
+        k.T[:3, :3] = about @ k.T[:3, :3]
+        k.T[:3, 3] = about @ k.T[:3, 3]
+    apart = {frozenset({a, b}) for a in (*paths[:2], new[1].path) for b in (*paths[2:], new[0].path)}
+
+    def ties(views: Any, *limits: float) -> np.ndarray:
+        seen = model.calls[-1]
+        return np.array([[a != b and frozenset({a, b}) not in apart for b in seen] for a in seen])
+
+    monkeypatch.setattr(reg.at, "ties", ties)
+    monkeypatch.setattr(reg, "verified", lambda *a: 0)
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(held))
+    if split:
+        monkeypatch.setattr(reg, "MAX_IMAGES", reg.OLD_MAX + 2)
+    model.calls.clear()
+    got = reg.register(fm, new, model)
+    assert len(model.calls) == (3 if split else 1) and not got.contradicted
+    assert [got.placed[p.name].reason for p in new] == [None] * 6
 
 
 def test_more_images_than_a_call_takes(model: Model, tmp_path: Path,
