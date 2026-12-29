@@ -330,9 +330,9 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    nothing in common, too: beside old images it matched nothing of, an image held together with some
    in 56 of 185 calls, and 11 of the 46 places with a known error were 0.5 to 7 m off. So each new
    image must share details with another one of the call (`_doubt`): 3 SIFT matches that lie where
-   the answer puts them, within 3°. Of new images that hold together, one at least must share them
-   with an old one. That refuses all 11, 26 of the 35 right ones, and 5 of the 172 images the
-   double-wall episode places.
+   the answer puts them, within 3°, or 15 verified matches (a wide lens turns the answer by more
+   than 3°). Of new images that hold together, one at least must share them with an old one. That
+   refuses all 11, 26 of the 35 right ones, and 5 of the 172 images the double-wall episode places.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. Old images that agree (3°, 10 % in place
    and size) form a set. The set of two or more with the newest image places the new ones that hold

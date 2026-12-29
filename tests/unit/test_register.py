@@ -596,6 +596,19 @@ def test_an_image_that_shows_nothing_of_the_others_has_no_place(model: Model, tm
     assert reg.register(fm, [other], model).placed["b"].reason == "too_close"
 
 
+def test_images_that_match_share_details_though_the_answer_is_a_little_off(model: Model,
+                                                                           tmp_path: Path) -> None:
+    """A wide lens turns the model's answer by more than ``placement.MEET``, all matches with it."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
+    (p,) = turn(model, tmp_path, 1, 3)
+    T = model.poses[p.path]
+    a = np.radians(5.0)
+    model.poses[p.path] = T @ np.array([[np.cos(a), 0, np.sin(a), 0], [0, 1, 0, 0],
+                                        [-np.sin(a), 0, np.cos(a), 0], [0, 0, 0, 1]])
+    assert reg.register(fm, [p], model).placed["a3"].reason is None
+
+
 def test_new_images_that_share_details_only_with_each_other(model: Model, tmp_path: Path
                                                             ) -> None:
     """Of images that hold together, one shares details with the map, or none has a place; nothing

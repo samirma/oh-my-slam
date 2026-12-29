@@ -204,7 +204,8 @@ def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
             return False
         (f, K), (g, L) = seen[i], seen[j]
         a, b = matches(f, g)
-        return at.meeting(views[i], views[j], K.rays(f.at[a]), L.rays(g.at[b])) >= MEETING
+        return (at.meeting(views[i], views[j], K.rays(f.at[a]), L.rays(g.at[b])) >= MEETING
+                or verified(f, K, g, L) > 0)
 
     everything = range(len(seen))
     alone = [i for i in everything[n:] if tied[i].any()
