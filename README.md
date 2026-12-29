@@ -677,14 +677,15 @@ once the update's frames are placed):
   on the top, `mean_rgb` exact, struck and moved with ids kept.
 ### Locate (O5)
 
-Each frame is placed by itself with at most 4 images of the map, as an update places it (*How images are placed*;
-`register.locate`), its inference requests ahead of an update's fusion. It needs the
+Each frame is placed by itself with at most 4 images of the map, as an update places it (*How images
+are placed*; `register.locate`), its inference requests ahead of an update's fusion. It needs the
 inference server.
 
 * **Checks.** `plain`, `blur` and `few_features` as in an update; `too_close` is no locate reason.
-* **Rivals.** Each set of agreeing old images is a place. `support` is the number of its old images
-  over the largest one's. Another place farther than 0.10 m or 5° with a support of 0.25 or more is a
-  rival. Only places among the images asked about can be one.
+* **Rivals.** Each set of agreeing old images that holds together with the image, directly or
+  through other old ones, is a place. `support` is the number of its old images over the largest
+  one's. Another place farther than 0.10 m or 5° with a support of 0.25 or more is a rival. Only
+  places of the images asked about can be one.
 * **Camera height** (api.md §6, `register._height_off`). A place more than three sigmas off the
   expected height comes after every other, and the difference is the least position sigma.
 * **Time.** About 4 s for a frame, most of it LoopMap's (*Known limitations*).
@@ -1677,7 +1678,8 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   only the rivals among the images it asked about.
 * **A wrong answer where the map's images disagree.** The newest image of the map then places the new
   ones alone, and nothing tells an outdated map from a distorted answer of LoopMap. In the recorded
-  runs all 25 such images were within 0.15 m.
+  runs all 25 such images were within 0.15 m. Their `sigma_pos_m` does not say that another image of
+  the map contradicts them; a locate names the other place as a rival.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new

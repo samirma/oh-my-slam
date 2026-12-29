@@ -480,7 +480,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     (api.md §6)."""
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
-    fits = [f for f in _fits(fm, call) if n in f.new]
+    fits = [f for f in _fits(fm, call) if n in f.reach]  # none that ties to it is left out
     if not fits:
         return None
     best = max(len(f.old) for f in fits)

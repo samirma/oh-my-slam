@@ -699,6 +699,30 @@ def test_another_place_that_fits_is_a_rival(model: Model, tmp_path: Path) -> Non
     assert m == pytest.approx(np.hypot(3, 1), abs=0.05) and deg < 1.0 and support == 1.0
 
 
+def test_a_place_of_images_that_tie_to_the_photo_through_others_only_counts(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The photo holds together with the last image alone, which stands a metre off the others."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
+    query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1))
+    before = reg.locate(fm, query, model)
+    fm.keyframes[3].T[:3, 3] += [0.0, 1.0, 0.0]
+    whole = at.ties
+
+    def last_only(*a: Any) -> np.ndarray:
+        got = whole(*a)
+        got[4, :3] = got[:3, 4] = False
+        return got
+
+    monkeypatch.setattr(reg.at, "ties", last_only)
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(held))
+    monkeypatch.setattr(reg, "verified", lambda *a: 0)
+    got = reg.locate(fm, query, model)
+    assert before is not None and got is not None
+    assert np.allclose(got.T[:3, 3], before.T[:3, 3], atol=0.02)
+    assert [(round(m, 1), share) for m, _, share in got.rivals] == [(1.0, 1 / 3)]
+
+
 @pytest.fixture
 def two_places(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FusedMap:
     """A map all of whose images go along, the last two of which say another place, 1 m higher."""

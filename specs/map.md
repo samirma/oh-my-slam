@@ -129,8 +129,9 @@ becomes a job with a `job_id`. A job goes through these states:
     grid, and the surface behind it takes its place. Nothing stays in the map only because it was
     there once.
   * Where the images of a new frame tie it to the map but contradict other stored frames on where
-    things are, the new frame is placed all the same, and the map shows what it shows. Only a
-    contradiction on how the cameras are turned rejects a frame (§4, Hard limits).
+    things are, the new frame is placed all the same, and the map shows what it shows. Where no two
+    of the stored frames it ties to agree, the newest of them gives its place. Only a contradiction
+    on how the cameras are turned rejects a frame (§4, Hard limits).
   * A difference within the uncertainty of the two observations is no change, and more observations
     that agree make the map less noisy.
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
