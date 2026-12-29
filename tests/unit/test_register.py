@@ -385,6 +385,35 @@ def test_which_of_equal_images_is_the_duplicate(
     assert [got[p.name].duplicate_of or got[p.name].reason for p in photos] == expected
 
 
+def test_the_first_of_three_images_stays_though_two_others_differ(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """a1 shows what a2 does and what a3 does, 3 cm apart."""
+    photos = turn(model, tmp_path, 5)
+    for i, y in ((1, 0.100), (2, 0.115), (3, 0.085)):
+        photos[i] = photo(model, tmp_path, f"a{i}", base_pose(12.0, 0.1, y, height=0.5))
+    monkeypatch.setattr(reg, "shows_same", lambda *a: True)
+    for ties, expected in (([(0, 2), (0, 3), (0, 4), (1, 4)], [None, None, "a1", "a1", None]),
+                           ([(0, 2), (0, 3), (0, 4), (1, 2)], [None, "a2", None, None, None])):
+        tie(monkeypatch, model, photos, ties)
+        got = reg.register(FusedMap(tmp_path), photos, model).placed
+        assert [got[p.name].duplicate_of or got[p.name].reason for p in photos] == expected
+
+
+def test_an_image_a_later_call_ties_to_one_on_the_map_holds_it(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """a1 and a3 show the same. The first call finds a4 by a3 alone, the last ties a1 to a4."""
+    photos = turn(model, tmp_path, 6)
+    photos[3] = photo(model, tmp_path, "a3", model.poses[photos[1].path])
+    monkeypatch.setattr(reg, "MAX_IMAGES", 5)
+    monkeypatch.setattr(reg, "OLD_MAX", 4)
+    first = [(0, 2), (2, 3), (3, 4), (4, 5)]
+    tie(monkeypatch, model, photos, first, [*first, (1, 2), (1, 4)])
+    got = reg.register(FusedMap(tmp_path), photos, model).placed
+    assert len(model.calls) == 3
+    assert [got[p.name].duplicate_of or got[p.name].reason for p in photos] == [
+        None, None, None, "a1", None, None]
+
+
 @pytest.mark.parametrize("by_itself", [True, False])
 def test_equal_images_of_two_calls(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                    by_itself: bool) -> None:

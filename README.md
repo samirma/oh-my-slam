@@ -376,13 +376,14 @@ stored direction differs by more than 10° (`CONTRADICT_DEG`) from where the agr
 the answer is rejected. When these are more than the images placed, over all the calls of an update,
 the update is.
 
-**Duplicates** (`register._shown`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
+**Duplicates** (`register._equal`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
 by more than 15 grey levels in at most 0.1 % of the pixels. Photos of a camera standing still differ
 by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more. Of two
 frames of one job the later in name order is the duplicate, whatever call placed it, and what only it
 held is not on the map (`_Links.settle`). Where the earlier one is on the map by the later alone, the
-earlier is the duplicate: else neither could be.
+earlier is the duplicate: else neither could be. Where several such pairs hang together, the first
+names are chosen first.
 
 **Fusion range** (`FusedMap`, `fusion_range_m`). A frame's depth is LoopMap's from the call that placed
 it. It is fused up to 2.5 times its median depth, at least 6 m and at most 30 m: LoopMap's depth does
@@ -404,7 +405,7 @@ that passes the checks and gets no pose is `no_overlap`, whatever its feature co
 | Reason | When (`mapping.checks`, `service.update`) |
 | --- | --- |
 | `unusable_image` | The image does not decode as an 8-bit JPEG/PNG, or is not its camera's size. |
-| `duplicate` | A name the map or the request already holds, whatever the image; or a view the map or an earlier image of the job (in name order) already gives (*Duplicates*, above). |
+| `duplicate` | A name the map or the request already holds, whatever the image; or a view the map or another image of the job already gives (*Duplicates*, above). |
 | `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that fails a check, or that nothing ties to the map nor to 2 other images. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |

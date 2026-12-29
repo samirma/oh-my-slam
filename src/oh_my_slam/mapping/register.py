@@ -9,7 +9,7 @@ multi-view model about the new images together with a few the map holds, and tak
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -293,29 +293,28 @@ class _Links:
                 self.found.pop(k.name, None)
                 continue
             self.found[k.name] = k
-            self.ties.setdefault(k.name, set()).update(
-                names[j] for j in known | new.keys() if call.tied[i, j])
+            self.ties.setdefault(k.name, set())
+            for j in (j for j in known | new.keys() if call.tied[i, j]):
+                self.ties[k.name].add(names[j])
+                self.ties.setdefault(names[j], set()).add(k.name)
 
     def settle(self, out: Registration) -> list[Keyframe]:
         """Say of every image found whether it is on the map (map.md §1) or shows what another
         gives (api.md §4, ``duplicate``); the images on the map. Of two equal images the later in
-        name order is the duplicate, unless the other is on the map by it alone."""
-        without: set[str] = set()  # duplicates of an earlier name
-        needed: set[str] = set()
-        while True:
-            kept, same = self._grow(without)
-            for name in without:
-                if (o := _shown(self.fm, self.found[name], kept.values())) is not None:
-                    same[name] = o.name
-            if alone := without - same.keys():
-                without -= alone
-                needed |= alone
-                continue
-            late = [o for name, o in same.items() if o in self.found and o not in needed
-                    and at.natural_key(o) > at.natural_key(name)]
-            if not late:
-                break
-            without.add(late[0])
+        name order is the duplicate, unless the other is on the map by it alone; the first names
+        go first."""
+        order = sorted(self.found, key=at.natural_key)
+        first: list[str] = []
+        kept, same = self._grow(set())
+        for i, name in enumerate(order):
+            if same.get(name) in order[i + 1:]:
+                # is it on the map, with those before it, when the later equals of them all wait?
+                now = self._grow({o for n in (*first, name) for o in order[order.index(n) + 1:]
+                                  if _equal(self.fm, self.found[n], self.found[o])})
+                if now[0].keys() >= {*first, name}:
+                    kept, same = now
+            if name in kept:
+                first.append(name)
         for name, k in self.found.items():
             if name in kept:
                 out.placed[name] = Placed(name, keyframe=k)
@@ -325,18 +324,20 @@ class _Links:
                 out.placed[name] = Placed(name, "no_overlap")
         return [*self.fm.keyframes, *(k for name, k in self.found.items() if name in kept)]
 
-    def _grow(self, without: set[str]) -> tuple[dict[str, Keyframe], dict[str, str]]:
+    def _grow(self, last: set[str]) -> tuple[dict[str, Keyframe], dict[str, str]]:
         """From ``base``, one image after the other that holds together with one on the map, the
-        first in name order each time; those that show what one on the map gives, with its name."""
-        kept = {k.name: k for k in self.base if k.name not in without}
+        first in name order each time, those of ``last`` after all others; those that show what
+        one on the map gives, with its name."""
+        kept = {k.name: k for k in self.base}
         same: dict[str, str] = {}
         while near := [n for n in self.found if n not in kept and n not in same
-                       and n not in without and not self.ties[n].isdisjoint(kept)]:
-            k = self.found[min(near, key=at.natural_key)]
-            if (o := _shown(self.fm, k, kept.values())) is None:
+                       and not self.ties[n].isdisjoint(kept)]:
+            k = self.found[min(near, key=lambda n: (n in last, at.natural_key(n)))]
+            equal = next((o for o in kept.values() if _equal(self.fm, k, o)), None)
+            if equal is None:
                 kept[k.name] = k
             else:
-                same[k.name] = o.name
+                same[k.name] = equal.name
         return kept, same
 
 
@@ -408,16 +409,12 @@ def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
                   set(fit.old), out)
 
 
-def _shown(fm: FusedMap, k: Keyframe, held: Iterable[Keyframe]) -> Keyframe | None:
-    """The image of ``held`` that already gives the view of ``k`` (api.md §4, ``duplicate``)."""
+def _equal(fm: FusedMap, k: Keyframe, o: Keyframe) -> bool:
+    """Whether ``o`` already gives the view of ``k`` (api.md §4, ``duplicate``)."""
     assert k.rgb is not None and k.feats is not None
-    for o in held:
-        m, deg = at.apart(k.T, o.T)
-        if o.camera_id == k.camera_id and m <= DUPLICATE_M and deg <= DUPLICATE_DEG \
-                and shows_same(k.rgb, k.feats, fm.image_of(o), fm.feats_of(o), k.ignore,
-                               fm.ignore_of(o)):
-            return o
-    return None
+    m, deg = at.apart(k.T, o.T)
+    return o.camera_id == k.camera_id and m <= DUPLICATE_M and deg <= DUPLICATE_DEG \
+        and shows_same(k.rgb, k.feats, fm.image_of(o), fm.feats_of(o), k.ignore, fm.ignore_of(o))
 
 
 def _withhold(k: Keyframe, floor_z: float | None) -> bool:
