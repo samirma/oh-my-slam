@@ -9,6 +9,7 @@ from typing import Any
 import cv2
 import numpy as np
 from numpy.typing import NDArray
+from scipy.spatial import cKDTree
 
 from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M, floor_band_m
 from oh_my_slam.core.types import Intrinsics
@@ -168,10 +169,8 @@ def horizontal_plane(q: Array, h0: float) -> tuple[Array, float, int, float, int
 def near_cameras(pts: Array, centres: Array) -> NDArray[np.bool_]:
     """The points of ``pts`` within ``FLOOR_NEAR_M`` horizontally of a camera centre of
     ``centres`` (none without one)."""
-    out = np.zeros(len(pts), bool)
-    for c in centres:
-        out |= np.hypot(pts[:, 0] - c[0], pts[:, 1] - c[1]) <= FLOOR_NEAR_M
-    return out
+    away, _ = cKDTree(centres[:, :2]).query(pts[:, :2])
+    return np.asarray(away <= FLOOR_NEAR_M)
 
 
 def kept_floor(prev: float | None, z: float | None, sigma: float) -> float | None:

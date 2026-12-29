@@ -126,11 +126,14 @@ def read_map(mapper_dir: Path) -> InternalMap:
         rgb = fm.cloud.rgb / np.maximum(fm.cloud.count, 1)[:, None]
         ids = np.zeros(len(xyz), np.uint32)
         vol = np.full(len(xyz), np.inf)
+        along = np.argsort(xyz[:, 0])  # the points in x: an object is asked about those near it
+        x = xyz[along, 0]
         for o in live:
             assert o.box is not None
             v = float(np.prod(o.box.size))
             r = float(np.linalg.norm(o.box.size)) / 2
-            near = np.flatnonzero(np.all(np.abs(xyz - o.box.centre) <= r, axis=1))
+            lo, hi = np.searchsorted(x, [o.box.centre[0] - r, o.box.centre[0] + r])
+            near = along[lo:hi]
             hit = near[o.box.contains(xyz[near]) & (vol[near] > v)]
             ids[hit], vol[hit] = o.id, v
         return Cloud(xyz.astype(np.float32), np.clip(np.round(rgb), 0, 255).astype(np.uint8),

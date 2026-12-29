@@ -1491,13 +1491,13 @@ class ObjectMap:
         assert o.box is not None
         box = o.box
         inside: MapObject | None = None
-        least = math.inf
+        size, least = float(np.prod(box.size)), math.inf
         for p in live:
-            if p is o or p.box is None or p.label not in CONTAINERS:
+            if p is o or p.box is None:
                 continue
             vol = float(np.prod(p.box.size))
-            if vol > np.prod(box.size) and p.box.contains(box.centre[None], 0.01)[0] \
-                    and vol < least:
+            if size < vol < least and p.label in CONTAINERS \
+                    and p.box.contains(box.centre[None], 0.01)[0]:
                 inside, least = p, vol
         support: tuple[str, int, float] | None = None
         if inside is not None:
@@ -1518,8 +1518,8 @@ class ObjectMap:
             area = float(box.size[0] * box.size[1])
             for p in live:
                 if p is o or p.box is None or p.box.top > box.top or \
-                        p.label in FLOOR_COVERINGS or \
-                        float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area:
+                        float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area or \
+                        p.label in FLOOR_COVERINGS:
                     continue
                 gap = box.bottom - p.box.top
                 if -SUPPORT_TOL_M <= gap <= reach and p.box.footprint_contains(box.centre) and (
