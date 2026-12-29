@@ -325,8 +325,14 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
    their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
    two share 15 verified matches. A pair with an image of few features needs the matches in any
-   case. On the 29 updates below, the 1131 pairs of the first kind were right within 3.6° and
-   0.16 m, and the 21 of the second within 2.0° and 0.22 m.
+   case. On the 29 updates below, the 1131 pairs of the first kind were right within 3.6° and 0.16
+   m, and the 21 of the second within 2.0° and 0.22 m. The passes can agree on images that show
+   nothing in common, too: beside old images it matched nothing of, an image held together with some
+   in 56 of 185 calls, and 11 of the 46 places with a known error were 0.5 to 7 m off. So a new
+   image must share something with another (`_doubt`): a tenth of what one of the two sees is the
+   same surface for the other, or 3 SIFT matches lie where the answer puts them, within 3°. Of new
+   images that hold together, one at least must share such matches with an old one. That refuses 10
+   of the 11, 22 of the 35 right ones, and 1 of the 172 images the double-wall episode places.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. Old images that agree (3°, 10 % in place
    and size) form a set. The set of two or more with the newest image places the new ones that hold
@@ -334,11 +340,8 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    The next set places those that hold together with it alone. Single old images come last, the
    newest first (map.md §3). The images of the same update that an earlier call placed count as the
    newest, in request order. An answer has one unit: its metres are the median of those that the old
-   images give within 10 % of the first set's. The stored cameras stay. Of the new images that hold
-   together, one at least must show something of an old one (`_shown`): 3 SIFT matches that lie
-   where LoopMap's answer puts them, within 5 % of the focal length (3°). LoopMap's passes can agree
-   on images that match nothing: they did for 23 of 85, and 11 of those places were 0.5 to 7 m off,
-   none with such a match. Chance gave 3 in 2 of 6667 pairs. Every other image is `no_overlap`.
+   images give within 10 % of the first set's. The stored cameras stay. Every other image is
+   `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -1680,6 +1683,9 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   tells an outdated map from a distorted answer of LoopMap. In the recorded runs the 35 images that
   a single one placed were within 0.15 m. Their `sigma_pos_m` does not say that another image of the
   map contradicts them; a locate names the other place as a rival.
+* **A stranger beside a good image.** An image that shows nothing of the map goes in with one that
+  does when LoopMap holds the two together and its wrong place sees one of their walls by chance. It
+  did not in 16 such cases measured, beside one to three good images.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
