@@ -131,7 +131,7 @@ function sources(app) {
 // The input images' own panel (ui.md §13): of several, the list of them all with what came of each;
 // then the part of one, what came of it, its pose with sigmas, the locate's other fields and its
 // job. It stays until the operator clears it.
-const RESULT_KNOWN = ['inlier_ratio', 'inlier_floor_share', 'height_consistent', 'depth_check', 'rivals'];
+export const RESULT_KNOWN = ['height_consistent', 'rivals'];
 const RESULT_ABOVE = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
 
 function imagesPanel(app, images, item) {
@@ -209,7 +209,7 @@ function detail(app, objects, grid) {
     const sr = app.summaryRead();
     const s = sr && sr.body;
     const cam = s && s.cameras && s.cameras[id];
-    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'depth_scale_m', 'height_above_floor_m', 'height_sigma_m', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
+    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'height_above_floor_m', 'height_sigma_m', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
       : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this map.'));
   }
   const src = sel.kind === 'surface' ? objects : grid;
@@ -225,7 +225,6 @@ function detail(app, objects, grid) {
     for (const l of Array.isArray(rec.leaves) ? rec.leaves : []) if (l && l.object_id !== null && l.object_id !== undefined) to('object', l.object_id);
   }
   if (sel.kind === 'frontier' && rec.region !== null && rec.region !== undefined) to('region', rec.region);
-  if (sel.kind === 'region' && Array.isArray(rec.passages)) for (const x of rec.passages) to('passage', x);
   return panel(`${sel.kind} ${id}`, src.at, staleNote(src), out, links.length ? h('p', {}, 'Links: ', links) : null, rawBody(src.body, { key: 'detail', record: rec }));
 }
 
@@ -235,8 +234,7 @@ function missing(sel, r) {
 }
 
 // An input status's fields (api.schema.json InputStatus) but its name.
-export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'detail', 'inliers', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'depth_inconsistent_with',
-  'depth_scale', 'inlier_floor_share', 'min_distance_m', 'scene_distance_m'];
+export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'detail', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'min_distance_m', 'scene_distance_m'];
 // A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
 const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'updated_at', 'scale_source', 'scale_sigma_rel'];
 const JOB_PARTS = ['schema', 'job_id', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
@@ -356,8 +354,8 @@ function quality(app, q) {
   if (!q) return h('p', { class: 'empty' }, 'No quality report yet.');
   const report = qualityReport(q, app.texts);
   return h('div', {}, h('h3', {}, 'Quality report'), fieldList([...report.head, ...report.fields]),
-    report.tables.map((t) => (t.rows.length ? [h('h4', {}, t.name), table(t.head, t.rows.map((cells) => ({ cells })))]
-      : h('p', { class: 'muted' }, `${t.name}: empty`))));
+    !report.withheld ? null : report.withheld.length ? [h('h4', {}, 'height_inconsistent'), table(['name'], report.withheld.map((name) => ({ cells: [name] })))]
+      : h('p', { class: 'muted' }, 'height_inconsistent: empty'));
 }
 
 function inputs(app, j) {

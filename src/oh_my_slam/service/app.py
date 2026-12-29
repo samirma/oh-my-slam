@@ -27,13 +27,13 @@ from oh_my_slam.core.log import get_logger
 from oh_my_slam.service import analyse, console, nav, openapi, schema
 from oh_my_slam.service import birdseye as birdseye_read
 from oh_my_slam.service import objects as objects_read
-from oh_my_slam.service.cameras import decode_mask, decode_png16, decode_rgb, same_camera
+from oh_my_slam.service.backend import Backend
+from oh_my_slam.service.cameras import decode_mask, decode_rgb, same_camera
 from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.places import BODY_CAP_BYTES, Places, check_id
-from oh_my_slam.service.prior_first import classes, monocular
-from oh_my_slam.service.routes import ENDPOINTS
+from oh_my_slam.service.routes import ENDPOINTS, Endpoint
 from oh_my_slam.service.schema import SCHEMA_VERSION
 from oh_my_slam.service.store import NAME, State, Store, check_name
 from oh_my_slam.service.timings import Timings
@@ -69,7 +69,8 @@ class Service:
     started_at: float = field(default_factory=time.time)
     # the dry run of an update request (``Updater.dry_run``), None: not served
     dry_run: Callable[[Any, State | None], dict[str, Any]] | None = None
-    derived: Derived | None = None  # the grid, points and locate inputs of each state
+    derived: Derived | None = None  # what the grid and points reads need of each state
+    backend: Backend | None = None  # the models of a locate, None: not served
     ids: nav.Ids | None = None
     # frame analysis on the backend's models (``analyse.Analyser``), None: not served
     analyser: analyse.Analyser | None = None
@@ -166,8 +167,8 @@ def parse_multipart(content_type: str, data: bytes) -> dict[str, bytes]:
 
 class FileParts:
     """The file parts of a multipart request (api.md §1), looked up by the JSON's ``PartName``
-    fields (``image``, ``depth``, ``ignore_mask``); ``unreferenced`` then refuses a part none of
-    them named."""
+    fields (``image``, ``ignore_mask``; frame analysis's ``depth``); ``unreferenced`` then refuses a
+    part none of them named."""
 
     def __init__(self, parts: dict[str, bytes]) -> None:
         self.parts = parts
@@ -254,13 +255,6 @@ def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[
         image = part(f"{field}.image", f["image"])
         if reject is None and not _usable(image, cam):
             reject = "unusable_image"  # it does not decode, or is not its camera's size
-        depth = None
-        if "depth" in f:
-            depth = part(f"{field}.depth", f["depth"])
-            d = decode_png16(depth, f"{field}.depth")
-            if d.shape != (cam["height"], cam["width"]):
-                raise invalid(f"{field}.depth", f"{field}.depth is {d.shape[1]}x{d.shape[0]}; "
-                              f"camera {f['camera_id']!r} is {cam['width']}x{cam['height']}")
         frame_mask = None
         if "ignore_mask" in f:
             frame_mask = part(f"{field}.ignore_mask", f["ignore_mask"])
@@ -269,7 +263,7 @@ def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[
                 raise invalid(f"{field}.ignore_mask", f"{field}.ignore_mask is "
                               f"{m.shape[1]}x{m.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
-        frames.append(FrameWork(i, f["name"], f["camera_id"], image, depth,
+        frames.append(FrameWork(i, f["name"], f["camera_id"], image,
                                 f.get("height_above_floor_m"), f.get("height_sigma_m"), frame_mask,
                                 reject))
     part.unreferenced()  # last: every other error keeps its precedence (api.md §1)
@@ -284,8 +278,8 @@ class Api:
     def __init__(self, service: Service) -> None:
         self.s = service
         # each map's last ``GRIDS_KEPT`` distinct grid requests with parameters of their own, the
-        # most recent last, computed again right after each commit (map.md §6 "Prepared
-        # answers"); in memory only
+        # most recent last, computed again right after each commit (map.md §6 "After a
+        # commit"); in memory only
         self.grid_asked: dict[str, tuple[nav.GridParams, ...]] = {}
         self.places = Places(service.store)
 
@@ -364,7 +358,7 @@ class Api:
 
     def _submit(self, name: str, work: UpdateWork) -> Job:
         """The queued job of an update."""
-        return self.s.jobs.submit(name, work, len(work.frames), monocular(work), classes(work),
+        return self.s.jobs.submit(name, work, len(work.frames),
                                   (self.s.store.meta(name) or {}).get("frames", 0))
 
     async def post_update(self, request: Request) -> Response:
@@ -537,6 +531,7 @@ class Api:
     async def post_locate(self, request: Request) -> Response:
         """Locate frames (api.md §6); with ``update_map``, also start an ordinary update with
         them: checked as one before anything runs, queued once locate has answered."""
+        assert self.s.backend is not None, "the service has its models (main.serve)"
         state = self._state(request)
         t0 = time.perf_counter()
         data = await read_body(request, self.s.upload_cap)
@@ -548,8 +543,8 @@ class Api:
         req = schema.parse(parts["request"], "the 'request' part", "request")
         schema.validate("LocateRequest", req)
         adds = bool(req.get("update_map"))
+        await run_in_threadpool(self.s.require_inference)
         if adds:
-            await run_in_threadpool(self.s.require_inference)
             self._room(data)
         frames = await run_in_threadpool(nav.locate_frames, state, req, parts)
         work = None
@@ -559,7 +554,7 @@ class Api:
         dv = await self._derive(state)
         _stage(request, "prepare", t0)
         t0 = time.perf_counter()
-        results = await run_in_threadpool(nav.locate, self._derived(), dv, frames)
+        results = await run_in_threadpool(nav.locate, dv, frames, self.s.backend, self.s.store.work)
         dt = time.perf_counter() - t0
         _stage(request, "locate", t0)
         self.s.timings.add("locate_per_frame", dt / len(frames), len(frames))
@@ -644,10 +639,17 @@ class Api:
         return Response(status_code=204)
 
 
-def _wrap(handler: Callable[[Request], Awaitable[Response]]
+def _wrap(handler: Callable[[Request], Awaitable[Response]], endpoint: Endpoint
           ) -> Callable[[Request], Awaitable[Response]]:
+    known = {p.name for p in endpoint.params if p.where == "query"}
+
     async def run(request: Request) -> Response:
         try:
+            for name in request.query_params:
+                if name not in known:  # misspelt, it would silently ask for something else
+                    raise invalid(name, f"{name!r} is no query parameter of {endpoint.path}: "
+                                  + (f"it takes {', '.join(sorted(known))}" if known
+                                     else "it takes none"))
             return await handler(request)
         except ApiError as exc:
             return error_response(exc)
@@ -699,7 +701,7 @@ def create_app(service: Service) -> ASGIApp:
 
         derived.prepared.append(reads)
         derived.published.append(asked_grids)
-    routes = [Route(e.path, _wrap(getattr(api, e.handler)), methods=[e.method])
+    routes = [Route(e.path, _wrap(getattr(api, e.handler), e), methods=[e.method])
               for e in ENDPOINTS] + console.routes()
     app = Starlette(routes=routes, exception_handlers={HTTPException: _http_error})
     app.router.redirect_slashes = False  # a path with a slash too many is an unknown route

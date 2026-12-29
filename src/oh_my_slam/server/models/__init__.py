@@ -71,7 +71,11 @@ class Registry:
                 adapter.close()
 
     def status(self) -> str:
-        return "ready" if all(st.loaded for st in self.state.values()) else "error"
+        """``degraded``: an adapter that runs a process of its own has none that is loaded."""
+        if not all(st.loaded for st in self.state.values()):
+            return "error"
+        return "ready" if all(getattr(a, "running", True) for a in self.adapters.values()) \
+            else "degraded"
 
 
 def build_registry() -> Registry:

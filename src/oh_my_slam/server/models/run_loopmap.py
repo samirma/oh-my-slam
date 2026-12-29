@@ -4,7 +4,8 @@ is imported here.
 
 It loads the model once and says so with the line ``{}``, then answers a line of JSON with a line of
 JSON: ``{"images": [path, ...], "out_dir": folder}`` with the fields of
-``client.protocol.MultiviewResponse``, or with ``{"error": ...}``, its last words. It ends when its input does: with the server, however that ended."""
+``client.protocol.MultiviewResponse``, or with ``{"error": ...}``, its last words. It ends when its input does: with
+the server, however that ended."""
 
 from __future__ import annotations
 

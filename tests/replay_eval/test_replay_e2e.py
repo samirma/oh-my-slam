@@ -101,7 +101,6 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
     assert ov["diag.ambiguity_null_on_right"]["value"] == 1.0
     assert ov["diag.locate_pos_error_m"]["status"] == "info"
     assert ov["scale.error_camera_height"]["value"] == pytest.approx(0.0, abs=1e-9)
-    assert ov["scale.error_depth"]["status"] == "no_samples"  # no episode with depth images
     assert ov["objects.centre_error"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["analysis.range_scan_error"]["value"] == pytest.approx(0.0, abs=1e-9)
     # keyframes analysed with the truth labels of the objects in view, every match right

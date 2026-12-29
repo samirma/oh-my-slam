@@ -12,12 +12,10 @@ Modules:
 * ``routes`` — the endpoint definitions, from which ``app`` routes and ``openapi`` documents;
 * ``app`` — the Starlette application;
 * ``store`` — maps on disk: each one's current state;
-
 * ``jobs`` — update jobs and their worker;
-* ``update`` — an update job: per-frame checks, then ``prior_first``;
-* ``prior_first`` — registration, fusion, objects and commit of an update;
+* ``update`` — an update job (checks, registration, fusion, commit) and its dry run;
 * ``cameras`` — the requests' cameras, rectified to the pinhole the mapper sees;
-* ``backend`` — the mapper and depth model behind an update;
+* ``backend`` — the models behind an update and a locate;
 * ``inference`` — the inference server's state, started and stopped with the service;
 * ``main`` — the command line.
 """

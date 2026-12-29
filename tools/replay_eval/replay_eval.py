@@ -42,7 +42,7 @@ from rpl_validate import DEFAULT_SCHEMA, Validator
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="replay_eval.py", description=__doc__.splitlines()[0])
-    p.add_argument("--server", help="service URL, e.g. http://192.168.0.106:9091")
+    p.add_argument("--server", help="service URL, e.g. http://HOST:9091")
     p.add_argument("--machine", default="serving", help="the machine that serves --server: "
                    "'serving' (default) is the serving machine where targets are measured "
                    "(high_level_spec.md section 10); any other name (an M4 Max, a CUDA host) "
@@ -76,8 +76,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--no-probes", action="store_true", help="no reads while a job runs")
     p.add_argument("--camera", help="intrinsics JSON {fx, fy, cx, cy, width, height} for v2 runs "
                    "with neither calibrate_camera.json nor camera_info_<id>.json")
-    p.add_argument("--no-depth", action="store_true",
-                   help="no v2 depth images in updates and analyses")
     p.add_argument("--no-height", action="store_true", help="no height_above_floor_m")
     p.add_argument("--range-scans", type=int, default=5)
     p.add_argument("--job-timeout-s", type=float, default=1800.0)
@@ -273,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     options = Options(wait_s=args.wait_s, probe_interval_s=args.probe_interval_s,
                       probes=not args.no_probes, heights=not args.no_height, keep=args.keep,
                       accept_if=json.loads(args.accept_if), range_scans=args.range_scans,
-                      job_timeout_s=args.job_timeout_s, depth=not args.no_depth,
+                      job_timeout_s=args.job_timeout_s,
                       height_sigma_m=layout["height_sigma_m"])
     episodes: dict[str, Any] = {}
     pooled: list[tuple[Samples, dict[str, dict[str, Any]]]] = []

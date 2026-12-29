@@ -21,8 +21,8 @@ test('what disables a write: no answer, a missing group, the inference server', 
     assert.equal(writeOff(w, health('ready', [])).key, 'off_group');
   }
   assert.equal(writeOff('update', health('degraded')), null);
-  for (const s of ['down', 'starting']) assert.deepEqual(writeOff('update', health(s)), { key: 'off_inference', vars: { state: s } });
-  for (const w of ['remove', 'locate']) assert.equal(writeOff(w, health('down')), null, w); // they run no model
+  for (const s of ['down', 'starting']) for (const w of ['update', 'check', 'locate']) assert.deepEqual(writeOff(w, health(s)), { key: 'off_inference', vars: { state: s } });
+  for (const w of ['remove', 'cancel']) assert.equal(writeOff(w, health('down')), null, w); // they run no model
   assert.equal(writeOff('check', health('ready', ['O1', 'O3'])).vars.group, 'O10');
 });
 
@@ -172,7 +172,7 @@ test('what to try comes from the reasons and the failed checks, the most general
   assert.deepEqual(adviceKeys([], ['rotation_inconsistent']), ['camera']);
   assert.deepEqual(adviceKeys([input(null, 'registered')]), []);
   assert.deepEqual(adviceKeys([input('rotation_inconsistent')]), ['camera']);
-  for (const r of ['too_close', 'duplicate', 'unusable_image', 'depth_inconsistent']) {
+  for (const r of ['too_close', 'duplicate', 'unusable_image']) {
     const [key] = adviceKeys([input(r)]);
     assert.ok(texts.advice[key], r);
   }
@@ -202,7 +202,7 @@ test('the check tells the counts, whether it would be accepted, and each image i
   for (const f of unsure.frames) f.prediction_uncertain = true;
   unsure.frames[1].predicted_reason = 'rotation_inconsistent';
   const may = checkSummary(texts, unsure, { isNew: true });
-  assert.match(may.uncertain, /uncertain prediction: 2\. .*full pose check may change whether the update is accepted/);
+  assert.match(may.uncertain, /uncertain prediction: 2\. .*update may end otherwise/);
   assert.deepEqual(may.rows.map((r) => r.text), ['Will be placed in the map (uncertain)', `Will be rejected: ${texts.predicted_reason.rotation_inconsistent} (uncertain)`]);
 });
 
@@ -239,7 +239,7 @@ test('the write function sends the writes of §12 and the locate of §13 alone a
   stop.abort();
   await assert.rejects(cut, { name: 'AbortError' });
   await assert.rejects(send(...writes.check('m'), { request: () => hung, signal: stop.signal }), { name: 'AbortError' });
-  for (const [m, p] of [['POST', '/api/maps/m/revert'], ['POST', '/api/frames/analyse'], ['DELETE', '/api/maps/m/versions'], ['GET', '/api/maps'], ['PUT', '/api/maps/m']]) {
+  for (const [m, p] of [['POST', '/api/frames/analyse'], ['GET', '/api/maps'], ['PUT', '/api/maps/m']]) {
     assert.equal(isWrite(m, p), false, p);
     await assert.rejects(send(m, p, { request: () => assert.fail('sent') }), /never sends/);
   }

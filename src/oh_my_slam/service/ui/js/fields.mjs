@@ -12,7 +12,7 @@ export const SIGMA_OF = {
   floor_z_m: 'floor_sigma_m',
   height_above_floor_m: 'height_sigma_m',
   scale_source: 'scale_sigma_rel',
-  // oms/2.20: a support surface's and a passage's (ui.md §6)
+  // a support surface's and a passage's (ui.md §6)
   height_m: 'sigma_height_m',
   polygon_m: 'sigma_polygon_m',
   width_m: 'sigma_width_m',
@@ -171,17 +171,15 @@ export function frameLine(texts, input, quality = null) {
   return parts.join(' ');
 }
 
-// What a frame contributes to the map (map.md §3 "What a frame contributes", api.md §4), as a
-// key of the texts file's `contribution`; null for a status the console does not know.
-// * registered or provisional: its content, unless the floor check did not judge it or the job's
-//   quality report lists it as excluded from content (height_inconsistent, floor_inconsistent,
-//   map.md §4);
+// What a frame contributes to the map (map.md §2 "Content withheld", api.md §4), as a key of the
+// texts file's `contribution`; null for a status the console does not know.
+// * registered or provisional: its content, unless its detail is floor_not_judged or the job's
+//   quality report lists it under height_inconsistent;
 // * rejected: nothing.
 export function contribution(input, quality = null) {
   const { name, status, detail } = input || {};
   if (status === 'registered' || status === 'provisional') {
-    const excluded = ['height_inconsistent', 'floor_inconsistent'].some((k) => listOf(quality, k).includes(name));
-    return detail === 'floor_not_judged' || excluded ? 'content_withheld' : status;
+    return detail === 'floor_not_judged' || listOf(quality, 'height_inconsistent').includes(name) ? 'content_withheld' : status;
   }
   return status === 'rejected' ? 'rejected' : null;
 }
@@ -317,8 +315,7 @@ export function jobEnded(body, readError = null) {
 // The quality report of a job (ui.md §7, map.md §4): `head` the rows of accepted and
 // failed_checks (each check followed by its plain words); `fields` every other field, numbers
 // with their units, the known ones in the schema's order and then any field this console does
-// not know; `tables` its lists, each {name, head, rows} of texts (rows empty for an empty list).
-export const QUALITY_LISTS = ['rotation_pairs', 'depth_pairs', 'suspect_keyframes', 'height_inconsistent', 'floor_inconsistent'];
+// not know; `withheld` the frame names of height_inconsistent, null when the report has no such list.
 export const QUALITY_FIELDS = ['gauge_shift', 'max_displacement_m', 'max_displacement_deg', 'previous_residuals',
   'rejected_share', 'low_confidence_share', 'scale_check'];
 export function qualityReport(q, texts) {
@@ -327,20 +324,8 @@ export function qualityReport(q, texts) {
     accepted: (v) => String(v),
     failed_checks: (v) => (Array.isArray(v) && v.length ? v.map((c) => `${c}: ${words(texts, 'failed_checks', c)}`).join(' ') : 'none'),
   }).filter((r) => r.known);
-  const fields = rows(q, QUALITY_FIELDS, ['accepted', 'failed_checks', ...QUALITY_LISTS], over);
-  const tables = [];
-  for (const name of QUALITY_LISTS) {
-    const v = q[name];
-    if (!Array.isArray(v)) continue;
-    const records = v.every((x) => x !== null && typeof x === 'object' && !Array.isArray(x));
-    const keys = records ? [...new Set(v.flatMap((x) => Object.keys(x)))] : ['name'];
-    tables.push({
-      name,
-      head: keys,
-      rows: v.map((x) => (records ? keys.map((k) => nested(k, x[k])) : [nested(name, x)])),
-    });
-  }
-  return { head, fields, tables };
+  const fields = rows(q, QUALITY_FIELDS, ['accepted', 'failed_checks', 'height_inconsistent'], over);
+  return { head, fields, withheld: has(q, 'height_inconsistent') ? listOf(q, 'height_inconsistent') : null };
 }
 
 // -- the map picker (ui.md §3 "Map picker")

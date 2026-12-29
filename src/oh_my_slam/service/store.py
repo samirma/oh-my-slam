@@ -9,11 +9,11 @@
 * ``<data>/oms/maps/<name>/places.txt`` — what clients wrote on it, no part of its state
   (``places``);
 * ``<data>/oms/states/<id>/`` — a state, whole and never changed once its map names it:
-  ``state.json`` (``schema``, its frames with their map-frame poses and sigmas, the similarity from the
-  mapper's internal frame (``anchor.Sim3``), the scale and its source, the cameras (``Camera``
-  bodies as sent) with their ignore masks' digests, the counts), ``objects.json`` (its object
-  records and surfaces), ``masks/<camera_id>.png``, ``mapper/`` (the mapper's map,
-  ``mapping.anchored``; an update works on a clone of it) and ``derived/`` (``derived``).
+  ``state.json`` (``schema``, its frames with their map-frame poses and sigmas, the scale and its
+  source, the cameras (``Camera`` bodies as sent) with their ignore masks' digests, the counts),
+  ``objects.json`` (its object records and surfaces), ``masks/<digest>.png`` (a camera id is no file
+  name), ``mapper/`` (the mapper's map, ``mapping.fused_map``; an update works on a clone of it) and
+  ``derived/`` (``derived``).
 
 A commit writes a new state's folder, then replaces ``map.json``: a service stopped at any point
 of it restarts with the old state or the new one, and deletes the folder no map names
@@ -53,27 +53,6 @@ NAME = re.compile(MAP_NAME)  # matched in full: ``$`` alone would take a final n
 ROOT = "oms"  # under --data, beside what the earlier tools keep there
 MAP, IDS = "map.json", "ids.json"  # a map's files
 STATE, OBJECTS, MASKS = "state.json", "objects.json", "masks"  # a state's
-
-# a state's frame row's key: a keyframe the floor check did not judge (``floor_not_judged``),
-# whose depth lifts no located frame (api.md §6; ``derived``)
-DEPTH_UNUSED = "depth_unused"
-
-
-def depth_unused(unjudged: bool) -> dict[str, bool]:
-    """A state's frame row's ``DEPTH_UNUSED`` entry: present only on such a frame."""
-    return {DEPTH_UNUSED: True} if unjudged else {}
-
-
-# a state's frame row's key: the relative sigma of a monocular keyframe's own depth scale (the
-# floor check's, ``Keyframe.own_scale_sigma``), which locate's reference scale takes in place of
-# the map's (api.md §6 "Reference scale"; ``derived``)
-OWN_SCALE_SIGMA = "depth_scale_sigma_rel"
-
-
-def own_scale_sigma(sigma: float | None) -> dict[str, float]:
-    """A state's frame row's ``OWN_SCALE_SIGMA`` entry: present only on such a frame."""
-    return {} if sigma is None else {OWN_SCALE_SIGMA: round(sigma, 5)}
-
 
 def cloud_box(xyz: NDArray[Any]) -> dict[str, list[float]]:
     """``MapSummary.bounds_m`` of a map whose cloud is ``xyz`` (N, 3); without points, the empty
@@ -142,9 +121,8 @@ class State:
 
     def mask(self, camera_id: str) -> bytes | None:
         """A camera's ignore mask (PNG), None without one."""
-        if self.mask_digest(camera_id) is None:
-            return None
-        return (self.dir / MASKS / f"{camera_id}.png").read_bytes()
+        digest = self.mask_digest(camera_id)
+        return None if digest is None else (self.dir / MASKS / f"{digest}.png").read_bytes()
 
     @property
     def mapper(self) -> Path:
@@ -359,8 +337,8 @@ class Store:
         old: dict[str, Any] = {} if base is None else base.record
         if base is not None and (base.dir / MASKS).exists():
             clone_tree(base.dir / MASKS, d / MASKS)
-        for cid, (_, data) in masks.items():
-            atomic_write_bytes(d / MASKS / f"{cid}.png", data)
+        for digest, data in masks.values():
+            atomic_write_bytes(d / MASKS / f"{digest}.png", data)
         mapper.rename(state.mapper)
         atomic_write_json(d / OBJECTS, objects)
         state.record = {

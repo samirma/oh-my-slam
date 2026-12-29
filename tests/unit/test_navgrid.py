@@ -8,24 +8,13 @@ import math
 import numpy as np
 import pytest
 
+from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import navgrid as ng
 from tests.synth import rooms
+from tests.synth.room import Room, look, render
 
 
-def test_pose_moved_and_ray_stride() -> None:
-    a = np.eye(4).reshape(-1).tolist()
-    b = np.eye(4)
-    b[0, 3] = 0.001
-    assert not ng.pose_moved(a, b.reshape(-1).tolist())
-    b[0, 3] = 0.01
-    assert ng.pose_moved(a, b.reshape(-1).tolist())
-    c = rooms.camera(0, 0, 0, 1.0, 0.0)
-    c[:3, 3] = 0
-    assert ng.pose_moved(a, c.reshape(-1).tolist()) is False or True  # rotation: compared below
-    r = np.eye(4)
-    r[:3, :3] = [[math.cos(0.01), -math.sin(0.01), 0], [math.sin(0.01), math.cos(0.01), 0],
-                 [0, 0, 1]]
-    assert ng.pose_moved(a, r.reshape(-1).tolist())
+def test_ray_stride() -> None:
     assert ng.ray_stride(270.0, 640, 480) == 3 and ng.ray_stride(100.0, 4000, 3000) >= 18
 
 
@@ -61,7 +50,7 @@ def test_integrate_skips_frames_with_nothing_to_add(monkeypatch: pytest.MonkeyPa
 
 def _door(x: float, y: float, oid: int = 1, yaw: float = 0.0, width: float = 0.8,
           thick: float = 0.04) -> dict[str, object]:
-    """A door object shaped as a leaf (map.md §5), as the derived meta lists it."""
+    """An object labelled door, as the derived meta lists it."""
     return {"id": oid, "centre_m": [x, y, 1.0], "size_m": [width, thick, 2.0], "yaw_deg": yaw}
 
 
@@ -167,12 +156,10 @@ def test_features_kinds_frontiers_and_small_parts() -> None:
     assert p.leaves == [] and p.leaf is None and p.narrow is None and p.frontier is None
     assert p.regions[1] is not None
     assert {fr.region for fr in f.frontiers} <= {0, 1, None}
-    f2 = ng.features(lay, doors=[p.centre])  # a door hint alone is no leaf
-    assert f2.passages[0].kind == "opening" and f2.passages[0].leaf is None
-    # a door object shaped as a leaf, swung into the gap, and one along the wall: a door with
+    # a door object, swung into the gap, and one along the wall: a door with
     # both leaves (no open leaf in this grid: their boxes' footprints), the larger first
-    f4 = ng.features(lay, leaves=[_door(3.95, 2.0, 7, width=0.4), _door(3.95, 1.62, 8),
-                                  _door(9.0, 9.0, 9)])
+    f4 = ng.features(lay, doors=[_door(3.95, 2.0, 7, width=0.4), _door(3.95, 1.62, 8),
+                                 _door(9.0, 9.0, 9)])
     (q,) = f4.passages
     assert q.kind == "door" and [lf["object_id"] for lf in q.leaves] == [8, 7]
     assert q.leaf == q.leaves[0] and not q.leaves[0]["intrudes"] and q.leaves[1]["intrudes"]
@@ -199,7 +186,7 @@ def test_features_kinds_frontiers_and_small_parts() -> None:
 
 
 def test_passage_sigmas_respect_the_jambs_covariance() -> None:
-    """map.md §6 (oms/2.20): a common shift of both jambs (the observers' pose) moves the centre
+    """map.md §6: a common shift of both jambs (the observers' pose) moves the centre
     and the jambs but cancels in the width; the scale's sigma widens the width by its share of
     it; the cell's discretisation is a floor; an unobserved jamb is looser."""
     jambs = (np.array([4.0, 1.5]), np.array([4.0, 2.4]))
@@ -216,11 +203,11 @@ def test_passage_sigmas_respect_the_jambs_covariance() -> None:
     c1, w1, j1 = ng.passage_sigmas(p, lay, 0.05, [], 0.0)
     assert j1 == pytest.approx(math.sqrt(2) * floor) and j0 > j1  # unobserved: a cell more
     assert w1 == pytest.approx(math.sqrt(2) * floor) and c1 == pytest.approx(floor)
-    near = ng.Observer(np.array([2.0, 2.0]), 0.3, ng.SENSOR_DEPTH_REL)
-    far = ng.Observer(np.array([40.0, 2.0]), 3.0, ng.MONO_DEPTH_REL)
+    near = ng.Observer(np.array([2.0, 2.0]), 0.3)
+    far = ng.Observer(np.array([40.0, 2.0]), 3.0)
     c2, w2, j2 = ng.passage_sigmas(p, lay, 0.05, [near, far], 0.0)  # the far one sees nothing
     assert j2 > math.sqrt(2) * 0.3 / math.sqrt(3) and c2 > w2 / 2  # the common part stays
-    assert w2 < 0.05  # ... and cancels in the width
+    assert w2 < 0.3 / math.sqrt(3) / 2  # ... and cancels in the width
     c3, w3, _ = ng.passage_sigmas(p, lay, 0.05, [far], 0.0)  # none near: every one counts
     assert c3 > c2
     _, w4, _ = ng.passage_sigmas(p, lay, 0.05, [near], 0.02)
@@ -450,7 +437,7 @@ def test_a_thin_open_leaf_seen_from_a_few_views_stays_occupied(thickness: float)
     door = [p for p in feat.passages if abs(p.centre[0] - 4.05) < 0.3]
     assert door and door[0].kind == "opening" and door[0].leaf is None  # no door object
     leaf = _door(4.5, y, 5, width=0.8, thick=thickness)
-    door = [p for p in ng.features(lay, leaves=[leaf]).passages if abs(p.centre[0] - 4.05) < 0.3]
+    door = [p for p in ng.features(lay, doors=[leaf]).passages if abs(p.centre[0] - 4.05) < 0.3]
     assert door and door[0].kind == "door" and door[0].leaf is not None
     assert door[0].leaf["object_id"] == 5 and not door[0].leaf["intrudes"]
 
@@ -497,10 +484,8 @@ def test_a_wide_double_doorway_with_both_leaves_open_into_the_room(height: float
     assert lay.state[lay.cell_of([3.5, 3.5])] == ng.UNKNOWN  # behind a leaf, inside a disc
     assert not ng.features(lay).passages
     doors = [(3.5, 1.02), (3.5, 2.98)]
-    hinted = ng.features(lay, doors=doors)  # door hints find the doorway; no leaf named
-    assert [(q.kind, q.leaves) for q in hinted.passages] == [("opening", [])]
-    feat = ng.features(lay, doors=doors, leaves=[_door(x, y, i, width=0.9) for i, (x, y) in
-                                                 enumerate(doors, start=1)])
+    feat = ng.features(lay, doors=[_door(x, y, i, width=0.9) for i, (x, y) in
+                                   enumerate(doors, start=1)])
     (p,) = feat.passages
     assert p.kind == "door" and len(feat.regions) == 2 and p.regions in ((0, 1), (1, 0))
     assert sorted(lf["object_id"] for lf in p.leaves) == [1, 2]
@@ -512,7 +497,7 @@ def test_a_wide_double_doorway_with_both_leaves_open_into_the_room(height: float
                for leaf, y in zip(sorted(p.leaves, key=lambda f: f["polygon_m"][0][1]),
                                   (1.02, 2.98), strict=True))
     # one door object at the gap's centre finds it too
-    (q,) = ng.features(lay, doors=[(4.05, 2.0)]).passages
+    (q,) = ng.features(lay, doors=[_door(4.05, 2.0, 1)]).passages
     assert float(np.linalg.norm(q.centre - p.centre)) < 1e-6
 
 
@@ -566,7 +551,7 @@ def test_an_open_leaf_without_a_door_object_is_no_leaf() -> None:
     (p,) = ng.features(lay).passages
     assert p.kind == "opening" and p.leaves == []
     # named by a door object near it: the leaf the grid shows, with the object's id
-    (q,) = ng.features(lay, leaves=[_door(4.0, 2.45, 3)]).passages
+    (q,) = ng.features(lay, doors=[_door(4.0, 2.45, 3)]).passages
     assert q.kind == "door" and q.leaves[0]["object_id"] == 3
     assert q.leaves[0] == {**ng._leaves(st, lay, *q.jambs)[0], "object_id": 3}
 
@@ -613,7 +598,8 @@ def _doorway(cell: float = 0.05) -> np.ndarray:
     return st
 
 
-@pytest.mark.parametrize("doors", [[], [(3.0, 2.5)]])
+@pytest.mark.parametrize("doors", [[], [{"id": 1, "centre_m": [3.0, 2.5, 1.0],
+                                         "size_m": [0.9, 0.05, 2.0], "yaw_deg": 90.0}]])
 def test_a_doorway_whose_jamb_grows_a_blob_and_specks_stays_a_passage(doors: list) -> None:
     """A later update sees a blob grown on the lower jamb into room B, and one-cell specks of
     depth noise in the gap: the chords that end on specks, or leave free space beside them, are
@@ -628,7 +614,7 @@ def test_a_doorway_whose_jamb_grows_a_blob_and_specks_stays_a_passage(doors: lis
     f = ng.features(_grid(st, 0.05), 0.15, doors)
     assert sorted(round(r.area_m2) for r in f.regions) == [13, 14]
     (q,) = f.passages
-    assert set(q.regions) == {0, 1} and q.kind == "opening"
+    assert set(q.regions) == {0, 1} and q.kind == ("door" if doors else "opening")
     assert 0.7 <= q.width <= 0.9 and 2.95 <= q.centre[0] <= 3.25 and 1.75 <= q.centre[1] <= 3.25
 
 
@@ -693,7 +679,7 @@ def test_a_door_whose_chords_cut_nothing_alone_keeps_the_rules_pick() -> None:
     before: two passages, two regions."""
     st = _doorway()
     st[75:85, 59:61] = ng.FREE
-    f = ng.features(_grid(st, 0.05), 0.15, [(3.0, 2.5)])
+    f = ng.features(_grid(st, 0.05), 0.15, [_door(3.0, 2.5, 1)])
     assert len(f.regions) == 2 and len(f.passages) == 2
 
 
@@ -791,3 +777,166 @@ def test_an_empty_volume_has_empty_layers() -> None:
     lay = ng.layers(ng.Volume(), 0.0, 0.05, 1.8)
     assert lay.state.shape == lay.height.shape == (0, 0) and lay.top is not None
     assert lay.top.shape == (0, 0)
+
+
+def test_a_tiny_depth_grid_has_no_normals_and_the_floor_falls_back_on_layers() -> None:
+    T = rooms.camera(2.0, 2.0, 1.0, 0.0, -30.0)
+    K = np.array([[2.0, 0.0, 1.5], [0.0, 2.0, 1.0], [0.0, 0.0, 1.0]])
+    d = np.full((2, 3), 2.0, np.float32)  # two rows: no room for the normals' stencil
+    v = ng.Volume()
+    assert v.integrate("a", d, K, T, d > 0)
+    assert v.flat_z.sum() == 0  # no flat test on so few points
+    full = ng.Volume()
+    d2 = rooms.two_rooms().depth(T)
+    full.integrate("b", d2, rooms.K640, T, d2 > 0)
+    assert full.flat_z.sum() > 0
+    # nothing flat below -5 m: the layers of flat hits decide
+    assert full.estimate_floor(-5.0) == pytest.approx(-0.025, abs=0.03)
+
+
+def _lay(state: np.ndarray, top: bool) -> ng.Layers:
+    R, C = state.shape
+    return ng.Layers(np.zeros(2), 0.1, state.astype(np.uint8), np.ones((R, C), np.uint16),
+                     np.full((R, C), np.nan, np.float32), np.zeros((R, C), np.uint8),
+                     np.where(state == 2, 1.0, np.nan).astype(np.float32) if top else None)
+
+
+def test_walls_grow_without_band_tops() -> None:
+    st = np.ones((20, 30), np.uint8)
+    st[10, 2:28] = 2  # a 2.6 m wall
+    st[3, 3] = 2  # a leg: not a wall
+    out = ng.inflate_walls(_lay(st, top=False))
+    assert out.top is None and out.state[9, 10] == 2 and out.state[11, 10] == 2
+    assert out.state[2, 3] == 1
+    withtop = ng.inflate_walls(_lay(st, top=True))
+    assert withtop.top is not None and withtop.top[9, 10] == pytest.approx(1.0)
+
+
+def test_a_door_object_finds_the_gap_of_a_wall_seen_partly() -> None:
+    st = np.zeros((40, 70), np.uint8)
+    st[5:35, 2:34] = 1
+    st[5:35, 36:68] = 1
+    st[18:35, 34:36] = 2  # the wall below the gap goes on
+    st[7:9, 34:36] = 2  # above it only a 0.2 m stub: no walled chord
+    st[9:18, 34:36] = 1  # the gap, 0.9 m
+    lay = _lay(st, top=False)
+    plain = ng.features(lay)
+    assert not plain.passages
+    door = _door(3.5, 1.35, 1)
+    f = ng.features(lay, doors=[door, _door(20.0, 20.0, 2)])  # the second: off the free space
+    (p,) = f.passages
+    assert p.kind == "door" and p.leaves[0]["object_id"] == 1 and abs(p.centre[1] - 1.35) < 0.1 and 0.8 <= p.width <= 1.1
+    again = ng.features(lay, doors=[door, door])  # a door already given its chord
+    assert len(again.passages) == 1
+
+
+def _wall_view(d: float, size: int = 64) -> np.ndarray:
+    return np.full((size, size), d, np.float64)
+
+
+KG = np.array([[64.0, 0.0, 32.0], [0.0, 64.0, 32.0], [0.0, 0.0, 1.0]])
+FORWARD = rooms.camera(0.0, 0.0, 1.0, 0.0, 0.0)  # at 1 m, looking along x
+
+
+def _cell(v: ng.Volume, x: float) -> tuple[int, int, int]:
+    flat, inside = v._index(np.array([[x, 0.02, 1.02]]))
+    assert inside.all()
+    k, j, i = np.unravel_index(flat[0], v.shape)
+    return int(k), int(j), int(i)
+
+
+def test_a_surface_a_later_view_sees_through_is_gone() -> None:
+    v = ng.Volume()
+    for i in range(5):  # five views of a panel 1 m away, then one that sees 2.5 m past it
+        assert v.integrate(f"a{i}", _wall_view(1.0), KG, FORWARD)
+    c = _cell(v, 1.02)
+    assert v.hit[c] > 0
+    n = v.hit[c]
+    # within the tolerance (depth noise and pose sigma): no change, the evidence stays
+    assert v.integrate("near", _wall_view(1.25), KG, FORWARD, sigma_pos_m=0.05)
+    assert v.hit[c] == n
+    assert v.integrate("b", _wall_view(2.5), KG, FORWARD)
+    c = _cell(v, 1.02)  # the volume grew
+    assert v.hit[c] == 0 and v.flat[c] == 0
+    assert v.free[c[0] - 1:c[0] + 2, c[1] - 1:c[1] + 2, c[2]].any()
+    assert v.hit[_cell(v, 2.52)] > 0
+    assert v.hit_dz[_cell(v, 1.02)] == 0.0
+
+
+def test_a_surface_in_what_earlier_views_saw_free_stands() -> None:
+    v = ng.Volume()
+    for i in range(4 * ng.MAX_WEIGHT + 1):
+        assert v.integrate(f"a{i}", _wall_view(3.0), KG, FORWARD)
+    c = _cell(v, 1.02)
+    assert v.free[c] > 4 * ng.MAX_WEIGHT  # one view's hits alone would stay outvoted
+    assert v.integrate("b", _wall_view(1.0), KG, FORWARD)
+    assert v.hit[c] > 0 and v.free[c] == 0
+    # one that measures the wall again a little nearer agrees with it: nothing is removed
+    far = _cell(v, 2.72)
+    was = v.free[far]
+    assert was > 0
+    assert v.integrate("c", _wall_view(2.7), KG, FORWARD)
+    assert v.free[far] >= was
+
+
+def test_one_view_s_surface_does_not_take_the_place_a_camera_stood() -> None:
+    stand = ng.Stand(FORWARD, np.asarray(KG), 64, 48)
+    where = ng.stood_places([stand], math.inf)
+    assert where.shape == (1, 3) and where[0, 2] == ng.VOXEL_M  # no floor: its own cell
+    assert ng.stood_places([], 0.0).shape == (0, 3)
+    low = ng.stood_places([stand], float(FORWARD[2, 3]) - 0.6)
+    assert low[0, 2] == pytest.approx(ng.blind_radius(stand, float(FORWARD[2, 3]) - 0.6))
+    for stood, kept in ((None, False), (np.array([[1.02, 0.0, 0.3]]), True),
+                        (np.array([[5.0, 0.0, 0.3]]), False)):
+        v = ng.Volume()
+        for i in range(4 * ng.MAX_WEIGHT + 1):
+            assert v.integrate(f"a{i}", _wall_view(3.0), KG, FORWARD, stood=stood)
+        c = _cell(v, 1.02)
+        was = v.free[c]
+        assert v.integrate("b", _wall_view(1.0), KG, FORWARD, stood=stood)
+        assert v.hit[c] > 0 and v.free[c] == (was if kept else 0)
+
+
+K_FLOOR = Intrinsics(160.0, 160.0, 160.0, 120.0, 320, 240)
+
+
+def _near_occupied(lay: ng.Layers, r: float = 2.0) -> int:
+    """Occupied cells within ``r`` of the origin (the room's walls lie 2.4 m away or more)."""
+    R, C = lay.shape
+    yy, xx = np.mgrid[0:R, 0:C]
+    d = np.hypot(lay.origin[0] + (xx + 0.5) * lay.cell, lay.origin[1] + (yy + 0.5) * lay.cell)
+    return int(((lay.state == ng.OCCUPIED) & (d <= r)).sum())
+
+
+def _floor_volume(dz: float, floor_z: float) -> ng.Layers:
+    """A flat floor at ``dz`` (ray-cast) seen by a camera turning in place at 0.34 m, the grid's
+    floor at ``floor_z`` with a 0.01 m sigma."""
+    room = Room(half=(2.6, 2.4), boxes=[])
+    vol = ng.Volume()
+    for yaw in range(0, 360, 30):
+        T = look(float(yaw), (0.0, 0.0, 0.34 - dz), -20.0)
+        _, z = render(room, T, K_FLOOR, supersample=1)
+        T[2, 3] += dz  # the floor seen dz higher
+        vol.integrate(f"y{yaw}", z, K_FLOOR.K(), T)
+    return ng.layers(vol, floor_z, 0.05, 1.8, 0.01)
+
+
+def test_the_floor_band_tests_the_surface_height_not_the_voxel_centre() -> None:
+    """map.md §6 Floor band: a floor surface 0.055 m up lies inside the 0.06 m band
+    wherever the floor falls on the voxel lattice; one 0.07 m up lies outside it."""
+    assert _near_occupied(_floor_volume(0.055, 0.0)) == 0
+    for f in (0.02, -0.02):
+        assert _near_occupied(_floor_volume(0.055 + f, f)) == 0
+    assert _near_occupied(_floor_volume(0.075, 0.0)) > 100
+
+
+def test_surface_heights_survive_storage() -> None:
+    room = Room(half=(2.6, 2.4), boxes=[])
+    T = look(0.0, (0.0, 0.0, 0.34), -20.0)
+    _, z = render(room, T, K_FLOOR, supersample=1)
+    v = ng.Volume()
+    v.integrate("a", z, K_FLOOR.K(), T)
+    w = ng.Volume.from_bytes(v.to_bytes())
+    assert np.allclose(w.surface_z(), v.surface_z())
+    floor = v.surface_z()[(v.hit > 0) & (v.flat.astype(int) * 2 >= v.hit)]
+    assert np.abs(floor[np.abs(floor) < 0.05]).max() < 0.012  # the hits' height: the floor's

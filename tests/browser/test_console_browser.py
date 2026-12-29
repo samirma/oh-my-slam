@@ -13,7 +13,7 @@ footprint the bird's-eye image draws, within 2 px; an object label that holds ma
 text; a viewing session's requests are all ``GET`` of the console's files and of the reads of ui.md
 §9, within its reference session; every control is reached with the keyboard; a link to a map of
 500 keyframes has its plan view drawn with objects within 3 s of the navigation's start (ui.md §10
-"Time to first view"); and the operator's writes (ui.md §12): a map created from files, extended
+"Time to a first view"); and the operator's writes (ui.md §12): a map created from files, extended
 and deleted, a queued job cancelled, the dialogs' focus.
 
 Through Playwright (Edge, else Chrome, else its own Chromium); skipped when it or a browser is
@@ -22,6 +22,7 @@ missing. The server listens on an ephemeral port of the loopback (never a fixed 
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import io
 import itertools
@@ -53,6 +54,7 @@ from tests.fakes.service import (
     CAMERA,
     FakeBackend,
     FakeInference,
+    listed_objects,
     multipart,
     placed_at_truth,
     pose,
@@ -94,21 +96,6 @@ def objects(backend: FakeBackend) -> None:
         np.concatenate([np.zeros(4000), np.full(300, 3)]).astype(np.uint32))
     backend.objects = [{"id": 3, "label": LABEL, "center": [1.0, 1.0, 0.5],
                         "size": [2.4, 1.6, 0.8], "score": 0.8}]
-
-
-def listed_objects(mp: pytest.MonkeyPatch, backend: FakeBackend) -> None:
-    """Every commit lists ``backend.objects``: the images show none to detect."""
-    from oh_my_slam.mapping.anchored_objects import ObjectMap
-
-    def records(self: ObjectMap) -> dict[str, Any]:
-        return {"surfaces": [], "objects": [
-            {"id": o["id"], "label": o["label"], "detected_as": [], "score": o["score"],
-             "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
-             "extent_seen": 1.0, "mean_rgb": [200, 40, 40], "detection_votes": [],
-             "state": "confirmed", "moved_from_m": None, "supported_by": None, "inside_of": None, "seen_from": []}
-            for o in backend.objects]}
-
-    mp.setattr(ObjectMap, "records", records)
 
 
 class Site:
@@ -181,7 +168,8 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run, derived=derived)
+                      version="test", dry_run=updater.dry_run, derived=derived,
+                      backend=backend)
     app = create_app(service)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))  # an ephemeral port
@@ -189,7 +177,7 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     with pytest.MonkeyPatch.context() as mp, TestClient(app) as http:
-        placed_at_truth(mp)  # these random textures share no feature
+        placed_at_truth(mp, backend)
         listed_objects(mp, backend)
         s = Site(http, backend, store, f"http://127.0.0.1:{port}", jobs)
         build(s)
@@ -754,22 +742,22 @@ def test_several_images_located_each_show_their_camera_or_their_reason(
 def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         site: Site, page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
-    infer = site.backend.infer  # the monocular depth its registration waits for
+    views = site.backend.views
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         release.wait(60)
-        return infer(*args, **kwargs)
+        return views(*args, **kwargs)
 
-    monkeypatch.setattr(site.backend, "infer", slow)
-    images = {"first.jpg": site.shots["loft", "loft-c"], "query.jpg": site.shots["loft", "loft-b"]}
-    # the double turns the images 2.5 degrees from where the map locates them, which tells the job's
-    # poses from the located ones: beyond a pose duplicate (api.md §4), within the rotation limits
-    # (map.md §4)
-    turn = pose(2.5, 0, 0)[:3, :3] @ pose(0, 0, 0)[:3, :3].T
-    for image in images.values():
-        T = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
-        T[:3, :3] = turn @ T[:3, :3]
-        site.backend.add(image, T)
+    # the model finds the images 2.5 degrees apart for the locate and for the job, which tells the
+    # job's poses from the located ones
+    locates = copy.copy(site.backend)
+    locates.truth = dict(site.backend.truth)
+    images = {n: next(site.images) for n in ("first.jpg", "query.jpg")}
+    for image, yaw in zip(images.values(), (30, 50), strict=True):
+        site.backend.add(image, pose(yaw + 2.5, 0.5, 0.2))
+        locates.add(image, pose(yaw, 0.5, 0.2))
+    monkeypatch.setattr(site.backend, "interactive", lambda: locates)
+    monkeypatch.setattr(site.backend, "views", slow)
     before = site.updated_at("loft")
     pg = page.open(f"{site.url}/ui/" + frag(map="loft", view="plan"))
     try:
@@ -841,7 +829,7 @@ def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
 
 # apart from each other, and from the map's origin, whose axes are drawn over a camera: tilted,
 # straight down, level
-THREE = [pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90), pose(150, 3.4, 2.2)]
+THREE = [pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90), pose(150, 3.4, 1.6)]
 # two cameras, each turning on the spot, their images alternating
 TURN = [T for i in range(6)
         for T in (pose(30 + 60 * i, 0.8, 2.4), pose(150 + 60 * i, 3.2, 1.8, tilt_deg=30))]
@@ -1141,7 +1129,7 @@ def test_a_session_stays_within_the_reference_session(site: Site, page: Page) ->
 
 def test_the_first_view_of_a_house_sized_map_is_drawn_within_3_s(
         big_house: Site, page: Page) -> None:
-    """ui.md §10 "Time to first view" (§11 "In a browser"): from the navigation's start to the
+    """ui.md §10 "Time to a first view" (§11 "In a browser"): from the navigation's start to the
     plan view drawn with its objects, on a link to a map of 500 keyframes. The time
     is the page's own clock (``performance.now()``, from the navigation's start) when the plan
     has drawn them; the poll that reads it can only make it later."""
@@ -1185,11 +1173,7 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
     files = []
     for k in range(3):
         p = tmp_path / f"shot{k + 1}.jpg"
-        # side by side before the flat 2 m the depth model sees: MapAnything's poses are confirmed
-        T = pose(0, 0, 0.2 * k)
-        image = site.backend.add(textured(5000 + k), T)
-        site.backend.mv_add(image, T)
-        p.write_bytes(image)
+        p.write_bytes(site.backend.add(next(site.images), pose(0, 0, 0.2 * k)))
         files.append(str(p))
     pg = page.open(f"{site.url}/ui/")
     # enabled in the page's HTML too, before the script listens to it
@@ -1234,16 +1218,16 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
 def test_a_running_job_is_cancelled_from_the_page(site: Site, page: Page,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
-    infer = site.backend.infer  # the monocular depth its registration waits for
+    detect = site.backend.detect  # the job waits for its objects; a locate asks for none
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         release.wait(30)
-        return infer(*args, **kwargs)
+        return detect(*args, **kwargs)
 
-    monkeypatch.setattr(site.backend, "infer", slow)
+    monkeypatch.setattr(site.backend, "detect", slow)
     data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": [
         {"name": "z0", "image": "z", "camera_id": "cam"}]},
-        {"z": site.backend.add(textured(6000), POSES[0])})
+        {"z": site.backend.add(next(site.images), POSES[0])})
     job = site.http.post("/api/maps/stopped/updates", content=data,
                          headers={"content-type": ctype}).json()["job_id"]
     try:

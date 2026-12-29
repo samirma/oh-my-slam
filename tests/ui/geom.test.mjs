@@ -1,4 +1,4 @@
-// ui.md §11 "Logic": what the console computes from a body (geom.mjs), with Node's runner.
+// ui.md §11: what the console computes from a body (geom.mjs), with Node's runner.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

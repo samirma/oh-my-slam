@@ -126,3 +126,9 @@ def commits(job: dict[str, Any], before: tuple[str, str] | None,
     return {"contract.updated_at_increases": after is not None and after[0] == at
             and (before is None or at > before[0])}
 
+
+def one_entry_each(names: list[str], entries: list[dict[str, Any]]) -> bool:
+    """evaluation.md "Contracts": one entry per image sent, in request order, with a pose when,
+    and only when, it is not rejected."""
+    return [e["name"] for e in entries] == names and all(
+        (e["T_map_cam"] is None) == (e["status"] == "rejected") for e in entries)

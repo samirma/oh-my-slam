@@ -67,7 +67,7 @@ class Frame:
     truth: Arr | None = None  # T_world_cam
     truth_source: str = ""
     height_m: float | None = None
-    # v2 layout: the sidecar's depth image and height sigma
+    # v2 layout: the sidecar's depth image (sent with analyses only) and height sigma
     depth_path: Path | None = None
     height_sigma_m: float | None = None
 

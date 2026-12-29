@@ -1,5 +1,5 @@
 """MoGe-2 (ViT-L, the checkpoint with a normal head, which is not loaded): metric point map,
-depth, validity mask, intrinsics, plus a global DINOv2 class-token descriptor for retrieval."""
+depth, validity mask and intrinsics."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ class MoGeGeometry:
         self.model: Any = None
         self.device = "cpu"
         self.fp16 = False
-        self._cls: Any = None
         self.precision = "fp32"
 
     def load(self, device: str) -> None:
@@ -53,16 +52,6 @@ class MoGeGeometry:
             model.enable_pytorch_native_sdpa()
         self.fp16 = _use_fp16(device)
         self.precision = "fp16-autocast" if self.fp16 else "fp32"
-        encoder = model.encoder
-        original = encoder.forward
-
-        def forward_capture(*args: Any, **kwargs: Any) -> Any:
-            out = original(*args, **kwargs)
-            if isinstance(out, tuple) and len(out) == 2:
-                self._cls = out[1]
-            return out
-
-        encoder.forward = forward_capture
         self.model = model
 
     def warmup(self) -> None:
@@ -70,25 +59,18 @@ class MoGeGeometry:
 
         img = torch.rand(3, 256, 320, device=self.device)
         self.model.infer(img, num_tokens=1200, use_fp16=self.fp16)
-        self._cls = None
 
     def infer_array(self, rgb: np.ndarray, fov_x_deg: float | None, num_tokens: int,
                     fp16: bool | None = None) -> dict[str, Any]:
-        """Depth, mask and intrinsics (and the descriptor) for an RGB uint8 array."""
+        """Depth, mask and intrinsics for an RGB uint8 array."""
         import torch
 
         use_fp16 = self.fp16 if fp16 is None else fp16
         t = torch.from_numpy(np.ascontiguousarray(rgb)).to(self.device)
         t = t.permute(2, 0, 1).float().div_(255.0)
         out = self.model.infer(t, num_tokens=num_tokens, fov_x=fov_x_deg, use_fp16=use_fp16)
-        result = {k: out[k].detach().float().cpu().numpy()
-                  for k in ("depth", "mask", "intrinsics") if k in out}
-        if self._cls is not None:
-            cls = self._cls.detach().float()
-            cls = torch.nn.functional.normalize(cls.reshape(cls.shape[0], -1), dim=-1)
-            result["descriptor"] = cls[0].cpu().numpy()
-        self._cls = None
-        return result
+        return {k: out[k].detach().float().cpu().numpy()
+                for k in ("depth", "mask", "intrinsics") if k in out}
 
     def run(self, req: GeometryRequest) -> dict[str, Any]:
         rgb = load_rgb(Path(req.image_path), max_side=req.max_side)
@@ -108,9 +90,6 @@ class MoGeGeometry:
         out_dir.mkdir(parents=True, exist_ok=True)
         atomic_save_npy(out_dir / "depth.npy", depth)
         atomic_save_npy(out_dir / "mask.npy", valid.astype(np.uint8))
-        descriptor = None
-        if req.want_descriptor and "descriptor" in out:
-            descriptor = [float(v) for v in out["descriptor"]]
         return {
             "width": w,
             "height": h,
@@ -120,6 +99,5 @@ class MoGeGeometry:
             "fov_x_deg": math.degrees(2 * math.atan(w / (2 * fx))),
             "depth_path": str(out_dir / "depth.npy"),
             "mask_path": str(out_dir / "mask.npy"),
-            "descriptor": descriptor,
             "timings": {},
         }

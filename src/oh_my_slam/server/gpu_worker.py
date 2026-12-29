@@ -3,7 +3,7 @@
 PyTorch's MPS backend aborts the process when two threads touch the device (pytorch#197805), so
 every model operation — loading, ``.to()``, forward passes, read-back and cache clearing — runs on
 this one thread. Requests queue up to ``max_queue``; beyond that :class:`QueueFullError` (HTTP 503).
-The queue is a priority queue (inference.md, single worker): a job submitted with
+The queue is a priority queue (inference.md, Health: the lanes): a job submitted with
 ``INTERACTIVE`` priority (locate, dry runs, frame analysis) runs before every ``BULK`` one (a
 job's fusion) still waiting, and jobs of one priority run in submission order.
 A job that fails has its traceback's frames (and those of the exceptions chained to it) cleared

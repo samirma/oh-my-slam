@@ -8,9 +8,9 @@ import pytest
 from oh_my_slam.core.geometry import angle_between_deg
 from oh_my_slam.core.types import Intrinsics, Pose
 from oh_my_slam.reconstruction.api import level_up, reconstruct_image
-from oh_my_slam.reconstruction.multiview import run_multiview
+from oh_my_slam.reconstruction.multiview import views
 from tests.fakes.client import FakeClient, FakeFrame
-from tests.synth.scene import default_room, look_at, render
+from tests.synth.scene import default_room, look_at, matrix, render
 
 K = Intrinsics(260.0, 260.0, 160.0, 120.0, 320, 240)
 
@@ -28,13 +28,12 @@ def scene(tmp_path: Path) -> tuple[FakeClient, Path, Pose]:
 
 def test_reconstruct_image_model_intrinsics_and_gravity(scene) -> None:  # type: ignore[no-untyped-def]
     client, img, pose = scene
-    f = reconstruct_image(img, client=client, want_descriptor=True)
+    f = reconstruct_image(img, client=client)
     assert f.intrinsics.source == "model" and f.intrinsics.fx == pytest.approx(260.0)
     assert f.depth.shape == (240, 320)
     assert f.gravity is not None and f.gravity.source == "geocalib+floor"
     true_up = pose.R.T @ np.array([0.0, 0.0, 1.0])
     assert angle_between_deg(f.gravity.up_cam, true_up) < 1.0
-    assert f.descriptor is not None
     assert client.calls["geometry"] == 1 and client.calls["gravity"] == 1
 
 
@@ -72,13 +71,15 @@ def test_work_dir_keeps_server_files(scene, tmp_path: Path) -> None:  # type: ig
     assert (work / "depth.npy").exists()
 
 
-def test_multiview_wrapper(scene, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+def test_views_gives_each_image_s_pose_lens_and_depth(scene, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     client, img, pose = scene
-    res, scale = run_multiview([img, img], tmp_path, intrinsics=[K, None], poses=[pose, None],
-                               client=client)
-    assert len(res) == 2 and scale == 1.0
-    np.testing.assert_allclose(res[0].pose.matrix(), pose.matrix(), atol=1e-9)
-    assert res[0].K.shape == (3, 3)
+    r = render(default_room(), other := look_at(np.array([2.0, 2.2, 1.5]), np.zeros(3)), K)
+    second = client.add(tmp_path / "b.png", r.rgb, FakeFrame(r.depth, K, np.zeros(3), pose=other))
+    a, b = views([img, second], tmp_path / "out", client)
+    np.testing.assert_allclose(a.T, np.eye(4), atol=1e-9)
+    np.testing.assert_allclose(matrix(pose) @ b.T, matrix(other), atol=1e-9)
+    np.testing.assert_allclose(b.before, b.T)
+    assert a.fx == K.fx and b.depth.shape == (240, 320) and b.depth.dtype == np.float32
 
 
 def test_the_service_reaches_the_client_through_the_owner_of_depth(

@@ -45,7 +45,7 @@ GIB = float(1 << 30)
 # (a request then has under a tenth of the cap for its own tensors), and from which a successful
 # job also releases the allocator's cache.
 NEAR_LIMIT = 0.9
-CANCEL_POLL_S = 0.5  # a queued LoopMap call's cancel (inference.md: once a second)
+CANCEL_POLL_S = 0.5  # a queued LoopMap call's cancel
 # CPU threads for the device-free part of the calls (``CpuFinish``): the mapper keeps two frames
 # in flight
 CPU_THREADS = 2
@@ -92,13 +92,18 @@ class ServerState:
     def _near_limit(mem: p.DeviceMemory | None) -> bool:
         return mem is not None and mem.allocated_gib >= NEAR_LIMIT * mem.limit_gib
 
+    def out_of_memory(self, exc: BaseException) -> bool:
+        """Whether a failure was for want of memory, then kept for ``/health``."""
+        found = is_out_of_memory(exc)
+        if found:
+            self.last_oom = f"{type(exc).__name__}: {exc}"
+        return found
+
     def after_job(self, exc: BaseException | None) -> None:
         """On the GPU thread after every job: records an out-of-memory failure, and on MPS frees
         what the job left (Python's cycles and the allocator's cache) after a failure or when the
         memory in use is near the cap, then measures the memory."""
-        self.last_job_oom = exc is not None and is_out_of_memory(exc)
-        if self.last_job_oom:
-            self.last_oom = f"{type(exc).__name__}: {exc}"
+        self.last_job_oom = exc is not None and self.out_of_memory(exc)
         if self.registry.device != "mps" or not self.memory_limit:
             return
         import torch
@@ -122,7 +127,7 @@ class ServerState:
         models = {
             key: p.ModelStatus(
                 name=getattr(a, "name", key),
-                loaded=reg.state[key].loaded,
+                loaded=reg.state[key].loaded and getattr(a, "running", True),
                 error=reg.state[key].error,
                 detail=reg.state[key].detail,
             )
@@ -180,7 +185,7 @@ def create_app(state: ServerState) -> FastAPI:
             return _error(400, type(exc).__name__, str(exc))
         except Exception as exc:
             log.exception("%s failed", key)
-            return _error(500, p.OUT_OF_MEMORY if is_out_of_memory(exc)
+            return _error(500, p.OUT_OF_MEMORY if state.out_of_memory(exc)
                           else type(exc).__name__, str(exc))
         return model.model_validate(result)
 

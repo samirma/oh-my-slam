@@ -58,21 +58,21 @@ function jobsApp(job) {
 test("a job's inputs: every field of an input status with its unit; its pose is nowhere in the panel", () => withDom(() => {
   const job = { schema: 'oms/4.0', job_id: 'j1', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
     inputs: [
-      { name: 'f1', status: 'registered', reason: null, detail: null, T_map_cam: T, sigma_pos_m: 0.0234, sigma_rot_deg: 0.24, inlier_floor_share: null, depth_scale: 1.01 },
-      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null, inlier_floor_share: null, min_distance_m: 0.3, scene_distance_m: 0.214 },
+      { name: 'f1', status: 'registered', reason: null, detail: null, T_map_cam: T, sigma_pos_m: 0.0234, sigma_rot_deg: 0.24 },
+      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null, min_distance_m: 0.3, scene_distance_m: 0.214 },
     ] };
   const app = jobsApp(job);
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
   renderJobs(app, view, side);
   const heads = side.all('th').map((t) => t.textContent);
-  for (const k of ['name', 'status', 'reason', 'detail', 'sigma_pos_m', 'sigma_rot_deg', 'inlier_floor_share', 'depth_scale', 'min_distance_m', 'scene_distance_m']) assert.ok(heads.includes(k), k);
+  for (const k of ['name', 'status', 'reason', 'detail', 'sigma_pos_m', 'sigma_rot_deg', 'min_distance_m', 'scene_distance_m']) assert.ok(heads.includes(k), k);
   assert.ok(!heads.includes('T_map_cam'));
   assert.ok(!rawOf(side, 'raw-job').includes('T_map_cam'));
   const text = side.textContent;
   for (const want of ['0.023 m', '0.2°', '0.30 m', '0.21 m']) assert.ok(text.includes(want), want);
   // a null one with what it means
-  for (const k of ['reason', 'sigma_pos_m', 'inlier_floor_share']) assert.ok(text.includes(`— (${texts.input_null[k]})`), k);
+  for (const k of ['reason', 'sigma_pos_m']) assert.ok(text.includes(`— (${texts.input_null[k]})`), k);
   assert.ok(text.includes(texts.contribution.rejected)); // the plain words of what it contributes
   job.focal_warnings = [{ camera_id: 'c1', stated_fx_px: 500, estimated_fx_px: 612.34, views: 9 }];
   renderJobs(app, view, side);
@@ -99,14 +99,14 @@ const at = (x) => [[1, 0, 0, x], ...T.slice(1)];
 
 test('the raw body of a job, whoever sent it, holds no camera pose, and the panel says so (ui.md §7)', () => withDom(() => {
   const job = { schema: 'oms/4.0', job_id: 'j2', map: 'm', state: 'committed', created_at: '2026-12-20T10:00:00Z',
-    inputs: [{ name: 'f1', status: 'registered', inliers: 41, T_map_cam: at(7.125) }, { name: 'f2', status: 'rejected', reason: 'blur', T_map_cam: null }] };
+    inputs: [{ name: 'f1', status: 'registered', sigma_pos_m: 0.041, T_map_cam: at(7.125) }, { name: 'f2', status: 'rejected', reason: 'blur', T_map_cam: null }] };
   const app = jobsApp(job);
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
   renderJobs(app, view, side);
   const raw = rawOf(side, 'raw-job');
   assert.ok(!raw.includes('T_map_cam') && !raw.includes('7.125'), raw);
-  assert.ok(raw.includes('"inliers": 41') && raw.includes('"f2"') && raw.includes('oms/4.0')); // the rest is as sent
+  assert.ok(raw.includes('"sigma_pos_m": 0.041') && raw.includes('"f2"') && raw.includes('oms/4.0')); // the rest is as sent
   assert.ok(side.textContent.includes(texts.write.job_poses_left_out));
   assert.deepEqual(job.inputs[0].T_map_cam, at(7.125)); // the body itself is untouched
   // a job that holds none is shown as it is, without the line

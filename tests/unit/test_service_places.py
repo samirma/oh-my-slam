@@ -36,7 +36,7 @@ def rec(centres: dict[str, tuple[float, float, float]]) -> dict[str, Any]:
         T[:3, 3] = c
         frames.append({"name": f"image {k}", "internal": k, "T_map_cam": T.tolist(),
                        "pose_state": "fused"})
-    return {"job_id": None, "scale_source": "depth",
+    return {"job_id": None, "scale_source": "camera_height",
             "scale_sigma_rel": 0.01, "objects": 0, "frames": frames, "floor_z_m": None,
             "floor_sigma_m": 0.02, "labels": [],
             "bounds_m": store_mod.cloud_box(np.zeros((0, 3)))}

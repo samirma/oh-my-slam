@@ -53,7 +53,6 @@ def test_smoke_geometry(client: InferenceClient, sample: Path, tmp_path: Path) -
     d = np.load(g.depth_path)
     assert d.shape == (g.height, g.width) and max(g.width, g.height) <= 1024
     assert np.isfinite(d).all() and (d > 0).mean() > 0.5
-    assert g.descriptor is not None and abs(np.linalg.norm(g.descriptor) - 1) < 1e-3
 
 
 def test_smoke_gravity(client: InferenceClient, sample: Path) -> None:

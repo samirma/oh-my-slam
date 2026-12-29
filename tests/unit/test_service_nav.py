@@ -32,12 +32,11 @@ from tests.fakes.service import (
     FakeBackend,
     FakeInference,
     commit,
+    listed_objects,
     multipart,
     placed_at_truth,
-    png16,
     recommit,
     sparse,
-    state,
     textured,
 )
 from tests.synth import rooms
@@ -96,10 +95,10 @@ class Nav:
 
 @pytest.fixture
 def nav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Nav]:
-    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
-    backend = FakeBackend()
+    backend = FakeBackend(focal=1.0)
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
@@ -107,7 +106,7 @@ def nav(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Nav]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", derived=derived)
+                      version="test", backend=backend, derived=derived)
     with TestClient(create_app(service)) as http:
         yield Nav(http, backend, service, monkeypatch)
     jobs.stop(timeout=10)
@@ -135,9 +134,9 @@ def scene_frames(nav: Nav, scene: rooms.Scene, poses: list[np.ndarray], start: i
     frames, files = [], {}
     for i, T in enumerate(poses, start=start):
         img = nav.backend.add(sparse(1000 + i), T)
-        depth = nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = scene.depth(T)
-        files.update({f"i{i}": img, f"d{i}": png16(np.round(depth * 1000))})
-        frames.append({"name": f"s{i}", "image": f"i{i}", "camera_id": "cam", "depth": f"d{i}"})
+        nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = scene.depth(T)
+        files[f"i{i}"] = img
+        frames.append({"name": f"s{i}", "image": f"i{i}", "camera_id": "cam"})
     return frames, files
 
 
@@ -155,7 +154,7 @@ def rooms_map(nav: Nav) -> Nav:
 def test_grid_finds_the_door_between_two_rooms_exactly(rooms_map: Nav) -> None:
     g = rooms_map.get("/api/maps/house/grid", "Grid")
     assert g["updated_at"] == updated_at(rooms_map, "house") and g["cell_m"] == 0.05 and g["z_band_m"] == [0.05, 1.8]
-    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.005) and g["scale_source"] == "depth"
+    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.005) and g["scale_source"] == "monocular"
     assert g["floor_sigma_m"] >= 0 and g["height_cap_m"] == 2.0  # no z_max asked: the default
     rows, cols = g["shape"]
     state = decode(g["layers"]["state"])
@@ -177,7 +176,7 @@ def test_grid_finds_the_door_between_two_rooms_exactly(rooms_map: Nav) -> None:
     floor = 0.05 / math.sqrt(12)
     assert p["sigma_jambs_m"] >= math.sqrt(2) * floor - 1e-4
     assert p["sigma_centre_m"] >= floor - 1e-4 and p["sigma_width_m"] >= math.sqrt(2) * floor - 1e-4
-    assert p["sigma_jambs_m"] < 0.5 and p["sigma_width_m"] < 0.5
+    assert p["sigma_jambs_m"] < 4.0 and p["sigma_width_m"] < 0.7  # its metres are 65 % unsure
     a, b = (next(r for r in g["regions"] if r["id"] == i) for i in p["regions"])
     ca = np.mean(a["polygon_m"], axis=0)
     cb = np.mean(b["polygon_m"], axis=0)
@@ -234,8 +233,10 @@ def test_overhangs_above_the_band_are_free_below_it(nav: Nav) -> None:
         "field"] == "height_cap_m"
 
 
-def test_an_open_leaf_is_reported_and_narrows_the_gap(nav: Nav) -> None:
+def test_an_open_leaf_is_reported_and_narrows_the_gap(
+        nav: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
     # the leaf's door object (map.md §5): the passage names it
+    listed_objects(monkeypatch, nav.backend)
     nav.backend.objects = [{"id": 4, "label": "door", "center": [4.5, 2.38, 1.0],
                                   "R": np.eye(3).tolist(), "size": [0.8, 0.04, 2.0]}]
     frames, files = scene_frames(nav, rooms.two_rooms(leaf=True), rooms.tour())
@@ -299,10 +300,35 @@ def test_object_regions_hook(rooms_map: Nav) -> None:
 # -- locate ----------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("label", "votes", "kind"), [
+    ("door", {}, "door"),
+    ("doorway", {}, "opening"),
+    ("glass door", {}, "opening"),
+    ("cabinet", {"cabinet": 0.5, "door": 0.4}, "door"),  # the client's label is chosen
+    ("door", {"door": 0.5, "gate": 0.4}, "opening")])  # ... and here it is another
+def test_the_objects_labelled_door_are_the_leaves_of_a_passage(
+        nav: Nav, monkeypatch: pytest.MonkeyPatch, label: str, votes: dict[str, float],
+        kind: str) -> None:
+    """map.md §6 ``leaves[]``, ``kind``: whatever the object's shape, by the label that the
+    objects read answers (map.md §5, Label choice)."""
+    listed_objects(monkeypatch, nav.backend)
+    nav.backend.objects = [{"id": 4, "label": label, "center": [4.05, 1.5, 0.3],
+                            "size": [0.5, 0.6, 0.6],
+                            "votes": [{"label": k, "share": v} for k, v in votes.items()]}]
+    frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour())
+    nav.update("t", frames, files, {"cam": CAM320})
+    asked = [k for k in votes if k != label]
+    recommit(nav.service.store, "t", lambda rec: rec.update(labels=asked))
+    (o,) = nav.get("/api/maps/t/objects", "Objects")["objects"]
+    assert (o["label"] == "door") == (kind == "door")
+    (p,) = nav.get("/api/maps/t/grid", "Grid")["passages"]
+    assert p["kind"] == kind and [x["object_id"] for x in p["leaves"]] == [4] * (kind == "door")
+
+
 @pytest.fixture
 def room_map(nav: Nav) -> tuple[Nav, Any, Any]:
     from oh_my_slam.core.types import Intrinsics
-    from tests.synth.scene import default_room, orbit_poses, render
+    from tests.synth.scene import default_room, matrix, orbit_poses, render
 
     K = Intrinsics(300.0, 300.0, 160.0, 120.0, 320, 240)
     room = default_room()
@@ -315,7 +341,7 @@ def room_map(nav: Nav) -> tuple[Nav, Any, Any]:
         r = render(room, P, K)
         buf = io.BytesIO()
         Image.fromarray(r.rgb).save(buf, format="JPEG", quality=95)  # the mapper gets it as is
-        img = nav.backend.add(buf.getvalue(), P.matrix())
+        img = nav.backend.add(buf.getvalue(), matrix(P))
         nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = r.depth
         files[f"k{i}"] = img
         frames.append({"name": f"k{i}", "image": f"k{i}", "camera_id": "cam"})
@@ -336,7 +362,7 @@ def _png(rgb: np.ndarray) -> bytes:
 
 
 def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> None:
-    from tests.synth.scene import look_at, render
+    from tests.synth.scene import look_at, matrix, render
 
     nav, room, K = room_map
     truth = []
@@ -344,8 +370,10 @@ def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> Non
     frames = []
     for i, a in enumerate((0.3, 2.0)):
         P = look_at(np.array([1.5 * np.cos(a), 1.5 * np.sin(a), 1.3]), np.array([0.1, 0, 0.5]))
-        truth.append(P.matrix())
-        files[f"q{i}"] = _png(render(room, P, K).rgb)
+        truth.append(matrix(P))
+        r = render(room, P, K)
+        files[f"q{i}"] = nav.backend.add(_png(r.rgb), matrix(P))
+        nav.backend.mono_depth[hashlib.sha256(files[f"q{i}"]).hexdigest()] = r.depth
         frames.append({"name": f"q{i}", "image": f"q{i}", "camera_id": "cam"})
     frames[1]["height_above_floor_m"] = 1.3
     before = nav.get("/api/maps/room", "MapSummary")
@@ -355,11 +383,9 @@ def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> Non
     for res, T in zip(doc["frames"], truth, strict=True):
         assert res["status"] == "located" and res["reason"] is None
         err = np.linalg.norm(np.asarray(res["T_map_cam"])[:3, 3] - T[:3, 3])
-        # calibrated (mapping.sigmas): this map's keyframes carry no depth kind, so the
-        # no-depth noise floor (0.15 m / 2.1 deg) adds to the keyframes' own sigmas
-        assert err < 0.03 and 0.15 <= res["sigma_pos_m"] < 0.2
-        assert 2.1 <= res["sigma_rot_deg"] < 4
-        assert 0 < res["inlier_ratio"] <= 1 and res["ambiguity"] is None and res["rivals"] == []
+        assert err < 0.03 and res["sigma_pos_m"] == pytest.approx(0.08, abs=0.02)
+        assert 1 < res["sigma_rot_deg"] < 3
+        assert res["ambiguity"] is None and res["rivals"] == []
     h = nav.get("/api/health", "Health")
     assert h["timings"]["locate_per_frame"]["count"] == 2
 
@@ -380,43 +406,15 @@ def test_locate_rejects_unusable_frames_and_those_off_the_map(
     assert b["T_map_cam"] is None and "nearest_view" not in b
 
 
-def test_a_kept_frame_with_fewer_keypoints_than_a_pose_needs_is_few_features(
-        room_map: tuple[Nav, Any, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """With fewer keypoints for matching than a pose needs inliers (``relocalize.MIN_INLIERS``)
-    a frame is few_features, else (any frame not located) no_overlap; the update checks' own
-    feature count plays no part."""
-    from oh_my_slam.mapping import relocalize
-
-    nav, _, _ = room_map
-    real = relocalize.extract
-
-    def few(gray: Any, mask: Any = None) -> Any:
-        uv, desc = real(gray, mask)
-        return uv[:relocalize.MIN_INLIERS - 1], desc[:relocalize.MIN_INLIERS - 1]
-
-    monkeypatch.setattr(relocalize, "extract", few)
-    doc = nav.locate("room", {"frames": [{"name": "b", "image": "b", "camera_id": "cam"}]},
-                     {"b": textured(77)})
-    b = doc["frames"][0]
-    assert b["status"] == "rejected" and b["reason"] == "few_features"
-    monkeypatch.setattr(relocalize, "extract", real)
-    from oh_my_slam.mapping import checks
-
-    monkeypatch.setattr(checks, "reason", lambda m, d: "few_features")  # the update checks'
-    doc = nav.locate("room", {"frames": [{"name": "b", "image": "b", "camera_id": "cam"}]},
-                     {"b": textured(77)})
-    assert doc["frames"][0]["reason"] == "no_overlap"
-
-
 def _q(nav: Nav, room: Any, K: Any) -> tuple[bytes, np.ndarray]:
     """A new image of the room, and its pose."""
-    from tests.synth.scene import look_at, render
+    from tests.synth.scene import look_at, matrix, render
 
     P = look_at(np.array([1.4, 0.4, 1.3]), np.array([0.0, 0.0, 0.5]))
     r = render(room, P, K)
-    img = nav.backend.add(_png(r.rgb), P.matrix())
+    img = nav.backend.add(_png(r.rgb), matrix(P))
     nav.backend.mono_depth[hashlib.sha256(img).hexdigest()] = r.depth
-    return img, P.matrix()
+    return img, matrix(P)
 
 
 def _ended(nav: Nav, job_id: str) -> dict[str, Any]:
@@ -498,8 +496,8 @@ def test_locate_with_update_map_is_refused_as_the_update_before_anything_runs(
 
         m.setattr(nav.service, "require_inference", down)
         refused(503, "inference_unavailable")
-        nav.locate("room", {"frames": [f]}, files)  # locate alone needs no inference server
-        assert ran.pop() == 1
+        nav.locate("room", {"frames": [f]}, files, 503)  # nor does locate alone run then
+        assert ran == []
     with monkeypatch.context() as m:
         usage = namedtuple("usage", "total used free")
         m.setattr(app_mod.shutil, "disk_usage", lambda p: usage(1, 1, 0))
@@ -623,29 +621,26 @@ def test_locate_requests_are_validated(room_map: tuple[Nav, Any, Any]) -> None:
 
 def test_locate_with_a_new_camera_and_masks(room_map: tuple[Nav, Any, Any]) -> None:
     nav, room, K = room_map
-    from tests.synth.scene import look_at, render
-
-    P = look_at(np.array([1.4, 0.4, 1.3]), np.array([0.0, 0.0, 0.5]))
-    rgb = render(room, P, K).rgb
+    img, _ = _q(nav, room, K)
     mask = np.zeros((240, 320), np.uint8)
     mask[:20] = 255
     cam2 = {"fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240,
             "ignore_mask": "cm"}
     req = {"cameras": {"cam2": cam2},
            "frames": [{"name": "q", "image": "q", "camera_id": "cam2", "ignore_mask": "fm"}]}
-    doc = nav.locate("room", req, {"q": _png(rgb), "cm": _png(mask), "fm": _png(mask[::-1])})
+    doc = nav.locate("room", req, {"q": img, "cm": _png(mask), "fm": _png(mask[::-1])})
     assert doc["frames"][0]["status"] == "located"
     bad = {**req, "frames": [{**req["frames"][0], "ignore_mask": "small"}]}
-    assert nav.locate("room", bad, {"q": _png(rgb), "cm": _png(mask),
+    assert nav.locate("room", bad, {"q": img, "cm": _png(mask),
                                     "small": _png(mask[:10, :10])}, 400)
     bad_cam = {**req, "cameras": {"cam2": {**cam2, "ignore_mask": "small"}}}
-    assert nav.locate("room", bad_cam, {"q": _png(rgb), "small": _png(mask[:10, :10])}, 400)
+    assert nav.locate("room", bad_cam, {"q": img, "small": _png(mask[:10, :10])}, 400)
 
 
 # -- derived states ------------------------------------------------------------------------------
 
 
-def test_a_state_extends_the_one_before_and_rebuilds_when_a_pose_moves(
+def test_a_state_extends_the_one_before(
         rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.mapping import navgrid
 
@@ -662,20 +657,14 @@ def test_a_state_extends_the_one_before_and_rebuilds_when_a_pose_moves(
     recommit(s.store, "house", lambda rec: None)  # the same frames: nothing to integrate
     same = derived(rooms_map, "house")
     assert same is not first
-    assert same.volume().frames.keys() == first.volume().frames.keys()
+    assert same.volume().frames == first.volume().frames
     assert calls == []
 
-    def move(rec: dict[str, Any]) -> None:
-        rec["frames"][0]["T_map_cam"][0][3] += 0.05
-
-    recommit(s.store, "house", move)
-    assert len(calls) == len(derived(rooms_map, "house").record["frames"])  # all of them again
     # in memory: the current state only
     assert list(s.derived._states) == [derived(rooms_map, "house").state.id]  # type: ignore[union-attr]
 
 
 def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
-    from oh_my_slam.mapping.anchor import Sim3
 
     s = nav.service
     assert s.derived is not None
@@ -685,22 +674,33 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
     def put(frames: list[dict[str, Any]], floor: float | None = None, **more: Any
             ) -> DerivedState:
         commit(s.store, "bare", {
-            "job_id": "j", "sim3": Sim3().to_dict(), "scale_source": "depth",
+            "job_id": "j", "scale_source": "camera_height",
             "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "labels": [],
             "floor_z_m": floor, "floor_sigma_m": FLOOR_SIGMA_DEFAULT_M,
             "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}, **more}, cams)
         return derived(nav, "bare")
 
     f = {"name": "a", "camera_id": "cam", "T_map_cam": T.tolist(), "sigma_pos_m": 0.01,
-         "sigma_rot_deg": 0.1, "pose_state": "provisional"}
+         "sigma_rot_deg": 0.1, "pose_state": "provisional", "internal": "k000000",
+         "contributes": False, "height_above_floor_m": None}
     dv = put([f])
     assert dv.floor_z == pytest.approx(0.2)  # 1 m below the lowest camera
-    assert dv.meta["keyframes"] == [] and dv.cloud()["xyz"].shape == (0, 3)
+    assert dv.cloud()["xyz"].shape == (0, 3)
     g = nav.get("/api/maps/bare/grid", "Grid")
     state = decode(g["layers"]["state"])
     assert (state == 1).sum() >= 1
-    dv = put([{**f, "camera_id": "high"}, {**f, "name": "ghost", "camera_id": "gone"}])
-    assert dv.floor_z == pytest.approx(0.2) and len(dv.stands) == 1
+    # a height sent for a camera gives the floor of a map whose metres come from the heights ...
+    seen = {**f, "height_above_floor_m": 0.9}
+    dv = put([f, seen])
+    assert dv.floor_z == pytest.approx(0.3) and [s.height_m for s in dv.stands] == [None, 0.9]
+    # ... and changes nothing in another (map.md §1 "Scale")
+    grids = []
+    for frame in (f, seen):
+        dv = put([frame], scale_source="monocular")
+        assert dv.floor_z == pytest.approx(0.2) and [s.height_m for s in dv.stands] == [None]
+        g = nav.get("/api/maps/bare/grid", "Grid")
+        grids.append({k: g[k] for k in ("layers", "regions", "frontiers", "floor_z_m")})
+    assert grids[0] == grids[1]
     # the record holds the map's one floor estimate: the grid uses it as is
     dv = put([f], floor=-0.3, floor_sigma_m=0.025)
     assert (dv.floor_z, dv.floor_sigma) == (-0.3, 0.025)
@@ -715,12 +715,13 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
     s.derived.stop()
 
 
-def test_derived_floor_from_the_volume_doors_and_unhashed_images(nav: Nav) -> None:
+def test_derived_floor_from_the_volume_doors_and_unhashed_images(
+        nav: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
+    listed_objects(monkeypatch, nav.backend)
     nav.backend.objects = [
         {"id": 5, "label": "Door", "center": [4.05, 1.95, 1.0], "R": np.eye(3).tolist(),
          "size": [0.9, 0.1, 2.0]},
         {"id": 6, "label": "chair", "center": [2.0, 2.0, 0.4], "size": [0.5, 0.5, 0.8]},
-        # a box labelled door that is no leaf (0.5 m thick): a hint only, never a leaf
         {"id": 7, "label": "door", "center": [6.0, 3.0, 1.0], "size": [0.9, 0.5, 2.0]}]
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour())
     job = nav.update("f", frames, files, {"cam": CAM320})
@@ -734,60 +735,9 @@ def test_derived_floor_from_the_volume_doors_and_unhashed_images(nav: Nav) -> No
     recommit(s.store, "f", without_floor)
     dv = derived(nav, "f")
     assert dv.floor_z == pytest.approx(-0.025, abs=0.03)
-    assert dv.meta["doors"] == [pytest.approx([4.05, 1.95]), pytest.approx([6.0, 3.0])]
-    assert [d["id"] for d in dv.meta["door_leaves"]] == [5]
-    assert dv.meta["objects"][1]["yaw_deg"] == 0.0
+    assert [d["id"] for d in dv.meta["doors"]] == [5, 7]  # whatever their shape
     (p,) = nav.get("/api/maps/f/grid", "Grid")["passages"]
     assert p["kind"] == "door" and [lf["object_id"] for lf in p["leaves"]] == [5]
-    recommit(s.store, "f", lambda rec: [fr.pop("sha256") for fr in rec["frames"]])
-    # keyed by the stored keyframes' own bytes
-    assert derived(nav, "f").meta["keys"].keys() == dv.meta["keys"].keys()
-
-
-def test_yaw_of_boxes() -> None:
-    from oh_my_slam.service.derived import yaw_of
-
-    a = math.radians(-90.0)
-    R = [[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]]
-    assert yaw_of(R) == 90.0
-    assert yaw_of(np.eye(3)) == 0.0
-
-
-def test_derived_edges(rooms_map: Nav, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from oh_my_slam.mapping.anchored import KF_DIR
-
-    s = rooms_map.service
-    d = s.derived
-    assert d is not None
-    # a frame whose depth the mapper no longer has, and one whose image is unreadable
-    now = state(s.store, "house")
-    names = [now.record["frames"][i]["name"] for i in (0, 1)]
-    files = [now.record["frames"][i]["internal"] for i in (0, 1)]
-    (now.mapper / KF_DIR / f"{files[0]}.depth.npy").unlink()
-    (now.mapper / KF_DIR / f"{files[1]}.jpg").write_bytes(b"not an image")
-
-    def change(rec: dict[str, Any]) -> None:
-        rec["frames"][1].pop("sha256")
-        rec["frames"][0]["T_map_cam"][1][3] += 0.1
-
-    recommit(s.store, "house", change)
-    dv = derived(rooms_map, "house")
-    assert names[0] not in dv.volume().frames and names[1] not in dv.meta["keyframes"]
-    assert d._features(tmp_path, "nokey", tmp_path / "missing.jpg") is None
-    # a state its commit could not derive: the first read does
-    monkeypatch.setattr(s.store, "preparing", [])
-    recommit(s.store, "house", lambda rec: None)
-    now = state(s.store, "house")
-    assert rooms_map.get("/api/maps/house/grid", "Grid")["updated_at"] == now.updated_at
-    assert (now.derived / "meta.json").exists()
-    # a commit listener's failure never fails the commit
-    s.store.listeners.append(lambda name: 1 / 0)
-    last = recommit(s.store, "house", lambda rec: None)
-    assert last == updated_at(rooms_map, "house") > now.updated_at
-    # nor does a failed derivation stop the worker
-    monkeypatch.setattr(d, "index", lambda dv: 1 / 0)
-    d._queue.put("house")
-    d.stop()
 
 
 def test_ids_match_by_centre_and_area(tmp_path: Path) -> None:
@@ -814,15 +764,11 @@ def test_grid_cell_cap(rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_locate_uses_the_map_s_camera_mask_and_a_repeated_camera(
         room_map: tuple[Nav, Any, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    from oh_my_slam.mapping import relocalize
-    from tests.synth.scene import look_at, render
-
     nav, room, K = room_map
     mask = np.zeros((240, 320), np.uint8)
     mask[-10:] = 255
     cam = {"fx": 300.0, "fy": 300.0, "cx": 160.0, "cy": 120.0, "width": 320, "height": 240}
-    P = look_at(np.array([1.4, 0.4, 1.3]), np.array([0.0, 0.0, 0.5]))
-    img = _png(render(room, P, K).rgb)
+    img, _ = _q(nav, room, K)
     recommit(nav.service.store, "room", lambda rec: rec["cameras"].update(
         masked={**cam, "ignore_mask": "m"}))
     with nav.service.store.reading("room") as now:
@@ -834,9 +780,6 @@ def test_locate_uses_the_map_s_camera_mask_and_a_repeated_camera(
     assert doc["frames"][0]["status"] == "located"
     again = nav.locate("room", {"frames": [{**f, "camera_id": "cam"}]}, {"q": img})
     assert again["frames"][0]["status"] == "located"
-    monkeypatch.setattr(relocalize, "locate", lambda q, index: relocalize.Outcome())
-    doc = nav.locate("room", {"frames": [f]}, {"q": img})
-    assert doc["frames"][0]["reason"] == "no_overlap"
 
 
 def test_passages_do_not_depend_on_the_cell_size(rooms_map: Nav) -> None:
@@ -850,11 +793,11 @@ def test_passages_do_not_depend_on_the_cell_size(rooms_map: Nav) -> None:
     assert got[0] == got[1] == got[2] and len(got[0]) == 1
 
 
-def test_a_commit_prepares_the_locate_index_and_the_read_answers(
+def test_a_commit_prepares_the_read_answers(
         rooms_map: Nav, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R23/R24: a committed state already holds its locate index and its objects answer (prepared
-    before the commit, once); grid answers are kept per state and parameters; and a read never
-    waits for the lock a derivation of another state holds."""
+    """high_level_spec.md §8: a committed state already holds its objects answer (prepared before
+    the commit, once); grid answers are kept per state and parameters; and a read never waits for
+    the lock a derivation of another state holds."""
     import threading
 
     from oh_my_slam.service import derived as derived_mod
@@ -863,19 +806,11 @@ def test_a_commit_prepares_the_locate_index_and_the_read_answers(
     s = rooms_map.service
     assert s.derived is not None
     dv = derived(rooms_map, "house")
-    assert dv._index is not None and ("objects",) in dv._answers  # before any read
+    assert ("objects",) in dv._answers  # before any read
     assert ("grid", 0.05, 0.05, 1.8, None, 2.0, "full") in dv._answers
-    built: list[int] = []
-    real_build = derived_mod.Derived._build_index
-    monkeypatch.setattr(derived_mod.Derived, "_build_index",
-                        lambda self, *a: built.append(1) or real_build(self, *a))
     grids: list[float] = []
     real_grid = nav_mod.grid
     monkeypatch.setattr(nav_mod, "grid", lambda *a, **k: grids.append(a[2]) or real_grid(*a, **k))
-    T = rooms.tour()[0]
-    img = rooms_map.backend.add(textured(1000), T)
-    rooms_map.locate("house", {"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]}, {"q": img})
-    assert built == []  # the committed state's index: no locate builds it
     rooms_map.get("/api/maps/house/objects", "Objects")
     for _ in range(2):
         rooms_map.get("/api/maps/house/grid", "Grid")  # the default grid: the objects' own
@@ -951,29 +886,11 @@ def test_a_state_read_after_a_restart_loads_what_its_commit_derived(
     assert again is not dv and ("objects",) not in again._answers
     monkeypatch.setattr(objects_read, "compute", lambda *a: 1 / 0)
     assert rooms_map.get("/api/maps/house/objects", "Objects") == before  # from disk
-    assert again.volume().frames.keys() == dv.volume().frames.keys()
-
-
-def test_passage_observers_are_the_frames_with_depth() -> None:
-    """``nav.observers`` (passage sigmas): the frames with depth, a depth image's noise
-    for ``sensor``; every frame when none has depth."""
-    from oh_my_slam.mapping import navgrid
-    from oh_my_slam.service import nav as nav_mod
-
-    T = np.eye(4)
-    T[:2, 3] = [1.0, 2.0]
-    frames = [{"T_map_cam": T.tolist(), "sigma_pos_m": 0.1, "depth_kind": "sensor"},
-              {"T_map_cam": T.tolist(), "sigma_pos_m": None, "depth_kind": "none"},
-              {"T_map_cam": T.tolist(), "sigma_pos_m": 0.2}]  # no kind: monocular
-    got = nav_mod.observers(frames)
-    assert [o.depth_rel for o in got] == [navgrid.SENSOR_DEPTH_REL, navgrid.MONO_DEPTH_REL]
-    assert got[0].xy.tolist() == [1.0, 2.0] and got[0].sigma_pos_m == 0.1
-    (only,) = nav_mod.observers(frames[1:2])
-    assert only.sigma_pos_m == 0.0 and only.depth_rel == navgrid.MONO_DEPTH_REL
+    assert again.volume().frames == dv.volume().frames
 
 
 def test_the_last_asked_grids_are_ready_after_each_commit(rooms_map: Nav) -> None:
-    """map.md §6 "Prepared answers": the last two grids asked for with parameters of their own
+    """map.md §6 "After a commit": the last two grids asked for with parameters of their own
     are computed for the next state without a request; the default one replaces neither."""
     from oh_my_slam.service import nav as service_nav
 

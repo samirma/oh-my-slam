@@ -189,7 +189,7 @@ def filled(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None) -> NDArray[
 
 def masked_view(corners_cam: NDArray[Any], K: Intrinsics, ignore: NDArray[np.bool_] | None
                 ) -> bool:
-    """Whether a view is no view of an object (map.md §2, §5 "Ignored pixels"; every engine):
+    """Whether a view is no view of an object (map.md §2, §5 "Ignored pixels"):
     the object's box, its corners in the camera frame (``corners_cam``, N x 3) projected with
     ``K`` (the corners in front of the camera; their bounding rectangle clipped to the image),
     lies on the view's ignored pixels (``ignore``, any grid of the image) by more than

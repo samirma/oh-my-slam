@@ -53,9 +53,9 @@ test('the raw body shortens nothing but a binary array: a long message, name or 
 
 test('the scale is weak when monocular or above 10 %', () => {
   assert.equal(weakScale({ scale_source: 'monocular', scale_sigma_rel: 0.01 }), true);
-  assert.equal(weakScale({ scale_source: 'depth', scale_sigma_rel: 0.11 }), true);
-  assert.equal(weakScale({ scale_source: 'depth', scale_sigma_rel: 0.10 }), false);
-  assert.equal(weakScale({ scale_source: 'depth' }), false);
+  assert.equal(weakScale({ scale_source: 'camera_height', scale_sigma_rel: 0.11 }), true);
+  assert.equal(weakScale({ scale_source: 'camera_height', scale_sigma_rel: 0.10 }), false);
+  assert.equal(weakScale({ scale_source: 'camera_height' }), false);
   assert.equal(weakScale(null), false);
 });
 
@@ -86,44 +86,45 @@ test("the pointer's readout: map x and y as lengths (two decimals, three below 0
 
 // ui.md §7 "Quality report", "Active jobs"; §10 "Legends", "Numbers"
 import { readFileSync as readText } from 'node:fs';
-import { QUALITY_FIELDS, QUALITY_LISTS, later, qualityReport } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { QUALITY_FIELDS, later, qualityReport } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { nested } from '../../src/oh_my_slam/service/ui/js/format.mjs';
-import { INPUT_KNOWN, JOB_KNOWN } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
+import { INPUT_KNOWN, JOB_KNOWN, RESULT_KNOWN } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const uiTexts = JSON.parse(readText(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 const schemaDefs = JSON.parse(readText(new URL('../../specs/api.schema.json', import.meta.url))).$defs;
 
-test('the console knows every field the schema gives a job and an input status', () => {
+test('the console knows every field the schema gives a job, an input status and a locate result, and no other', () => {
   const inputs = Object.keys(schemaDefs.InputStatus.properties).filter((k) => !['name', 'T_map_cam'].includes(k));
   assert.deepEqual([...INPUT_KNOWN].sort(), inputs.sort());
   assert.deepEqual([...JOB_KNOWN].sort(), Object.keys(schemaDefs.Job.properties).sort());
+  // the others of a locate's result have their own words in the panel (located.mjs)
+  const told = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
+  assert.deepEqual([...RESULT_KNOWN, ...told].sort(), Object.keys(schemaDefs.LocateResult.properties).sort());
 });
 
 test('values holding records are written field by field, each with its unit', () => {
   assert.equal(nested('gauge_shift', { translation_m: 0.012, rotation_deg: 0.25 }),
     'translation_m 0.012 m, rotation_deg 0.3°');
-  assert.equal(nested('suspect_keyframes', [{ name: 'k1', contradicted_by: [{ name: 'f2', agree_ratio_keyframe: 0.25, agree_ratio_frame: null }] }]),
-    '(name k1, contradicted_by (name f2, agree_ratio_keyframe 25.0 %, agree_ratio_frame —))');
+  assert.equal(nested('rivals', [{ pos_m: 2, rot_deg: 90, support: 0.25 }, { pos_m: 1, rot_deg: 0, support: null }]),
+    '(pos_m 2.00 m, rot_deg 90.0°, support 25.0 %); (pos_m 1.00 m, rot_deg 0.0°, support —)');
   assert.equal(nested('height_inconsistent', ['a', 'b']), 'a, b');
-  assert.equal(nested('depth_pairs', []), 'none');
+  assert.equal(nested('rivals', []), 'none');
   assert.equal(nested('centre_m', [1, 2, 3]), '[1.00, 2.00, 3.00] m');
-  assert.equal(nested('overlap', 0.5), '50.0 %');
+  assert.equal(nested('scale_check', { median_ratio: 1.02, spread: 0.05, frames: 4 }), 'median_ratio 1.02, spread 5.0 %, frames 4');
   assert.equal(nested('scale_check', null), '—');
 });
 
-test('the quality report: accepted and failed_checks first, every field with its unit, its lists as tables', () => {
+test('the quality report: accepted and failed_checks first, every field with its unit, the withheld frames apart', () => {
   const known = Object.keys(schemaDefs.Quality.properties);
-  assert.deepEqual(new Set([...QUALITY_FIELDS, ...QUALITY_LISTS, 'accepted', 'failed_checks']), new Set(known));
+  assert.deepEqual(new Set([...QUALITY_FIELDS, 'height_inconsistent', 'accepted', 'failed_checks']), new Set(known));
   const q = {
     gauge_shift: { translation_m: 0.004, rotation_deg: 0.05 },
     max_displacement_m: 0.12, max_displacement_deg: null,
     previous_residuals: { median_m: 0.01, max_m: 0.02, median_deg: 0.1, max_deg: 0.2, count: 3 },
     rejected_share: 0.25, low_confidence_share: 0,
     accepted: false, failed_checks: ['max_rejected_share'], height_inconsistent: ['f3'],
-    floor_inconsistent: [],
-    rotation_pairs: [{ a: 'f1', b: 'f2', inliers: 80, overlap: 0.6, measured_deg: 10, committed_deg: 10.5, difference_deg: 0.5 }],
-    depth_pairs: [], suspect_keyframes: [], scale_check: null, a_later_field: 7,
+    scale_check: null, a_later_field: 7,
   };
   const r = qualityReport(q, uiTexts);
   assert.deepEqual(r.head.map((x) => x.key), ['accepted', 'failed_checks']);
@@ -138,13 +139,10 @@ test('the quality report: accepted and failed_checks first, every field with its
   assert.equal(text.previous_residuals, 'median_m 0.010 m, max_m 0.020 m, median_deg 0.1°, max_deg 0.2°, count 3');
   assert.equal(text.a_later_field, '7');
   assert.ok(!r.fields.find((x) => x.key === 'a_later_field').known);
-  assert.ok(!r.fields.some((x) => QUALITY_LISTS.includes(x.key) || ['accepted', 'failed_checks'].includes(x.key)));
-  assert.deepEqual(r.tables.map((t) => t.name), QUALITY_LISTS);
-  const rot = r.tables.find((t) => t.name === 'rotation_pairs');
-  assert.deepEqual(rot.head, ['a', 'b', 'inliers', 'overlap', 'measured_deg', 'committed_deg', 'difference_deg']);
-  assert.deepEqual(rot.rows, [['f1', 'f2', '80', '60.0 %', '10.0°', '10.5°', '0.5°']]);
-  assert.deepEqual(r.tables.find((t) => t.name === 'height_inconsistent').rows, [['f3']]);
-  assert.deepEqual(r.tables.find((t) => t.name === 'depth_pairs').rows, []);
+  assert.ok(!r.fields.some((x) => ['height_inconsistent', 'accepted', 'failed_checks'].includes(x.key)));
+  assert.deepEqual(r.withheld, ['f3']);
+  assert.deepEqual(qualityReport({ height_inconsistent: [] }, uiTexts).withheld, []);
+  assert.equal(qualityReport({ accepted: true }, uiTexts).withheld, null);
 });
 
 test('of two instants the later is told by time, not by text; no instant is never the later', () => {

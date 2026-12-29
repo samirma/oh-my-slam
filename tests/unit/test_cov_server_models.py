@@ -386,25 +386,13 @@ def test_yoloe_response_masks_are_rle_on_the_request_grid(yoloe: sy.YoloeSegment
 # MoGe-2
 
 
-class _Encoder:
-    def __init__(self, with_cls: bool) -> None:
-        self.with_cls = with_cls
-
-    def forward(self, image: Tensor, num_tokens: int) -> Any:
-        if not self.with_cls:
-            return image
-        cls = image.a.mean(axis=(2, 3)) + np.arange(1, 4, dtype=np.float32)  # (1, 3)
-        return image, Tensor(cls, image.device)
-
-
 class _MoGe:
-    """MoGe-2's calling structure: ``infer`` runs ``self.forward`` (encoder, points head through
-    ``_remap_points``, mask and scale heads), then a post-processing that depends on ``fov_x``."""
+    """MoGe-2's calling structure: ``infer`` runs ``self.forward`` (points head through ``_remap_points``,
+    mask and scale heads), then a post-processing that depends on ``fov_x``."""
 
     built: _MoGe
 
-    def __init__(self, normal_head: bool = True, sdpa: bool = True, cls: bool = True) -> None:
-        self.encoder = _Encoder(cls)
+    def __init__(self, normal_head: bool = True, sdpa: bool = True) -> None:
         self.device = "cpu"
         self.forwards = 0
         self.sdpa = False
@@ -430,7 +418,6 @@ class _MoGe:
 
     def forward(self, image: Tensor, num_tokens: int) -> dict[str, Tensor]:
         self.forwards += 1
-        self.encoder.forward(image, num_tokens)
         img = image.a[0]  # (3, H, W)
         head = np.stack([img[0], img[1], 1.0 + img[2]], axis=-1)[None]  # NHWC
         return {"points": self._remap_points(Tensor(head, image.device)),
@@ -478,7 +465,7 @@ def test_moge_drops_the_normal_head_and_uses_native_attention_when_present(
     assert not hasattr(g.model, "normal_head") and g.model.sdpa and g.model.device == "mps"
     assert g.fp16 and g.precision == "fp16-autocast"  # gate G2: fp16 autocast on MPS
     g.warmup()
-    assert g.model.forwards == 1 and g._cls is None  # the warm-up leaves no descriptor behind
+    assert g.model.forwards == 1
 
 
 def test_moge_builds_without_a_normal_head_or_attention_switch_load_as_they_are(
@@ -489,15 +476,11 @@ def test_moge_builds_without_a_normal_head_or_attention_switch_load_as_they_are(
     assert not g.fp16 and g.precision == "fp32"  # the CPU runs in fp32
 
 
-def test_moge_descriptor_is_the_normalised_class_token(moge_lib: None,
-                                                       rng: np.random.Generator) -> None:
+def test_moge_gives_arrays_of_its_maps(moge_lib: None, rng: np.random.Generator) -> None:
     rgb = rng.integers(0, 256, (12, 16, 3), dtype=np.uint8)
     out = _moge(_MoGe()).infer_array(rgb, None, 100)
-    cls = rgb.astype(np.float32).transpose(2, 0, 1).mean(axis=(1, 2)) / 255.0 + [1, 2, 3]
-    np.testing.assert_allclose(out["descriptor"], cls / np.linalg.norm(cls), rtol=1e-5)
     assert out["mask"].dtype == np.float32 and out["depth"].shape == (12, 16)
-    # an encoder that gives no class token: no descriptor
-    assert "descriptor" not in _moge(_MoGe(cls=False)).infer_array(rgb, None, 100)
+    assert out.keys() == {"depth", "mask", "intrinsics"}
 
 
 def test_moge_response_in_pixels_with_its_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -510,7 +493,7 @@ def test_moge_response_in_pixels_with_its_files(tmp_path: Path, monkeypatch: pyt
     def infer(self: Any, rgb: np.ndarray, fov: float | None, tokens: int,
               fp16: bool | None = None) -> dict[str, Any]:
         assert rgb.shape == (300, 400, 3) and tokens == 1800
-        return {"depth": depth, "intrinsics": K, "descriptor": np.array([0.6, 0.8], np.float32)}
+        return {"depth": depth, "intrinsics": K}
 
     monkeypatch.setattr(gm.MoGeGeometry, "infer_array", infer)
     res = p.GeometryResponse.model_validate(gm.MoGeGeometry().run(p.GeometryRequest(
@@ -518,7 +501,6 @@ def test_moge_response_in_pixels_with_its_files(tmp_path: Path, monkeypatch: pyt
     assert (res.width, res.height, res.orig_width, res.orig_height) == (400, 300, 400, 300)
     assert res.intrinsics == p.PixelIntrinsics(fx=320.0, fy=320.0, cx=200.0, cy=150.0)
     assert res.fov_x_deg == pytest.approx(math.degrees(2 * math.atan(400 / 640)))
-    assert res.descriptor == pytest.approx([0.6, 0.8])
     # without a validity mask from the model, valid = finite and positive depth
     saved, valid = np.load(res.depth_path), np.load(res.mask_path)
     assert valid[0, :3].tolist() == [0, 0, 0] and saved[0, :3].tolist() == [0.0, 0.0, 0.0]

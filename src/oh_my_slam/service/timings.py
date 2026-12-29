@@ -19,30 +19,19 @@ WINDOW = 50
 # 640x480, objects fused; ``registration_per_frame`` and the reads are placeholders until a
 # measurement replaces them
 DEFAULTS: dict[str, float] = {
-    "registration_per_frame": 0.6,
+    "registration_per_frame": 1.5,
     "fusion_per_frame": 6.0,
-    # a job's phases: the checks of every frame sent, MapAnything's registration of a
-    # monocular frame, and what a job costs beyond its frames (clone, save, commit)
+    # a job's phases: the checks of every frame sent, and what a job costs beyond its frames
     "checks_per_frame": 0.02,
-    "registration_multiview_per_frame": 1.9,
     "job_overhead": 0.4,
-    # fusion per kept frame by class (``fusion_class``), its objects included: the client
-    # measured 5.8-11.2 s
-    "fusion_per_frame_depth": 6.0,
-    "fusion_per_frame_mono": 8.5,
     # the commit and the state's derivation before it, per keyframe of the committed state
     # (they grow with the map)
     "commit_per_keyframe": 0.01,
-    "locate_per_frame": 2.0,
+    "locate_per_frame": 4.0,
     "analyse_per_frame": 1.5,
     "grid_read": 0.5,
     "objects_read": 0.1,
 }
-
-
-def fusion_class(depth: bool) -> str:
-    """A frame's fusion class: ``depth`` (with a depth image) or ``mono``."""
-    return "depth" if depth else "mono"
 
 
 class Timings:
@@ -86,35 +75,20 @@ class Timings:
                               "source": "default"}
         return out
 
-    def predict_update(self, frames: int, monocular: int = 0,
-                       classes: dict[str, int] | None = None, keyframes: int = 0) -> float:
-        """Seconds an update of ``frames`` frames is expected to take, ``monocular`` of them
-        registered by MapAnything, all of them kept, ``classes`` their fusion classes, on a map
-        of ``keyframes`` keyframes (``predict_phases``)."""
-        reg, fus = self.predict_phases(frames, frames - monocular, monocular, frames,
-                                       classes, keyframes)
-        return reg + fus
+    def predict_update(self, frames: int, keyframes: int = 0) -> float:
+        """Seconds an update of ``frames`` frames, all of them kept, is expected to take on a map
+        of ``keyframes`` keyframes."""
+        return sum(self.predict_phases(frames, frames, frames, keyframes))
 
-    def fusion_median(self, cls: str) -> float:
-        """The fusion seconds per frame of a class: its own measurements, else its default."""
-        return self.median(f"fusion_per_frame_{cls}")
-
-    def predict_phases(self, sent: int, geometric: int, mapanything: int, kept: int,
-                       classes: dict[str, int] | None = None, keyframes: int = 0
+    def predict_phases(self, sent: int, asked: int, kept: int, keyframes: int = 0
                        ) -> tuple[float, float]:
-        """(registration, fusion) seconds of an update: its overhead, the checks of the
-        ``sent`` frames, the registration of the frames each engine gets; the fusion of the
-        ``kept`` ones by their fusion ``classes`` (counts; without them, the pooled median),
-        their objects included, and the commit with the state's derivation, per keyframe of
-        the state it commits (``keyframes`` stored plus the kept)."""
+        """(registration, fusion) seconds of an update: its overhead, the checks of the ``sent``
+        frames and the registration of those that pass them (``asked``); the fusion of the
+        ``kept`` ones, their objects included, and the commit with the state's derivation, per
+        keyframe of the state it commits."""
         if not sent:
             return 0.0, 0.0
-        reg = (self.median("job_overhead") + sent * self.median("checks_per_frame")
-               + geometric * self.median("registration_per_frame")
-               + mapanything * self.median("registration_multiview_per_frame"))
-        if classes:
-            share = kept / max(sum(classes.values()), 1)  # the classes of the sent frames
-            fus = sum(n * share * self.fusion_median(c) for c, n in classes.items())
-        else:
-            fus = kept * self.median("fusion_per_frame")
-        return reg, fus + (keyframes + kept) * self.median("commit_per_keyframe")
+        return (self.median("job_overhead") + sent * self.median("checks_per_frame")
+                + asked * self.median("registration_per_frame"),
+                kept * self.median("fusion_per_frame")
+                + (keyframes + kept) * self.median("commit_per_keyframe"))

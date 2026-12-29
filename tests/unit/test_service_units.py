@@ -1,5 +1,5 @@
-"""``oh_my_slam.service`` module by module: the schema copy, similarity fits, cameras, image
-checks, the store, jobs and the update job's scale sources."""
+"""``oh_my_slam.service`` module by module: the schema copy, cameras, image checks, the store, jobs
+and timings."""
 
 from __future__ import annotations
 
@@ -17,20 +17,21 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from oh_my_slam.core.constants import REGISTRATION_MIN
 from oh_my_slam.core.images import filled
-from oh_my_slam.mapping import anchor, checks
-from oh_my_slam.mapping.anchor import Anchor, Sim3
+from oh_my_slam.mapping import checks
 from oh_my_slam.service import schema
 from oh_my_slam.service.cameras import (
     Camera,
     decode_png16,
-    mapper_depth,
+    metric_depth,
+    photo,
     same_camera,
 )
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import JOB_KEEP_S, Job, Jobs
 from oh_my_slam.service.store import Store
-from tests.fakes.service import CAMERA, commit, pose, state, textured
+from tests.fakes.service import CAMERA, commit, state, textured
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -78,63 +79,6 @@ def test_errors_carry_their_status_and_retryability() -> None:
 # -- similarity fits -----------------------------------------------------------------------------
 
 
-def _anchors(S: Sim3, poses: list[np.ndarray]) -> list[Anchor]:
-    """Each pose with the one ``S`` brings onto it."""
-    out = []
-    for T in poses:
-        src = np.eye(4)
-        src[:3, :3] = S.R.T @ T[:3, :3]
-        src[:3, 3] = S.R.T @ (T[:3, 3] - S.t) / S.s
-        out.append(Anchor(src, T.copy()))
-    return out
-
-
-ROT = anchor.nearest_rotation(np.array([[0.9, -0.4, 0.1], [0.4, 0.9, 0.05], [-0.1, 0.0, 1.0]]))
-TRUE = Sim3(2.5, ROT, np.array([1.0, -2.0, 0.5]))
-POSES = [pose(a, math.cos(a / 30), math.sin(a / 40), 1.0 + a / 300) for a in range(0, 180, 20)]
-
-
-def test_sim3_algebra() -> None:
-    x = np.array([1.0, 2.0, 3.0])
-    assert np.allclose(TRUE.point(x), 2.5 * ROT @ x + TRUE.t)
-    T = TRUE.pose(POSES[1])
-    assert np.allclose(T[:3, 3], TRUE.point(POSES[1][:3, 3]))
-    assert np.allclose(T[:3, :3], ROT @ POSES[1][:3, :3])
-    back = Sim3.from_dict(TRUE.to_dict())
-    assert back.s == TRUE.s and np.allclose(back.R, TRUE.R) and np.allclose(back.t, TRUE.t)
-    assert anchor.rotation_deg(ROT @ ROT.T) == pytest.approx(0, abs=1e-3)
-
-
-def test_fit_recovers_a_pose_despite_an_outlier() -> None:
-    a = _anchors(TRUE, POSES)
-    a[3].dst[:3, 3] += [0.0, 0.0, 1.0]
-    S = anchor.fit(a, 2.5)
-    assert S.s == 2.5 and np.allclose(S.t, TRUE.t, atol=1e-6)
-    assert anchor.rotation_deg(S.R.T @ ROT) < 1e-4
-    # cameras that turn in place too, and one alone
-    for poses in ([pose(a, 0.0, 0.0, 1.0) for a in (0, 40, 80)], POSES[:1]):
-        S = anchor.fit(_anchors(TRUE, poses), 2.5)
-        assert np.allclose(S.t, TRUE.t, atol=1e-6) and anchor.rotation_deg(S.R.T @ ROT) < 1e-4
-
-
-def test_fit_stops_after_its_refinements(monkeypatch: pytest.MonkeyPatch) -> None:
-    """However the inliers still change: with no refinement, the best anchor's own hypothesis."""
-    monkeypatch.setattr(anchor, "REFINEMENTS", 0)
-    S = anchor.fit(_anchors(TRUE, POSES), 2.5)
-    assert np.allclose(S.t, TRUE.t, atol=1e-6) and anchor.rotation_deg(S.R.T @ ROT) < 1e-4
-
-
-def test_fit_refines_again_when_the_inliers_change() -> None:
-    """Noise near the threshold: the refined fit's inliers differ from the hypothesis's."""
-    rng = np.random.default_rng(1)
-    for _ in range(40):
-        a = _anchors(TRUE, POSES)
-        for x in a:
-            x.dst[:3, 3] += rng.normal(0, 1.2 * anchor.SIGMA_POS_M, 3)
-        S = anchor.fit(a, 2.5)
-        assert np.linalg.norm(S.t - TRUE.t) < 4 * anchor.SIGMA_POS_M
-
-
 # -- cameras -------------------------------------------------------------------------------------
 
 
@@ -155,9 +99,29 @@ def test_canonical_cameras_pass_through_and_others_are_rectified() -> None:
     assert fill.dtype == np.uint8 and fill[:50].tolist() == rgb[:50].tolist()
     assert not np.array_equal(fill[100:140, 100:140], rgb[100:140, 100:140])
     assert filled(rgb, mask[::2, ::2]).shape == rgb.shape  # a mask on any grid of the image
-    d = mapper_depth(np.full((240, 320), 1500, np.uint16), cam, mask)
-    assert d[0, 0] == pytest.approx(1.5) and d[120, 120] == 0
-    assert mapper_depth(np.full((240, 320), 1500, np.uint16), cam, None)[120, 120] == pytest.approx(1.5)
+    assert np.allclose(metric_depth(np.full((240, 320), 1500, np.uint16), 0.001, cam), 1.5)
+
+
+def test_a_photo_ignores_its_mask_and_what_its_image_does_not_reach(tmp_path: Path) -> None:
+    """map.md §2, §6: the border that fills a canonical pinhole is not what the image showed."""
+    image = textured(1)
+    rgb = np.asarray(Image.open(io.BytesIO(image)))
+    mask = np.zeros((240, 320), bool)
+    mask[100:140, 200:240] = True
+
+    def ignored(cam: Camera, mask: np.ndarray | None) -> np.ndarray | None:
+        return photo("a", "cam", cam, image, rgb, mask, (None, None), tmp_path / "a.jpg").ignore
+
+    cam = Camera.from_json(CAMERA)
+    assert ignored(cam, None) is None and ignored(cam, np.zeros((240, 320), bool)) is None
+    got = ignored(cam, mask)
+    assert got is not None and np.array_equal(got, mask)
+    aside = Camera.from_json({**CAMERA, "cx": 140.0})  # its image moves 20 px to the right
+    beyond = np.zeros((240, 320), bool)
+    beyond[:, :20] = True
+    for m, want in ((None, beyond), (mask, beyond | np.roll(mask, 20, 1))):
+        got = ignored(aside, m)
+        assert got is not None and np.array_equal(got, want)
 
 
 @pytest.mark.parametrize("n", [4, 5, 6, 7, 8])
@@ -175,7 +139,7 @@ def test_every_schema_length_of_distortion_rectifies(n: int) -> None:
 
 
 def test_same_camera_ignores_defaults_and_null_distortion() -> None:
-    assert same_camera(CAMERA, {**CAMERA, "depth_scale_m": 0.001, "distortion": None})
+    assert same_camera(CAMERA, {**CAMERA, "distortion": None})
     assert same_camera(CAMERA, {**CAMERA, "distortion": {"model": "opencv",
                                                          "coefficients": [0, 0, 0, 0]}})
     d = {**CAMERA, "distortion": {"model": "opencv", "coefficients": [0.1, 0, 0, 0]}}
@@ -187,6 +151,10 @@ def test_a_16_bit_png_is_required_for_depth() -> None:
     Image.new("L", (4, 4)).save(buf, format="PNG")
     with pytest.raises(ApiError):
         decode_png16(buf.getvalue(), "d")
+    with pytest.raises(ApiError) as err:
+        decode_png16(b"no image", "frames[0].depth")
+    assert err.value.code == "invalid_request"
+    assert err.value.details == {"field": "frames[0].depth"}
 
 
 # -- image checks --------------------------------------------------------------------------------
@@ -200,19 +168,17 @@ def test_measures_tell_texture_blur_and_features() -> None:
     sharp = _rgb(textured(5, 1600, 1200))  # scaled down to the working size
     m = checks.measure(sharp)
     assert m.features > 200 and m.texture > 0.1 and m.sharpness > checks.BLUR_SHARPNESS
-    assert not m.suspicious and checks.reason(m, None) is None
+    assert checks.reason(m) is None
     blur = checks.measure(cv2.GaussianBlur(sharp, (0, 0), 6))
-    assert checks.reason(blur, 2.0) == "blur"
+    assert checks.reason(blur) == "blur"
     wall = checks.measure(np.full((240, 320, 3), 180, np.uint8))
-    assert checks.reason(wall, None) == "plain" and wall.suspicious and wall.sharpness == 0
-    assert checks.reason(m, 0.1) == "too_close"
+    assert checks.reason(wall) == "plain" and wall.sharpness == 0
     few = checks.Measures(5, 0.2, 0.3)
-    assert checks.reason(few, None) == "few_features"
+    assert checks.reason(few) == "few_features"
     # api.md §4, §6: the check asks the registration minimum, one constant for both
-    from oh_my_slam.mapping import anchored, relocalize
-    assert checks.FEW_FEATURES == anchored.MIN_INLIERS == relocalize.MIN_INLIERS == 15
-    assert checks.reason(checks.Measures(14, 0.2, 0.3), None) == "few_features"
-    assert checks.reason(checks.Measures(15, 0.2, 0.3), None) is None
+    assert checks.FEW_FEATURES == REGISTRATION_MIN == 15
+    assert checks.reason(checks.Measures(14, 0.2, 0.3)) == "few_features"
+    assert checks.reason(checks.Measures(15, 0.2, 0.3)) is None
 
 
 def test_ignored_pixels_take_no_part() -> None:
@@ -233,7 +199,7 @@ def test_ignored_pixels_below_the_working_size_take_no_part() -> None:
     ignore = np.zeros(rgb.shape[:2], bool)
     ignore[:, 1::2] = True
     got = checks.measure(rgb, ignore)
-    assert got.features == 0 and got.strong == 0 and got.sharpness == 0.0
+    assert got.features == 0 and got.sharpness == 0.0
     assert checks.measure(rgb).features > 0
 
 
@@ -313,14 +279,15 @@ def test_a_state_is_derived_before_its_commit_from_its_own_mapper_map(
 
     def read_map(p: Path) -> InternalMap:
         read.append((p.parent.name, (s.meta("m") or {}).get("state")))
-        return InternalMap([], None, None, lambda name: None)
+        return InternalMap(lambda kid: None)
 
     d = Derived(s, read_map)  # no worker: only commits and reads derive
     frame = {"name": "a", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(), "sigma_pos_m": 0.01,
-             "sigma_rot_deg": 0.1, "pose_state": "fused"}
-    rec = {"job_id": "j", "objects": 0, "frames": [frame], "sim3": Sim3().to_dict(),
-           "floor_z_m": 0.0, "floor_sigma_m": 0.02, "labels": [], "scale_source": "depth",
-           "scale_sigma_rel": 0.01}
+             "sigma_rot_deg": 0.1,
+             "pose_state": "fused", "contributes": True, "height_above_floor_m": None,
+             "internal": "k0"}
+    rec = {"job_id": "j", "objects": 0, "frames": [frame], "floor_z_m": 0.0, "floor_sigma_m": 0.02,
+           "labels": [], "scale_source": "camera_height", "scale_sigma_rel": 0.01}
     commit(s, "m", rec, {"cam": CAMERA})
     one = state(s)
     assert read == [(one.id, None)] and (one.derived / "meta.json").exists()
@@ -421,23 +388,20 @@ def test_the_worker_skips_jobs_that_are_not_queued(tmp_path: Path) -> None:
 
 
 def test_timings_persist_and_predict(tmp_path: Path) -> None:
-    from oh_my_slam.service.timings import DEFAULTS, Timings, fusion_class
+    from oh_my_slam.service.timings import DEFAULTS, Timings
 
     path = tmp_path / "t.json"
     t = Timings(path)
     d = DEFAULTS
     assert t.predict_update(2, 1) == pytest.approx(
-        d["job_overhead"] + 2 * d["checks_per_frame"] + d["registration_per_frame"]
-        + d["registration_multiview_per_frame"] + 2 * d["fusion_per_frame"]
-        + 2 * d["commit_per_keyframe"])
+        d["job_overhead"] + 2 * d["checks_per_frame"] + 2 * d["registration_per_frame"]
+        + 2 * d["fusion_per_frame"] + 3 * d["commit_per_keyframe"])
     assert t.predict_phases(0, 0, 0, 0) == (0.0, 0.0)
-    # fusion by class, the commit per keyframe of the map
-    reg, fus = t.predict_phases(3, 1, 2, 2, {"depth": 1, "mono": 2}, 100)
-    assert fus == pytest.approx(2 / 3 * (d["fusion_per_frame_depth"]
-                                         + 2 * d["fusion_per_frame_mono"])
-                                + 102 * d["commit_per_keyframe"])
-    assert t.predict_update(1, 1, {"mono": 1}, 10) > t.predict_update(1, 0, {"depth": 1}, 10)
-    assert (fusion_class(True), fusion_class(False)) == ("depth", "mono")
+    # three images sent, two of them placed, on a map of a hundred
+    registration, fusion = t.predict_phases(3, 2, 2, 100)
+    assert registration == pytest.approx(d["job_overhead"] + 3 * d["checks_per_frame"]
+                                         + 2 * d["registration_per_frame"])
+    assert fusion == pytest.approx(2 * d["fusion_per_frame"] + 102 * d["commit_per_keyframe"])
     t.add("locate_per_frame", 1.0, 3)
     t.add("locate_per_frame", 3.0)
     again = Timings(path)

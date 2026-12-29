@@ -37,7 +37,6 @@ class Options:
     z_band_m: tuple[float, float] = (0.05, 1.8)
     range_scans: int = 5
     job_timeout_s: float = 1800.0
-    depth: bool = True  # send v2 depth images with updates
     locate_batch: int = 8
     height_sigma_m: float = 0.02  # sent for a height whose recording states no sigma
 
@@ -145,21 +144,14 @@ class Replayer:
     def frame_entry(self, f: Frame, part: str) -> dict[str, Any]:
         return {"name": f.name, "image": part, "camera_id": f.camera_id, **self.height(f)}
 
-    def body_and_parts(self, frames: list[Frame],
-                       depth: bool = False) -> tuple[dict[str, Any], list[Part]]:
-        """The request body and file parts; ``depth`` adds each frame's depth image (updates
-        only: locate frames carry none)."""
+    def body_and_parts(self, frames: list[Frame]) -> tuple[dict[str, Any], list[Part]]:
+        """The body and file parts of an update or a locate."""
         parts: list[Part] = []
         entries = []
         for i, f in enumerate(frames):
             data = f.path.read_bytes()
             parts.append((f"f{i}", f.file, data, mime(data)))
-            entry = self.frame_entry(f, f"f{i}")
-            if depth and self.opt.depth and f.depth_path is not None:
-                parts.append((f"d{i}", f.depth_path.name, f.depth_path.read_bytes(),
-                              "image/png"))
-                entry["depth"] = f"d{i}"
-            entries.append(entry)
+            entries.append(self.frame_entry(f, f"f{i}"))
         cams = {f.camera_id: self.ep.cameras[f.camera_id] for f in frames}
         return {"cameras": cams, "frames": entries}, parts
 
@@ -176,14 +168,15 @@ class Replayer:
 
     def analyse(self, f: Frame, api: Api | None = None,
                 labels: list[str] | None = None) -> tuple[dict[str, Any], float]:
-        """One frame analysed, its camera inline with the frame's own height."""
+        """One frame analysed, its camera inline with the frame's own height, and its depth image
+        when one was recorded."""
         data = f.path.read_bytes()
         body: dict[str, Any] = {"image": "image",
                                 "camera": {**self.ep.cameras[f.camera_id], **self.height(f)},
                                 "map": self.rec.map, "outputs": ["range_scan"],
                                 "z_band_m": list(self.opt.z_band_m)}
         parts: list[Part] = [("image", f.file, data, mime(data))]
-        if self.opt.depth and f.depth_path is not None:
+        if f.depth_path is not None:
             body["depth"] = "depth"
             parts.append(("depth", f.depth_path.name, f.depth_path.read_bytes(), "image/png"))
         if labels:
@@ -229,7 +222,7 @@ class Replayer:
 
     # ---- one update -----------------------------------------------------------------------
     def update(self, event: Event, frames: list[Frame]) -> JobObs:
-        body, parts = self.body_and_parts(frames, depth=True)
+        body, parts = self.body_and_parts(frames)
         if "O9" in self.caps:  # a v2 job keeps its own gate, as far as accept_if has it
             body["accept_if"] = dict(self.opt.accept_if) if event.accept_if is None else \
                 {k: v for k, v in event.accept_if.items() if k in GATE}

@@ -95,8 +95,8 @@ def render() -> str:
         "were taken: in the map a later one wins, and the operator's console draws each camera at "
         "the last of its placed images.",
         "",
-        "The latest images win. An object they show gone from its place (two of them, or one with "
-        "a depth image, in one update or several) is `struck` in "
+        "The latest images win. An object they show gone from its place (two of them at least, in "
+        "one update or several) is `struck` in "
         "`GET /api/maps/{name}/objects`: it is no longer in the map, its points and its obstacle "
         "are gone, `objects` in the map's summary does not count it, and the next update drops "
         "the record. Do not act on a `struck` object.",
@@ -106,8 +106,9 @@ def render() -> str:
         "your odometry's; `T_map_cam` in `inputs[]` and in a locate's answer tells where the "
         "camera stood. An image that shares nothing with the map is `rejected` with `no_overlap` "
         "and nothing of it is stored: go back to what the map holds, send images that overlap from "
-        "there on, then send it again. A map's first update keeps the largest group of images tied "
-        "to each other. It also fixes the map's scale for good: send depth images or a camera "
+        "there on, then send it again. A map's first update keeps its first image in name order "
+        "and those tied to it: give the first name to the image that most others overlap. It also "
+        "fixes the map's scale for good: send a camera "
         "with `height_above_floor_m` and the floor in view in it; a map that answers "
         "`scale_source: monocular` has rough metres.",
         "",

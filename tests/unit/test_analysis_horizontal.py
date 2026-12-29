@@ -26,7 +26,7 @@ def jpeg(grey: int) -> bytes:
 
 
 def test_border_edge_and_low_confidence_pixels_hold_no_beam(an: An) -> None:
-    """"Unsupported beams" through the API: the model's depth leaves phantoms at 0.4 m on the
+    """"Beams that are not sure" through the API: the model's depth leaves phantoms at 0.4 m on the
     image's border, on a sliver of depth edges and beside its low-confidence pixels (no
     depth); a beam that those alone hold is unseen with support 0, never a short obstacle, and
     the wall the other beams see keeps its range, held by many pixels."""

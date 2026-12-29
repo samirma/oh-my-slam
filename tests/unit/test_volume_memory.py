@@ -12,7 +12,7 @@ import pytest
 from oh_my_slam.mapping import navgrid
 
 
-def _volume(seed: int, dz: bool = True) -> navgrid.Volume:
+def _volume(seed: int) -> navgrid.Volume:
     """A noisy room: a floor, walls, a pit and free space, with every kind of column."""
     rng = np.random.default_rng(seed)
     Z, Y, X = 60, 41, 37
@@ -25,14 +25,13 @@ def _volume(seed: int, dz: bool = True) -> navgrid.Volume:
     v.hit[:, :3] = v.free[:, :3] = 0  # never seen
     v.flat = np.minimum(v.hit, 2).astype(np.uint16)
     v.obs = rng.integers(0, 9, (Y, X)).astype(np.uint16)
-    v.hit_dz = (v.hit * rng.uniform(-0.024, 0.024, v.hit.shape)).astype(np.float32) if dz else None
+    v.hit_dz = (v.hit * rng.uniform(-0.024, 0.024, v.hit.shape)).astype(np.float32)
     return v
 
 
-@pytest.mark.parametrize("dz", [True, False])
 def test_layers_are_the_same_whatever_rows_are_taken_at_a_time(
-        monkeypatch: pytest.MonkeyPatch, dz: bool) -> None:
-    v = _volume(3, dz)
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    v = _volume(3)
     got = []
     for n in (1, 5 * 60 * 37, 10 ** 9):  # one row, five rows, all
         monkeypatch.setattr(navgrid, "LAYER_VOXELS", n)

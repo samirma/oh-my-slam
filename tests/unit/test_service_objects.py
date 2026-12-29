@@ -1,7 +1,7 @@
 """``GET /api/maps/{name}/objects`` (O8) through the Starlette app: a ray-cast table scene
-(``tests.synth.table``) with depth images, placed exactly, and exact detections; the records validate against ``Objects``, ids persist, the item taken away is
-struck and gone the update after, the answer is kept per state, regions and doors come from
-the grid."""
+(``tests.synth.table``), placed exactly, with exact detections; the records validate against
+``Objects``, ids persist, the item taken away is struck and gone the update after, the answer is
+kept per state, regions and doors come from the grid."""
 
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ from oh_my_slam.service.store import State, Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
 from tests.fakes.service import FakeBackend, FakeInference, placed_at_truth, record, state
-from tests.synth.room import jpeg, png_depth
+from tests.synth.room import jpeg
 from tests.synth.table import K_TABLE, TOP, Item, TableScene, default_items, look_at
-from tests.unit.test_anchored_objects import EYES, TARGET, detections
+from tests.unit.test_map_objects import EYES, TARGET, detections
 from tests.unit.test_service_api import Client
 
 CAM = {"fx": K_TABLE.fx, "fy": K_TABLE.fy, "cx": K_TABLE.cx, "cy": K_TABLE.cy,
@@ -34,10 +34,10 @@ CAM = {"fx": K_TABLE.fx, "fy": K_TABLE.fy, "cx": K_TABLE.cx, "cy": K_TABLE.cy,
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
-    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
-    backend = FakeBackend()
+    backend = FakeBackend(focal=400 / 640)
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     updater = Updater(store, backend, timings)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
@@ -45,7 +45,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run, derived=derived)
+                      version="test", backend=backend, dry_run=updater.dry_run, derived=derived)
     with TestClient(create_app(service)) as http:
         yield Client(http, backend, service)
     jobs.stop(timeout=10)
@@ -53,12 +53,12 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
 
 
 @functools.lru_cache(maxsize=32)
-def _shot(scene_key: str, eye: tuple[float, float, float]) -> tuple[bytes, bytes, Any, Any]:
+def _shot(scene_key: str, eye: tuple[float, float, float]) -> tuple[bytes, Any, Any, Any]:
     scene = SCENES[scene_key]()
     T = look_at(eye, TARGET)
     rgb, z, idx = scene.render(T)
     dets = [d for d in detections(scene, idx) if d.label != UNDETECTED]
-    return jpeg(rgb, 95), png_depth(z), T, dets
+    return jpeg(rgb, 95), z, T, dets
 
 
 UNDETECTED = "undetected"
@@ -95,10 +95,10 @@ def frames(c: Client, scene: str, eyes: list[tuple[float, float, float]], tag: s
     out, files = [], {}
     for i, eye in enumerate(eyes):
         img, dep, T, dets = _shot(scene, eye)
-        c.backend.detections[hashlib.sha256(c.backend.add(img, T)).hexdigest()] = dets
-        files[f"{tag}{i}"], files[f"{tag}{i}d"] = img, dep
-        out.append({"name": f"{tag}{i}", "image": f"{tag}{i}", "depth": f"{tag}{i}d",
-                    "camera_id": "cam"})
+        sha = hashlib.sha256(c.backend.add(img, T)).hexdigest()
+        c.backend.detections[sha], c.backend.mono_depth[sha] = dets, dep
+        files[f"{tag}{i}"] = img
+        out.append({"name": f"{tag}{i}", "image": f"{tag}{i}", "camera_id": "cam"})
     return out, files
 
 
@@ -118,14 +118,16 @@ def test_objects_of_a_map(client: Client) -> None:
     assert "objects" in job["timings_s"]
     assert client.get("/api/maps/t", "MapSummary")["objects"] == 4
     doc = client.get("/api/maps/t/objects", "Objects")
-    assert doc["updated_at"] == job["updated_at"] and doc["scale_source"] == "depth"
+    assert doc["updated_at"] == job["updated_at"] and doc["scale_source"] == "monocular"
     o = labels(doc)
     assert set(o) == {"table", "box", "basket", "apple"}
     hs = sorted(s["height_m"] for s in doc["surfaces"])
     assert hs[0] == pytest.approx(0.0, abs=0.01) and hs[1] == pytest.approx(TOP, abs=0.01)
-    # every surface with its height and outline sigmas (map.md §5), never 0
+    # every surface with its height and outline sigmas (map.md §5), never 0; the outline's holds
+    # the 65 % a map without a camera height does not know of its metres
     for sf in doc["surfaces"]:
-        assert 0 < sf["sigma_height_m"] < 0.2 and 0.02 <= sf["sigma_polygon_m"] < 0.3
+        size = np.ptp(np.array(sf["polygon_m"]), axis=0).max()
+        assert 0 < sf["sigma_height_m"] < 0.65 and 0.3 * size < sf["sigma_polygon_m"] < 4.0
     assert o["apple"]["inside_of"]["id"] == o["basket"]["id"]
     assert o["box"]["supported_by"]["kind"] == "surface"
     assert o["box"]["mean_rgb"] == pytest.approx([200, 40, 40], abs=6)
@@ -134,7 +136,7 @@ def test_objects_of_a_map(client: Client) -> None:
     # one floor estimate per state (map.md §5): the record's, which the grid answers as is
     rec = record(client.service.store, "t")
     grid = client.get("/api/maps/t/grid", "Grid")
-    assert rec["floor_z_m"] == pytest.approx(0.0, abs=0.01) and rec["floor_sigma_m"] > 0
+    assert rec["floor_z_m"] == pytest.approx(0.0, abs=0.01) and rec["floor_sigma_m"] >= 0
     assert (grid["floor_z_m"], grid["floor_sigma_m"]) == (rec["floor_z_m"], rec["floor_sigma_m"])
     # computed before the commit took effect: the read loads it
     assert (state(client.service.store, "t").derived / "objects.json").exists()
@@ -187,10 +189,9 @@ def _volume(s: State) -> Any:
 def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, tmp_path: Path
                                                                 ) -> None:
     """map.md §5: the update that sees the box gone clears its place, one image per update
-    too, and what is fused again from the stored images (a re-placement, a rebuilt grid)
-    leaves it cleared, but for what a later image shows there."""
+    too, and a grid built again from the stored images leaves it cleared, but for what a later
+    image shows there."""
     import shutil
-
 
     fr, files = frames(client, "full", EYES[:4], "a")
     assert client.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
@@ -209,36 +210,6 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
     shutil.rmtree(now.derived)
     client.service.derived._derive(now, None)
     assert _left_of(client, box) == (0, 0)
-    # without the kept place it would bring it back
-    kept_places = now.record["cleared"]
-    (raw := now.record).update(cleared=[{**c, "frames": ["gone"]} for c in raw["cleared"]])
-    shutil.rmtree(now.derived)
-    client.service.derived._derive(now, None)
-    assert _left_of(client, box)[1] > 0
-
-    # an old image given its content since then does not bring it back
-    def derive(name: str, change: Any, base: State | None = None) -> State:
-        got = State("t", tmp_path / name, copy.deepcopy(raw))
-        got.record["cleared"] = kept_places
-        shutil.copytree(now.dir, got.dir, ignore=shutil.ignore_patterns("derived"))
-        for f in got.record["frames"]:
-            change(f)
-        client.service.derived._derive(got, base)
-        return got
-
-    def withheld(f: dict[str, Any]) -> None:
-        if f["name"] == "a0":
-            f["height_inconsistent"] = True
-
-    before = derive("before", withheld)
-    assert "a0" not in _volume(before).frames and _volume(before).cleared == 1
-    after = derive("after", lambda f: None, before)
-    scratch = derive("scratch", lambda f: None)
-    assert "a0" in _volume(after).frames and _left_of(client, box, after.derived)[1] == 0
-    assert np.array_equal(_volume(after).hit, _volume(scratch).hit)
-    again = derive("again", lambda f: None, scratch)  # nothing to add: extended as it is
-    assert np.array_equal(_volume(again).hit, _volume(scratch).hit)
-
     # put back: seen there again, it stays
     fr, files = frames(client, "full", [(x + 0.12, y, z) for x, y, z in EYES[:3]], "c")
     assert client.update("t", fr, files)["state"] == "committed"
@@ -312,6 +283,7 @@ def test_a_map_without_objects_lists_none(client: Client) -> None:
 def test_detections_on_a_coarser_grid_than_the_depth(client: Client) -> None:
     from oh_my_slam.core.types import Intrinsics
 
+    client.backend.focal = 500 / 800
     K = Intrinsics(500.0, 500.0, 400.0, 300.0, 800, 600)
     scene = TableScene()
     frames_, files = [], {}
@@ -319,10 +291,11 @@ def test_detections_on_a_coarser_grid_than_the_depth(client: Client) -> None:
         T = look_at(eye, TARGET)
         rgb, z, idx = scene.render(T, K)
         img = jpeg(rgb, 95)
-        client.backend.detections[hashlib.sha256(client.backend.add(img, T)).hexdigest()] = \
-            detections(scene, idx)
-        files[f"k{i}"], files[f"k{i}d"] = img, png_depth(z)
-        frames_.append({"name": f"k{i}", "image": f"k{i}", "depth": f"k{i}d", "camera_id": "big"})
+        sha = hashlib.sha256(client.backend.add(img, T)).hexdigest()
+        client.backend.detections[sha] = detections(scene, idx)
+        client.backend.mono_depth[sha] = z
+        files[f"k{i}"] = img
+        frames_.append({"name": f"k{i}", "image": f"k{i}", "camera_id": "big"})
     cam = {"fx": 500.0, "fy": 500.0, "cx": 400.0, "cy": 300.0, "width": 800, "height": 600}
     job = client.update("b", frames_, files, cameras={"big": cam})
     assert job["state"] == "committed", job
@@ -419,7 +392,7 @@ def _volume_frames(client: Client) -> set[str]:
 
 def _seen_by(client: Client) -> set[str]:
     """The frames whose detections the map's objects hold."""
-    from oh_my_slam.mapping.anchored_objects import ObjectMap
+    from oh_my_slam.mapping.map_objects import ObjectMap
 
     now = state(client.service.store, "t")
     names = {f["internal"]: f["name"] for f in now.record["frames"]}
@@ -427,8 +400,8 @@ def _seen_by(client: Client) -> set[str]:
 
 
 def test_rejected_frames_contribute_nothing(client: Client) -> None:
-    """api.md §4: a frame that fails a check, too close or bare, is no part of the map, whatever
-    its depth image shows: neither its points, its occupancy nor its detections."""
+    """api.md §4: a frame that fails a check, too close or bare, is no part of the map: neither
+    its points, its occupancy nor its detections."""
     from tests.fakes.service import plain
 
     fr, files = frames(client, "full", EYES[:1], "a")
@@ -437,11 +410,13 @@ def test_rejected_frames_contribute_nothing(client: Client) -> None:
     points = record(client.service.store, "t")["points"]
     more, files = frames(client, "full", EYES[1:4], "c")
     files["c0"] = plain(K_TABLE.width, K_TABLE.height)
-    files["c1d"] = png_depth(np.full((K_TABLE.height, K_TABLE.width), 0.15, np.float32))
+    sha = hashlib.sha256(files["c1"]).hexdigest()  # nothing else confirms it, and it is near
+    client.backend.turned[sha] = 90.0
+    client.backend.mono_depth[sha] = np.full((K_TABLE.height, K_TABLE.width), 0.15)
     job = client.update("t", more[:2], {k: v for k, v in files.items() if "2" not in k})
     assert job["state"] == "rejected"
     assert [i["reason"] for i in job["inputs"]] == ["plain", "too_close"]
-    # with one that registers, which the bare one's depth image cannot do for it
+    # with one that registers
     job = client.update("t", more, files)
     assert job["state"] == "committed"
     assert [i["status"] for i in job["inputs"]] == ["rejected", "rejected", "registered"]

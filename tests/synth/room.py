@@ -1,6 +1,5 @@
-"""A textured box room with a few boxes in it, ray-cast analytically in numpy: RGB
-images that SIFT matches like a real scene's, and exact z-depth, for any camera pose. For the
-prior-first registration (``mapping.anchored``) and its service path.
+"""A textured box room with a few boxes in it, ray-cast analytically in numpy: RGB images that SIFT
+matches like a real scene's, and exact z-depth, for any camera pose.
 
 Map frame: z up, metres, floor at z = 0. Camera poses ``T_map_cam`` (4x4, optical frame x right,
 y down, z forward)."""
@@ -34,13 +33,13 @@ class Room:
                                  ((1.0, -2.5, 0.0), (2.2, -1.9, 1.6))])
     # the floor's texture: ``texture`` as the walls', or ``tiles`` (identical, 4-fold symmetric
     # square tiles of ``tile`` m: repetitive content whose largest epipolar consensus between
-    # frames turned by about 90 deg is a false geometry, map.md §1 "Measurable pair")
+    # frames turned by about 90 deg is a false geometry, map.md §1 "Repeated floor texture")
     floor: str = "texture"
     tile: float = 0.30
     # the walls' texture: ``texture`` (aperiodic), or ``periodic`` (the same texture repeated
     # every ``wall_period`` m along the wall and up it, as a simulator tiles a wall texture:
     # with no boxes, an empty rectilinear room whose plain walls and floor make a pose turned by
-    # 90 deg and shifted agree with both depth images exactly, map.md §1 "Cycle consistency")
+    # 90 deg and shifted agree with both depth images exactly, map.md §1 "Limit")
     walls: str = "texture"
     wall_period: float = 1.0
 
@@ -162,3 +161,14 @@ def png_depth(z: NDArray[np.float32], scale_m: float = 0.001) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(np.clip(np.round(z / scale_m), 0, 65535).astype(np.uint16)).save(buf, "PNG")
     return buf.getvalue()
+
+
+def room_to_map(origin: np.ndarray) -> np.ndarray:
+    """The room frame in the frame of a map whose origin is the camera ``origin`` (map.md §1):
+    its centre there, z up, x along its horizontal heading."""
+    x = origin[:3, 2] * [1.0, 1.0, 0.0]
+    x /= np.linalg.norm(x)
+    out = np.eye(4)
+    out[:3, :3] = np.stack([x, np.cross([0.0, 0.0, 1.0], x), [0.0, 0.0, 1.0]])
+    out[:3, 3] = -out[:3, :3] @ origin[:3, 3]
+    return out

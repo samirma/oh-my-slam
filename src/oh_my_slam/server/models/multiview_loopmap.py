@@ -4,9 +4,10 @@
 Its code and weights are not part of this repository (their licence forbids it): they are pinned
 here and verified when the server starts. The process starts with the server and stays loaded, so
 no call waits for the model (inference.md, No start-up wait). A call that gives no answer (an error,
-a cancel, a crash, ``TIMEOUT_S``) ends it, and a new one loads at once for the next. Calls run one
-after another on a thread of their own, so the device thread serves the other models meanwhile,
-with LoopMap suspended while an interactive request needs the device (``server.turns``)."""
+a cancel, a crash, ``TIMEOUT_S``) ends it, and a new one loads at once for the next: until it has,
+the server is ``degraded`` (``running``). Calls run one after another on a thread of their own, so
+the device thread serves the other models meanwhile, with LoopMap suspended while an interactive
+request needs the device (``server.turns``)."""
 
 from __future__ import annotations
 
@@ -101,6 +102,12 @@ class LoopMapMultiview:
     def warmup(self) -> None:
         self._answer(self._open)
 
+    @property
+    def running(self) -> bool:
+        """Whether its process holds the model."""
+        proc = self._proc  # first: a new process is there only once ``_loaded`` is false
+        return proc is not None and proc.poll() is None and self._loaded
+
     def close(self) -> None:
         """The server stops. Also called from its signal handler: no lock is taken here."""
         self._closed = True
@@ -137,9 +144,19 @@ class LoopMapMultiview:
         finally:
             if self._proc is None and not self._closed:
                 self._start()
+                self._calls.submit(self._load)
         log.info("LoopMap: %d images in %.1f s, suspended for %.1f s of them",
                  len(req.image_paths), time.monotonic() - t0, self.turns.paused_s)
         return {**res, "timings": {}}
+
+    def _load(self) -> None:
+        """Wait for a new process's model, unless a call has since."""
+        try:
+            if not self._loaded:
+                self._answer(self._open)
+        except Exception:
+            if not self._closed:
+                log.exception("LoopMap did not load again")
 
     def _open(self) -> None:
         if self._closed:

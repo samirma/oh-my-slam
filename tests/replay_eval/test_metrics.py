@@ -254,10 +254,11 @@ def test_locate_in_a_state_no_job_reported(world: Any) -> None:
     ep, syn, _, _ = world
     n = syn.names["r1/loc"][0]
     lo = LocateObs([n], {"updated_at": AT[9], "frames": [
-        {"name": n, "status": "rejected", "reason": "no_overlap", "ambiguity": None}]},
-        0.1, "plan")
-    rec = record(["O5"], locates=[lo])
+        {"name": n, "status": "rejected", "reason": "no_overlap", "T_map_cam": None,
+         "ambiguity": None}]}, 0.1, "plan")
+    rec = record(["O5"], locates=[lo, dataclasses.replace(lo, names=["other"])])
     s = measure(rec, ep)
+    assert s.values["contract.inputs"] == [1.0, 0.0]  # the second answers an image not sent
     assert "locate.recall" not in s.values
     assert s.info["locate_tolerance_m"] == 0.02
 
@@ -377,7 +378,7 @@ def test_scale_error_goes_by_the_maps_scale_source(world: Any) -> None:
     ep, syn, _, _ = world
     names = syn.names["r1/start"]
     fr = rows(ep, names, Sim(1.05))
-    ids = {"depth": "scale.error_depth", "camera_height": "scale.error_camera_height",
+    ids = {"camera_height": "scale.error_camera_height",
            "monocular": "diag.scale_error_monocular"}
     for source in (*ids, None):  # None: the service stated none
         rec = record(["O1"], frames={AT[1]: {"frames": fr, "scale_source": source}},
@@ -457,7 +458,7 @@ def test_monocular_map_exempt_from_lower_tightness_bound(world: Any) -> None:
         s = measure(rec, ep)
         v = rm.run_metrics(s, {"O5"}, None, tg)
         return v["locate.sigma_tightness_bound"]["status"], v["locate.sigma_tightness_bound"]
-    assert status("depth")[0] == "fail"
+    assert status("camera_height")[0] == "fail"
     st, v = status("monocular")
     assert st == "pass" and v["target"]["parts"]["pos"] == {"op": "<=", "value": 1.5}
     assert rm.upper_only({"info": True}) == {"info": True} and rm.upper_only(None) is None
@@ -588,9 +589,9 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     assert base.values["grid.floor_height"] == [pytest.approx(0.2)]
     arm = dataclasses.replace(ep, kind="arm", worktop_z=0.2)
     assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]  # still lowest
-    from oh_my_slam.mapping import anchored
+    from oh_my_slam.mapping import floor
 
-    assert rm.FURNITURE_STEP_M == anchored.FURNITURE_STEP_M  # the evaluator imports no package
+    assert rm.FURNITURE_STEP_M == floor.FURNITURE_STEP_M  # the evaluator imports no package
     over = dataclasses.replace(arm, floor_z=-2.0)  # a level far below the surface stood on
     assert measure(rec, over).values["grid.floor_height"] == [pytest.approx(0.0)]
     high = dataclasses.replace(ep, floor_z=5.0)  # no plane below the cameras: not measured
@@ -606,7 +607,7 @@ def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
     assert measure(rec, arm, heights=False).values["grid.floor_height"] == [pytest.approx(0.2)]
     rec.frames[AT[1]]["scale_source"] = "monocular"
     assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]
-    rec.frames[AT[1]]["scale_source"] = "depth"
+    rec.frames[AT[1]]["scale_source"] = "camera_height"
     bare = dataclasses.replace(ep, kind="arm", worktop_z=None, floor_z=None)
     assert "grid.floor_height" not in measure(rec, bare).values
     # floor_observed 2 (free by rule: a camera stood there) is no observation of the floor
@@ -996,7 +997,7 @@ def test_camera_cells_exclude_truth_drops(world: Any) -> None:
 
 
 def test_canonical_name_order(world: Any) -> None:
-    """map.md §2 (Match graph): digit runs compare as numbers, before any other character; names
+    """The order of names: digit runs compare as numbers, before any other character; names
     alike so go by their characters."""
     want = ["2a", "10a", "f2", "f02x", "f10", "fa", "g1"]
     assert sorted(reversed(want), key=rm.natural_key) == want

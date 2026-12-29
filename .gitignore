@@ -5,8 +5,8 @@ __pycache__/
 /build/
 /dist/
 
-# Virtual environment (managed by uv)
-.venv/
+# Virtual environment (managed by uv), or a link to one
+.venv
 
 # Tool caches
 .mypy_cache/

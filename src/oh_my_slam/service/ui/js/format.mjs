@@ -59,10 +59,9 @@ export function instant(iso, now = Date.now()) {
   return `${local} (${age((now - t) / 1000)} ago)`;
 }
 
-// Fields that are shares (0 to 1) without the _share suffix: an object's detection vote's
-// `share` (map.md §5 detection_votes), the quality report's pair overlap and agreement ratios
-// (map.md §4), a locate's inlier ratio and a rival's support (api.md §6).
-const SHARES = /^(share|overlap|agree_ratio_[a-z]+|inlier_ratio|support)$/;
+// Relative values without a _share or _rel suffix: an object's detection vote's `share` (map.md §5
+// detection_votes), a rival's `support` (api.md §6) and the `spread` of quality.scale_check (api.md §4).
+const SHARES = /^(share|support|spread)$/;
 
 // A value of a field by its unit suffix (api.md naming): _m metres, _deg degrees, _rel and
 // _share percentages, _s seconds; other numbers as they are; anything else as JSON.
@@ -116,7 +115,7 @@ export function transform(T) {
   return `R [${R}] · t ${numberList(T.slice(0, 3).map((r) => r[3]), ' m')} m`;
 }
 
-// A value that may hold records (the quality report's objects and lists, map.md §4): each
+// A value that may hold records (the quality report's, a passage's leaves, a locate's rivals): each
 // field of a record by its own name and unit, records of a list in parentheses, names of a list
 // joined; anything else as byName.
 export function nested(key, v) {

@@ -1,7 +1,7 @@
 """The navigation grid (map.md §6): free space from camera rays, a 2-D grid per height band, and
 its regions, passages and frontiers.
 
-**Free space.** The fused cloud (``anchored.Cloud``) keeps voxels at surfaces only, so it
+**Free space.** The fused cloud (``fused_map.Cloud``) keeps voxels at surfaces only, so it
 cannot say where a camera saw through. The grid keeps its own occupancy volume instead
 (``Volume``): voxels of ``VOXEL_M`` (horizontal) by ``VOXEL_Z_M``, and per voxel the number of
 frames whose rays passed through it (``free``), ended in it (``hit``), and ended in it on a
@@ -10,7 +10,7 @@ frames that observed it (``obs``). A frame adds its depth's rays — every ``ray
 depth edges, up to ``MAX_RANGE_M`` — once per voxel, so the counts are frame counts and a state's
 volume is the previous one plus its new frames (``Volume.integrate``). Before a frame's evidence is
 added, the earlier evidence it contradicts beyond the depth and pose tolerance is removed
-(``Volume._change``, map.md §3 "What a later observation does": the later observation wins): the
+(``Volume._change``, map.md §3 "A later observation wins"): the
 surfaces it sees through, and the free space where it measures a surface no earlier frame had
 (but where a camera stood: ``stood_places``).
 
@@ -59,8 +59,8 @@ open leaf is an obstacle), its midpoint the centre, its normal the crossing dire
 is cut out of the free space, and the connected parts are the regions (at least
 ``MIN_REGION_M2``); a chord whose two sides stay connected is no passage. A chord with a region
 on one side only is a passage to a never-observed side (regions ``[a, null]``) when a frontier lies
-on the other side within ``PASSAGE_FRONTIER_M`` (``_far_frontier``). A passage is a ``door`` when a
-door object shaped as a leaf lies within ``DOOR_OBJECT_M`` of its jamb line (``_door_leaves``: its
+on the other side within ``PASSAGE_FRONTIER_M`` (``_far_frontier``). A passage is a ``door`` when an
+object labelled door lies within ``DOOR_OBJECT_M`` of its jamb line (``_door_leaves``: its
 leaves, each with its object id), else an ``opening``; ``narrow`` says whether it is narrower than
 twice the robot's footprint radius. Frontiers are the free cells next to unknown ones, in connected
 runs longer than ``MIN_FRONTIER_M``.
@@ -89,11 +89,11 @@ from numpy.typing import NDArray
 from scipy import ndimage, sparse
 from scipy.sparse import csgraph
 
-from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M, floor_band_m
+from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M, MAP_DEPTH_REL, floor_band_m
 
 VOXEL_M = 0.05
 VOXEL_Z_M = 0.05
-MAX_RANGE_M = 6.0  # rays end here: monocular depth beyond it is not trusted for free space
+MAX_RANGE_M = 6.0  # rays end here: depth beyond it is not trusted for free space
 STRIDE_RANGE_M = 4.0  # ray spacing: one voxel at this range
 MAX_RAYS = 40000  # free-space rays per frame
 MAX_HITS = 400000  # surface points per frame
@@ -106,8 +106,6 @@ PAD_M = 1.0  # the volume grows by this beyond what a frame reaches
 BELOW_CAMERA_M = 3.0  # vertical extent kept around the cameras
 ABOVE_CAMERA_M = 2.0
 MAX_CELLS_XY = 2400 * 2400  # a volume never grows beyond this many columns
-SAME_POSE_M = 0.005  # a frame is re-integrated only when its pose moved more than this
-SAME_POSE_DEG = 0.1
 NORMAL_STENCIL_M = 0.03  # normals from points this far apart at STRIDE_RANGE_M (in pixels)
 MAX_FOOTPRINT_M = 0.3  # a grazing flat point's floor footprint, at most
 FLOOR_BIN_M = 0.01
@@ -132,8 +130,6 @@ MIN_REGION_M2 = 0.25
 MIN_FRONTIER_M = 0.3
 CHORD_REFINE_DEG = 10.0
 PASSAGE_MAX_W = 2.0  # wider gaps are not narrowings
-SENSOR_DEPTH_REL = 0.01  # passage_sigmas: a depth image's relative noise
-MONO_DEPTH_REL = 0.05  # ... monocular depth's
 JAMB_UNSUPPORTED_CELLS = 1.0  # ... a jamb no observed occupied cell bounds: this many cells more
 DOOR_CHORD_MAX_W = 2.5  # ... unless a door object says so (a wide double door)
 MIN_PASSAGE_W = 0.2
@@ -162,7 +158,7 @@ SEPARATE_M = 3.0  # _separates: a chord's two sides must not connect within this
 POCKET_M2 = 1.0  # a region smaller than this is a pocket (_pockets): no place of its own
 BLOCK_STEP = 0.25  # _blocked: a chord sampled every this (cells)
 CHANGE_SIGMAS = 3.0  # Volume._change: a later view's contradiction, as the cloud's carving
-# (``anchored.CARVE_SIGMAS``)
+# (``fused_map.CARVE_SIGMAS``)
 SPECK_M2 = 0.05  # _specks: an occupied piece smaller than this, free all around, is no obstacle
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
@@ -186,14 +182,6 @@ def ray_stride(fx: float, width: int, height: int, voxel: float = VOXEL_M) -> in
     ``MAX_RAYS`` rays."""
     s = max(1, int(fx * voxel / STRIDE_RANGE_M))
     return max(s, math.ceil(math.sqrt(width * height / MAX_RAYS)))
-
-
-def pose_moved(a: Sequence[float], b: Sequence[float]) -> bool:
-    """Whether two 4x4 poses (flattened) differ by more than ``SAME_POSE_M`` / ``SAME_POSE_DEG``."""
-    A, B = np.asarray(a, np.float64).reshape(4, 4), np.asarray(b, np.float64).reshape(4, 4)
-    c = (float(np.trace(A[:3, :3].T @ B[:3, :3])) - 1.0) / 2.0
-    deg = math.degrees(math.acos(max(-1.0, min(1.0, c))))
-    return bool(np.linalg.norm(A[:3, 3] - B[:3, 3]) > SAME_POSE_M or deg > SAME_POSE_DEG)
 
 
 def range_weight(r: NDArray[Any]) -> NDArray[np.int64]:
@@ -231,14 +219,12 @@ class Volume:
     hit: NDArray[np.uint16] = field(default_factory=lambda: np.zeros((0, 0, 0), np.uint16))
     flat: NDArray[np.uint16] = field(default_factory=lambda: np.zeros((0, 0, 0), np.uint16))
     obs: NDArray[np.uint16] = field(default_factory=lambda: np.zeros((0, 0), np.uint16))
-    frames: dict[str, list[float]] = field(default_factory=dict)  # key -> flattened T_map_cam
+    frames: set[str] = field(default_factory=set)  # the names of those it holds
     # heights of the flat surface points, in FLOOR_BIN_M bins from origin z (the floor's height)
     flat_z: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0, np.float64))
     # per voxel, the sum of its hits' heights about the voxel's centre, each frame's mean
-    # weighted as its ``hit`` count: the surface's height (``surface_z``, map.md §6 floor band);
-    # None for a volume of a state derived before it (its voxel centres stand in)
-    hit_dz: NDArray[np.float32] | None = field(
-        default_factory=lambda: np.zeros((0, 0, 0), np.float32))
+    # weighted as its ``hit`` count: the surface's height (``surface_z``, map.md §6 floor band)
+    hit_dz: NDArray[np.float32] = field(default_factory=lambda: np.zeros((0, 0, 0), np.float32))
     cleared: int = 0  # how many of the map's cleared places it has cleared (``service.derived``)
 
     @property
@@ -288,8 +274,7 @@ class Volume:
         self.free = _grown(self.free, pad3)
         self.hit = _grown(self.hit, pad3)
         self.flat = _grown(self.flat, pad3)
-        if self.hit_dz is not None and self.hit_dz.shape == (Z, Y, X):
-            self.hit_dz = _grown(self.hit_dz, pad3)
+        self.hit_dz = _grown(self.hit_dz, pad3)
         self.obs = np.pad(self.obs, pad3[1:])
         b = self.bins_per_voxel
         self.flat_z = np.pad(self.flat_z, (before[2] * b, after[2] * b))
@@ -308,14 +293,13 @@ class Volume:
     # -- integration ----------------------------------------------------------------------------
 
     def integrate(self, key: str, depth: NDArray[Any], K: NDArray[Any], T_map_cam: NDArray[Any],
-                  valid: NDArray[Any] | None = None, depth_rel: float = SENSOR_DEPTH_REL,
-                  sigma_pos_m: float = 0.0, stood: Array | None = None) -> bool:
+                  valid: NDArray[Any] | None = None, sigma_pos_m: float = 0.0,
+                  stood: Array | None = None) -> bool:
         """Add a frame's rays: ``depth`` (metres, z along the optical axis, 0 = none) on the grid
         of intrinsics ``K`` (3x3), camera pose ``T_map_cam`` (4x4), after the earlier evidence
-        it contradicts is removed (``_change``: ``depth_rel`` its depth's relative noise,
-        ``sigma_pos_m`` its pose's, ``stood`` the places cameras stood: ``stood_places``). False
-        when it added nothing (no valid ray, or beyond the
-        volume's limits)."""
+        it contradicts is removed (``_change``: ``sigma_pos_m`` its pose's sigma,
+        ``stood`` the places cameras stood: ``stood_places``). False when it added nothing (no
+        valid ray, or beyond the volume's limits)."""
         from oh_my_slam.core.geometry import depth_edge_mask, unproject_pixels
 
         d_full = np.asarray(depth, np.float64)
@@ -397,8 +381,7 @@ class Volume:
         hi[2] = min(hi[2], C[2] + ABOVE_CAMERA_M)
         if not self.ensure(lo, hi):
             return False
-        self._change(np.where(ok_full, d_full, 0.0), Kf, T, ends, ends_r, depth_rel, sigma_pos_m,
-                     stood)
+        self._change(np.where(ok_full, d_full, 0.0), Kf, T, ends, ends_r, sigma_pos_m, stood)
         # free samples along each ray, short of its hit
         step = 0.7 * self.voxel
         free_len = np.where(hit_ok, rng - FREE_MARGIN_M - FREE_MARGIN_REL * rng, reach)
@@ -427,8 +410,7 @@ class Volume:
             old = arr.reshape(-1)[fi].astype(np.int64)
             new = np.minimum(old + w, np.iinfo(np.uint16).max)
             arr.reshape(-1)[fi] = new.astype(np.uint16)
-            if zmean is not None and self.hit_dz is not None \
-                    and self.hit_dz.shape == self.hit.shape:
+            if zmean is not None:
                 centre = self.origin[2] + (fi // (Y * X) + 0.5) * self.vz
                 np.add.at(self.hit_dz.reshape(-1), fi,
                           ((new - old) * (zmean - centre)).astype(np.float32))
@@ -439,7 +421,7 @@ class Volume:
         seen = np.flatnonzero(cols_seen)
         self.obs.reshape(-1)[seen] = np.minimum(self.obs.reshape(-1)[seen].astype(np.int64) + 1,
                                                 np.iinfo(np.uint16).max).astype(np.uint16)
-        self.frames[key] = T.reshape(-1).tolist()
+        self.frames.add(key)
         return True
 
     def hits(self) -> tuple[NDArray[np.int64], Array]:
@@ -449,21 +431,19 @@ class Volume:
         at = np.flatnonzero(hit)
         k, j, i = np.unravel_index(at, self.shape)
         P = self.origin + (np.stack([i, j, k], 1) + 0.5) * [self.voxel, self.voxel, self.vz]
-        if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape:
-            P[:, 2] += self.hit_dz.reshape(-1)[at] / hit[at]
+        P[:, 2] += self.hit_dz.reshape(-1)[at] / hit[at]
         return at, P
 
     def unhit(self, at: NDArray[np.int64]) -> None:
         """Remove the hits of the voxels ``at`` (flat index)."""
         self.hit.reshape(-1)[at] = 0
         self.flat.reshape(-1)[at] = 0
-        if self.hit_dz is not None and self.hit_dz.shape == self.hit.shape:
-            self.hit_dz.reshape(-1)[at] = 0.0
+        self.hit_dz.reshape(-1)[at] = 0.0
 
-    def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array, rel: float,
+    def _change(self, depth: Array, K: Array, T: Array, ends: Array, ends_r: Array,
                 sigma_pos_m: float, stood: Array | None = None) -> None:
-        """Remove the earlier evidence a later frame contradicts (map.md §3 "What a later
-        observation does"), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``rel`` ×
+        """Remove the earlier evidence a later frame contradicts (map.md §3 "A later
+        observation wins"), beyond the fusion's tolerance: ``CHANGE_SIGMAS`` × (``MAP_DEPTH_REL`` ×
         depth + ``sigma_pos_m``), at least a voxel's diagonal (voxel rounding is no change). Two
         ways: a surface in front of the one its ``depth`` (0: none, no edges) measures along the
         ray, the smallest of the 3 x 3 pixels around, is gone (its hits), when that holds all
@@ -482,8 +462,7 @@ class Volume:
             surf = ndimage.minimum_filter(depth, size=3, mode="constant", cval=0.0)
             left = np.flatnonzero(np.linalg.norm(P - T[:3, 3], axis=1) <= MAX_RANGE_M)
             for c in itertools.product((0.0, -0.5, 0.5), repeat=3):  # its centre first
-                left = left[self._through(surf, K, T, P[left] + c * step, rel, sigma_pos_m,
-                                          least)]
+                left = left[self._through(surf, K, T, P[left] + c * step, sigma_pos_m, least)]
             self.unhit(at[left])
         # one of its surface points per voxel
         fi, inside = self._index(ends)
@@ -498,7 +477,7 @@ class Volume:
         if not vox.size:
             return
         ray = (E - T[:3, 3]) / np.linalg.norm(E - T[:3, 3], axis=1, keepdims=True)
-        margin = np.maximum(CHANGE_SIGMAS * (rel * r + sigma_pos_m), least)
+        margin = np.maximum(CHANGE_SIGMAS * (MAP_DEPTH_REL * r + sigma_pos_m), least)
         beyond, ok = self._index(E + ray * margin[:, None])
         new = np.zeros(len(vox), bool)
         new[ok] = free[beyond[ok]] > 0
@@ -508,8 +487,8 @@ class Volume:
         free[vox[new]] = 0
 
     @staticmethod
-    def _through(surf: Array, K: Array, T: Array, P: Array, rel: float, sigma_pos_m: float,
-                 least: float) -> NDArray[np.bool_]:
+    def _through(surf: Array, K: Array, T: Array, P: Array, sigma_pos_m: float, least: float
+                 ) -> NDArray[np.bool_]:
         """Which points ``P`` (map) a frame's ``surf`` depth sees through by more than the
         tolerance (``_change``: ``least`` at least); a point outside its view or on a pixel without
         depth: no."""
@@ -520,7 +499,7 @@ class Volume:
         ok = (uv >= 0).all(axis=1) & (uv < [w, h]).all(axis=1)
         d = np.zeros(len(P))
         d[ok] = surf[uv[ok, 1].astype(np.intp), uv[ok, 0].astype(np.intp)]
-        margin = np.maximum(CHANGE_SIGMAS * (rel * d + sigma_pos_m), least)
+        margin = np.maximum(CHANGE_SIGMAS * (MAP_DEPTH_REL * d + sigma_pos_m), least)
         return np.asarray((d > 0) & (d - z > margin))
 
     # -- storage --------------------------------------------------------------------------------
@@ -529,11 +508,10 @@ class Volume:
         import json
 
         buf = io.BytesIO()
-        extra = {} if self.hit_dz is None else {"hit_dz": self.hit_dz}
         np.savez_compressed(buf, origin=self.origin, voxel=np.array([self.voxel, self.vz]),
                             free=self.free, hit=self.hit, flat=self.flat, obs=self.obs,
-                            flat_z=self.flat_z, cleared=np.int64(self.cleared), **extra,
-                            frames=np.frombuffer(json.dumps(self.frames).encode(), np.uint8))
+                            flat_z=self.flat_z, hit_dz=self.hit_dz, cleared=np.int64(self.cleared),
+                            frames=np.frombuffer(json.dumps(sorted(self.frames)).encode(), np.uint8))
         return buf.getvalue()
 
     @staticmethod
@@ -542,30 +520,23 @@ class Volume:
 
         z = np.load(io.BytesIO(data))
         vox = z["voxel"]
-        v = Volume(np.asarray(z["origin"], np.float64), float(vox[0]), float(vox[1]),
-                   z["free"], z["hit"], z["flat"], z["obs"],
-                   json.loads(bytes(z["frames"]).decode()))
-        v.flat_z = np.asarray(z["flat_z"], np.float64) if "flat_z" in z.files else \
-            np.zeros(v.shape[0] * v.bins_per_voxel, np.float64)  # a volume of an older format
-        v.hit_dz = np.asarray(z["hit_dz"], np.float32) if "hit_dz" in z.files else None
-        v.cleared = int(z["cleared"]) if "cleared" in z.files else 0
-        return v
+        return Volume(np.asarray(z["origin"], np.float64), float(vox[0]), float(vox[1]),
+                      z["free"], z["hit"], z["flat"], z["obs"],
+                      set(json.loads(bytes(z["frames"]))), z["flat_z"], z["hit_dz"],
+                      int(z["cleared"]))
 
     def surface_z(self, rows: slice = slice(None)) -> Array:
         """Per voxel (of the ``rows`` in y), the height of its surface (map frame): the mean
-        height of its hits (``hit_dz``), the voxel's centre where it has none or the volume
-        predates them."""
+        height of its hits (``hit_dz``), the voxel's centre where it has none."""
         Z = self.shape[0]
         zc = self.origin[2] + (np.arange(Z) + 0.5) * self.vz
         out = np.broadcast_to(zc[:, None, None], self.hit[:, rows].shape).astype(np.float64)
-        if self.hit_dz is None or self.hit_dz.shape != self.hit.shape:
-            return out
         h = self.hit[:, rows].astype(np.float64)
         got: Array = out + self.hit_dz[:, rows] / np.where(h > 0, h, 1.0)
         return got
 
     def estimate_floor(self, below: float | None = None) -> float | None:
-        """The floor's height for a state whose own estimate (map.md §6, ``AnchoredMap.floor``)
+        """The floor's height for a state whose own estimate (map.md §6, ``FusedMap.floor``)
         found none: the lowest large horizontal plane below the cameras (``below``: their lowest
         height, less ``MIN_CAMERA_HEIGHT_M``). The flat surface points' heights, in ``FLOOR_BIN_M``
         bins smoothed over ``FLOOR_SMOOTH_BINS``, are searched for peaks holding at least
@@ -906,8 +877,8 @@ def _disc(lay: Layers, xy: Array, radius: float
 
 
 def _past_drop(lay: Layers, drop: NDArray[np.bool_], xy: Array, r: NDArray[np.int64],
-               c: NDArray[np.int64], dist: Array) -> NDArray[np.bool_]:
-    """Per cell (``r``, ``c``, its centre ``dist`` from ``xy``): whether it is a drop cell or the
+               c: NDArray[np.int64]) -> NDArray[np.bool_]:
+    """Per cell (``r``, ``c``): whether it is a drop cell or the
     straight segment from ``xy`` to its centre crosses one (map.md §6: such a cell is never free
     by rule). Exact: each segment is tested against the square of every drop cell in the cells'
     bounding box (a segment stays inside it), a segment that only touches a square's edge or
@@ -972,8 +943,8 @@ def mark_stands(lay: Layers, stands: Sequence[Stand], floor_z: float,
     drop = lay.floor_observed == FLOOR_DROP
     for st in stands:
         xy = np.asarray(st.T_map_cam, np.float64)[:2, 3]
-        r, c, dist = _disc(lay, xy, 0.0 if blind_disc == "none" else footprint_radius or 0.0)
-        ok = ~_past_drop(lay, drop, xy, r, c, dist)
+        r, c, _ = _disc(lay, xy, 0.0 if blind_disc == "none" else footprint_radius or 0.0)
+        ok = ~_past_drop(lay, drop, xy, r, c)
         r, c = r[ok], c[ok]
         lay.state[r, c] = FREE
         _by_rule(lay, r, c)
@@ -1001,7 +972,7 @@ def mark_stands(lay: Layers, stands: Sequence[Stand], floor_z: float,
         if not (0 <= me[0] - r0 < box.shape[0] and 0 <= me[1] - c0 < box.shape[1]):
             continue  # the camera lies outside the grid
         go = (lab[r - r0, c - c0] == lab[me[0] - r0, me[1] - c0]) & ~keep
-        go &= ~_past_drop(lay, drop, xy, r, c, dist)
+        go &= ~_past_drop(lay, drop, xy, r, c)
         lay.state[r[go], c[go]] = FREE
         _by_rule(lay, r[go], c[go])
 
@@ -1731,14 +1702,13 @@ def _area(poly: Sequence[Sequence[float]]) -> float:
 
 
 def _door_leaves(state: NDArray[np.uint8], lay: Layers, j1: Array, j2: Array,
-                 leaves: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The door leaves of the gap ``j1``-``j2`` (map.md §6), largest first: each door object
-    shaped as a leaf (``leaves``) within ``DOOR_OBJECT_M`` of the jamb line, with its object id,
-    and the footprint of the open leaf the grid shows nearest it (``_leaves``, within
-    ``LEAF_MATCH_M``), else its box's (``_box_leaf``). A leaf the grid shows that no door object
-    names is no leaf: a door is a detected door object (map.md §5)."""
-    dist = [_segment_distance(np.asarray(o["centre_m"][:2], np.float64), j1, j2) for o in leaves]
-    near = [leaves[i] for i in np.argsort(dist, kind="stable") if dist[i] <= DOOR_OBJECT_M]
+                 doors: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The door leaves of the gap ``j1``-``j2`` (map.md §6), largest first: each object
+    labelled door (``doors``) within ``DOOR_OBJECT_M`` of the jamb line, with its object id, and the
+    footprint of the open leaf the grid shows nearest it (``_leaves``, within ``LEAF_MATCH_M``),
+    else its box's (``_box_leaf``). A leaf the grid shows that no door object names is no leaf."""
+    dist = [_segment_distance(np.asarray(o["centre_m"][:2], np.float64), j1, j2) for o in doors]
+    near = [doors[i] for i in np.argsort(dist, kind="stable") if dist[i] <= DOOR_OBJECT_M]
     if not near:
         return []
     seen = _leaves(state, lay, j1, j2)
@@ -1761,12 +1731,11 @@ def _door_leaves(state: NDArray[np.uint8], lay: Layers, j1: Array, j2: Array,
 
 @dataclass
 class Observer:
-    """A frame of the state as a passage's sigmas see it: its camera's map x, y, its committed
-    position sigma (3-D RMS) and its depth's relative noise."""
+    """A frame of the state as a passage's sigmas see it: its camera's map x, y, and its
+    committed position sigma (3-D RMS)."""
 
     xy: Array
     sigma_pos_m: float
-    depth_rel: float
 
 
 def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Observer],
@@ -1774,7 +1743,7 @@ def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Obs
                    ) -> tuple[float, float, float]:
     """(``sigma_centre_m``, ``sigma_width_m``, ``sigma_jambs_m``) of a passage found on ``lay``
     (map.md §6; see the module docstring): ``cell`` the answer's cell size (at least
-    the layers'), ``observers`` the state's frames with depth (those within ``MAX_RANGE_M`` of
+    the layers'), ``observers`` the state's frames in it (those within ``MAX_RANGE_M`` of
     a jamb see it; every one when none is that near), the scale's sigma about ``origin``."""
     jambs = [np.asarray(j, np.float64)[:2] for j in p.jambs]
     c = max(float(cell), float(lay.cell))
@@ -1789,7 +1758,7 @@ def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Obs
         n = int(lay.observations[win][occ].max()) if occ.any() else 0
         var = c * c / 12.0
         if seen:  # the depth along its rays, per axis, over the frames that saw it
-            d2 = float(np.mean([(o.depth_rel * math.dist(o.xy, j)) ** 2 for o in seen]))
+            d2 = float(np.mean([(MAP_DEPTH_REL * math.dist(o.xy, j)) ** 2 for o in seen]))
             var += d2 / 2.0 / max(n, 1)
         if n == 0:
             var += (JAMB_UNSUPPORTED_CELLS * c) ** 2
@@ -1813,11 +1782,10 @@ def passage_sigmas(p: Passage, lay: Layers, cell: float, observers: Sequence[Obs
 
 
 def features(lay: Layers, footprint_radius: float | None = None,
-             doors: Sequence[Sequence[float]] = (),
-             leaves: Sequence[dict[str, Any]] = ()) -> Features:
-    """Regions, passages and frontiers of a grid (see the module docstring); ``doors``: the map x,
-    y of door-labelled objects (hints where to look for a passage); ``leaves``: the door objects
-    shaped as leaves (``id``, ``centre_m``, ``size_m``, ``yaw_deg``), which a passage names. A
+             doors: Sequence[dict[str, Any]] = ()) -> Features:
+    """Regions, passages and frontiers of a grid (see the module docstring); ``doors``: the
+    objects labelled door (``id``, ``centre_m``, ``size_m``, ``yaw_deg``), which say where to look
+    for a passage, and which a passage names as its leaves. A
     drop cell bounds the free space as an obstacle does (no region or frontier runs
     over it: it is not unknown), but it is no wall: no passage's chord is walled by drops, and
     no door's jamb or leaf is one (``DROP``)."""
@@ -1829,7 +1797,8 @@ def features(lay: Layers, footprint_radius: float | None = None,
     # free space as it is
     search = np.where(_specks(state, cell), FREE, state).astype(np.uint8)
     kept, left, pockets = _passage_chords(search, cell, free)
-    picked, fallback = _door_chords(search, lay, kept, doors, free, pockets)
+    picked, fallback = _door_chords(search, lay, kept, [d["centre_m"] for d in doors], free,
+                                    pockets)
     chords = _pockets(free, kept + picked + _together(free, kept + picked, left + fallback, cell),
                       cell)
     # cut the chords out of the free space; the parts are the regions
@@ -1900,7 +1869,7 @@ def features(lay: Layers, footprint_radius: float | None = None,
             if frontier is None:  # nothing unobserved beyond: no passage
                 continue
         normal = math.degrees(math.atan2(n[1], n[0]))  # from regions[0] to regions[1]
-        found = _door_leaves(state, lay, j1, j2, leaves)
+        found = _door_leaves(state, lay, j1, j2, doors)
         passages.append(Passage(
             centre, width, normal, (j1, j2), (sides[0] - 1, sides[1] - 1 if sides[1] else None),
             "door" if found else "opening", found[0] if found else None, leaves=found,

@@ -94,14 +94,14 @@ test('the fit to the bounds holds every corner of the box in the view, at any as
 });
 
 test("an input's status, reason and detail are followed by the line of plain words", () => {
-  assert.deepEqual(inputTableColumns(['name', 'status', 'reason', 'detail', 'inliers']), ['name', 'status', 'reason', 'detail', INPUT_LINE, 'inliers']);
+  assert.deepEqual(inputTableColumns(['name', 'status', 'reason', 'detail', 'sigma_pos_m']), ['name', 'status', 'reason', 'detail', INPUT_LINE, 'sigma_pos_m']);
   // a reason first seen after other fields is brought beside the status, the line after it
-  assert.deepEqual(inputTableColumns(['name', 'status', 'T_map_cam', 'inliers', 'reason']), ['name', 'status', 'reason', INPUT_LINE, 'inliers']);
+  assert.deepEqual(inputTableColumns(['name', 'status', 'T_map_cam', 'sigma_pos_m', 'reason']), ['name', 'status', 'reason', INPUT_LINE, 'sigma_pos_m']);
   assert.deepEqual(inputTableColumns(['status', 'x']), ['status', INPUT_LINE, 'x']);
   assert.deepEqual(inputTableColumns([]), [INPUT_LINE]);
   withDom(() => {
-    const inputs = [{ name: 'f1', status: 'registered', reason: null, detail: null, inliers: 120 },
-      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, inliers: 0 }];
+    const inputs = [{ name: 'f1', status: 'registered', reason: null, detail: null, sigma_pos_m: 0.02 },
+      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, sigma_pos_m: null }];
     const job = { schema: 'oms/4.0', job_id: 'j1', map: 'other', state: 'committed', inputs, quality: null };
     const app = { state: { map: 'm', view: 'jobs', job: 'j1' }, texts, has: () => true, jobs: { schema: 'oms/4.0', jobs: [], truncated: false },
       jobsAll: true, watched: new Map([['j1', job]]), jobErrors: new Map() };
@@ -110,7 +110,7 @@ test("an input's status, reason and detail are followed by the line of plain wor
     renderJobs(app, view, side);
     const table = side.all('table').at(-1);
     const heads = table.all('th').map((t) => t.textContent);
-    assert.deepEqual(heads, ['name', 'status', 'reason', 'detail', INPUT_LINE, 'inliers']);
+    assert.deepEqual(heads, ['name', 'status', 'reason', 'detail', INPUT_LINE, 'sigma_pos_m']);
     const row = table.all('tr')[2].all('td').map((t) => t.textContent);
     assert.equal(row[1], 'rejected');
     assert.equal(row[2], 'too_close');
@@ -121,14 +121,14 @@ test("an input's status, reason and detail are followed by the line of plain wor
 
 test('what a frame contributes is never asserted beyond what its fields establish', () => {
   // a registered frame the quality report lists as excluded from content: withheld
-  const q = { height_inconsistent: ['a'], floor_inconsistent: ['b'] };
+  const q = { height_inconsistent: ['a', 'b'] };
   assert.equal(contribution({ name: 'a', status: 'registered' }, q), 'content_withheld');
   assert.equal(contribution({ name: 'b', status: 'provisional' }, q), 'content_withheld');
   assert.equal(contribution({ name: 'c', status: 'registered' }, q), 'registered');
   assert.equal(contribution({ name: 'a', status: 'rejected', reason: 'blur' }, q), 'rejected');
   assert.equal(frameLine(texts, { name: 'a', status: 'registered' }, q).endsWith(texts.contribution.content_withheld), true);
   // with no quality report yet, the registered text says what would withhold its content
-  assert.match(texts.contribution.registered, /unless .*height_inconsistent.*floor_inconsistent/);
+  assert.match(texts.contribution.registered, /unless .*height_inconsistent/);
 });
 
 test('shares are percentages with one decimal: a detection vote, a label score', () => {

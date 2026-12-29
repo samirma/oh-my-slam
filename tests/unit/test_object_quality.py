@@ -1,6 +1,5 @@
-"""Object quality: confirmation from evidence, label-flicker de-duplication, boxes fitted to the
-sightings that agree, floor grounding only where the evidence supports it, and point counts from
-the map cloud."""
+"""Object quality: floor grounding only where the evidence supports it, and no support in an
+object's mask."""
 
 from __future__ import annotations
 
@@ -56,34 +55,6 @@ def test_grounding_only_where_the_evidence_supports_it() -> None:
     assert bottom(b) > 0.15
     b = fit_object_obb(slab(rng, (0.45, 0.05, 0.3), (0, 0, 0.65)), "chair", UP, None)
     assert b.size[2] == pytest.approx(0.3, abs=0.03)
-
-
-def test_a_box_rests_on_the_support_beneath_unless_a_sliver_or_already_below() -> None:
-    rng = np.random.default_rng(2)
-    top_of_cup = slab(rng, (0.12, 0.12, 0.09), (0, 0, 1.0))  # its lower 7 cm never seen
-    b = fit_object_obb(top_of_cup, "cup", UP, None, support_level=0.885)
-    assert bottom(b) == pytest.approx(0.885, abs=1e-6) and b.size[2] == pytest.approx(0.16, abs=0.01)
-    # a 2 cm sliver of what would be a 20 cm box: kept as seen
-    b = fit_object_obb(slab(rng, (0.1, 0.1, 0.02), (0, 0, 1.1)), "cup", UP, None,
-                       support_level=0.9)
-    assert bottom(b) > 1.05
-    # a bowl whose points reach below the counter: not raised
-    b = fit_object_obb(slab(rng, (0.2, 0.2, 0.13), (0, 0, 0.93)), "bowl", UP, None,
-                       support_level=0.9)
-    assert bottom(b) < 0.9
-    # a table grounded on the floor stays there
-    b = fit_object_obb(slab(rng, (1.0, 0.6, 0.04), (0, 0, 0.73)), "dining table", UP, 0.0,
-                       support_level=0.3)
-    assert bottom(b) == pytest.approx(0.0, abs=1e-6)
-
-
-# --- confirmation --------------------------------------------------------------------------------
-
-
-# --- label-flicker de-duplication ----------------------------------------------------------------
-
-
-# --- boxes from agreeing sightings ---------------------------------------------------------------
 
 
 def test_support_bled_onto_is_trimmed_from_a_mask() -> None:

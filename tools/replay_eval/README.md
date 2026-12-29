@@ -24,7 +24,7 @@ python3 tools/replay_eval/replay_eval.py --episodes ~/robot_guide_skill.state/ex
     --episode e041 e017 e044 --dump-layout > layout_dump.json
 
 # 2. replay and measure
-python3 tools/replay_eval/replay_eval.py --server http://192.168.0.106:9091 \
+python3 tools/replay_eval/replay_eval.py --server http://HOST:9091 \
     --episodes ~/robot_guide_skill.state/experiments --house PATH/TO/house.json \
     --map-prefix rg- --out ~/replay_eval/result-$(date -u +%Y%m%dT%H%M%SZ).json \
     [--episode e041 ...]
@@ -44,8 +44,7 @@ python3 tools/replay_eval/replay_eval.py --server http://192.168.0.106:9091 \
 | `--record-requests DIR` | Also writes every request as a request set (`DIR/<episode>/requests.jsonl` and `files/`) that `tools/evaluate/evaluate.py --requests DIR` replays. A set recorded before oms/4.0 holds requests the API no longer has: record it again. |
 | `--accept-if JSON` | The `accept_if` sent with every update when O9 is served. The default is the gate parameters of `specs/evaluation.md` ("Gate parameters"): `{"max_residual_m": 0.10, "max_gauge_shift_m": 0.05, "max_displacement_m": 0.10, "max_displacement_deg": 3, "max_rejected_share": 0.5}`. They are measurement parameters, not targets. `{}` checks nothing. |
 | `--passing e041,...` | The passing episodes whose updates that do not warp the gate must accept (C6). Without it, `meta.json`'s `verdict`, or else `verdict.md`, decides (see below). |
-| `--no-height` | No camera height in any request. |
-| `--no-depth` | No recorded depth image in any request. Without heights too, the map's scale is monocular and its error is `diag.scale_error_monocular`. |
+| `--no-height` | No camera height in any request. The map's scale is then monocular and its error is `diag.scale_error_monocular`. |
 | `--no-probes` | No reads while a job runs. This drops C3 one-state reads, the busy C12 latencies and the C3 fusing cadence. |
 | `--no-jsonschema` | Minimal required-keys validation, even if `jsonschema` is installed. |
 | `--wait-s`, `--probe-interval-s`, `--job-timeout-s`, `--timeout-s`, `--retries`, `--retry-wait-s`, `--range-scans`, `--align-min-spread-m` | Polling, timeouts, retries of retryable errors, frame-analysis samples and the alignment spread (see below). |
@@ -109,7 +108,7 @@ An episode is read as v2 when `agent_files/runs/<run>/frames/*.json` sidecars ex
 * **Plan.**
   * **Updates:** every job of `oms/jobs.json` (`{"jobs": [{job_id, frames, accept_if, state,
     submitted_at, measured}]}`, or a bare list), in submission order. Each carries its frames,
-    their depth images and heights, and the thresholds of the job's own `accept_if` that the API
+    their heights, and the thresholds of the job's own `accept_if` that the API
     has. The run's `oms/jobs.json` is read first, else the episode's.
   * **Locates:** the `loc*` frames that are in no job, located at their stamps. Frames less than
     10 s apart are grouped into one request.
@@ -144,8 +143,8 @@ An episode is read as v2 when `agent_files/runs/<run>/frames/*.json` sidecars ex
   of the recorded poses) is fitted by a gravity-aligned similarity of their positions to the truth
   positions; its scale is reported as `odometry_scale`. When it cannot be fitted, the start
   frame is the arm's `base_link` or the base pose at the first stamp.
-* **Replay.** The sidecar heights are sent (`--no-height` to drop them), and the depth images with
-  updates and analyses (`--no-depth` to drop them).
+* **Replay.** The sidecar heights are sent (`--no-height` to drop them). A depth image goes only
+  with an analysis of its frame, never with an update or a locate.
 * **`--dump-layout`** prints, per run: sidecar counts by name prefix, sidecar keys, the trusts of
   the recorded poses, depth count, camera ids and the intrinsics source, job count and keys, `oms/` file names, and
   the line count and keys of `log.jsonl`. Never values.
@@ -263,7 +262,7 @@ Statuses are `pass`, `fail`, `info` (no target), `no_samples`, `no_target` and
 
 | Group | Metrics |
 | --- | --- |
-| Always | `update.readable_latency` (upload → the map's new `updated_at` seen, p90); `fusion.time_per_frame` (p90 over committed jobs whose map has at most 500 keyframes after them: the seconds from the first `fusing` state seen, else the job's `timings_s.fusion`, else upload to commit, per non-rejected input); `reads.atomic`; `inputs.reason_agreement`; `update.sigma_containment` (non-rejected inputs of committed jobs, within 3 sigmas of the truth after the alignment); `update.sigma_tightness` and `update.sigma_tightness_bound` (`pos`, `rot`: median error / sigma of the registered inputs, the bound two-sided between 0.3 and 1.5); `scale.error_depth`, `scale.error_camera_height` or `diag.scale_error_monocular`, by the `scale_source` the map answers; `scale.error_by_direction` (one sample per replay: the linear map from the keyframes' horizontal map positions to their truth positions, its relative scale error along 0°, 45°, 90° and 135° over 3 × the `scale_sigma_rel` stated by the job that committed that state (a stated 0 allows no error); no sample when the keyframes lie along a line, where the four directions cannot all be measured (the reason in the replay's info); when a camera height fixed z = 0 also \|`floor_z_m`\| over 0.02 m; parts `error`, the worst relative error, and `within`, the worst ratio, ≤ 1 passing); `contract.inputs`, `contract.schema_valid`, `contract.server_timing` |
+| Always | `update.readable_latency` (upload → the map's new `updated_at` seen, p90); `fusion.time_per_frame` (p90 over committed jobs whose map has at most 500 keyframes after them: the seconds from the first `fusing` state seen, else the job's `timings_s.fusion`, else upload to commit, per non-rejected input); `reads.atomic`; `inputs.reason_agreement`; `update.sigma_containment` (non-rejected inputs of committed jobs, within 3 sigmas of the truth after the alignment); `update.sigma_tightness` and `update.sigma_tightness_bound` (`pos`, `rot`: median error / sigma of the registered inputs, the bound two-sided between 0.3 and 1.5); `scale.error_camera_height` or `diag.scale_error_monocular`, by the `scale_source` the map answers; `scale.error_by_direction` (one sample per replay: the linear map from the keyframes' horizontal map positions to their truth positions, its relative scale error along 0°, 45°, 90° and 135° over 3 × the `scale_sigma_rel` stated by the job that committed that state (a stated 0 allows no error); no sample when the keyframes lie along a line, where the four directions cannot all be measured (the reason in the replay's info); when a camera height fixed z = 0 also \|`floor_z_m`\| over 0.02 m; parts `error`, the worst relative error, and `within`, the worst ratio, ≤ 1 passing); `contract.inputs`, `contract.schema_valid`, `contract.server_timing` |
 | O2 | `contract.updated_at_increases` (each commit's `updated_at` is later than the one before); `contract.unchanged_without_commit` (after a job that did not commit, and after a dry run, the map's `updated_at` is the one before) |
 | O3 | `jobs.eta_accuracy` (job `eta_s`, and dry-run `predicted_s` when O10 is served, within the targets' `time_tolerance_rel`; also measured with `O3-jobs`); `fusion.intermediate_interval` (when fusion lasts longer than the interval, the target's `value` in targets.json) |
 | Always (look sweeps) | `diag.sweep_yaw_error_deg` (each look-sweep keyframe's map yaw after the gravity-aligned fit against truth, median) and `diag.sweep_yaw_span_ratio` (map over truth yaw span of each sweep, median; > 1 over-counts). A sweep is a run of consecutive `look*` frames, in time order, from one stand (within 0.25 m of its first; `sweep` in the layout). `info.sweeps` lists each sweep's median, max, spans and ratio. |
@@ -291,7 +290,7 @@ Statuses are `pass`, `fail`, `info` (no target), `no_samples`, `no_target` and
   A beam is placed by the level camera frame of the answer, through `T_level_cam` and the frame's
   truth pose; its range is in the metres the analysis answers. No alignment is needed.
 
-The C10 targets are the round-4 values in `examples/targets.json` (`objects.centre_error`
+The C10 targets are in `examples/targets.json` (`objects.centre_error`
 ≤ 0.10 m, `objects.label_agreement` ≥ 0.95, `objects.id_stability` ≥ 0.8).
 
 These items are not measured by the replay:
@@ -315,11 +314,11 @@ These items are not measured by the replay:
 
 ## Sending results back
 
-Send the `--out` JSON to the `slam` session, along with the `--dump-layout` output when a key
-did not match. You can also copy it to the serving machine:
+Copy the `--out` JSON to the serving machine, along with the `--dump-layout` output when a key
+did not match:
 
 ```sh
-scp ~/replay_eval/result-*.json samir@192.168.0.106:~/oh-my-slam-data/evaluations/replay/
+scp ~/replay_eval/result-*.json USER@HOST:oh-my-slam-data/evaluations/replay/
 ```
 
 ## Tests

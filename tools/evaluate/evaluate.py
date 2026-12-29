@@ -46,14 +46,14 @@ from rpl_floorplan import poly_distance
 from rpl_geometry import umeyama
 from rpl_keyframes import Ledger, held
 from rpl_metrics import fusion_per_frame, grid_id_matches, layer
-from rpl_reads import AtomicReads, commits, content
+from rpl_reads import AtomicReads, commits, content, one_entry_each
 from rpl_targets import DEFAULT_TARGETS, Targets, compare, judge, reduce
 from rpl_validate import DEFAULT_SCHEMA, Validator
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
 DEFAULT_OUT = Path.home() / "oh-my-slam-data" / "evaluations"
-BASELINE = "baseline_reference.json"  # beside the runs; the legacy baseline.json is not this
+BASELINE = "baseline_reference.json"  # beside the runs
 SERVING = "serving"  # --machine of the serving machine (high_level_spec.md section 10)
 TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
@@ -112,7 +112,7 @@ NOT_MEASURED = {
     "locate.sigma_tightness": TRUTH, "locate.sigma_tightness_bound": TRUTH,
     "update.sigma_tightness": TRUTH,
     "update.sigma_tightness_bound": TRUTH,
-    "update.sigma_containment": TRUTH, "scale.error_depth": TRUTH + " (depth images)",
+    "update.sigma_containment": TRUTH,
     "scale.error_camera_height": TRUTH, "inputs.reason_agreement": TRUTH,
     "scale.error_by_direction": TRUTH + " (truth positions in four directions)",
     "grid.drops": TRUTH + " (a worktop episode's extent of the drop)",
@@ -576,13 +576,6 @@ def later_wins(reads: list[dict[str, Any]], clouds: list[dict[int, Cloud]], abse
         if o["id"] in final:
             s.add("update.later_wins#box_centre_delta_m", float(np.linalg.norm(
                 np.asarray(final[o["id"]]["centre_m"]) - np.asarray(o["centre_m"]))))
-
-
-def one_entry_each(names: list[str], entries: list[dict[str, Any]]) -> bool:
-    """evaluation.md "Contracts": one entry per image sent, in request order, with a pose when,
-    and only when, it is not rejected."""
-    return [e["name"] for e in entries] == names and all(
-        (e["T_map_cam"] is None) == (e["status"] == "rejected") for e in entries)
 
 
 # ---- the runs ---------------------------------------------------------------------------------

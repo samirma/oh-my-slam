@@ -22,8 +22,6 @@ class GravityEstimate:
     source: str = "default"  # default | geocalib | geocalib+floor
     roll_unc_deg: float = 10.0
     pitch_unc_deg: float = 10.0
-    floor_height: float | None = None  # camera height above the floor plane, metres
-    floor_inliers: int = 0
 
 
 def floor_candidate_height(h: NDArray[Any], bin_m: float = 0.03, min_support: float = 0.02,
@@ -88,18 +86,14 @@ def refine_with_floor(
     if res is None:
         return prior
     n, d, inliers = res
-    count = int(inliers.sum())
-    if count < min_inliers or angle_between_deg(n, up) > max_angle_deg:
+    if int(inliers.sum()) < min_inliers or angle_between_deg(n, up) > max_angle_deg:
         return prior
     # the floor must be below the camera: n·x + d = 0 with n pointing up => camera height = d
-    height = float(d)
-    if height <= 0:
+    if d <= 0:
         return prior
     return GravityEstimate(
         up_cam=n,
         source=prior.source + "+floor",
         roll_unc_deg=min(prior.roll_unc_deg, 1.0),
         pitch_unc_deg=min(prior.pitch_unc_deg, 1.0),
-        floor_height=height,
-        floor_inliers=count,
     )

@@ -98,16 +98,16 @@ class Client:
 
 @pytest.fixture
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Client]:
-    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
     jobs.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test")
+                      version="test", backend=backend)
     with TestClient(create_app(service)) as http:
         yield Client(http, backend, service)
     jobs.stop(timeout=10)
@@ -223,20 +223,21 @@ def test_a_rejected_job_records_no_camera(client: Client) -> None:
 
 def test_each_input_has_a_status_and_a_reason(client: Client) -> None:
     frames, files, truth = frames_of(client, 3)
-    # a plain wall, a too-close frame (its depth PNG), a blur
+    # a plain wall, a too-close frame nothing else confirms, a blur
     import cv2
 
     files["wall"] = plain()
     frames.append({"name": "wall", "image": "wall", "camera_id": "cam"})
-    near = client.backend.add(textured(77), WORLD[3], depth_m=0.15)  # as its depth PNG
-    files["near"], files["nd"] = near, png16(np.full((240, 320), 150))
-    frames.append({"name": "near", "image": "near", "camera_id": "cam", "depth": "nd"})
+    files["near"] = client.backend.add(textured(77), WORLD[3], depth_m=0.15)
+    client.backend.turned[hashlib.sha256(files["near"]).hexdigest()] = 90.0
+    frames.append({"name": "near", "image": "near", "camera_id": "cam"})
     arr = cv2.imdecode(np.frombuffer(textured(79), np.uint8), cv2.IMREAD_COLOR)
     ok, enc = cv2.imencode(".jpg", cv2.GaussianBlur(arr, (0, 0), 4))
     files["blur"] = enc.tobytes()
     frames.append({"name": "blur", "image": "blur", "camera_id": "cam"})
-    files["wn"] = plain()  # plain and too close: too_close comes first
-    frames.append({"name": "wallnear", "image": "wn", "camera_id": "cam", "depth": "nd"})
+    grey = cv2.imencode(".jpg", np.full((240, 320, 3), 90, np.uint8))[1].tobytes()
+    files["wn"] = client.backend.add(grey, WORLD[3], depth_m=0.15)
+    frames.append({"name": "wallnear", "image": "wn", "camera_id": "cam"})  # too_close first
     files["dup"] = files["img0"]
     # after f0_0 in canonical name order: the pose duplicate's later frame (api.md §4)
     frames.append({"name": "zdup", "image": "dup", "camera_id": "cam"})
@@ -251,7 +252,7 @@ def test_each_input_has_a_status_and_a_reason(client: Client) -> None:
     assert reasons["blur"] == ("rejected", "blur")
     assert reasons["zdup"] == ("rejected", "duplicate")
     wall = next(i for i in job["inputs"] if i["name"] == "wall")
-    assert wall["T_map_cam"] is None and wall["inliers"] == 0
+    assert wall["T_map_cam"] is None
     assert wall["camera_id"] == "cam" and wall["sigma_pos_m"] is None
     assert job["quality"]["rejected_share"] == pytest.approx(5 / 8, abs=1e-3)
 
@@ -274,7 +275,8 @@ def test_a_job_without_a_usable_frame_is_rejected_and_makes_no_map(client: Clien
     assert job["inputs"][0]["reason"] == "plain"
     assert job["quality"]["failed_checks"] == ["hard_limit"]
     assert client.get("/api/maps/m", status=404)["error"]["code"] == "map_not_found"
-    assert client.backend.infers == []  # it never reached a model
+    # its distance is asked, since ``too_close`` comes before ``plain``; no place
+    assert client.backend.calls == [] and len(client.backend.infers) == 1
 
 
 # -- later updates -------------------------------------------------------------------------------
@@ -448,7 +450,7 @@ def test_a_redefined_camera_is_a_conflict(client: Client) -> None:
     # the same camera again (its mask under another part name) is accepted
     frames, files, _ = frames_of(client, 1, start=2)
     ok = client.update("m", frames, {**files, "m2": m.getvalue()},
-                       {"cam": {**CAMERA, "ignore_mask": "m2", "depth_scale_m": 0.001}})
+                       {"cam": {**CAMERA, "ignore_mask": "m2"}})
     assert ok["state"] == "committed"
     doc = client.post_update("m", {**one(), "cameras": {"cam": {**CAMERA, "fx": 301.0}}},
                              {"a": textured(1)}, status=409)
@@ -652,16 +654,6 @@ def test_a_frame_mask_is_combined_with_the_camera_s(client: Client) -> None:
                                    "cameras": {"cam": CAMERA}},
                              {**files, "x": png16(np.zeros((10, 10)))}, status=400)
     assert doc["error"]["details"]["field"] == "frames[0].ignore_mask"
-
-
-def test_depth_images_give_the_map_its_scale(client: Client) -> None:
-    """map.md §1 "Scale": depth images come first."""
-    frames, files, _ = frames_of(client, 3)
-    for i, f in enumerate(frames):
-        files[f"d{i}"] = png16(np.full((240, 320), 2000))
-        f["depth"] = f"d{i}"
-    job = client.update("m", frames, files, {"cam": CAMERA})
-    assert job["scale_source"] == "depth"
 
 
 def test_cameras_are_recorded_by_the_commit_and_may_come_from_a_pending_job(

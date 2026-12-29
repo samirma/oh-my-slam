@@ -13,7 +13,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.service import schema
 from oh_my_slam.service import store as store_mod
 from oh_my_slam.service.analyse import Analyser
@@ -25,9 +24,10 @@ from tests.unit.test_service_nav import CAM320, Nav, _png, nav  # noqa: F401
 
 OLD, NEWEST = "2026-01-02T03:04:05.000Z", "2026-01-03T03:04:05.678Z"
 FRAME = {"name": "a", "camera_id": "cam", "internal": "f000001", "T_map_cam": np.eye(4).tolist(),
-         "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1, "pose_state": "fused"}
+         "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1, "pose_state": "fused",
+         "contributes": True}
 RECORD = {"job_id": "job1", "frames": [FRAME], "objects": 0, "floor_z_m": 0.0,
-          "floor_sigma_m": 0.02, "labels": [], "sim3": Sim3().to_dict(), "scale_source": "depth", "scale_sigma_rel": 0.01,
+          "floor_sigma_m": 0.02, "labels": [], "scale_source": "camera_height", "scale_sigma_rel": 0.01,
           "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}}
 
 

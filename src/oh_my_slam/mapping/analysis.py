@@ -1,17 +1,17 @@
 """Frame analysis (O7; api.md §7): what one frame shows, without changing any map.
 
-The frame is a view (``anchored_objects.View``: a pose, a depth grid in the output's metres, the
+The frame is a view (``map_objects.View``: a pose, a depth grid in the output's metres, the
 image and the detections on that grid, the ignored pixels) in the level camera frame
 (``gravity_pose``). Everything is what an update does with a keyframe, on one frame and kept
 nowhere:
 
 * **Objects** (``objects``): the view's detections lifted and filtered as a keyframe's
-  (``anchored_objects.observe``: exclusive masks, no support fringe, no floor named as an object,
-  no opening, nothing on the camera, no background), those scoring at least ``min_score`` boxed
-  as a map object's sightings are (``anchored_objects.fitted_box``; a fragment under
-  ``MIN_OBJECT_M`` and a door that is no leaf are no objects, ``anchored_objects.listed``). Each
-  takes the id of the known object it matches (``anchored_objects.match``), else a local id from ``LOCAL_ID_START``, in the detections' order. Its
-  ``sigma_centre_m`` and ``extent_seen`` are a map object's with this one sighting.
+  (``map_objects.observe``: exclusive masks, no support fringe, no floor named as an object,
+  nothing on the camera, no background), those scoring at least ``min_score`` boxed
+  as a map object's sightings are (``map_objects.fitted_box``; a fragment under
+  ``MIN_OBJECT_M`` is no object, ``map_objects.listed``). Their ids are of this answer
+  alone, from ``LOCAL_ID_START`` in the detections' order; ``sigma_centre_m`` and ``extent_seen``
+  are a map object's with this one sighting.
 * **Points** (``frame_points``, ``thinned``): every pixel that becomes a point
   (``reconstruction.pointcloud.pixel_mask``: valid, not ignored, no flying pixel), with the id of
   the object whose points it was lifted into (0: none) and its colour.
@@ -30,34 +30,26 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core.geometry import voxel_downsample_indices
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.anchored import (
-    SCALE_RANGE,
-    first_camera,
-    floor_band,
-    floor_share,
-    own_floor,
-)
-from oh_my_slam.mapping.anchored_objects import (
+from oh_my_slam.mapping.floor import SCALE_RANGE, floor_band, floor_share, own_floor
+from oh_my_slam.mapping.map_objects import (
     MIN_OBJECT_M,
     Box,
     MapObject,
     View,
-    _thin,
     extent_seen,
     fitted_box,
-    match,
     observe,
     sigma_centre,
 )
+from oh_my_slam.mapping.placement import first_pose
 from oh_my_slam.reconstruction.pointcloud import pixel_mask, pixel_points, supported_pixels
-from oh_my_slam.segmentation.api import DOOR_LABEL, door_leaf
 
 Array = NDArray[np.float64]
 
-LOCAL_ID_START = 1_000_000  # api.md §7: a detection that is no map object
+LOCAL_ID_START = 1_000_000  # api.md §7
 RANGE_MIN_POINTS = 3  # a beam's range: its third point (one or two flying pixels are no surface)
 MIN_CAMERA_HEIGHT_M = 0.05  # a camera this near the floor measures no scale from its height
-MIN_BEAM_SUPPORT = 12  # api.md §7 "Unsupported beams": supported pixels a beam's return needs
+MIN_BEAM_SUPPORT = 12  # api.md §7 "Beams that are not sure": supported pixels a beam's return needs
 BEAM_MARGIN_PX = 3  # ... none within this of a low-confidence pixel or a depth edge
 BEAM_BORDER_REL = 0.02  # ... nor in the image's outer share of its larger side, on each side
 RETURN_TOL_REL = 0.05  # a return's pixels: within this share of its range behind its nearest
@@ -66,9 +58,9 @@ RETURN_TOL_M = 0.05  # ... and at least this far
 
 def gravity_pose(up_cam: Any) -> Array:
     """The pose of a frame in its level camera frame (api.md §7): the camera at the origin,
-    z up along the gravity it sees (``up_cam``, level when unknown), x its viewing direction on
-    the horizontal plane (``anchored.first_camera``)."""
-    return first_camera(up_cam)
+    z up along the gravity it sees (``up_cam``), x its viewing direction on
+    the horizontal plane (``placement.first_pose``)."""
+    return first_pose(np.asarray(up_cam, np.float64), 0.0)
 
 
 def tilt_deg(normal: Array) -> float:
@@ -82,12 +74,11 @@ def tilt_deg(normal: Array) -> float:
 def height_factor(depth: NDArray[np.float32], K: Intrinsics, R: Array, height_m: float | None,
                   sigma_m: float | None = None) -> float | None:
     """The factor bringing a frame's monocular depth onto a known camera height above the floor
-    (``height_m``, its sigma ``sigma_m``), as the floor check gives a monocular frame its own
-    scale (map.md §2): the height over the camera's height above its own floor plane
-    (``anchored.own_floor``, the depth levelled by ``R``: the supported plane near that height,
-    ``anchored.floor_band``, else the widest plausible one, since the model's metres do not say
+    (``height_m``, its sigma ``sigma_m``): the height over the camera's above its own floor plane
+    (``floor.own_floor``, the depth levelled by ``R``: the supported plane near that height,
+    ``floor.floor_band``, else the widest plausible one, since the model's metres do not say
     which plane lies at that height). None without a height above ``MIN_CAMERA_HEIGHT_M``, without a
-    measurable floor plane, or outside ``anchored.SCALE_RANGE``."""
+    measurable floor plane, or outside ``floor.SCALE_RANGE``."""
     if height_m is None or height_m <= MIN_CAMERA_HEIGHT_M:
         return None
     h = own_floor(depth, K, R, height_m, floor_band("mono", height_m, sigma_m))
@@ -100,10 +91,10 @@ def height_factor(depth: NDArray[np.float32], K: Intrinsics, R: Array, height_m:
 def checked(plane: tuple[float, Array] | None, depth: NDArray[np.float32], K: Intrinsics,
             R: Array, height_m: float, source: str) -> dict[str, Any]:
     """A frame's ``scale_check`` (api.md §7): the sent camera height ``height_m`` against the
-    camera's height above the frame's own floor ``plane`` (``anchored.own_floor_plane`` in the raw
+    camera's height above the frame's own floor ``plane`` (``floor.own_floor_plane`` in the raw
     ``depth`` levelled by ``R``: its distance and unit normal; None: no measurable plane), the
     ratio of the two, the share of the frame's valid depth pixels on that plane
-    (``anchored.floor_share``) and the angle between its normal and the up axis of ``R``. Without
+    (``floor.floor_share``) and the angle between its normal and the up axis of ``R``. Without
     a plane: no model height, ratio or tilt, a share of 0. ``source``: the raw depth's, ``sensor``
     or ``monocular``."""
     out: dict[str, Any] = {"sent_height_m": round(float(height_m), 4), "model_height_m": None,
@@ -120,8 +111,8 @@ def checked(plane: tuple[float, Array] | None, depth: NDArray[np.float32], K: In
 def own_floor_z(depth: NDArray[np.float32], K: Intrinsics, T: Array, height_m: float | None,
                 kind: str, sigma_m: float | None = None) -> float | None:
     """The floor's z in the frame of the pose ``T``, from the frame's own depth: its own floor
-    plane (``anchored.own_floor``: with real support, nearest ``height_m`` within the band
-    ``height_factor`` takes it in, ``anchored.floor_band`` of the depth's
+    plane (``floor.own_floor``: with real support, nearest ``height_m`` within the band
+    ``height_factor`` takes it in, ``floor.floor_band`` of the depth's
     ``kind`` and the height's sigma ``sigma_m``, else the widest plausible one), the lowest one
     without a height; None without such a plane."""
     if not height_m:
@@ -136,7 +127,7 @@ def own_floor_z(depth: NDArray[np.float32], K: Intrinsics, T: Array, height_m: f
 
 @dataclass
 class Seen:
-    """An object of an analysed frame: its id (the map object's, else local), the label it was
+    """An object of an analysed frame: its id (of this answer alone), the label it was
     detected as and its score, its upright box in the view's frame with a map object's
     uncertainty fields, its exclusive mask on the view's grid without the ignored pixels, and
     the flat grid pixels its points were lifted from."""
@@ -152,29 +143,19 @@ class Seen:
     pixels: NDArray[np.int64]
 
 
-def objects(view: View, floor_z: float | None, floor_sigma: float, min_score: float,
-            known: list[MapObject]) -> list[Seen]:
-    """The objects of a view (see the module docstring), in its detections' order; ``floor_z``:
-    the floor in the view's frame (None: unknown, nothing is grounded on it), ``known``: the map
-    objects a detection may be (empty: every id is local)."""
-    kept = []
+def objects(view: View, floor_z: float | None, floor_sigma: float, min_score: float
+            ) -> list[Seen]:
+    """The objects of a view (see the module docstring), in its detections' order, their ids of
+    this answer only; ``floor_z``: the floor in the view's frame (None: unknown, nothing is
+    grounded on it)."""
+    out: list[Seen] = []
     for ob in observe(view, floor_z, floor_sigma):
         if ob.score < min_score:
             continue
         box = fitted_box(ob.points, ob.label, floor_z)
-        if float(np.max(box.size)) < MIN_OBJECT_M or (
-                ob.label == DOOR_LABEL and not door_leaf(box.size)):
+        if float(np.max(box.size)) < MIN_OBJECT_M:
             continue
-        kept.append((ob, box))
-    ids: list[int | None] = [None] * len(kept)
-    if known:
-        ids = match([(ob.label, _thin(ob.points), ob.centre) for ob, _ in kept], known,
-                    [ob.sighting.truncated for ob, _ in kept])
-    out = []
-    local = LOCAL_ID_START
-    for (ob, box), oid in zip(kept, ids, strict=True):
-        if oid is None:
-            oid, local = local, local + 1
+        oid = LOCAL_ID_START + len(out)
         one = MapObject(oid, {ob.label: ob.score}, [ob.sighting], box=box)
         mask = ob.mask if view.ignore is None else ob.mask & ~view.ignore
         out.append(Seen(oid, ob.label, ob.score, box, sigma_centre(one),
@@ -281,7 +262,7 @@ def range_scan(xyz: Array, origin: Array, floor_z: float, floor_band: float,
     counter-clockwise from the frame's +x, each holding the points nearest its bearing (the two
     end beams share what is left at ±180 when the step does not divide 360). ``range_m`` is
     horizontal, from the camera. Only the ``supported`` points (supported pixels,
-    ``frame_points``; every point when None) hold a return ("Unsupported beams"). A
+    ``frame_points``; every point when None) hold a return ("Beams that are not sure"). A
     beam is
 
     * ``obstacle``: its nearest return within ``z_band`` (metres above the floor ``floor_z``)

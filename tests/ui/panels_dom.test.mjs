@@ -153,7 +153,7 @@ test('the jobs and service views and the map picker keep a body\'s unknown field
   real.polls.sync(new Map());
 }));
 
-// ui.md §2 "Capability" (high_level_spec.md §12 "O11 shows only what ... capabilities serve"): a
+// ui.md §2 "Capability" (high_level_spec.md §12, `O11`): a
 // view a link names is checked against capabilities as its tab is.
 test('a view whose group is not served is disabled with its reason, also when a link names it', () => withDom(() => {
   const app = new App();

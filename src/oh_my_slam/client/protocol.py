@@ -17,7 +17,7 @@ ROUTE_GEOMETRY = "/v1/geometry"
 ROUTE_GRAVITY = "/v1/gravity"
 ROUTE_SEGMENT = "/v1/segment"
 ROUTE_MULTIVIEW = "/v1/multiview"
-# a request's priority (inference.md, single worker): the device queue serves ``interactive``
+# a request's priority (inference.md, Health: the lanes): the device queue serves ``interactive``
 # requests (locate, dry runs, frame analysis) before the others (a job's fusion)
 PRIORITY_HEADER = "x-oms-priority"
 INTERACTIVE = "interactive"
@@ -27,9 +27,9 @@ OUT_OF_MEMORY = "out_of_memory"
 CANCEL_FILE = "cancel"  # in a multi-view request's ``out_dir``: ends its call
 MULTIVIEW_MAX_IMAGES = 32  # of one multi-view request
 
-# ``degraded``: the models are loaded, but the last job ran out of device memory or the memory
-# still in use after it is near the cap (``Health.memory``); requests are accepted and may fail
-# until a restart frees the memory.
+# ``degraded``: the last job ran out of device memory, the memory still in use after it is near the
+# cap (``Health.memory``), or a model's own process loads again. Requests are accepted, and may
+# fail or wait.
 ServerStatus = Literal["loading", "ready", "degraded", "error", "stopping"]
 
 # Long side at which the server reads a request's image (``core.images.load_rgb``): the request's
@@ -74,10 +74,11 @@ class Health(BaseModel):
         """The models that failed to load, as ``name: error`` joined by ``; `` (empty if none)."""
         return "; ".join(f"{m.name}: {m.error}" for m in self.models.values() if m.error)
 
-    def memory_note(self) -> str:
-        """Why the server is ``degraded``: the device memory in use against the cap, and the last
-        out-of-memory error ("no detail" if neither is known)."""
-        notes = [] if self.memory is None else [
+    def why_degraded(self) -> str:
+        """Why the server is ``degraded``: the models not loaded, the device memory in use
+        against the cap, and the last out-of-memory error ("no detail" if none is known)."""
+        notes = [f"{m.name} is not loaded" for m in self.models.values() if not m.loaded]
+        notes += [] if self.memory is None else [
             f"{self.memory.allocated_gib:.2f} of {self.memory.limit_gib:.2f} GiB in use"]
         notes += [] if self.last_oom is None else [f"last error: {self.last_oom}"]
         return "; ".join(notes) or "no detail"
@@ -97,7 +98,6 @@ class GeometryRequest(BaseModel):
     max_side: int = 1024
     fov_x_deg: float | None = None
     num_tokens: int = 2500
-    want_descriptor: bool = True
 
 
 class PixelIntrinsics(BaseModel):
@@ -116,7 +116,6 @@ class GeometryResponse(BaseModel):
     fov_x_deg: float
     depth_path: str  # float32 (H, W), metres, 0 where invalid
     mask_path: str  # uint8 (H, W), 1 = valid
-    descriptor: list[float] | None = None  # L2-normalised global image descriptor
     timings: Timings = Field(default_factory=Timings)
 
 

@@ -110,7 +110,7 @@ def test_responses_are_those_of_the_original(photo: Path, tmp_path: Path,
     monkeypatch.setattr(client, "_post", server.post)
     for fov in (None, 63.0):
         req = p.GeometryRequest(image_path=str(photo), out_dir=str(tmp_path / "a"), max_side=768,
-                                fov_x_deg=fov, want_descriptor=False)
+                                fov_x_deg=fov)
         ref = server.post(p.ROUTE_GEOMETRY, req, p.GeometryResponse)
         ref_depth = np.load(ref.depth_path)
         got = client.geometry(req)
@@ -119,7 +119,7 @@ def test_responses_are_those_of_the_original(photo: Path, tmp_path: Path,
         np.testing.assert_array_equal(np.load(got.depth_path), ref_depth)
     small = _photo(tmp_path / "small.jpg", 640, 480)  # sent as it is
     got = client.geometry(p.GeometryRequest(image_path=str(small), out_dir=str(tmp_path / "a"),
-                                            max_side=768, want_descriptor=False))
+                                            max_side=768))
     assert server.seen[-1] == str(small) and (got.orig_width, got.orig_height) == (640, 480)
     for focal in (None, 1234.5678):
         greq = p.GravityRequest(image_path=str(photo), focal_px=focal)

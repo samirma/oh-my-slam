@@ -18,18 +18,16 @@ from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.store import Store, commit_instant, utc
 from oh_my_slam.service.update import Updater
+from tests.fakes.room import CAM, client, frames_for
 from tests.fakes.service import commit, multipart, recommit, state
 from tests.synth.room import base_pose
 from tests.unit.test_service_api import Client
-from tests.unit.test_service_prior_first import (
-    CAM,
-    client,  # noqa: F401
-    frames_for,
-)
+
+__all__ = ["client"]  # the fixture
 
 
 def rec(*names: str, job: str | None = None) -> dict[str, Any]:
-    return {"job_id": job, "scale_source": "depth",
+    return {"job_id": job, "scale_source": "camera_height",
             "scale_sigma_rel": 0.01, "objects": 0, "frames": [{"name": n} for n in names]}
 
 
@@ -290,7 +288,7 @@ READS = [("", "MapSummary"), ("/objects", "Objects"), ("/grid", "Grid"),
 
 @pytest.mark.parametrize(("path", "name"), READS)
 def test_a_read_that_runs_during_a_commit_answers_from_its_own_state(
-        client: Client, monkeypatch: pytest.MonkeyPatch, path: str, name: str) -> None:  # noqa: F811
+        client: Client, monkeypatch: pytest.MonkeyPatch, path: str, name: str) -> None:
     from oh_my_slam.service.app import Api
 
     _map(client)
@@ -313,7 +311,7 @@ def test_a_read_that_runs_during_a_commit_answers_from_its_own_state(
 
 
 def test_jobs_dry_runs_and_locate_hold_the_state_they_start_on(
-        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.service import nav
 
     _map(client)
@@ -329,7 +327,7 @@ def test_jobs_dry_runs_and_locate_hold_the_state_they_start_on(
     r = client.http.post("/api/maps/m/updates?dry_run=1", content=data,
                          headers={"content-type": ctype})
     assert r.status_code == 200 and r.json()["updated_at"] == now.updated_at
-    one, img = frames_for(client, [base_pose(25.0)], tag="q", depth=False)
+    one, img = frames_for(client, [base_pose(25.0)], tag="q")
     data, ctype = multipart({"frames": one}, img)
     r = client.http.post("/api/maps/m/locate", content=data, headers={"content-type": ctype})
     assert r.status_code == 200 and r.json()["updated_at"] == now.updated_at
@@ -338,23 +336,23 @@ def test_jobs_dry_runs_and_locate_hold_the_state_they_start_on(
 
 
 def test_a_job_that_does_not_commit_leaves_the_map_exactly_as_it_was(
-        client: Client) -> None:  # noqa: F811
+        client: Client) -> None:
     _map(client)
     store = client.service.store
     answers = [client.get(f"/api/maps/m{p}", n) for p, n in READS]
     before = files_of(store)
-    fr, files = frames_for(client, [base_pose(45.0)], tag="e", depth=False)
+    fr, files = frames_for(client, [base_pose(45.0)], tag="e")
     again, img = frames_for(client, [base_pose(0.0)], tag="a")
     job = client.update("m", fr + again, {**files, **img}, accept_if={"max_rejected_share": 0.1})
     assert job["state"] == "rejected" and job["updated_at"] is None
-    client.backend.infer_error = True
+    client.backend.views_error = ApiError("inference_unavailable", "down (test)")
     job = client.update("m", fr, files)
     assert job["state"] == "failed" and job["updated_at"] is None
     assert files_of(store) == before
     assert [client.get(f"/api/maps/m{p}", n) for p, n in READS] == answers
 
 
-def test_delete_is_busy_while_a_job_is_queued(client: Client) -> None:  # noqa: F811
+def test_delete_is_busy_while_a_job_is_queued(client: Client) -> None:
     """api.md §5: ``map_busy`` while a job of the map is only queued."""
     _map(client)
     client.service.jobs.stop()

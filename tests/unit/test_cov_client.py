@@ -64,8 +64,9 @@ def served(sock: Path, handler: Handler) -> InferenceClient:
 
 
 def health(status: str, **models: str | None) -> Handler:
-    body = p.Health(status=status, models={k: p.ModelStatus(name=k.upper(), error=v)  # type: ignore[arg-type]
-                                           for k, v in models.items()}).model_dump()
+    body = p.Health(status=status, protocol=PROTOCOL_VERSION,  # type: ignore[arg-type]
+                    models={k: p.ModelStatus(name=k.upper(), error=v)
+                            for k, v in models.items()}).model_dump()
     return lambda req: httpx.Response(200, json=body)
 
 
@@ -275,7 +276,7 @@ def test_connect_shares_one_client_and_checks_the_server_each_time(
 
     def ready(self: InferenceClient) -> p.Health:
         checked.append(self)
-        return p.Health(status="ready")
+        return p.Health(status="ready", protocol=PROTOCOL_VERSION)
 
     monkeypatch.setattr(InferenceClient, "require_ready", ready)
     assert client_mod.connect() is first and client_mod.connect() is first
@@ -293,6 +294,6 @@ def test_a_degraded_server_is_used_with_a_warning_naming_the_restart(sock: Path)
         assert served(sock, health("degraded")).require_ready().status == "degraded"
     finally:
         client_mod.log.removeHandler(handler)
-    assert lines == ["inference server is short of device memory (no detail) — if this fails, "
+    assert lines == ["inference server is degraded (no detail) — if this fails, "
                      "restart it with ./server.sh --stop && "
                      "./server.sh"]

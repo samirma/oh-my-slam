@@ -3,7 +3,7 @@
 Weights (``yoloe-26x-seg.pt``) and the MobileCLIP2-B text encoder (``mobileclip2_b.ts``) are
 downloaded by Ultralytics into the weights directory, which is the server's working directory.
 Text embeddings are cached per vocabulary, and the text encoder stays resident once loaded (by
-the warm-up): a new vocabulary does not load it again (inference.md, every model resident).
+the warm-up): a new vocabulary does not load it again (inference.md, No start-up wait).
 """
 
 from __future__ import annotations

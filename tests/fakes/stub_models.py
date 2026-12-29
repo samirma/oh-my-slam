@@ -59,14 +59,11 @@ class StubGeometry(_Base):
         out = Path(req.out_dir)
         atomic_save_npy(out / "depth.npy", depth)
         atomic_save_npy(out / "mask.npy", np.ones((h, w), np.uint8))
-        desc = np.resize(rgb.reshape(-1, 3).mean(0), 16).astype(np.float64) + 1e-3
-        desc /= np.linalg.norm(desc)
         return {
             "width": w, "height": h, "orig_width": ow, "orig_height": oh,
             "intrinsics": {"fx": fx, "fy": fx, "cx": w / 2, "cy": h / 2},
             "fov_x_deg": fov,
             "depth_path": str(out / "depth.npy"), "mask_path": str(out / "mask.npy"),
-            "descriptor": desc.tolist() if req.want_descriptor else None,
             "timings": {},
         }
 

@@ -76,7 +76,7 @@ def test_a_job_that_ran_out_of_memory_degrades_the_server_until_one_succeeds() -
         assert state.status() == "degraded"
         h = state.health()
         assert h.status == "degraded" and h.last_oom == f"RuntimeError: {OOM}"
-        assert h.memory_note() == f"8.00 of 10.00 GiB in use; last error: RuntimeError: {OOM}"
+        assert h.why_degraded() == f"8.00 of 10.00 GiB in use; last error: RuntimeError: {OOM}"
         state.after_job(None)  # memory back under the cap: ready, keeping the last error
         assert torch.calls == [("empty_cache",)]  # a success below the threshold keeps the cache
         assert state.status() == "ready" and state.health().last_oom == f"RuntimeError: {OOM}"
@@ -91,7 +91,7 @@ def test_memory_near_the_cap_after_a_job_degrades_the_server() -> None:
     with installed({"torch": torch}):
         state.after_job(None)
     assert torch.calls == [("empty_cache",)] and state.status() == "degraded"
-    assert state.health().memory_note() == "9.50 of 10.00 GiB in use"
+    assert state.health().why_degraded() == "9.50 of 10.00 GiB in use"
     state.loading = True  # the other statuses come first
     assert state.status() == "loading"
 
@@ -103,7 +103,7 @@ def test_a_failure_other_than_memory_frees_but_does_not_degrade() -> None:
     with installed({"torch": torch}):
         state.after_job(ValueError("bad image"))
     assert torch.calls == [("empty_cache",)] and state.status() == "ready"
-    assert state.last_oom is None and state.health().memory_note() == "8.00 of 10.00 GiB in use"
+    assert state.last_oom is None and state.health().why_degraded() == "8.00 of 10.00 GiB in use"
 
 
 def test_on_the_cpu_nothing_is_measured_but_out_of_memory_still_degrades() -> None:
@@ -112,8 +112,8 @@ def test_on_the_cpu_nothing_is_measured_but_out_of_memory_still_degrades() -> No
     with installed({"torch": None}):  # never imported
         state.after_job(MemoryError("no room"))
     assert state.memory is None and state.status() == "degraded"
-    assert state.health().memory_note() == "last error: MemoryError: no room"
-    assert p.Health(status="degraded").memory_note() == "no detail"
+    assert state.health().why_degraded() == "last error: MemoryError: no room"
+    assert p.Health(status="degraded").why_degraded() == "no detail"
 
 
 def test_loading_on_mps_sets_the_cap_the_memory_is_measured_against() -> None:

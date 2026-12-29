@@ -1,6 +1,4 @@
-"""The quality report of an update and its gate (map.md §1, §4), shared by the job and the
-dry run: residual statistics, the new frames' displacement, the distance limit and
-``accept_if``."""
+"""The quality report of an update and its gate (map.md §4), shared by the job and the dry run."""
 
 from __future__ import annotations
 
@@ -8,18 +6,27 @@ from typing import Any
 
 import numpy as np
 
-from oh_my_slam.mapping.anchored import TOO_CLOSE_INLIERS, TOO_CLOSE_M, Placement
+from oh_my_slam.mapping.fused_map import Keyframe
+
+LOW_CONFIDENCE_SIGMA_M = 0.10  # README "Per-input status"
 
 
-def residual_stats(res: list[tuple[float, float]]) -> dict[str, Any] | None:
-    """The ``Residuals`` object of (m, deg) residuals, or None without any."""
-    if not res:
-        return None
-    m = np.array([r[0] for r in res])
-    d = np.array([r[1] for r in res])
-    return {"median_m": round(float(np.median(m)), 4), "max_m": round(float(m.max()), 4),
-            "median_deg": round(float(np.median(d)), 3), "max_deg": round(float(d.max()), 3),
-            "count": len(res)}
+def report(kept: list[Keyframe], sent: int, stored: int | None, ratios: list[float],
+           contradicted: bool, accept_if: dict[str, float] | None) -> dict[str, Any]:
+    """The quality report with its gate of an update that placed ``kept`` of the ``sent`` frames
+    on a map of ``stored`` cameras (None: a new one). No camera the map holds moves, and a new one
+    stands where its images place it, so every movement is 0."""
+    low = sum(k.sigma_pos_m > LOW_CONFIDENCE_SIGMA_M for k in kept)
+    still = 0.0 if kept else None
+    return gate({
+        "gauge_shift": None if stored is None else {"translation_m": 0.0, "rotation_deg": 0.0},
+        "max_displacement_m": still, "max_displacement_deg": still,
+        "height_inconsistent": [k.name for k in kept if k.height_wrong],
+        "previous_residuals": {"median_m": 0.0, "max_m": 0.0, "median_deg": 0.0, "max_deg": 0.0,
+                               "count": stored} if stored else None,
+        "rejected_share": round(1.0 - len(kept) / sent, 4),
+        "low_confidence_share": round(low / len(kept), 4) if kept else 0.0,
+        "scale_check": scale_check(ratios)}, bool(kept), accept_if, contradicted)
 
 
 def scale_check(ratios: list[float]) -> dict[str, Any] | None:
@@ -36,53 +43,18 @@ def scale_check(ratios: list[float]) -> dict[str, Any] | None:
             "frames": len(ratios)}
 
 
-def too_close(scene_m: float | None, inliers: int) -> bool:
-    """The distance limit (api.md §4): a median scene depth below ``TOO_CLOSE_M``, unless the
-    frame has at least ``TOO_CLOSE_INLIERS`` inliers."""
-    return scene_m is not None and scene_m < TOO_CLOSE_M and inliers < TOO_CLOSE_INLIERS
-
-
-def displacements(pls: list[Placement | None]) -> list[tuple[float | None, float]]:
-    """The new frames' displacement (map.md §1 "New-frame displacement"), as (m or None, deg)
-    per registered frame but the origin: its committed pose against its image-only pose
-    (``Placement.map_residual``), only its rotation (None in metres) when that pose is
-    unconstrained in translation — rotation-only, or below the two-view parallax limit against
-    every reference it registers to (``Placement.unconstrained``)."""
-    out: list[tuple[float | None, float]] = []
-    for pl in pls:
-        if pl is None or pl.status != "registered" or pl.map_residual is None:
-            continue
-        dp = None if pl.method == "rotation" or pl.unconstrained else pl.map_residual[0]
-        out.append((dp, pl.map_residual[1]))
-    return out
-
-
-def displacement_quality(moved: list[tuple[float | None, float]]) -> dict[str, float | None]:
-    """``max_displacement_m`` and ``max_displacement_deg`` (map.md §4), null without any."""
-    m = [d for d, _ in moved if d is not None]
-    return {"max_displacement_m": round(max(m), 4) if m else None,
-            "max_displacement_deg": round(max(r for _, r in moved), 3) if moved else None}
-
-
 def gate(q: dict[str, Any], kept_any: bool, accept_if: dict[str, float] | None,
-         rotation_inconsistent: bool = False, depth_inconsistent: bool = False
-         ) -> dict[str, Any]:
+         rotation_inconsistent: bool = False) -> dict[str, Any]:
     """``accepted`` and ``failed_checks`` of a quality report (map.md §4): nothing kept is the
-    hard limit, an update whose committed relative rotations disagree with the images' is
-    ``rotation_inconsistent`` (``mapping.standpoint``), one two of whose committed views
-    contradict each other's sensor depth images is ``depth_inconsistent``
-    (``standpoint.depth_consistency``). ``accept_if`` checks, each on its own and only when
-    given: ``max_residual_m`` on ``previous_residuals.max_m`` (stored keyframes only),
-    ``max_gauge_shift_m``, ``max_displacement_m`` and ``max_displacement_deg`` (a null value
-    passes) and ``max_rejected_share``."""
+    hard limit, and so are images that contradict the map on how the cameras are turned
+    (``rotation_inconsistent``). The ``accept_if`` checks apply each on its own and only when
+    given; a null value passes."""
     prev_res, gauge = q["previous_residuals"], q["gauge_shift"]
     failed = []
     if not kept_any:
         failed.append("hard_limit")
     if rotation_inconsistent:
         failed.append("rotation_inconsistent")
-    if depth_inconsistent:
-        failed.append("depth_inconsistent")
     a = accept_if or {}
     if "max_residual_m" in a and prev_res and prev_res["max_m"] > a["max_residual_m"]:
         failed.append("max_residual_m")

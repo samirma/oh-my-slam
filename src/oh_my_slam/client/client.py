@@ -87,8 +87,8 @@ class InferenceClient:
 
     def require_ready(self, wait_loading_s: float = LOADING_WAIT_S) -> p.Health:
         """Fail fast if the server is down or speaks another protocol (started before an
-        upgrade); wait (bounded) while it is still loading. ``degraded`` (short of device memory)
-        is accepted with a warning naming the restart; every other status but ``ready`` has its
+        upgrade); wait (bounded) while it is still loading. ``degraded`` is
+        accepted with a warning naming the restart; every other status but ``ready`` has its
         own actionable error (exit 3): down, other protocol, models failed, still loading after
         the wait, stopping."""
         h = self.health()
@@ -105,8 +105,8 @@ class InferenceClient:
         if h.status == "ready":
             return h
         if h.status == "degraded":
-            log.warning("inference server is short of device memory (%s) — if this fails, "
-                        "restart it with %s", h.memory_note(), RESTART_INFERENCE_SERVER)
+            log.warning("inference server is degraded (%s) — if this fails, "
+                        "restart it with %s", h.why_degraded(), RESTART_INFERENCE_SERVER)
             return h
         if h.status == "error":
             raise ServerModelsFailedError(h.failures() or "no detail", str(paths.server_log()))

@@ -20,7 +20,7 @@ from starlette.testclient import TestClient
 
 from oh_my_slam.core import rle
 from oh_my_slam.mapping import analysis
-from oh_my_slam.mapping.anchored_objects import View
+from oh_my_slam.mapping.map_objects import View
 from oh_my_slam.segmentation.api import Detection, color_for_id
 from oh_my_slam.service import analyse, schema
 from oh_my_slam.service.analyse import Analyser
@@ -32,11 +32,11 @@ from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
 from tests.fakes.service import FakeBackend, FakeInference, multipart, placed_at_truth
+from tests.synth.room import png_depth, room_to_map
 from tests.synth.table import K_TABLE, TOP
-from tests.unit.test_anchored_objects import EYES
+from tests.unit.test_map_objects import EYES
 from tests.unit.test_service_api import Client
 from tests.unit.test_service_objects import CAM, _shot, frames
-from tests.unit.test_service_prior_first import room_to_map
 
 ALL = ["objects", "masks", "points", "range_scan", "depth"]
 BOX = np.array([0.25, 0.225, TOP + 0.06])  # the box's centre in the scene
@@ -72,7 +72,7 @@ def an(tmp_path_factory: pytest.TempPathFactory) -> Iterator[An]:
     ``Red Mug``, the cameras ``cam`` and ``wrist``, whose mask ignores the bottom rows)."""
     store = Store(tmp_path_factory.mktemp("analyse") / "data")
     store.create()
-    backend = FakeBackend()
+    backend = FakeBackend(focal=CAM["fx"] / CAM["width"])
     timings = Timings()
     updater = Updater(store, backend, timings)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
@@ -83,7 +83,7 @@ def an(tmp_path_factory: pytest.TempPathFactory) -> Iterator[An]:
                       version="test", dry_run=updater.dry_run, derived=derived,
                       analyser=Analyser(store, backend))
     with pytest.MonkeyPatch.context() as placed, TestClient(create_app(service)) as http:
-        placed_at_truth(placed)
+        placed_at_truth(placed, backend)
         a = An(http, backend, service)
         fr, files = frames(a, "full", EYES[:4], "a")
         mask = np.zeros((K_TABLE.height, K_TABLE.width), np.uint8)
@@ -109,9 +109,9 @@ def _knobs(an: An) -> Iterator[None]:
 @pytest.fixture(scope="module")
 def shot(an: An) -> tuple[bytes, bytes, np.ndarray, list[Detection]]:
     """A view of the table no keyframe has: its JPEG, depth PNG, pose and exact detections."""
-    img, dep, T, dets = _shot("full", EYES[4])
+    img, z, T, dets = _shot("full", EYES[4])
     an.backend.detections[hashlib.sha256(an.backend.add(img, T)).hexdigest()] = dets
-    return img, dep, T, dets
+    return img, png_depth(z), T, dets
 
 
 def on_a_surface(p: np.ndarray, tol: float = 0.06) -> bool:
@@ -259,14 +259,14 @@ def test_a_camera_of_a_map_brings_its_stored_height(
     assert doc["scale_check"]["sent_height_m"] == pytest.approx(EYES[0][2])
 
 
-def test_the_depth_is_in_millimetres_whatever_the_camera_s_depth_scale(
+def test_the_depth_is_in_millimetres_whatever_the_sent_one_s_scale(
         an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
     img, dep, T, _ = shot
     for scale in (0.0005, 0.01):
         buf = io.BytesIO()
         Image.fromarray(np.rint(metres(dep) / scale).astype(np.uint16)).save(buf, format="PNG")
-        doc = an.analyse({"image": "i", "depth": "d", "outputs": ["depth"],
-                          "camera": {**CAM, "depth_scale_m": scale}},
+        doc = an.analyse({"image": "i", "depth": "d", "outputs": ["depth"], "camera": CAM,
+                          "depth_scale_m": scale},
                          {"i": img, "d": buf.getvalue()})
         assert np.abs(decode(doc["depth"]) * 0.001 - metres(dep)).max() < scale / 2 + 0.001
 
@@ -571,7 +571,7 @@ def test_the_models_see_the_image_unaltered_on_its_ignored_pixels(
 
 
 def test_the_ignored_border_holds_no_beam() -> None:
-    """api.md §7 "Unsupported beams": the ignored region's border is a depth edge (the
+    """api.md §7 "Beams that are not sure": the ignored region's border is a depth edge (the
     model saw the robot's body there): its first unignored pixel is flagged as a depth edge's
     is, then the ``BEAM_MARGIN_PX`` margin, as around any occlusion; without the mask the same
     pixels hold returns."""
@@ -638,10 +638,10 @@ def test_unrectify_inverts_rectify() -> None:
     inner = np.zeros(img.shape, bool)
     inner[20:-20, 20:-20] = True
     assert (back[inner] == img[inner]).mean() > 0.9  # but at the squares' edges
-    beyond = cam.beyond()
+    beyond = cam.ignored(None)
     assert beyond is not None and 0 < beyond.mean() < 0.5
     plain = Camera(300.0, 300.0, 160.0, 120.0, 320, 240)
-    assert plain.unrectify(img) is img and plain.beyond() is None
+    assert plain.unrectify(img) is img and plain.ignored(None) is None
 
 
 # -- requests ------------------------------------------------------------------------------------
@@ -803,7 +803,7 @@ def test_range_scan_beams() -> None:
 
 
 def test_unsupported_returns_hold_no_beam() -> None:
-    """api.md §7 "Unsupported beams": only supported points hold a return; a beam
+    """api.md §7 "Beams that are not sure": only supported points hold a return; a beam
     whose returns are all unsupported is unseen, never a short-range obstacle; one return is
     the points within its window, however they spread in it."""
     M = analysis.MIN_BEAM_SUPPORT
@@ -861,7 +861,7 @@ def test_a_monocular_depth_s_scale() -> None:
     assert analysis.own_floor_z(z, K_TABLE, T, None, "sensor") == pytest.approx(0.0, abs=0.01)
     assert analysis.own_floor_z(np.full_like(z, 2.0), K_TABLE, np.eye(4), None,
                                "mono") is None
-    assert np.allclose(analysis.gravity_pose(None)[:3, :3] @ [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    assert np.allclose(analysis.gravity_pose([0.0, -1.0, 0.0])[:3, :3] @ [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
 
 
 def test_the_colours_of_an_answer_are_those_of_its_ranks() -> None:
@@ -882,19 +882,19 @@ def test_objects_of_a_view_are_boxed_and_filtered() -> None:
     ignore = np.zeros((480, 640), bool)
     ignore[30:60] = True
     view = View("frame", T, 0.0, K_TABLE, z, rgb, dets, ignore, 0.01)
-    seen = analysis.objects(view, None, 0.02, 0.5, [])
-    # the door (0.4 m of a wall) is no leaf, the sticker (2 cm) a fragment, the clock below the
-    # threshold
-    assert [(s.id, s.label) for s in seen] == [(1_000_000, "poster")]
+    seen = analysis.objects(view, None, 0.02, 0.5)
+    # the sticker (2 cm) is a fragment, the clock below the threshold; a door is an object
+    # whatever its shape
+    assert [(s.id, s.label) for s in seen] == [(1_000_000, "poster"), (1_000_001, "door")]
     poster = seen[0]
     assert poster.box.centre[0] == pytest.approx(3.0, abs=0.02) and poster.sigma_centre_m > 0
     assert not (poster.mask & ignore).any() and poster.mask[60:110, 100:220].all()
     assert len(poster.pixels) > 100 and poster.mean_rgb == [120, 120, 120]
     # from 0.3, the clock too
-    seen = analysis.objects(View("frame", T, 0.0, K_TABLE, z, rgb, dets), 0.0, 0.02, 0.3, [])
+    seen = analysis.objects(View("frame", T, 0.0, K_TABLE, z, rgb, dets), 0.0, 0.02, 0.3)
     assert [(s.id, s.label) for s in seen] == [(1_000_000, "poster"), (1_000_001, "door"),
                                                (1_000_002, "clock")]
-    door = seen[1].box  # with a floor, the door stands on it: a leaf
+    door = seen[1].box  # with a floor, the door stands on it
     assert door.bottom == pytest.approx(0.0, abs=0.01) and door.size[2] > 0.6
     # its points carry the ids; thinning keeps one per voxel
     pts = analysis.frame_points(View("frame", T, 0.0, K_TABLE, z, rgb, dets), seen)
@@ -909,4 +909,4 @@ def test_objects_of_a_view_are_boxed_and_filtered() -> None:
     empty = analysis.FramePoints(np.zeros((0, 3)), np.zeros(0, np.uint32), np.zeros((0, 3), np.uint8),
                                  np.zeros(0, bool))
     assert analysis.thinned(empty, 0.1) is empty
-    assert analysis.objects(View("frame", T, 0.0, K_TABLE, z, rgb, []), None, 0.02, 0.5, []) == []
+    assert analysis.objects(View("frame", T, 0.0, K_TABLE, z, rgb, []), None, 0.02, 0.5) == []

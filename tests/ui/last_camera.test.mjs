@@ -16,7 +16,7 @@ import { MapReads } from '../../src/oh_my_slam/service/ui/js/reads.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url), 'utf8'));
-const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api.schema.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url), 'utf8'));
 const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
 const MADE = AT(0);
 const pose = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]]; // looks along +y, level
@@ -204,7 +204,7 @@ test('the panel tells the age, what is stale, and what became of an image', () =
   const part = (...of) => parts(input('a', ...of))[0];
   assert.match(part('registered'), /^Registered: /);
   assert.equal(part('registered', 1, by('head', { detail: 'floor_not_judged' })), `${texts.status.registered} ${texts.detail.floor_not_judged}`);
-  assert.equal(part('rejected', 1, { reason: 'no_overlap' }), "Rejected: the frame is not in the map and its image is not kept, because it shares too little with the map's images.");
+  assert.equal(part('rejected', 1, { reason: 'no_overlap' }), "Rejected: the frame is not in the map and its image is not kept, because nothing in its image ties it to the map.");
   // the image its camera is drawn at, when it is not the last one sent of that camera
   const newer = (name) => new RegExp(`This image is not drawn: ${name}, a newer image of its camera, is\\.`);
   const rejected = /Newer images of this camera were rejected: it is drawn at this one/;

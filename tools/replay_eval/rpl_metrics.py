@@ -35,6 +35,7 @@ from rpl_floorplan import (
 from rpl_geometry import Arr, Sim3, angle_deg, inv_T, mat4, optical_yaw_deg, umeyama, wrap_deg
 from rpl_keyframes import held
 from rpl_labels import LabelRule
+from rpl_reads import one_entry_each
 from rpl_replay import TERMINAL, JobObs, Record
 from rpl_targets import Targets, judge, reduce
 
@@ -91,9 +92,8 @@ DEFS: list[Def] = [
         parts=(("pos", "median", "ratio"), ("rot", "median", "ratio"))),
     Def("update.sigma_containment", "C1, C4", "Registered inputs whose committed pose is "
         "within 3 of its sigmas of the truth", "share", "share"),
-    Def("scale.error_depth", "C2", "Scale error with depth images", "max", "ratio"),
-    Def("scale.error_camera_height", "C2", "Scale error with camera height only", "max",
-        "ratio"),
+    Def("scale.error_camera_height", "C2", "Scale error of maps whose scale_source is "
+        "camera_height", "max", "ratio"),
     Def("scale.error_by_direction", "C2", "Worst relative scale error over four horizontal "
         "directions (0, 45, 90, 135 deg) of the keyframes' truth positions (error), and its "
         "verification (within): that error over 3 x the stated scale_sigma_rel, and when a "
@@ -179,12 +179,12 @@ DEFS: list[Def] = [
          "gravity-aligned fit (median)", "median", "deg"),
     diag("sweep_yaw_span_ratio", "C8", "Map over truth yaw span of each look sweep's keyframes "
          "(median; > 1 over-counts the turn)", "median", "ratio"),
-    diag("scale_error_monocular", "C2", "Scale error with neither depth images nor a camera "
-         "height", "max", "ratio"),
+    diag("scale_error_monocular", "C2", "Scale error of maps whose scale_source is "
+         "monocular", "max", "ratio"),
     diag("camera_stand_free", "C9", "Keyframe camera cells alone free", "share", "share",
          ("O6",)),
-    Def("contract.inputs", "contracts", "Jobs whose inputs[] has one entry per frame, in request "
-        "order", "share", "share", kind="contract"),
+    Def("contract.inputs", "contracts", "Jobs and locates with one entry per image, in request "
+        "order, with a pose when and only when it is not rejected", "share", "share", kind="contract"),
     Def("contract.updated_at_increases", "contracts", "Commits whose updated_at is the map's and "
         "later than the one before", "share", "share", kind="contract"),
     Def("contract.unchanged_without_commit", "contracts", "Dry runs and jobs without a commit "
@@ -200,7 +200,7 @@ DEFS: list[Def] = [
 BY_ID = {d.id: d for d in DEFS}
 CONTRACT_TARGET = {"op": ">=", "value": 1.0}  # zero violations (evaluation.md "Contracts")
 WARPING_SLIP_M = 0.3  # evaluation.md "Gate parameters": a warping update's slip
-SCALE_ERROR = {"depth": "scale.error_depth", "camera_height": "scale.error_camera_height",
+SCALE_ERROR = {"camera_height": "scale.error_camera_height",
                "monocular": "diag.scale_error_monocular"}  # the map's scale_source -> its metric
 DIRECTIONS_DEG = (0.0, 45.0, 90.0, 135.0)  # scale.error_by_direction: the directions measured
 SCALE_SIGMAS = 3.0  # ... within this many stated scale sigmas
@@ -358,7 +358,7 @@ def alignment(rec: Record, by_name: dict[str, Frame], min_spread: float,
 
 
 def natural_key(name: str) -> tuple[list[tuple[int, int, str]], str]:
-    """The canonical name order (map.md §2, Match graph): a run of digits compares as a number
+    """The canonical name order (map.md §1, Name order): a run of digits compares as a number
     and comes before any other character; names alike so go by their characters."""
     return [(0, int(p), "") if p.isdigit() else (1, 0, p)
             for p in re.findall(r"[0-9]+|[^0-9]", name)], name
@@ -732,7 +732,7 @@ class Measure:
             inputs = j.job.get("inputs")
             if inputs is None:
                 continue
-            s.add("contract.inputs", [i["name"] for i in inputs] == j.names)
+            s.add("contract.inputs", one_entry_each(j.names, inputs))
             for i in inputs:
                 if i["status"] != "rejected" or i["name"] not in order:
                     continue
@@ -875,6 +875,7 @@ class Measure:
         tol = max(self.p.locate_abs_m, self.p.locate_depth_share * depth)
         s.info["locate_tolerance_m"] = tol
         for lo in rec.locates:
+            s.add("contract.inputs", one_entry_each(lo.names, lo.response["frames"]))
             if lo.response.get("scale_source") == "monocular":
                 s.info["locate_monocular"] = True
             kfs = [self.by_name[n] for n in

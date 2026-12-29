@@ -37,7 +37,6 @@ class Turns:
         self._owed = 0.0  # seconds of its own the process has yet to run before a new pause
         self._most = 0.0
         self.paused_s = 0.0  # of this call, in all
-        self.pauses = 0
 
     @contextmanager
     def interactive(self) -> Iterator[None]:
@@ -57,7 +56,7 @@ class Turns:
         with self._lock:
             self._proc, self._most = proc, most_s
             self._since, self._stopped = time.monotonic(), False
-            self._owed, self.paused_s, self.pauses = 0.0, 0.0, 0
+            self._owed, self.paused_s = 0.0, 0.0
             self._step()
 
     def end(self) -> None:
@@ -97,4 +96,3 @@ class Turns:
             # ``send_signal`` polls first: a process that ended by itself gets none
             self._proc.send_signal(signal.SIGSTOP if stop else signal.SIGCONT)
             self._stopped = stop
-            self.pauses += stop

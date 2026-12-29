@@ -21,8 +21,10 @@ Commands:
 - Lint/types/ownership: `uv run ruff check . && uv run mypy src && uv run lint-imports`.
 - `SKILL.md`: `uv run python -m oh_my_slam.service.skill` regenerates it after any API change;
   `tests/unit/test_service_skill.py` fails while it is stale.
-- Mapping features are SIFT (OpenCV); poses come from the geometric engine
-  (`mapping/anchored.py`), with a multi-view model for frames nothing else places.
+- Poses and depth come from one multi-view model (LoopMap; README *How images are placed*,
+  *LoopMap*), judged and brought onto the map by `mapping/placement.py` and `mapping/register.py`:
+  one path for updates, dry runs and locates. SIFT (`mapping/matching.py`) only chooses the map's
+  images that go along and finds duplicates.
 - Evaluators (client-side, outside the package and its coverage rule; tests in
   `tests/replay_eval/`): `python tools/replay_eval/replay_eval.py ...` and
   `python tools/evaluate/evaluate.py [--url URL]` (specs/evaluation.md); thresholds in
@@ -70,11 +72,10 @@ torch lives only in the inference server process: never import it in the service
 - **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O3
   a job commits once, after fusion, and fusion blocks it.
 - **Ownership** (import-linter in `pyproject.toml`, `tests/unit/test_ownership.py`): `service`
-  (HTTP, jobs, map store) > `mapping` (registration and anchoring, frame checks, fusion,
-  objects, grid, the mapper's store, bird's-eye) > `segmentation`
-  (detection, boxes, colours) > `reconstruction` (depth, point generation, cloud derivation) >
-  `client` > `core`; `server` owns the models only. Nothing imports `service`; reconstruction never
-  imports segmentation or mapping.
+  (HTTP, jobs, map store) > `mapping` (registration, frame checks, fusion, objects, grid, the
+  mapper's store, bird's-eye) > `segmentation` (detection, boxes, colours) > `reconstruction`
+  (depth, point generation, cloud derivation) > `client` > `core`; `server` owns the models only.
+  Nothing imports `service`; reconstruction never imports segmentation or mapping.
 - **Units and frames.** Metres, degrees, seconds; map frame gravity-aligned with z up; camera
   optical frame x right, y down, z forward; `T_a_b` is the pose of b in a.
 

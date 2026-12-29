@@ -25,7 +25,7 @@ const NEEDS = {
   check: [['O10']],
   remove: [['O2']],
   cancel: [['O3', 'O3-jobs']],
-  locate: [['O5']], // it runs no model
+  locate: [['O5']],
 };
 
 // Why `write` cannot be sent now, as {key, vars} of `say`, or null: the service does not answer,
@@ -38,7 +38,7 @@ export function writeOff(write, { health, down }) {
     if (missing) return { key: 'off_group', vars: { group: missing.join(' or ') } };
   }
   const state = health.inference ? health.inference.state : null;
-  if ((write === 'update' || write === 'check') && !['ready', 'degraded'].includes(state)) {
+  if (!['remove', 'cancel'].includes(write) && !['ready', 'degraded'].includes(state)) {
     return { key: 'off_inference', vars: { state: state ?? 'unknown' } };
   }
   return null;
@@ -274,7 +274,7 @@ export function adviceKeys(inputs, failed = []) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
   for (const [reason, key] of [['no_overlap', 'overlap'], ['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
-    ['duplicate', 'duplicate'], ['unusable_image', 'unusable'], ['depth_inconsistent', 'depth']]) {
+    ['duplicate', 'duplicate'], ['unusable_image', 'unusable']]) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
   if (reasons.has('rotation_inconsistent') || failed.includes('rotation_inconsistent')) out.push('camera');
@@ -291,8 +291,8 @@ export function jobOutcome(job, maps) {
 }
 
 // The lines a dry run's answer tells before its table: the counts, whether the update would be
-// accepted, and what would refuse it; then the advice keys. `uncertain` warns that the full pose
-// check may change that (null: no image's prediction is uncertain).
+// accepted, and what would refuse it; then the advice keys. `uncertain` warns that the update may
+// end otherwise (null: no image's prediction is uncertain).
 export function checkSummary(texts, dry, { isNew }) {
   const inputs = predictedInputs(dry);
   const failed = listOf(dry.quality, 'failed_checks');

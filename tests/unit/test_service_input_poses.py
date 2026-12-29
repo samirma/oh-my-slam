@@ -20,7 +20,6 @@ import pytest
 from PIL import Image
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping.anchor import Sim3
 from oh_my_slam.service import schema
 from oh_my_slam.service.analyse import Analyser
 from oh_my_slam.service.app import Service, create_app
@@ -39,7 +38,8 @@ from tests.fakes.service import (
     record,
     state,
 )
-from tests.unit.test_anchored_objects import EYES
+from tests.synth.room import png_depth
+from tests.unit.test_map_objects import EYES
 from tests.unit.test_service_analyse import ALL, An
 from tests.unit.test_service_objects import CAM, _shot, frames
 
@@ -52,10 +52,10 @@ THIRD = (EYES[4][0] + 0.0171, EYES[4][1] + 0.0091, EYES[4][2] + 0.0113)
 
 @pytest.fixture
 def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[An]:
-    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
-    backend = FakeBackend()
+    backend = FakeBackend(focal=CAM["fx"] / CAM["width"])
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     updater = Updater(store, backend, timings)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
@@ -63,7 +63,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[An]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run, derived=derived,
+                      version="test", backend=backend, dry_run=updater.dry_run, derived=derived,
                       analyser=Analyser(store, backend))
     with TestClient(create_app(service)) as http:
         yield An(http, backend, service)
@@ -212,7 +212,8 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
     assert leaks(second, cameras(mine), mine) == []
     assert len(cameras()) == 2 * (len(FIRST) + len(SECOND))  # every image is in the map
 
-    img, dep, _, _ = _shot("full", THIRD)
+    img, z, T, _ = _shot("full", THIRD)
+    app.backend.add(img, T)
     data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]},
                             {"q": img})
     r = app.http.post("/api/maps/t/locate", content=data, headers={"content-type": ctype})
@@ -220,7 +221,7 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
     assert found["frames"][0]["status"] == "located", found
     assert leaks(found, cameras(), frozenset({"q"})) == []
     seen = app.analyse({"image": "i", "depth": "d", "camera_id": "cam", "map": "t",
-                        "outputs": ALL}, {"i": img, "d": dep})
+                        "outputs": ALL}, {"i": img, "d": png_depth(z)})
     # its own camera at the origin of the frame it answers in, no place in any map
     assert not np.asarray(seen.pop("T_level_cam"))[:3, 3].any() and leaks(seen, cameras()) == []
 
@@ -282,9 +283,10 @@ def test_a_map_without_points_answers_its_origin(app: An) -> None:
     commit(app.service.store, "t", {
         "job_id": "j", "frames": [{"name": "w", "camera_id": "cam", "T_map_cam": T.tolist(),
                                    "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1,
-                                   "pose_state": "fused"}],
+                                   "pose_state": "fused", "contributes": True,
+                                   "height_above_floor_m": None, "internal": "k000000"}],
         "objects": 0, "floor_z_m": None, "floor_sigma_m": 0.02, "labels": [],
-        "sim3": Sim3().to_dict(), "scale_source": "depth", "scale_sigma_rel": 0.01,
+        "scale_source": "camera_height", "scale_sigma_rel": 0.01,
         "bounds_m": cloud_box(np.zeros((0, 3)))}, {"cam": CAM})
     zero = {"min": [0.0] * 3, "max": [0.0] * 3}
     assert app.get("/api/maps/t", "MapSummary")["bounds_m"] == zero

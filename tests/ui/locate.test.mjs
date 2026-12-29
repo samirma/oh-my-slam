@@ -10,11 +10,11 @@ import { locateRequest } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
 import { LocatedImage, LocatedImages, imagesOutcome, listLines, locatedLines, locatedOutcome, poseRows, rowOutcome } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url), 'utf8'));
-const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api.schema.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url), 'utf8'));
 const at = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
 const camera = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
-const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, inlier_ratio: 0.6, ambiguity: null, rivals: [], height_consistent: null };
+const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [], height_consistent: null };
 const rejected = { ...located, status: 'rejected', reason: 'no_overlap', T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null };
 const queued = { job_id: 'j1', map: 'room', state: 'queued', inputs: null, quality: null, error: null, updated_at: null };
 const input = { name: 'a.jpg', status: 'registered', reason: null, detail: null, T_map_cam: at(5), sigma_pos_m: 0.01, sigma_rot_deg: 0.2 };

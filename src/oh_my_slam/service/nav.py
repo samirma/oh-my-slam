@@ -14,8 +14,11 @@ import base64
 import hashlib
 import json
 import math
+import shutil
 import threading
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -23,18 +26,13 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.core.log import get_logger, log_context
-from oh_my_slam.mapping import checks, navgrid, relocalize
-from oh_my_slam.service.cameras import (
-    Camera,
-    decode_mask,
-    decode_png16,
-    decode_rgb,
-    mapper_depth,
-    same_camera,
-)
-from oh_my_slam.service.derived import Derived, DerivedState
+from oh_my_slam.mapping import checks, navgrid, register
+from oh_my_slam.service.backend import Backend
+from oh_my_slam.service.cameras import Camera, decode_mask, decode_rgb, photo, same_camera
+from oh_my_slam.service.derived import DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.store import IDS, State, Store
+from oh_my_slam.service.update import Models, sent_height
 
 log = get_logger("oh_my_slam.service.nav")
 
@@ -205,8 +203,7 @@ def grid(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
         raise invalid("cell_m", f"cell_m {cell} gives {lay.state.size} cells (at most "
                       f"{MAX_GRID_CELLS}): ask for larger cells")
     navgrid.mark_stands(lay, dv.stands, floor, footprint, disc)
-    feat = navgrid.features(base, footprint, dv.meta.get("doors", []),
-                            dv.meta.get("door_leaves", []))
+    feat = navgrid.features(base, footprint, dv.meta["doors"])
     rid = ids.assign(dv.name, "regions", [(r.centroid, r.area_m2) for r in feat.regions])
     pid = ids.assign(dv.name, "passages", [(p.centre, 0.0) for p in feat.passages])
     fid = ids.assign(dv.name, "frontiers", [(f.centre, 0.0) for f in feat.frontiers])
@@ -245,17 +242,10 @@ def grid(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
 
 
 def observers(frames: list[dict[str, Any]]) -> list[navgrid.Observer]:
-    """The frames of a state as the passages' sigmas see them (``passage_sigmas``):
-    those with depth, every
-    frame when none has; a depth image's noise for ``sensor``, monocular depth's otherwise."""
-    def one(f: dict[str, Any]) -> navgrid.Observer:
-        return navgrid.Observer(np.asarray(f["T_map_cam"], np.float64)[:2, 3],
-                                float(f.get("sigma_pos_m") or 0.0),
-                                navgrid.SENSOR_DEPTH_REL if f.get("depth_kind") == "sensor"
-                                else navgrid.MONO_DEPTH_REL)
-
-    out = [one(f) for f in frames if f.get("depth_kind") != "none"]
-    return out or [one(f) for f in frames]
+    """The frames of a state as the passages' sigmas see them (``passage_sigmas``): those whose
+    content is in the grid."""
+    return [navgrid.Observer(np.asarray(f["T_map_cam"], np.float64)[:2, 3], f["sigma_pos_m"])
+            for f in frames if f["contributes"]]
 
 
 def object_regions(answer: GridAnswer, objects: list[dict[str, Any]],
@@ -292,13 +282,13 @@ def points(dv: DerivedState, lo: NDArray[np.float64], hi: NDArray[np.float64], v
 @dataclass
 class LocateFrame:
     name: str
+    camera_id: str
     camera: Camera
+    image: bytes
     rgb: NDArray[np.uint8]
     mask: NDArray[np.bool_] | None
-    height_m: float | None
-    height_sigma_m: float | None
-    # its depth image as sent (read with its camera's ``depth_scale_m``); None: none
-    depth: NDArray[np.uint16] | None = None
+    height_m: float | None  # the expected camera height above the floor (api.md §6),
+    height_sigma_m: float | None  # and its sigma, when the request gives one
 
 
 def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
@@ -341,17 +331,11 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
         if cam is None:
             raise invalid(f"{field}.camera_id", f"{field}.camera_id {f['camera_id']!r} is "
                           "neither in the request's cameras nor known to the map")
-        rgb = decode_rgb(part(f"{field}.image", f["image"]), f"{field}.image")
+        image = part(f"{field}.image", f["image"])
+        rgb = decode_rgb(image, f"{field}.image")
         if rgb.shape[:2] != (cam["height"], cam["width"]):
             raise invalid(f"{field}.image", f"{field}.image is {rgb.shape[1]}x{rgb.shape[0]}; "
                           f"camera {f['camera_id']!r} is {cam['width']}x{cam['height']}")
-        depth = None
-        if "depth" in f:  # as an update frame's (api.md §3)
-            depth = decode_png16(part(f"{field}.depth", f["depth"]), f"{field}.depth")
-            if depth.shape != rgb.shape[:2]:
-                raise invalid(f"{field}.depth", f"{field}.depth is {depth.shape[1]}x"
-                              f"{depth.shape[0]}; camera {f['camera_id']!r} is "
-                              f"{cam['width']}x{cam['height']}")
         mask = cam_masks.get(f["camera_id"])
         stored = state.mask(f["camera_id"]) if mask is None else None
         if stored is not None:
@@ -364,99 +348,52 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
                               f"{own.shape[1]}x{own.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
             mask = own if mask is None else (mask | own)
-        out.append(LocateFrame(f["name"], Camera.from_json(cam), rgb, mask,
-                               f.get("height_above_floor_m"), f.get("height_sigma_m"), depth))
+        camera = Camera.from_json(cam)
+        h, sigma = sent_height(camera, f.get("height_above_floor_m"), f.get("height_sigma_m"))
+        if "height_sigma_m" not in f and f["camera_id"] in known:
+            sigma = None  # that of a camera of the map: how its images there were sent decides
+        out.append(LocateFrame(f["name"], f["camera_id"], camera, image, rgb, mask, h, sigma))
     part.unreferenced()  # last (api.md §1)
     return out
 
 
-def _query(fr: LocateFrame, floor_z: float, height_scale: bool = False
-           ) -> tuple[relocalize.Query, checks.Measures]:
-    import cv2
-
-    cam = fr.camera
-    rgb = cam.rectify(fr.rgb)
-    mask = None if fr.mask is None else cam.rectify(fr.mask.astype(np.uint8), nearest=True) > 0
-    measures = checks.measure(rgb, mask)
-    gray = np.asarray(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), np.uint8)
-    uv, desc = relocalize.extract(gray, mask)
-    K = cam.canonical()
-    q = relocalize.Query(uv, desc, K.K(), K.width, K.height)
-    if fr.depth is not None:  # metres on the canonical pinhole, none on ignored pixels
-        q.depth = mapper_depth(fr.depth, cam, fr.mask)
-    # z_expected (api.md §6): the floor plus the frame's height above it, else its camera's
-    # registered one; height_sigma the frame's own when it carries one, else the answer's
-    # reference keyframes' (``relocalize.z_sigma``), else the README default
-    h = fr.height_m if fr.height_m is not None else cam.height_above_floor_m
-    if h is not None:
-        sig = fr.height_sigma_m
-        q.camera_z = floor_z + float(h)
-        q.camera_z_sigma = float(sig if sig is not None else relocalize.DEFAULT_HEIGHT_SIGMA_M)
-        q.camera_z_sigma_given = fr.height_sigma_m is not None
-        q.height_scale = height_scale
-    return q, measures
-
-
-def locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
+def locate(dv: DerivedState, frames: list[LocateFrame], backend: Backend, work: Path
            ) -> list[dict[str, Any]]:
-    """One ``LocateResult`` per frame (api.md §6): ``plain`` and ``blur`` from the image checks,
-    ``few_features`` below ``relocalize.MIN_INLIERS`` keypoints (fewer than a pose needs
-    inliers), else the pose, ``depth_inconsistent`` or ``no_overlap``. Each answer's sigmas go
-    to the service log (``locate_summary``)."""
-    with log_context(f"locate {dv.name}"):
-        out = _locate(derived, dv, frames)
-        for fr, res in zip(frames, out, strict=True):
-            log.info("locate summary %s", json.dumps(locate_summary(fr, res),
-                                                     separators=(",", ":")))
-    return out
-
-
-def locate_summary(fr: LocateFrame, res: dict[str, Any]) -> dict[str, Any]:
-    """A locate answer's line in the service log (README "Service log"): the frame's name,
-    status, reason and sigmas, so a client measures the located sigmas' containment against its
-    own truth."""
-    return {"name": fr.name, **{k: res[k] for k in ("status", "reason", "sigma_pos_m",
-                                                    "sigma_rot_deg")}}
-
-
-def _locate(derived: Derived, dv: DerivedState, frames: list[LocateFrame]
-            ) -> list[dict[str, Any]]:
-    """``locate``'s answers."""
-    index = derived.index(dv)
+    """One ``LocateResult`` per frame (api.md §6): each is placed on the state's map by itself
+    (``mapping.register.locate``), its inference requests ahead of fusion. ``work``: a folder for
+    its files. Each answer's sigmas go to the service log (README "Service log")."""
+    root = work / f"locate-{uuid.uuid4().hex}"
+    root.mkdir(parents=True)
+    models = Models(backend.interactive(), root)
     out = []
-    for fr in frames:
-        # with a camera-height scale, the camera height sent is the map's expected one there
-        q, measures = _query(fr, dv.floor_z, dv.record["scale_source"] == "camera_height")
-        res: dict[str, Any] = {"name": fr.name, "status": "rejected", "reason": None,
-                               "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
-                               "inlier_ratio": None, "ambiguity": None, "rivals": [],
-                               "height_consistent": None, "inlier_floor_share": None}
-        if fr.depth is not None:  # present only for a frame that sent depth
-            res["depth_check"] = {"pose": None, "refused": 0}
-        reason = checks.reason(measures, None)
-        if reason not in ("plain", "blur"):  # locate's few_features is its own keypoint count
-            reason = "few_features" if len(q.uv) < relocalize.MIN_INLIERS else None
-        if reason is not None:
-            res["reason"] = reason
-            out.append(res)
-            continue
-        o = relocalize.locate(q, index)
-        if fr.depth is not None:
-            res["depth_check"] = {"pose": o.depth_pose if o.located else None,
-                                  "refused": o.depth_refused}
-        if o.located:
-            assert o.T is not None and o.sigma_pos_m is not None
-            # api.md §6 "Camera-height scale": the height disagreement joins the position sigma
-            res.update({"status": "located", "T_map_cam": np.round(o.T, 6).tolist(),
-                        "sigma_pos_m": round(relocalize.height_sigma(q, o.T, o.sigma_pos_m), 4),
-                        "height_consistent": relocalize.height_consistent(
-                            q, o.T, o.sigma_pos_m, o.height_sigma_m),
-                        "sigma_rot_deg": o.sigma_rot_deg,
-                        "inlier_ratio": o.inlier_ratio, "ambiguity": o.ambiguity,
-                        "rivals": o.rivals, "inlier_floor_share": o.floor_share})
-        elif o.reason is not None:  # depth_inconsistent
-            res["reason"] = o.reason
-        else:  # enough keypoints, no pose: no overlap with the map
-            res["reason"] = "no_overlap"
-        out.append(res)
+    try:
+        with log_context(f"locate {dv.name}"):
+            for i, fr in enumerate(frames):
+                res = _locate(dv, fr, models, root / f"{i:04d}.jpg")
+                out.append(res)
+                log.info("locate summary %s", json.dumps(
+                    {k: res[k] for k in ("name", "status", "reason", "sigma_pos_m",
+                                         "sigma_rot_deg")}, separators=(",", ":")))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     return out
+
+
+def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> dict[str, Any]:
+    out: dict[str, Any] = {"name": fr.name, "status": "rejected", "reason": None,
+                           "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
+                           "ambiguity": None, "rivals": [], "height_consistent": None}
+    out["reason"] = checks.reason(checks.measure(fr.rgb, fr.mask))
+    if out["reason"] is not None:
+        return out
+    got = register.locate(dv.fused(), photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb,
+                                            fr.mask, (fr.height_m, fr.height_sigma_m), path),
+                          models)
+    if got is None:
+        return {**out, "reason": "no_overlap"}
+    rivals = [{"pos_m": round(m, 4), "rot_deg": round(deg, 3), "support": round(share, 4)}
+              for m, deg, share in got.rivals]
+    return {**out, "status": "located", "T_map_cam": got.T.round(6).tolist(),
+            "sigma_pos_m": round(got.sigma_pos_m, 4), "sigma_rot_deg": round(got.sigma_rot_deg, 3),
+            "ambiguity": {k: rivals[0][k] for k in ("pos_m", "rot_deg")} if rivals else None,
+            "rivals": rivals, "height_consistent": got.height_consistent}

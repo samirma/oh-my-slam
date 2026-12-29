@@ -14,30 +14,28 @@
     "rejected": "Rejected: the frame is not in the map and its image is not kept."
   },
   "reason": {
-    "no_overlap": "because it shares too little with the map's images.",
-    "few_features": "because the image has too few features to match.",
-    "plain": "because the image is too plain (little texture).",
-    "too_close": "because the scene is too close to the camera.",
+    "no_overlap": "because nothing in its image ties it to the map.",
+    "few_features": "because the image shows too little detail to be placed by.",
+    "plain": "because the image shows only a bare surface.",
+    "too_close": "because the camera was too close to the scene.",
     "blur": "because the image is blurred.",
-    "duplicate": "because the same name or image is already in the request or the map.",
+    "duplicate": "because its name, or the same view, is already in the map or in the request.",
     "unusable_image": "because the image does not decode or is not its camera's size.",
-    "depth_inconsistent": "because its depth contradicts the map's other keyframes.",
-    "rotation_inconsistent": "because the images contradict its turn against the others, or nothing verified it."
+    "rotation_inconsistent": "because its image contradicts the others, or the map, on how its camera is turned."
   },
   "detail": {
-    "floor_not_judged": "The floor check did not judge it."
+    "floor_not_judged": "The floor it shows contradicts the camera height sent with it."
   },
   "input_null": {
     "reason": "it was not rejected",
     "detail": "no remark",
     "sigma_pos_m": "no pose",
-    "sigma_rot_deg": "no pose",
-    "inlier_floor_share": "no pose fitted to points, or no floor in the map"
+    "sigma_rot_deg": "no pose"
   },
   "contribution": {
-    "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent or floor_inconsistent, which withhold that content.",
+    "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent, which withholds that content.",
     "provisional": "Its pose is in the map; its content (points, occupancy, heights, objects) enters with its fusion.",
-    "content_withheld": "It keeps its pose and counts for free-by-rule cells, but its content (points, occupancy, heights, objects) is left out.",
+    "content_withheld": "It keeps its place, ties other images to the map and counts for the cells that are free by rule, but its content (points, occupancy, heights, objects) is left out.",
     "rejected": "It contributes nothing to the map."
   },
   "failed_checks": {
@@ -47,15 +45,13 @@
     "max_displacement_deg": "A new image would be turned more from how the image itself puts it than the accept_if angle limit.",
     "max_rejected_share": "Too large a share of the frames was rejected.",
     "hard_limit": "No image of the update could be placed in the map.",
-    "rotation_inconsistent": "The images contradict the committed rotations between frames beyond the limit.",
-    "depth_inconsistent": "The new frames' depth contradicts the map's keyframes."
+    "rotation_inconsistent": "The images contradict each other, or the map, on how the cameras are turned."
   },
   "locate_reason": {
     "no_overlap": "The image shows too little of what the map holds, so no place in the map fits it. Take it where the map has images, or check that this is the right map.",
-    "few_features": "The image has too little detail to match. Aim at a place with more detail, with more light.",
+    "few_features": "The image has too little detail to be placed by. Aim at a place with more detail, with more light.",
     "plain": "The image is too plain (bare wall, floor or ceiling). Aim at a place with more detail.",
-    "blur": "The image is blurred. Hold the camera still and take it again.",
-    "depth_inconsistent": "The depth sent with the image contradicts every place that would fit it."
+    "blur": "The image is blurred. Hold the camera still and take it again."
   },
   "object_state": {
     "confirmed": "Confirmed: seen where the map holds it.",
@@ -64,8 +60,7 @@
   },
   "passage_kind": {
     "door": "Door: a passage with a door leaf.",
-    "opening": "Opening: a passage without a door leaf.",
-    "narrow": "Narrow (deprecated kind): see the narrow field."
+    "opening": "Opening: a passage without a door leaf."
   },
   "image_problem": {
     "not_rgb": "it is not an 8-bit RGB image (a grey, CMYK or 16-bit one is not accepted)"
@@ -75,24 +70,22 @@
     "rejected": "Will be rejected"
   },
   "predicted_reason": {
-    "no_overlap": "it shares too little with the map's images",
-    "few_features": "it shows too little detail to match",
-    "plain": "it is too plain (little texture)",
+    "no_overlap": "nothing in it ties it to the map",
+    "few_features": "it shows too little detail to be placed by",
+    "plain": "it shows only a bare surface",
     "too_close": "it was taken too close to the scene",
     "blur": "it is blurred",
-    "duplicate": "its name or picture is already in the map or in this list",
+    "duplicate": "its name, or the same view, is already in the map or in this list",
     "unusable_image": "it does not decode, or is not its camera's size",
-    "depth_inconsistent": "its depth contradicts the other images",
-    "rotation_inconsistent": "how it is turned against the others could not be verified"
+    "rotation_inconsistent": "it contradicts the others, or the map, on how its camera is turned"
   },
   "advice": {
     "overlap": "Take photos that share more of the scene: each should show at least half of what the one before it shows. When adding to a map, include some views of places the map already has.",
-    "texture": "Some images show too little to match (bare walls, floors, darkness): aim at places with detail, with more light.",
+    "texture": "Some images show too little to be placed by (bare walls, floors, darkness): aim at places with detail, with more light.",
     "blur": "Some images are blurred: hold the camera still for each photo.",
     "too_close": "Some images were taken too close to what they show: step back.",
     "duplicate": "Some images are already in the map, by name or by content: remove them, or give them new names.",
     "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them.",
-    "depth": "Some images contradict the depth of the others: check the camera's focal length.",
     "camera": "The images contradict each other's rotation: check the focal length, above all when it is a guess, and leave out photos of repeated patterns."
   },
   "write": {
@@ -101,7 +94,7 @@
     "off_down": "The service does not answer.",
     "off_unknown": "Waiting for the service's state (health)…",
     "off_group": "This needs {group}, which this service does not serve (capabilities).",
-    "off_inference": "The inference server is not ready (state: {state}), so no image can be mapped now. The content of this form is kept.",
+    "off_inference": "The inference server is not ready (state: {state}), so no image can be mapped or located now. The content of this form is kept.",
     "off_jobs": "Reading the active jobs…",
     "off_run": "An update of this page is still being sent or followed.",
     "off_no_map": "Choose a map first.",
@@ -134,7 +127,7 @@
     "order_label": "Order",
     "order_help": "The order matters: where images disagree, a later one wins over an earlier one.",
     "images_share": "Only the images tell where each camera stood: each image must overlap the map, or another image that does. The others are rejected.",
-    "images_share_new": "In a new map, only the largest group of images that overlap each other, directly or through others, is kept.",
+    "images_share_new": "In a new map, the first usable image by name decides which images are kept: those that overlap it, directly or through others. So give the first name to the image that most others overlap.",
     "order_natural": "By file name",
     "order_reversed": "By file name, reversed",
     "camera_title": "Camera",
@@ -170,7 +163,7 @@
     "check_refused_new": "The update would be rejected and no map created. Images that could be placed: {placed} of {of}.",
     "check_first_part": "Only the images of the first update ({count}) were checked: the later ones depend on the map it makes.",
     "check_uncertain_mark": "{line} (uncertain)",
-    "check_uncertain": "Images with an uncertain prediction: {count}. The full pose check may change whether the update is accepted.",
+    "check_uncertain": "Images with an uncertain prediction: {count}. The update may end otherwise than predicted here.",
     "check_note": "Predicted time {seconds}; scale from {source} ± {sigma}. A prediction, not a promise. What becomes of each image is beside it in the list.",
     "check_stale": "The form changed since the last check: check again.",
     "send_new": "Create map",
@@ -181,7 +174,7 @@
     "close_form": "Close (keeps the content)",
     "step_turning": "Turning image {n} of {of} upright…",
     "step_sending": "Sending the images: {percent} %…",
-    "step_checking": "The service is matching the images: this can take minutes…",
+    "step_checking": "The service is checking the images: this can take minutes…",
     "progress_label": "Images sent",
     "run_part": "(part {at} of {of})",
     "run_sending": "Sending the images of {map}{part}",

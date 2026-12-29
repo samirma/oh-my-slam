@@ -1,4 +1,4 @@
-"""A table scene for the objects of an anchored map (``mapping.anchored_objects``): the textured
+"""A table scene for the objects of a map (``mapping.map_objects``): the textured
 room of ``tests.synth.room`` with a table top, items on it and a hollow container, ray-cast with
 the index of the box each pixel sees, so detections are exact masks.
 

@@ -60,7 +60,7 @@ def test_a_request_suspends_the_process_until_shortly_after_its_answer(clock: _C
     assert proc.stopped  # a next request may follow
     clock.now += tn.LINGER_S
     assert t.step() == pytest.approx(1.0 + 1.5 * tn.LINGER_S)
-    assert proc.sent == [signal.SIGSTOP, signal.SIGCONT] and t.pauses == 1
+    assert proc.sent == [signal.SIGSTOP, signal.SIGCONT]
     t.end()
     with t.interactive():
         assert t.step() == t.paused_s and len(proc.sent) == 2  # no call: never signalled
@@ -95,7 +95,7 @@ def test_continuous_requests_leave_the_process_its_share(clock: _Clock, gap: flo
     assert longest <= tn.PAUSE_MAX_S + 2 * dt
     assert t.paused_s <= 30.0 + 2 * dt
     if gap == 0.0:
-        assert t.paused_s >= 24.0 and t.pauses > 1
+        assert t.paused_s >= 24.0 and proc.sent.count(signal.SIGSTOP) > 1
 
 
 def test_a_call_that_starts_beside_a_request_waits_for_it(clock: _Clock) -> None:

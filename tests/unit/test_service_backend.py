@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.client import protocol as p
-from oh_my_slam.core.errors import DeviceMemoryError, ServerUnavailableError
+from oh_my_slam.core.errors import DeviceMemoryError, InferenceError, ServerUnavailableError
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.service import backend as be
 from oh_my_slam.service import inference as inf
@@ -42,7 +43,7 @@ def test_an_interactive_backend_asks_ahead_of_fusion(tmp_path: Path,
     monkeypatch.setattr(rec, "connect_server", lambda: _Client())
     monkeypatch.setattr(rec, "reconstruct_image", lambda path, **kw: type(
         "F", (), {"depth": np.ones((2, 2), np.float32), "valid": np.ones((2, 2), bool),
-                  "K_grid": K, "descriptor": None, "gravity": None,
+                  "K_grid": K, "gravity": None,
                   "image_gravity": None})())
     _Client.priorities = []
     fast = be.InferenceBackend().interactive()
@@ -64,7 +65,6 @@ def test_infer_returns_the_monocular_depth(tmp_path: Path, monkeypatch: pytest.M
         seen.update(kw)
         return type("F", (), {"depth": np.array([[1.0, 3.0]], np.float32),
                               "valid": np.array([[True, False]]), "K_grid": K,
-                              "descriptor": np.ones(4) if kw["want_gravity"] else None,
                               "gravity": refined if kw["want_gravity"] else None,
                               "image_gravity": raw if kw["want_gravity"] else None})()
 
@@ -73,12 +73,12 @@ def test_infer_returns_the_monocular_depth(tmp_path: Path, monkeypatch: pytest.M
     ignore = np.ones((2, 2), bool)
     m = be.InferenceBackend().infer(tmp_path / "a.jpg", K, gravity=True, ignore=ignore)
     assert seen["ignore"] is ignore
-    assert m.depth.tolist() == [[1.0, 0.0]] and m.descriptor is not None
+    assert m.depth.tolist() == [[1.0, 0.0]]
     assert m.up_cam is not None and m.up_cam.tolist() == [0.0, -1.0, 0.0]
     assert m.image_up_cam is not None and m.image_up_cam.tolist() == [0.0, -0.8, 0.6]
-    assert seen["max_side"] == be.MONO_GRID_SIDE and seen["want_descriptor"]
-    d, Kg, desc, up = be.InferenceBackend().infer(tmp_path / "a.jpg", K).as_tuple()
-    assert desc is None and up is None and Kg == K
+    assert seen["max_side"] == be.MONO_GRID_SIDE
+    plain = be.InferenceBackend().infer(tmp_path / "a.jpg", K)
+    assert plain.up_cam is None and plain.K_grid == K
 
     def boom() -> Any:
         raise ServerUnavailableError("down")
@@ -89,40 +89,60 @@ def test_infer_returns_the_monocular_depth(tmp_path: Path, monkeypatch: pytest.M
     assert err.value.code == "inference_unavailable"
 
 
-def test_geometry_views_runs_mapanything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-                                         ) -> None:
+class _Views(_Client):
+    """Answers ``multiview`` with depths of 2 and 3 units, or waits for its cancel."""
+
+    hangs = False
+
+    def clone(self, priority: str | None = None) -> _Views:
+        return self
+
+    def multiview(self, req: p.MultiviewRequest) -> p.MultiviewResponse:
+        folder = Path(req.out_dir)
+        if self.hangs:
+            for _ in range(1000):
+                if (folder / p.CANCEL_FILE).exists():
+                    raise InferenceError("cancelled")
+                time.sleep(0.01)
+        out = []
+        for i in range(len(req.image_paths)):
+            np.save(folder / f"d{i}.npy", np.full((3, 4), 2.0 + i))
+            pose = np.eye(4)
+            pose[0, 3] = i
+            out.append(p.MultiviewView(pose_before=np.eye(4).tolist(), pose=pose.tolist(),
+                                       fx_px=5.0, depth_path=str(folder / f"d{i}.npy")))
+        return p.MultiviewResponse(views=out, width=4, height=3)
+
+
+def test_views_asks_the_multi_view_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from oh_my_slam.reconstruction import api as rec
-    from oh_my_slam.reconstruction import multiview as mv
 
-    class Client(_Client):
-        def clone(self, priority: str | None = None) -> Client:
-            return Client()
-
-        def multiview(self, req: p.MultiviewRequest) -> p.MultiviewResponse:
-            assert req.poses == [np.eye(4).tolist(), None] and req.want_depth
-            assert req.intrinsics is not None and req.intrinsics[0] == K.K().tolist()
-            out = []
-            for i in range(2):
-                path = Path(req.out_dir) / f"d{i}.npy"
-                np.save(path, np.full((3, 4), 2.0 + i))
-                out.append(p.MultiviewView(pose=np.eye(4).tolist(), intrinsics=np.eye(3).tolist(),
-                                           width=4, height=3, depth_path=str(path)))
-            return p.MultiviewResponse(views=out)
-
-    monkeypatch.setattr(rec, "connect_server", lambda: Client())
+    client = _Views()
+    monkeypatch.setattr(rec, "connect_server", lambda: client)
+    monkeypatch.setattr(be, "CANCEL_POLL_S", 0.01)
     b = be.InferenceBackend()
-    views = b.geometry_views([tmp_path / "a.jpg", tmp_path / "b.jpg"], [K, K],
-                             [np.eye(4), None], tmp_path / "mv")
-    assert [float(v.depth.mean()) for v in views] == [2.0, 3.0]
-    assert views[0].depth.dtype == np.float32 and views[1].pose.shape == (4, 4)
-    assert mv.DEFAULT_RESOLUTION == 518
+    images = [tmp_path / "a.jpg", tmp_path / "b.jpg"]
+    got = b.views(images, tmp_path / "one")
+    assert [float(a.depth.mean()) for a in got] == [2.0, 3.0] and got[0].depth.dtype == np.float32
+    assert [a.T[0, 3] for a in got] == [0.0, 1.0] and got[1].before[0, 3] == 0.0
+    assert got[0].fx == 5.0
+    # a cancel ends a call that runs, and so does a stop of the service
+    client.hangs = True
+    with pytest.raises(ApiError) as err:
+        asked = iter([False, False])
+        b.views(images, tmp_path / "two", lambda: next(asked, True))
+    assert err.value.code == "internal" and "cancelled" in str(err.value)
+    b.terminate()
+    with pytest.raises(ApiError) as err:
+        b.views(images, tmp_path / "three")
+    assert err.value.details["stage"] == "service_stop"
 
     def boom() -> Any:
         raise DeviceMemoryError("oom")
 
     monkeypatch.setattr(rec, "connect_server", boom)
     with pytest.raises(ApiError) as err:
-        b.geometry_views([tmp_path / "a.jpg"], [K], [None], tmp_path / "mv")
+        be.InferenceBackend().views(images, tmp_path / "four")
     assert err.value.code == "out_of_memory"
 
 
@@ -133,7 +153,8 @@ def health(status: str, memory: bool = True, error: str | None = None) -> p.Heal
     return p.Health(status=status, device="mps",
                     memory=p.DeviceMemory(allocated_gib=2.0, driver_gib=3.0, limit_gib=10.0)
                     if memory else None,
-                    models={"depth": p.ModelStatus(name="depth", error=error)})
+                    models={"depth": p.ModelStatus(name="depth", loaded=error is None,
+                                                    error=error)})
 
 
 def test_inference_ready_and_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -239,15 +260,13 @@ def test_stop_inference(monkeypatch: pytest.MonkeyPatch) -> None:
         child.wait(10)
 
 
-def test_read_of_an_anchored_map_without_cloud(tmp_path: Path) -> None:
-    from oh_my_slam.mapping.anchored import AnchoredMap
+def test_read_of_a_map_without_points(tmp_path: Path) -> None:
+    from oh_my_slam.mapping.fused_map import FusedMap
 
-    am = AnchoredMap(tmp_path / "mapper")
-    am.root.mkdir()
-    am.save()
-    m = be.InferenceBackend().read(am.root)
-    assert m.frames == [] and m.cloud() is None and m.bounds is None
-    assert m.depth("k000000") is None and m.image("k000000") is None and m.objects() == []
+    fm = FusedMap(tmp_path)
+    fm.save()
+    m = be.InferenceBackend().read(tmp_path)
+    assert m.cloud() is None and m.depth("k000000") is None
 
 
 def test_detect_asks_the_detector_on_a_grid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -502,11 +502,6 @@ def test_measures() -> None:
     renamed = {"objects": [{**obj, "label": "mug"}]}
     ev.later_wins([{"objects": [obj]}, renamed], [clouds[1], clouds[1]], ["cup"], s)
     assert s.values["update.later_wins#cup_struck"][-1] == 0.0
-    placed = {"name": "a", "status": "located", "T_map_cam": []}
-    out = {"name": "b", "status": "rejected", "T_map_cam": None}
-    assert ev.one_entry_each(["a", "b"], [placed, out])
-    assert not ev.one_entry_each(["b", "a"], [placed, out])
-    assert not ev.one_entry_each(["a"], [{**placed, "T_map_cam": None}])
     few = {"frames": [{"name": n, "T_map_cam": np.eye(4).tolist()} for n in "ab"]}
     assert ev.align(few, few) is None
     line = {"frames": [{"name": str(i), "T_map_cam": np.eye(4).tolist()} for i in range(3)]}
@@ -531,7 +526,8 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
-        "scale.error_depth", "scale.error_camera_height", "scale.error_by_direction", "frame.shift", "update.readable_latency",
+        "scale.error_camera_height", "scale.error_by_direction", "frame.shift",
+        "update.readable_latency",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",

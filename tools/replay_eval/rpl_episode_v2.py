@@ -5,8 +5,9 @@ T_body_cam, height_above_floor_m, height_sigma_m, pose_source, pose_state, prior
 sigma_pos_m, sigma_rot_deg, trust}}``; any field may be null or missing. ``oms/jobs.json`` lists
 the update jobs ``{job_id, frames, accept_if, state, submitted_at, measured}``.
 
-Replay plan: every job, in submission order, with its frames, heights, depth and accept_if;
-the ``loc*`` frames (not in a job) are located at their time, grouped by stamp gaps.
+Replay plan: every job, in submission order, with its frames, heights and accept_if; the
+``loc*`` frames (not in a job) are located at their time, grouped by stamp gaps. A depth image
+goes only with an analysis of its frame.
 
 Intrinsics, per run and camera: ``calibrate_camera.json`` ``intrinsics``, else
 ``camera_info_<camera_id>.json`` (ROS CameraInfo ``msg``), else ``--camera``.

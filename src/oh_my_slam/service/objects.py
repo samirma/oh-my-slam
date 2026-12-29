@@ -1,14 +1,14 @@
 """The objects read (O8): ``GET /api/maps/{name}/objects`` (map.md §5) [``Objects``].
 
 A commit stores the state's object records and surfaces (``State.objects``, made by
-``mapping.anchored_objects``); this module adds each object's ``region`` from the state's default
+``mapping.map_objects``); this module adds each object's ``region`` from the state's default
 grid (``nav.object_regions``, 5 cm cells, the default band, the answer a default ``GET grid``
 shares) and keeps the answer (``CACHE`` among the state's derived files, and in memory:
 ``DerivedState.answer``), computed when the state is prepared, before its commit takes effect, so
 a read only returns it.
 
 Each record of a state whose label vocabulary holds client labels (map.md §5) carries
-``label_scores`` (``label_scores``): its label first, then the other labels of its
+``label_scores`` (``service.labels``): its label first, then the other labels of its
 ``detection_votes`` by share, at most three, each scored by its share."""
 
 from __future__ import annotations
@@ -18,93 +18,11 @@ from typing import Any
 
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.segmentation.api import color_for_id
-from oh_my_slam.segmentation.detect import PASSAGE_LABELS, door_leaf, normalize_label
 from oh_my_slam.service import nav
 from oh_my_slam.service.derived import DerivedState
+from oh_my_slam.service.labels import with_label_scores
 
 CACHE = "objects.json"
-LABEL_SCORES = 3  # map.md §5 ``label_scores``: at most this many candidates
-
-
-def label_scores(o: dict[str, Any]) -> list[dict[str, Any]]:
-    """An object record's ``label_scores`` (map.md §5): its ``label`` first, then the
-    other labels of its ``detection_votes`` with a share, highest first (ties as the votes list
-    them: by label), at most ``LABEL_SCORES``, each scored by its ``detection_votes`` share. A
-    label with no share is no candidate, its own included (a record without votes lists
-    none)."""
-    shares = {e["label"]: float(e["share"]) for e in o.get("detection_votes") or []}
-    rest = [e["label"] for e in o.get("detection_votes") or [] if e["label"] != o["label"]]
-    return [{"label": lab, "score": shares[lab]}
-            for lab in [o["label"], *rest] if shares.get(lab, 0.0) > 0.0][:LABEL_SCORES]
-
-
-# map.md §5 "Label choice": a client label beats a default label whose vote share
-# exceeds its own by no more than this (absolute). One view's vote of an object seen from about
-# seven views (a robot's pass) is a share of about 0.14: the client label wins when it trails by
-# at most about one view's vote, never against a label two views ahead
-CLIENT_LABEL_MARGIN = 0.15
-
-
-def _share(votes: list[dict[str, Any]], label: str) -> float:
-    """A label's ``detection_votes`` share (0 without an entry)."""
-    return max((float(e["share"]) for e in votes if e["label"] == label), default=0.0)
-
-
-def _fits(label: str, o: dict[str, Any]) -> bool:
-    """Whether a record may carry ``label`` (map.md §5 "Doorways"): an opening is never an
-    object, and ``door`` only on a leaf's box (``door_leaf``); a record without a size, any
-    label but an opening."""
-    lab = normalize_label(label)
-    if lab in PASSAGE_LABELS:
-        return False
-    size = o.get("size_m")
-    return lab != "door" or size is None or door_leaf(size)
-
-
-def chosen_label(o: dict[str, Any], vocabulary: list[str]) -> str:
-    """An object record's label by the label choice (map.md §5). ``E`` is the
-    engine's own choice (the record's ``label``, its evidence rule) and ``L`` the best-share
-    label of its ``detection_votes`` (the first of the highest share, as the votes list them).
-
-    1. A label with no share is never chosen: when ``E`` has none (share 0 or no entry), ``E``
-       becomes ``L``.
-    2. A client label (``is_client``: equal, by ``normalize_label``, to a label of the map's
-       stored vocabulary, whether or not it also equals a default) chosen as ``E`` stays.
-    3. Else the client label of the highest share within ``CLIENT_LABEL_MARGIN`` of ``L``'s
-       share (``L`` itself when it is one), applied once against ``L``.
-    4. Else ``E``.
-
-    Only the labels the record's shape can carry take part (``_fits``, map.md §5 "Doorways").
-
-    A record without votes keeps its label (no ``L``)."""
-    engine = o["label"]
-    # a label the record's shape cannot carry is never chosen (map.md §5 "Doorways": a door
-    # object is a leaf; an opening is no object): the engine's own label passed that test
-    votes = [e for e in o.get("detection_votes") or [] if _fits(str(e["label"]), o)]
-    if not votes:
-        return str(engine)
-    best = max(votes, key=lambda e: float(e["share"]))  # the first of the highest share
-    if _share(votes, engine) <= 0.0:
-        engine = best["label"]
-    client = {normalize_label(v) for v in vocabulary}
-
-    def is_client(label: str) -> bool:
-        return normalize_label(label) in client
-
-    if is_client(engine):
-        return str(engine)
-    top = float(best["share"])
-    near = [e for e in votes if is_client(e["label"]) and float(e["share"]) > 0.0
-            and top - float(e["share"]) <= CLIENT_LABEL_MARGIN + 1e-9]
-    return str(max(near, key=lambda e: float(e["share"]))["label"]) if near else str(engine)
-
-
-def with_label_scores(o: dict[str, Any], vocabulary: list[str]) -> dict[str, Any]:
-    """A record with its label by the label choice (``chosen_label``) and, when the map's label
-    vocabulary (``vocabulary``: the client's labels as stored, never the defaults) holds any, its
-    ``label_scores`` (map.md §5)."""
-    o = {**o, "label": chosen_label(o, vocabulary)}
-    return {**o, "label_scores": label_scores(o)} if vocabulary else o
 
 
 def compute(ids: nav.Ids, ds: DerivedState) -> dict[str, Any]:

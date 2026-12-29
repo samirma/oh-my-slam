@@ -15,8 +15,13 @@ RESTART_INFERENCE_SERVER = "./server.sh --stop && ./server.sh"
 # grid an image is reconstructed on, whose pixels the pixel-level point-cloud attributes count
 MAX_GRID_SIDE = 1024
 
-# The registration minimum (api.md §4, §6): a pose needs this many inliers, and the update and
-# locate ``few_features`` check asks this many keypoints (one constant for both).
+# The relative noise of the depth of a map's image, as the map's objects and grid allow for it. It
+# was set for a monocular model's depth and not measured again for LoopMap's; the fusion asks how
+# far two views of one surface differ, which was (``fused_map.DEPTH_REL``)
+MAP_DEPTH_REL = 0.05
+
+# The registration minimum (api.md §4, §6): two images show the same from this many verified
+# matches, and the ``few_features`` check of an update and a locate asks this many keypoints.
 REGISTRATION_MIN = 15
 
 # The floor band (map.md §5-§6): a surface within max(FLOOR_BAND_MIN_M, FLOOR_BAND_SIGMAS x the
@@ -26,10 +31,6 @@ REGISTRATION_MIN = 15
 FLOOR_BAND_MIN_M = 0.06
 FLOOR_BAND_SIGMAS = 3.0
 FLOOR_SIGMA_DEFAULT_M = 0.02
-# map.md §2 "Texture-aliasing guards", api.md §6 "Floor points": the per-point floor of
-# a lifted point's relative depth sigma (monocular depth), in the depth-consistency guard and in
-# a floor point's height sigma
-DEPTH_POINT_SIGMA_REL = 0.10
 # map.md §2 "Ignored pixels": a detection with more than this share of its mask (its box when it
 # has no mask) inside the ignored pixels (the camera's and the frame's ignore masks) is dropped
 IGNORED_DETECTION_MAX_SHARE = 0.5

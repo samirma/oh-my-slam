@@ -4,9 +4,9 @@
 * **The frame** is taken as an update takes one: rectified to its camera's canonical pinhole
   (``cameras``), its ignored pixels (the camera's mask and its own, and what the camera's image
   does not reach of that pinhole) shown to the models as they are and giving nothing anywhere. Its
-  depth is its depth image (read with the camera's ``depth_scale_m``) when it holds a value,
+  depth is its depth image (read with the request's ``depth_scale_m``) when it holds a value,
   else the monocular model's (``Backend.infer``). The depth output is in millimetres
-  (``DEPTH_OUTPUT_UNIT_M``), whatever the camera's scale.
+  (``DEPTH_OUTPUT_UNIT_M``), whatever the scale of the one sent.
 * **The frame of the outputs** is the level camera frame (``mapping.analysis.gravity_pose``): the
   camera at the origin, z up along the gravity the image shows, refined by the floor plane of the
   frame's depth, x the camera's heading.
@@ -23,7 +23,7 @@
   ``labels`` alone with ``labels_only``. A detection's label takes the client's form
   (``client_form``) and ``matches`` names the best object of each client label.
 * **Inference** is asked as interactive (``Backend.interactive``): served before a job's fusion
-  requests (inference.md, single worker): the monocular depth with the gravity of every frame,
+  requests (inference.md, Health: the lanes): the monocular depth with the gravity of every frame,
   and the detections when objects are asked."""
 
 from __future__ import annotations
@@ -41,25 +41,17 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core import rle
 from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M, floor_band_m
-from oh_my_slam.core.images import on_grid, save_jpeg
+from oh_my_slam.core.images import on_grid
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import analysis
-from oh_my_slam.mapping.anchored import (
-    DEFAULT_HEIGHT_SIGMA_M,
-    DEPTH_SIGMA_REL,
-    MIN_SCALE_SIGMA_REL,
-    MONOCULAR_SIGMA_REL,
-    floor_band,
-    own_floor_plane,
-)
-from oh_my_slam.mapping.anchored_objects import (
-    MONO_DEPTH_REL,
-    SENSOR_DEPTH_REL,
+from oh_my_slam.mapping.floor import DEFAULT_HEIGHT_SIGMA_M, floor_band, own_floor_plane
+from oh_my_slam.mapping.map_objects import (
     View,
     regrid,
     unignored,
 )
+from oh_my_slam.mapping.placement import MONOCULAR_SIGMA_REL
 from oh_my_slam.reconstruction.api import level_up
 from oh_my_slam.segmentation.api import (
     Detection,
@@ -69,27 +61,30 @@ from oh_my_slam.segmentation.api import (
     request_floor,
 )
 from oh_my_slam.segmentation.detect import order
-from oh_my_slam.service.backend import Backend, Mono
+from oh_my_slam.service.backend import Backend, Mono, detection_grid
 from oh_my_slam.service.cameras import (
     Camera,
     decode_mask,
     decode_png16,
     decode_rgb,
-    mapper_depth,
+    metric_depth,
+    write_image,
 )
 from oh_my_slam.service.errors import invalid
 from oh_my_slam.service.nav import DEFAULT_Z_BAND, binary
-from oh_my_slam.service.prior_first import detection_grid
 from oh_my_slam.service.store import State, Store
-from oh_my_slam.service.update import JPEG_QUALITY
 
 log = get_logger("oh_my_slam.service.analyse")
 
+DEPTH_SIGMA_REL, MIN_SCALE_SIGMA_REL = 0.01, 0.002  # README "Scale"
+# the relative noise of a frame's depth: a depth image's, the monocular model's
+SENSOR_DEPTH_REL, MONO_DEPTH_REL = 0.01, 0.05
+DEFAULT_DEPTH_SCALE_M = 0.001
 DEFAULT_BEARING_STEP_DEG = 1.0
 DEFAULT_VOXEL_M = 0.02
 DEFAULT_MIN_SCORE = 0.5
 MAX_DEPTH_UNITS = 65535
-DEPTH_OUTPUT_UNIT_M = 0.001  # the depth output's unit, whatever the camera's depth_scale_m
+DEPTH_OUTPUT_UNIT_M = 0.001  # the depth output's unit, whatever the request's depth_scale_m
 SIGMA_OUTPUT_UNIT = 0.001  # depth_sigma's unit: sigma(ln z) = value x this
 
 Array = NDArray[np.float64]
@@ -103,6 +98,7 @@ class Work:
     image: bytes
     rgb: NDArray[np.uint8]
     depth: NDArray[np.uint16] | None
+    depth_scale_m: float  # its metres a unit
     mask: NDArray[np.bool_] | None  # ignored pixels of the image: the camera's and the frame's
     outputs: frozenset[str]
     labels: list[str] | None  # the client's labels, trimmed, in request order
@@ -171,7 +167,8 @@ def work(state: State | None, req: dict[str, Any], parts: dict[str, bytes]) -> W
         raise invalid("z_band_m", f"z_band_m [{lo}, {hi}]: its top must be above its bottom")
     step = float(req.get("bearing_step_deg", DEFAULT_BEARING_STEP_DEG))  # >= 0.1: the schema
     part.unreferenced()  # last (api.md §1)
-    return Work(cam, image, rgb, depth, mask, frozenset(req["outputs"]), labels, only,
+    return Work(cam, image, rgb, depth, float(req.get("depth_scale_m", DEFAULT_DEPTH_SCALE_M)),
+                mask, frozenset(req["outputs"]), labels, only,
                 (lo, hi), step, float(req.get("voxel_m", DEFAULT_VOXEL_M)),
                 float(req.get("min_score", DEFAULT_MIN_SCORE)),
                 () if state is None else tuple(state.record["labels"]))
@@ -233,13 +230,10 @@ class Analyser:
         """The ``Analysis`` body (without ``schema``) of ``w``."""
         cam = w.camera
         K = cam.canonical()
-        ignore = cam.beyond()
-        if w.mask is not None and w.mask.any():
-            own = cam.rectify(w.mask.astype(np.uint8), nearest=True) > 0
-            ignore = own if ignore is None else (ignore | own)
+        ignore = cam.ignored(w.mask)
         sensor = None
         if w.depth is not None:
-            sensor = mapper_depth(w.depth, cam, w.mask)
+            sensor = metric_depth(w.depth, w.depth_scale_m, cam)
             if ignore is not None:
                 sensor[ignore] = 0.0
             if not np.count_nonzero(sensor > 0):
@@ -283,7 +277,7 @@ class Analyser:
         # ids follow it
         view = View("frame", T, 0.0, K_grid, depth, rgb,
                     unignored(regrid(order(dets), shape), grid_ignore), grid_ignore, rel)
-        seen = analysis.objects(view, floor, FLOOR_SIGMA_DEFAULT_M, w.min_score, []) \
+        seen = analysis.objects(view, floor, FLOOR_SIGMA_DEFAULT_M, w.min_score) \
             if w.wants_objects else []
         out: dict[str, Any] = {"T_level_cam": T.tolist(), "scale_source": source,
                                "scale_sigma_rel": round(sigma, 5)}
@@ -312,7 +306,7 @@ class Analyser:
             if "depth" in w.outputs:
                 out["depth"] = binary(units.astype(np.uint16))
             if "depth_sigma" in w.outputs:
-                # api.md §7 "Depth sigma": the scale's sigma with the depth's own per pixel
+                # api.md §7, `depth_sigma`: the scale's sigma with the depth's own per pixel
                 noise = round(math.hypot(sigma, rel) / SIGMA_OUTPUT_UNIT)
                 out["depth_sigma"] = binary(np.where(units > 0, noise, 0).astype(np.uint16))
         if w.labels is not None:
@@ -328,8 +322,6 @@ class Analyser:
         cam = w.camera
         # the models get the image unaltered on its ignored pixels, which their outputs drop
         # afterwards (map.md §2 "Ignored pixels": a filled region reads as a near surface)
-        plain = cam.is_canonical
-        rgb = cam.rectify(w.rgb)
         backend = self.backend.interactive()
         backend.require_inference()
         shown = [*(() if w.labels_only else w.map_labels), *(w.labels or [])]
@@ -337,10 +329,7 @@ class Analyser:
         workdir.mkdir(parents=True)
         try:
             path = workdir / "frame.jpg"
-            if plain and w.image[:3] == b"\xff\xd8\xff":
-                path.write_bytes(w.image)  # as sent: an update's detections of the same frame
-            else:
-                save_jpeg(rgb, path, quality=JPEG_QUALITY)
+            rgb = write_image(cam, w.image, w.rgb, path)
             with ThreadPoolExecutor(2) as pool:
                 mono = pool.submit(backend.infer, path, K, True, ignore)
                 # asked on an update's detection grid, down to the floor that keeps the objects

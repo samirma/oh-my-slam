@@ -141,7 +141,6 @@ class Fake:
         self.unready = cfg.unready_once
         self.accept_ifs: list[Any] = []
         self.analysed: list[dict[str, Any]] = []  # the analyse requests
-        self.depths: list[str] = []
         self.heights: list[float] = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.server.daemon_threads = True
@@ -216,8 +215,7 @@ class Fake:
                 "rejected_share": rejected / max(1, len(job.inputs)),
                 "low_confidence_share": 0.0,
                 "max_displacement_m": 0.01, "max_displacement_deg": 0.1,
-                "height_inconsistent": [], "floor_inconsistent": [],
-                "rotation_pairs": [], "depth_pairs": [],
+                "height_inconsistent": [], "scale_check": None,
                 "accepted": not gated, "failed_checks": ["max_residual_m"] if gated else []}
 
     def job_body(self, job: Job) -> dict[str, Any]:
@@ -334,7 +332,7 @@ class Fake:
         return {"schema": "oms/4.0", "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
                 "z_band_m": band, "floor_z_m": float(sim.to_map([0.0, 0.0, self.cfg.floor_world_z])[2]),
                 "floor_sigma_m": 0.01, "height_cap_m": float(band[1]),
-                **({"blind_disc": q["blind_disc"][0]} if "blind_disc" in q else {}),
+                "blind_disc": q.get("blind_disc", ["full"])[0],
                 **self.scale(),
                 "layers": {"state": b64(state), "observations": b64(observed),
                            "height_m": b64(np.full((rows, cols), np.nan, np.float32)),
@@ -344,6 +342,8 @@ class Fake:
                               "width_m": (DOOR_Y[1] - DOOR_Y[0]) / sim.s,
                               "normal_deg": 0.0, "regions": [1, 2], "kind": "opening",
                               "jambs_m": [ja[:2].tolist(), jb[:2].tolist()], "leaf": None,
+                              "sigma_centre_m": 0.02, "sigma_width_m": 0.02,
+                              "sigma_jambs_m": 0.02,
                               "leaves": [], "narrow": None, "frontier": None}],
                 "frontiers": [{"id": 1, "centre_m": sim.to_map([1.0, 1.0, 0])[:2].tolist(),
                                "length_m": 1.0, "region": 1},
@@ -376,10 +376,9 @@ class Fake:
                 "supported_by": None if sup is None else sup,
                 "inside_of": {"id": 3} if label == "Apple" else None})
         out.append({**out[0], "id": 9, "state": "struck"})
-        surfaces = [{"id": 1, "height_m": floor_h, "area_m2": 20.0,
-                     "polygon_m": [[0, 0], [1, 0], [1, 1]]},
-                    {"id": 2, "height_m": floor_h + 0.8 / sim.s, "area_m2": 1.0,
-                     "polygon_m": [[0, 0], [1, 0], [1, 1]]}]
+        surfaces = [{"id": i, "height_m": h, "area_m2": area, "sigma_height_m": 0.01,
+                     "polygon_m": [[0, 0], [1, 0], [1, 1]], "sigma_polygon_m": 0.02}
+                    for i, h, area in ((1, floor_h, 20.0), (2, floor_h + 0.8 / sim.s, 1.0))]
         return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
                 **self.scale(), "objects": out, "surfaces": surfaces}
 
@@ -393,7 +392,7 @@ class Fake:
             n = f["name"]
             T = self.cfg.truth[n]
             base = {"name": n, "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
-                    "inlier_ratio": None, "ambiguity": None, "rivals": [],
+                    "ambiguity": None, "rivals": [],
                     "height_consistent": None}
             if n in self.cfg.locate_reject:
                 out.append({**base, "status": "rejected", "reason": "no_overlap"})
@@ -406,7 +405,7 @@ class Fake:
             out.append({**base, "status": "located", "reason": None,
                         "rivals": [] if amb is None else [{**amb, "support": 0.5}],
                         "T_map_cam": Tm.tolist(), "sigma_pos_m": 0.01,
-                        "sigma_rot_deg": 0.5, "inlier_ratio": 0.8, "ambiguity": amb})
+                        "sigma_rot_deg": 0.5, "ambiguity": amb})
         return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
                 **self.scale(), "frames": out}
 
@@ -626,19 +625,18 @@ class Fake:
                 row = {"name": n, "camera_id": f["camera_id"], "detail": None}
                 if n in self.cfg.reject:
                     inputs.append({**row, "status": "rejected", "reason": self.cfg.reject[n],
-                                   "inliers": 3, "T_map_cam": None, "sigma_pos_m": None,
+                                   "T_map_cam": None, "sigma_pos_m": None,
                                    "sigma_rot_deg": None})
                     if self.cfg.reject[n] == "too_close":
                         inputs[-1].update(min_distance_m=0.3, scene_distance_m=0.2)
                     continue
-                inputs.append({**row, "status": "registered", "reason": None, "inliers": 200,
+                inputs.append({**row, "status": "registered", "reason": None,
                                "T_map_cam": self.cfg.sim.pose_to_map(self.cfg.truth[n]).tolist(),
                                "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5})
             if dry:
                 job = Job("dry", name, [], inputs, 0.0, False)
                 return 200, {"schema": "oms/4.0", "map": name, "updated_at": self.maps[name].updated_at if name in self.maps else None,
-                             "frames": [{"name": i["name"], "features": 500,
-                                         "map_inliers": None, "neighbour_inliers": [],
+                             "frames": [{"name": i["name"],
                                          "plain": False, "too_close": False,
                                          "predicted_status": "registered" if i["status"] !=
                                          "rejected" else "rejected",
@@ -652,8 +650,6 @@ class Fake:
             self.accept_ifs.append(req.get("accept_if"))
             self.heights.extend(f["height_above_floor_m"] for f in req["frames"]
                                 if "height_above_floor_m" in f)
-            self.depths.extend(f["depth"] for f in req["frames"]
-                               if "depth" in f and f["depth"] in files)
             if name in self.maps:
                 self.maps[name].cameras.update(req.get("cameras", {}))
             job = Job(uuid.uuid4().hex[:8], name, [f["name"] for f in req["frames"]], inputs,

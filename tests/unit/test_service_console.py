@@ -90,10 +90,10 @@ class Console:
 
 @pytest.fixture
 def ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Console]:
-    placed_at_truth(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
@@ -101,7 +101,7 @@ def ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Console]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", derived=derived)
+                      version="test", backend=backend, derived=derived)
     with TestClient(create_app(service)) as http:
         yield Console(http, backend, service)
     jobs.stop(timeout=10)
@@ -423,10 +423,10 @@ def test_the_texts_have_an_entry_for_each_value_the_schema_lists_and_no_other() 
         assert all(isinstance(v, str) and v for v in texts[field].values())
 
 
-def test_a_rotation_failure_speaks_of_the_committed_rotations() -> None:
-    """map.md §4 "Rotation consistency"."""
+def test_a_rotation_failure_speaks_of_how_the_cameras_are_turned() -> None:
+    """map.md §4, Hard limits."""
     said = json.loads(_text(UI / "texts.json"))["failed_checks"]["rotation_inconsistent"]
-    assert "committed rotations" in said
+    assert "the map, on how the cameras are turned" in said
 
 
 def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> None:
@@ -518,6 +518,8 @@ def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
     r = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True,
                        text=True, timeout=60, check=True)
     first, second = json.loads(r.stdout)
+    (cam,) = first["cameras"].values()
+    ui.backend.focal = cam["fx"] / cam["width"]  # what the images are taken with
     n = 0
     for doc in (first, second):
         assert schema.problems("UpdateRequest", doc) == [], doc

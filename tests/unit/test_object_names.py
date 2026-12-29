@@ -1,5 +1,5 @@
 """Which name an object gets and whether it is listed under it: a name one view is sure of, on a
-box of a size the name can have; one record for one thing (one place, one worktop, a door's leaf);
+box of a size the name can have; one record for one thing (one place, one worktop);
 several wordings per label."""
 
 from __future__ import annotations
@@ -10,12 +10,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from oh_my_slam.mapping import anchored_objects as ao
-from oh_my_slam.mapping.anchored_objects import Box, MapObject, ObjectMap, View
+from oh_my_slam.mapping import map_objects as ao
+from oh_my_slam.mapping.map_objects import MapObject, ObjectMap, View
 from oh_my_slam.segmentation import detect
 from oh_my_slam.segmentation.api import Detection
 from tests.synth.table import TOP, Item, TableScene
-from tests.unit.test_anchored_objects import EYES, _side, view
+from tests.unit.test_map_objects import EYES, _side, view
 from tests.unit.test_segmentation import BoxDetector
 
 
@@ -74,14 +74,15 @@ def test_a_doubtful_object_seen_gone_was_never_there(tmp_path: Path) -> None:
 
 def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
     """Two names for one thing, once in the same view and of two mean colours: each one's points
-    lie on the other's. A part of it, a neighbour and a door are not it."""
+    lie on the other's, a door like any other. A part of it and a neighbour are not it."""
     a, b = _side(3, "blender", "pqr", 0.0), _side(5, "water dispenser", "rs", 0.01, rgb=200.0)
     assert ao.one_thing(a, b) == 0.0 and ao.one_place(a, b) == pytest.approx(2.0)
     om = ObjectMap(tmp_path)
     om.objects = [a, b]
     seen = view("r", EYES[0], TableScene(items=[]), detect=False)
-    om._merge({5}, {i: [ao.Verdict("seen", 1.0, "r", True)] for i in (3, 5)}, [seen], None)
+    om._merge({5}, {i: [ao.Verdict("seen", 1.0, "r")] for i in (3, 5)}, [seen], None)
     assert [o.id for o in om.objects] == [3] and len(a.sightings) == 5
+    assert ao.one_place(_side(3, "cabinet", "pqr", 0.0), _side(5, "door", "rs", 0.01)) > 0.0
     a = _side(3, "blender", "pqr", 0.0)
     part = _side(5, "box", "rs", 0.01)
     part.points[:, 1:] *= 0.3
@@ -89,7 +90,9 @@ def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
     assert ao.one_place(a, part) == 0.0
     assert ao.one_place(a, _side(5, "box", "rs", 0.2)) == 0.0
     assert ao.one_place(a, _side(5, "box", "rs", 2.0)) == 0.0
-    assert ao.one_place(a, _side(5, "door", "rs", 0.01)) == 0.0
+    few = _side(5, "box", "pqr", 0.0)
+    few.points = few.points[:ao.JUDGE_MIN - 1]
+    assert ao.one_place(a, few) == 0.0  # too few points to judge by
 
 
 def _piece(oid: int, label: str, x0: float, x1: float, z: float = 0.9) -> MapObject:
@@ -117,32 +120,6 @@ def test_pieces_of_one_worktop_are_one_object(tmp_path: Path) -> None:
     assert [o.id for o in om.objects] == [1, 3, 4, 5, 6, 7]
     assert om.by_id()[1].box is not None and len(om.by_id()[1].sightings) == 4
     assert set(om.by_id()[1].votes) == {"desk", "bed"}
-
-
-def test_a_door_whose_views_disagree_in_depth_is_still_a_leaf(tmp_path: Path) -> None:
-    """Each view sees a thin leaf, at distances 0.3 m apart: together they make a block, which is
-    no door (map.md §5). The leaf is the one the largest view sees; a block in most views is no
-    leaf."""
-    def door(depth: float, gap: float) -> MapObject:
-        o = _side(1, "door", "abc", 0.0)
-        y, z = np.meshgrid(np.linspace(0, 0.9, 20), np.linspace(0, 2.0, 20))
-        parts = [np.stack([i * gap + np.linspace(0, depth, 400), y.ravel(), z.ravel()], 1)
-                 for i in range(3)]
-        o.points = np.concatenate(parts).astype(np.float32)
-        o.source = np.repeat(np.arange(3, dtype=np.int32), 400)
-        for i, s in enumerate(o.sightings):
-            s.centre, s.pixels = np.median(parts[i], axis=0).tolist(), 100 + i
-        o.published = True
-        return o
-
-    om = ObjectMap(tmp_path)
-    leaf = door(0.05, 0.15)
-    om._fit(leaf, None)
-    assert leaf.box is not None and ao.listed(leaf)
-    assert leaf.box.centre[0] == pytest.approx(0.325, abs=0.03)
-    block = door(0.6, 0.0)
-    om._fit(block, None)
-    assert isinstance(block.box, Box) and not ao.listed(block)
 
 
 def test_a_label_has_several_wordings(tmp_path: Path) -> None:
@@ -214,7 +191,7 @@ def test_one_view_lists_only_what_its_depth_reaches(tmp_path: Path) -> None:
     assert _labels(om) == ["toolbox"]
     om = ObjectMap(tmp_path)
     gone = view("g", EYES[1], TableScene(items=[]), detect=False)
-    gone.depth_rel = ao.MONO_DEPTH_REL  # one monocular view does not strike it
+    gone.depth_rel = ao.MAP_DEPTH_REL  # one view does not strike it
     om.update([_seen("a", 0, "toolbox", 0.9), gone], 1, 0.0)
     assert len(om.objects) == 1 and _labels(om) == []
 
@@ -236,30 +213,11 @@ def test_a_passing_thing_does_not_move_to_one_seen_once_far_away(tmp_path: Path)
         assert [o["state"] for o in om.records()["objects"]] == [state]
 
 
-def test_the_objects_judge_as_far_as_the_cloud_is_fused(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fuse_objects`` gives each keyframe the range its own depth is fused to."""
-    from concurrent.futures import Future
-
-    from oh_my_slam.mapping.anchored import AnchoredMap, fusion_range_m
-    from tests.synth.room import base_pose
-    from tests.unit.test_anchored import frame
-
-    m = AnchoredMap(tmp_path / "m")
-    pls = m.update([frame(f"f{i}", base_pose(10.0 * i)) for i in range(2)])
-    far = m.keyframes[1]
-    far.multi_view = True
-    monkeypatch.setattr("oh_my_slam.mapping.anchored.MULTI_VIEW_MEDIANS", 20.0)
-    done: Future[list[Detection]] = Future()
-    done.set_result([])
-    got: list[View] = []
-    real = ObjectMap.update
-
-    def update(self: ObjectMap, views: list[View], *a: object, **k: object) -> object:
-        got.extend(views)
-        return real(self, views, *a, **k)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(ObjectMap, "update", update)
-    ao.fuse_objects(m, [(p, None, tmp_path, done) for p in pls], lambda path, r, d, size: d)
-    assert [v.range_m for v in got] == [ao.JUDGE_MAX_DEPTH_M, fusion_range_m(got[1].depth)]
-    assert got[1].range_m > ao.JUDGE_MAX_DEPTH_M
+@pytest.mark.parametrize("label", ["door", "doorway"])
+def test_a_door_and_a_doorway_are_objects_of_any_shape(tmp_path: Path, label: str) -> None:
+    """map.md §5: listed with the block's own box, thick and low as it is."""
+    sc = TableScene(items=[Item(label, [((0.15, 0.15, 0.0), (0.55, 0.55, 0.6))])])
+    om = ObjectMap(tmp_path)
+    om.update([view(f"k{i}", EYES[i], sc) for i in range(3)], 1, 0.0)
+    (o,) = om.records()["objects"]
+    assert o["label"] == label and min(o["size_m"][:2]) > 0.3 and o["size_m"][2] < 0.8

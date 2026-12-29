@@ -1,4 +1,4 @@
-"""Single-image reconstruction: intrinsics, metric depth, descriptor and gravity.
+"""Single-image reconstruction: intrinsics, metric depth and gravity.
 
 Intrinsics priority: explicitly given > EXIF > model estimate; the chosen
 source is recorded. The depth grid has the long side <= ``max_side``; colours for points come from
@@ -36,7 +36,6 @@ class FrameReconstruction:
     valid: NDArray[np.bool_]  # model validity mask
     K_grid: Intrinsics  # intrinsics of the depth grid
     intrinsics: Intrinsics  # full-resolution intrinsics (with source)
-    descriptor: NDArray[np.float32] | None = None
     gravity: GravityEstimate | None = None  # refined by the floor plane of ``depth``
     image_gravity: GravityEstimate | None = None  # of the image alone
     meta: dict[str, Any] = field(default_factory=dict)
@@ -61,7 +60,6 @@ def reconstruct_image(
     max_side: int = MAX_GRID_SIDE,
     num_tokens: int = SINGLE_IMAGE_TOKENS,
     want_gravity: bool = True,
-    want_descriptor: bool = False,
     ignore: NDArray[np.bool_] | None = None,
     work_dir: Path | None = None,
     client: InferenceClient | None = None,
@@ -86,7 +84,6 @@ def reconstruct_image(
                 max_side=max_side,
                 fov_x_deg=fov_x,
                 num_tokens=num_tokens,
-                want_descriptor=want_descriptor,
             )
         )
         depth = np.load(g.depth_path).astype(np.float32)
@@ -107,7 +104,6 @@ def reconstruct_image(
         valid=valid,
         K_grid=K_grid,
         intrinsics=intr,
-        descriptor=None if g.descriptor is None else np.asarray(g.descriptor, np.float32),
         meta={"geometry_s": g.timings.compute_s, "model_fov_x_deg": g.fov_x_deg},
     )
     if want_gravity:

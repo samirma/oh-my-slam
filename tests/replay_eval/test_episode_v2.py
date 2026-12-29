@@ -209,15 +209,14 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
     recorded["jobs"][0]["accept_if"]["max_prior_disagreement_deg"] = 5  # no such threshold now
     jobs.write_text(json.dumps(recorded))
     truth = {s.api[n]: T for n, T in s.truth.items()}
-    cfg = Config(truth=truth, sim=Sim(1.0, 0.0, tuple(s.start[:3, 3])), scale_source="depth")
+    cfg = Config(truth=truth, sim=Sim(1.0, 0.0, tuple(s.start[:3, 3])))
     with Fake(cfg) as fake:
         out = tmp_path / "r.json"
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
                                  str(out), "--probe-interval-s", "0.02", "--wait-s", "1"]) == 0
         assert fake.accept_ifs == [{"max_gauge_shift_m": 0.05},
                                    {"max_gauge_shift_m": 0.05, "max_rejected_share": 0.5}]
-        assert len(fake.depths) == 8  # every update frame's depth part
-        assert fake.heights == [0.5] * 8  # and its recorded camera height
+        assert fake.heights == [0.5] * 8  # every update frame's recorded camera height
         # an analysis sends the frame's own depth and height
         assert fake.analysed and all(
             "depth" in a and a["camera"]["height_above_floor_m"] == 0.5 for a in fake.analysed)
@@ -228,8 +227,7 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
     m = run["metrics"]
     # the look sweep turns in place: the transform is fitted once the second job moved the camera
     assert run["info"]["alignment"]["updated_at"] == run["jobs"][1]["updated_at"]
-    assert m["scale.error_depth"]["value"] == pytest.approx(0.0, abs=1e-9)
-    assert m["scale.error_camera_height"]["status"] == "no_samples"
+    assert m["scale.error_camera_height"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert m["contract.schema_valid"]["value"] == 1.0
     assert m["diag.sweep_yaw_error_deg"]["value"] == pytest.approx(0.0, abs=1e-6)
     assert m["diag.sweep_yaw_span_ratio"]["value"] == pytest.approx(1.0)
@@ -238,23 +236,24 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
         pytest.approx(75.0)
     with Fake(cfg) as fake:
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
-                                 str(out), "--no-depth", "--no-probes", "--no-height",
-                                 "--camera", '{"fx": 1, "fy": 1, "cx": 1, "cy": 1, '
+                                 str(out), "--no-probes", "--no-height", "--camera",
+                                 '{"fx": 1, "fy": 1, "cx": 1, "cy": 1, '
                                  '"width": 640, "height": 480}']) == 0
-        assert fake.depths == [] and fake.heights == []
+        assert fake.heights == []
         assert fake.analysed and not any(
-            "depth" in a or "height_above_floor_m" in a["camera"] for a in fake.analysed)
+            "height_above_floor_m" in a["camera"] for a in fake.analysed)
 
 
 def test_frame_entry(tmp_path: Path) -> None:
-    """A request states a frame's image, camera and camera height, and no pose (api.md §3)."""
+    """A request states a frame's image, camera and camera height, no pose and no depth image
+    (api.md §3), though the recording has both."""
     from rpl_api import Log
     from rpl_replay import Options, Replayer
 
     s = synth_v2.build_v2(tmp_path)
     ep = epi.load_episode(s.root, LAYOUT)
     f = ep.sets["r1/frames"].frames[0]
-    assert f.has_pose
+    assert f.has_pose and f.depth_path is not None
 
     class Stub:
         log = Log()
@@ -263,7 +262,9 @@ def test_frame_entry(tmp_path: Path) -> None:
     e = {"name": f.name, "image": "f0", "camera_id": "astra", "height_above_floor_m": 0.5}
     assert r.frame_entry(f, "f0") == {**e, "height_sigma_m": 0.02}  # none recorded
     f.height_sigma_m = 0.01
-    assert r.frame_entry(f, "f0") == {**e, "height_sigma_m": 0.01}
+    body, parts = r.body_and_parts([f])
+    assert body["frames"] == [{**e, "height_sigma_m": 0.01}]
+    assert [(p[0], p[1]) for p in parts] == [("f0", f.file)]
 
 
 def test_robot_control_calibration(tmp_path: Path) -> None:

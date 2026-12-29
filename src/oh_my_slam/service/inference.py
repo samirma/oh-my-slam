@@ -116,7 +116,7 @@ class Inference:
         if h.status == "error":
             error = h.failures() or "models failed to load"
         elif h.status == "degraded":
-            error = h.memory_note()
+            error = h.why_degraded()
         return {"state": STATES.get(h.status, "down"), "device": h.device,
                 "memory_used_gb": None if mem is None else round(mem.allocated_gib * GIB_TO_GB, 3),
                 "memory_cap_gb": None if mem is None else round(mem.limit_gib * GIB_TO_GB, 3),

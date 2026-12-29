@@ -49,7 +49,8 @@ def load_image_sequence(paths, long_side, resize_policy):
 
 class LoopMapper:
     def __init__(self, model, device):
-        pass
+        told = Path(__file__).parent / "load"
+        exec(told.read_text() if told.exists() else "")
 
     def loop(self, images, max_steps, adaptive_stopping, decode_steps):
         n = len(images)
@@ -65,6 +66,8 @@ ACTS = '''
 _load = load_image_sequence
 def load_image_sequence(paths, **kw):
     what = Path(paths[0]).name
+    if (Path(paths[0]).parent / "load").exists():  # what the next process does as it loads
+        (Path(__file__).parent / "load").write_text((Path(paths[0]).parent / "load").read_text())
     if what == "slow":
         time.sleep(60)
     if what == "bad":
@@ -361,6 +364,55 @@ def test_a_call_without_an_answer_ends_the_process_and_another_loads_at_once(
     assert server.ask(tmp_path, "a").status_code == 200
 
 
+def _health(server: Server) -> p.Health:
+    return p.Health.model_validate(server.http.get(p.ROUTE_HEALTH).json())
+
+
+def test_the_server_is_degraded_until_loopmap_has_loaded_again(server: Server, tmp_path: Path
+                                                               ) -> None:
+    """Without a call: a new process loads by itself (inference.md, No start-up wait)."""
+    assert _health(server).status == "ready"
+    go = tmp_path / "go"
+    (tmp_path / "load").write_text(
+        f"while not Path({str(go)!r}).exists():\n    time.sleep(0.01)")
+    assert server.ask(tmp_path, "big").status_code == 500
+    h = _health(server)
+    assert h.status == "degraded" and not h.models["multiview"].loaded
+    oom = "RuntimeError: LoopMap: RuntimeError: MPS backend out of memory"
+    assert h.last_oom == oom and h.why_degraded() == f"LoopMap is not loaded; last error: {oom}"
+    go.touch()
+    _wait_for(lambda: _health(server).status == "ready")
+
+
+def test_a_call_already_waiting_loads_the_new_process_itself(server: Server, tmp_path: Path
+                                                             ) -> None:
+    hold = threading.Event()
+    server.slot._calls.submit(hold.wait)
+    calls = []
+    for i, n in enumerate(("bad", "a"), 1):
+        calls.append(server.begin(tmp_path, n))
+        _wait_for(lambda i=i: server.slot._calls._work_queue.qsize() == i)
+    hold.set()
+    for call, _ in calls:
+        call.join(20)
+    assert [got[0].status_code for _, got in calls] == [500, 200]
+    server.slot._calls.submit(lambda: None).result(timeout=10)
+    assert _health(server).status == "ready" and server.ask(tmp_path, "a").status_code == 200
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_process_that_does_not_load_again_is_logged(
+        server: Server, tmp_path: Path, stop: bool, caplog: pytest.LogCaptureFixture) -> None:
+    (tmp_path / "load").write_text("time.sleep(60)" if stop else "raise RuntimeError('no room')")
+    assert server.ask(tmp_path, "bad").status_code == 500
+    if stop:
+        server.stop()
+    _wait_for(lambda: server.slot._proc is None)
+    server.slot._calls.submit(lambda: None).result(timeout=10)
+    assert _health(server).status == ("stopping" if stop else "degraded")
+    assert ("LoopMap did not load again" in caplog.text) == (not stop)
+
+
 def test_a_process_that_died_between_calls_is_replaced(server: Server, tmp_path: Path) -> None:
     assert server.ask(tmp_path, "a").status_code == 200
     dead = server.slot._proc
@@ -421,6 +473,8 @@ def test_a_running_call_ends_with_its_process(server: Server, tmp_path: Path, en
     the process, whose time suspended does not count for the timeout."""
     if end == "timeout":
         monkeypatch.setattr(lm, "TIMEOUT_S", 1.0)
+        # the time suspended is read below: a new process, waited for, would count its own
+        monkeypatch.setattr(server.slot, "_load", lambda: None)
     proc = server.slot._proc
     assert proc is not None
     call, got = server.begin(tmp_path, "slow")

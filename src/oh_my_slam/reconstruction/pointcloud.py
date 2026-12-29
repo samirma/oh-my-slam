@@ -33,7 +33,7 @@ def pixel_mask(depth: NDArray[Any], valid: NDArray[Any] | None = None) -> NDArra
 
 def supported_pixels(depth: NDArray[Any], margin_px: int, border_px: int,
                      edge: float = DEFAULT_EDGE) -> NDArray[np.bool_]:
-    """Pixels whose depth a surface may rest on (api.md §7 "Unsupported beams"): a valid depth
+    """Pixels whose depth a surface may rest on (api.md §7 "Beams that are not sure"): a valid depth
     (finite, above 0) farther than ``margin_px`` pixels (Chebyshev) from every pixel without one
     (the model's low-confidence pixels, which its validity mask leaves at 0, a sensor's holes,
     ignored pixels) and from every depth edge (``depth_edge_mask`` at the relative jump

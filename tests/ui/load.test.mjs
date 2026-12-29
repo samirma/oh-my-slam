@@ -1,4 +1,4 @@
-// ui.md §11 "Logic": the limits of §9 against a fake clock and a fake fetch, every path within
+// ui.md §11: the limits of §9 against a fake clock and a fake fetch, every path within
 // api.md §2, and the one request function (a GET). The heavy reads kept: reads.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -278,7 +278,7 @@ test('every path is a GET route of api.md §2, and none asks for a past state', 
   const isApiRoute = (path) => ROUTES.some((r) => r.test(path.split('?')[0]));
   for (const p of sent) assert.ok(!p.includes('version'), p);
   for (const p of sent) assert.ok(isApiRoute(p), p);
-  for (const gone of ['versions', 'revert', 'frames', 'frames/image?frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
+  for (const gone of ['frames', 'frames/image?frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
   assert.ok(!isApiRoute('/api/frames/analyse'));
   assert.equal(paths.jobs('a&b'), '/api/jobs?map=a%26b&limit=50');
   assert.equal(paths.jobs(), '/api/jobs?limit=50');

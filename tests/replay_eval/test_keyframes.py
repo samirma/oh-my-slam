@@ -17,7 +17,7 @@ def pose(x: float) -> list[list[float]]:
 
 
 def job(at: str, names: list[str], **kw: Any) -> dict[str, Any]:
-    return {"updated_at": at, "scale_source": "depth", "scale_sigma_rel": 0.01, "quality": None,
+    return {"updated_at": at, "scale_source": "camera_height", "scale_sigma_rel": 0.01, "quality": None,
             "inputs": [{"name": n, "camera_id": "cam-" + n, "status": "registered",
                         "T_map_cam": pose(0.0)} for n in names]
             + [{"name": "no", "camera_id": "cam", "status": "rejected", "T_map_cam": None}], **kw}
@@ -40,7 +40,7 @@ def test_a_pose_is_the_adding_jobs_for_every_later_state() -> None:
     m = Map()
     led = rk.Ledger(m)
     one = led.commit(job("t1", ["a", "b"]))
-    assert one == {"updated_at": "t1", "scale_source": "depth", "scale_sigma_rel": 0.01,
+    assert one == {"updated_at": "t1", "scale_source": "camera_height", "scale_sigma_rel": 0.01,
                    "frames": [{"name": n, "camera_id": "cam-" + n, "T_map_cam": pose(0.0)}
                               for n in ("a", "b")]}
     m.x = 2.0
