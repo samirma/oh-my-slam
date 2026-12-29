@@ -96,11 +96,13 @@ def test_an_old_image_that_lies_elsewhere_contests_the_place(moved_m: float, con
     views = [view(T) for T in POSES[:6]]
     off = POSES[3].copy()
     off[1, 3] += moved_m
+    turned = at.fits(views, olds(4, {3: off @ pose(30, 0, 0)}), at.ties(views))[0]
+    assert turned.contradicted and not turned.contested_m  # it is no witness of the place
     fits = at.fits(views, olds(4, {3: off}), at.ties(views))
-    assert not fits[0].contradicted and fits[0].contested is contested
+    assert not fits[0].contradicted and (fits[0].contested_m > 0) is contested
     tied = at.ties(views)
     tied[3] = tied[:, 3] = False  # it holds together with none
-    assert not at.fits(views, olds(4, {3: off}), tied)[0].contested
+    assert not at.fits(views, olds(4, {3: off}), tied)[0].contested_m
 
 
 def test_one_agreeing_old_image_is_not_enough_unless_the_map_has_one() -> None:

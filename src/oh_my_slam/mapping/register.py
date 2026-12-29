@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -100,8 +100,10 @@ class Registration:
     """What ``register`` found: every image by name, the scale (the map's, or the one a first
     update gives it), whether the images contradict the map beyond repair (map.md §4: more of them
     are ``rotation_inconsistent`` than placed), the placed images whose sent camera height is
-    compared (``height_ratios``), what the model said of images by themselves, and per call each
-    image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
+    compared (``height_ratios``), what the model said of images by themselves, the images of an
+    earlier call that a later call found an equal of with an earlier name (by theirs), and per call
+    each image's camera, lens and focal length found (in pixels of the image;
+    ``focal_warnings``)."""
 
     placed: dict[str, Placed] = field(default_factory=dict)
     scale_source: str = ""
@@ -110,6 +112,7 @@ class Registration:
     contradicted: bool = False
     heights: list[tuple[Keyframe, Photo]] = field(default_factory=list)
     single: dict[str, Single] = field(default_factory=dict)
+    replaced: dict[str, str] = field(default_factory=dict)
     focal: list[list[tuple[str, Intrinsics, float]]] = field(default_factory=list)
 
 
@@ -191,7 +194,8 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     their order. At most ``MAX_IMAGES`` images go into a call: more take several, in the order of
     their names, the ones a call places being known to the next. One that nothing ties is asked
     about again once a later call placed some. The images that stay fix a new map's frame and
-    metres (``_fix``)."""
+    metres (``_fix``). Of two equal images the later in name order is the duplicate: where it was
+    placed first, all is done again without it."""
     out = Registration(scale_source=fm.scale_source, scale_sigma_rel=fm.scale_sigma_rel,
                        on_floor=fm.on_floor)
     held, floor_z = list(fm.keyframes), fm.floor_z
@@ -216,6 +220,13 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
         left = [p for p in batch if out.placed[p.name].reason == "no_overlap"]
         todo += left
         idle = len(left) if got else idle + len(left)
+    if out.replaced:
+        again = register(fm, [p for p in photos if p.name not in out.replaced], models)
+        for late, name in out.replaced.items():  # what shows the same goes the same way
+            kept = again.placed[name]
+            again.placed[late] = Placed(late, "duplicate", duplicate_of=name) \
+                if kept.keyframe is not None else replace(kept, name=late)
+        return again
     turned = sum(p.reason == "rotation_inconsistent" for p in out.placed.values())
     out.contradicted = turned > len(held) - stored
     for p in (p for p in todo if p.name not in confirmed):  # it may be too near the scene
@@ -260,41 +271,37 @@ def _begin(fm: FusedMap, call: _Call, alone: Callable[[Photo], Single], held: li
         _, size = _metres(views, [call.new[i] for i in group], alone)
         onto = at.Similarity(size, np.eye(3), np.zeros(3))
         _keep(fm, call, {i: _keyframe(call, i, onto, at.sigma_m(views, size), at.SIGMA_DEG, 0.0)
-                         for i in group}, set(), held, out)
+                         for i in group}, {first}, held, out)
         left = [i for i in left if out.placed[call.new[i].name].reason == "no_overlap"]
     return bool(held)
 
 
 def _keep(fm: FusedMap, call: _Call, new: dict[int, Keyframe], known: set[int],
           held: list[Keyframe], out: Registration) -> bool:
-    """Add to ``held`` the placed images ``new`` that hold together with ``known`` (none: with the
-    first of them), directly or through each other, in name order; not one too near the scene or
-    that shows what another gives, nor one that only such an image holds (map.md §1). Whether any
-    was added."""
-    left, before = sorted(new, key=lambda i: at.natural_key(new[i].name)), len(held)
-    while (i := next((i for i in left if not known or call.tied[i, list(known)].any()), None)
-           ) is not None:
-        left.remove(i)
+    """Add to ``held`` the placed images ``new`` that hold together with ``known``, directly or
+    through each other; not one too near the scene or that shows what another gives, nor one that
+    only such an image holds (map.md §1). Whether any was added."""
+    kept: dict[int, Keyframe] = {}
+    for i in sorted(new, key=lambda i: at.natural_key(new[i].name)):
         k = new[i]
         if (scene := _too_near(call, i - len(call.old), k)) is not None:
             out.placed[k.name] = Placed(k.name, "too_close", scene_m=scene)
-        elif (o := _shown(fm, k, held)) is not None and (
-                o.name not in out.placed or at.natural_key(o.name) < at.natural_key(k.name)):
+        elif (o := _shown(fm, k, [*held, *kept.values()])) is not None:
             out.placed[k.name] = Placed(k.name, "duplicate", duplicate_of=o.name)
         else:
-            out.placed[k.name] = Placed(k.name, keyframe=k)
-            held.append(k)
-            if o is not None:  # the later in name order is the duplicate, whichever came first
-                held[:] = [h for h in held if h is not o]
-                out.placed[o.name] = Placed(o.name, "duplicate")
-                for p in out.placed.values():
-                    if p.duplicate_of == o.name or p.name == o.name:
-                        p.duplicate_of = k.name
-            known = known | {i}
-            continue
-        if not known:
-            break
-    return len(held) > before
+            kept[i] = k
+    stay = at.joined(call.tied, known - (new.keys() - kept.keys()), kept) & kept.keys()
+    for i in sorted(stay):
+        out.placed[kept[i].name] = Placed(kept[i].name, keyframe=kept[i])
+        held.append(kept[i])
+    here = {k.name for k in held}
+    for k in new.values():
+        first = out.placed[k.name].duplicate_of
+        if first is not None and first not in here:
+            out.placed[k.name] = Placed(k.name, "no_overlap")
+        elif first in out.placed and at.natural_key(first) > at.natural_key(k.name):
+            out.replaced[first] = k.name
+    return bool(stay)
 
 
 def _fix(fm: FusedMap, new: Sequence[Keyframe], photos: Sequence[Photo],
@@ -354,14 +361,15 @@ def _add(fm: FusedMap, call: _Call, held: list[Keyframe], out: Registration) -> 
     for p in call.new:
         out.placed[p.name] = Placed(p.name, "no_overlap")
     fits = _fits(fm, call)
-    if not fits or fits[0].contested:
+    if not fits:
         return False
     fit, n = fits[0], len(call.old)
     for j in fit.contradicted:
         out.placed[call.new[j - n].name].reason = "rotation_inconsistent"
-    return _keep(fm, call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                                         fit.spread_m) for j in fit.new - fit.contradicted},
-                 set(fit.old), held, out)
+    return not fit.contested_m and _keep(
+        fm, call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
+                                fit.spread_m) for j in fit.new - fit.contradicted},
+        set(fit.old), held, out)
 
 
 def _shown(fm: FusedMap, k: Keyframe, held: Sequence[Keyframe]) -> Keyframe | None:
@@ -430,7 +438,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
         if support >= RIVAL_SUPPORT and all(
                 _elsewhere(other, x) for x in [T, *(r[0] for r in rivals)]):
             rivals.append((other, support))
-    return Located(T, max(fit.sigma_pos_m, off or 0.0), fit.sigma_rot_deg,
+    return Located(T, max(fit.sigma_pos_m, off or 0.0, fit.contested_m), fit.sigma_rot_deg,
                    [(*at.apart(r, T), support) for r, support in rivals],
                    None if off is None else sure)
 

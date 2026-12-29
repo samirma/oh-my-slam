@@ -124,7 +124,7 @@ they need.
   the reads, however many clients wait.
 * **Server-Timing** on every response: the request's stages (`upload`, `validate`) and `total`. A
   job's stages are in its body, `timings_s` (`checks`, `register`, `fusion`, `objects`, `commit`,
-  `total`; `objects` is the part of `fusion` after the cloud, but for the end of the camera-height check, which runs beside it).
+  `total`; `objects` is the part of `fusion` after the cloud).
 * **Lanes.** No lanes until O3: one job worker, reported as the single lane `lanes.worker` (busy
   while a job runs, the queue, the age of the oldest job; inference.md). The inference server's
   device queue is a priority queue: requests sent with `x-oms-priority: interactive` (locates, dry
@@ -329,11 +329,12 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
    together with it, directly or through each other, but not through one that is itself rejected.
-   The stored cameras stay. Nothing is placed when an old image that holds together with the
-   agreeing ones lies elsewhere on the map, by more than 10 % of its distance to them or of the
-   scene's (`Fit.contested`): the answer is then stretched, or the map is. A locate goes on, with
-   its rivals. Every other image is
-   `no_overlap`.
+   The stored cameras stay. An update places nothing by them when another old image that holds
+   together with them lies elsewhere on the map (`Fit.contested_m`): by more than 10 % of its
+   distance to the nearest of them or of the scene's median depth, the larger. The answer is then
+   stretched, or the map is; LoopMap once shortened a straight drive by a quarter, and two updates
+   went in up to 0.63 m off. A locate answers all the same, with that distance as its least
+   position sigma. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -375,10 +376,11 @@ stored direction differs by more than 10° (`CONTRADICT_DEG`) from where the agr
 the answer is rejected. When these are more than the images placed, over all the calls of an update,
 the update is.
 
-**Duplicates** (`register._duplicates`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
+**Duplicates** (`register._shown`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
 by more than 15 grey levels in at most 0.1 % of the pixels. Photos of a camera standing still differ
-by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more.
+by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more. Where the later
+in name order was placed by an earlier call, the update is placed again without it.
 
 **Fusion range** (`FusedMap`, `fusion_range_m`). A frame's depth is LoopMap's from the call that placed
 it. It is fused up to 2.5 times its median depth, at least 6 m and at most 30 m: LoopMap's depth does
@@ -671,8 +673,8 @@ once the update's frames are placed):
   on the top, `mean_rgb` exact, struck and moved with ids kept.
 ### Locate (O5)
 
-Each frame is placed by itself with 4 images of the map, as an update would place it (*How images are
-placed*; `register.locate`), its inference requests ahead of an update's fusion. It needs the
+Each frame is placed by itself with 4 images of the map, as an update places it (*How images are placed*;
+`register.locate`) but for step 4's contradicting old images, its inference requests ahead of an update's fusion. It needs the
 inference server.
 
 * **Checks.** `plain`, `blur` and `few_features` as in an update; `too_close` is no locate reason.
@@ -1670,6 +1672,9 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
+* **A map that contradicts itself.** Where the map has drifted, or holds one misplaced image, new
+  images that see both sides of the fault are `no_overlap`, though they do overlap the map (*How
+  images are placed*, step 4), each time they are sent.
 * **Two floors under cameras of one height.** Only the monocular model's metres tell a table top from
   the room's floor below it (*Scale*). When they are far off and most of what is seen is the other
   level, the map is on the wrong floor and in the wrong metres. Images from two heights settle it.

@@ -310,6 +310,32 @@ def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.Mo
     assert robot.http.get("/api/maps/m").status_code == 404
 
 
+def test_a_cancel_ends_a_job_whose_heights_failed(robot: Robot, monkeypatch: pytest.MonkeyPatch
+                                                   ) -> None:
+    """The heights are the first thing asked of the models while the points are fused."""
+    fusing, go, asked = threading.Event(), threading.Event(), []
+
+    def fuse_objects(*a: Any, **k: Any) -> None:
+        fusing.set()
+        assert go.wait(20)
+
+    def fail(*a: Any) -> None:
+        asked.append("heights")
+        raise RuntimeError("no answer")
+
+    detect = robot.backend.detect
+    monkeypatch.setattr(robot.backend, "detect",
+                        lambda *a, **k: asked.append("objects") or detect(*a, **k))
+    monkeypatch.setattr(update, "fuse_objects", fuse_objects)
+    monkeypatch.setattr(update, "height_ratios", fail)
+    job = robot.post("updates", robot.turn(3), "Job", 202, cameras={"cam": CAM})
+    assert fusing.wait(20)
+    robot.http.delete(f"/api/jobs/{job['job_id']}")
+    job = robot.ended(job)
+    go.set()
+    assert job["state"] == "cancelled" and job["error"] is None and asked[0] == "heights"
+
+
 def test_an_image_with_few_features_is_placed_by_what_it_matches(
         robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
     robot.update(robot.turn(3), cameras={"cam": CAM})

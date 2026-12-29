@@ -5,6 +5,7 @@ api.md §4, §6)."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -337,22 +338,78 @@ def test_nothing_is_placed_where_the_map_contradicts_the_answer(model: Model, tm
     assert reg.register(fm, new, model).placed["a4"].reason is None
     fm.keyframes[3].T[:3, 3] += [0.0, 1.0, 0.0]
     assert reg.register(fm, new, model).placed["a4"].reason == "no_overlap"
-    assert reg.locate(fm, new[0], model) is not None
+    there = reg.locate(fm, new[0], model)
+    assert there is not None and there.sigma_pos_m == pytest.approx(1.0, abs=0.05)
+    # one the map says is turned otherwise is said to be, whatever else the map contradicts
+    fm.keyframes[2].T[:3, :3] = fm.keyframes[2].T[:3, :3] @ cv2.Rodrigues(
+        np.array([0.0, 0.4, 0.0]))[0]
+    assert reg.register(fm, new, model).contradicted
 
 
-def test_of_two_equal_images_the_later_in_name_order_is_the_duplicate(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("ties", [
+    [(0, 2), (0, 3), (0, 4), (1, 4)],  # a1 through a4
+    [(0, 1), (0, 2), (0, 3), (3, 4)]])  # a4 through a3, a duplicate
+def test_of_equal_images_the_first_in_name_order_stays(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        ties: list[tuple[int, int]]) -> None:
     photos = turn(model, tmp_path, 5)
     same = model.poses[photos[1].path]
     photos[2], photos[3] = (photo(model, tmp_path, n, same) for n in ("a2", "a3"))
-    # a1, a2 and a3 show the same; a1 is reached last
-    tied = np.zeros((5, 5), bool)
-    for i, j in ((0, 2), (0, 3), (0, 4), (4, 1)):
-        tied[i, j] = tied[j, i] = True
-    monkeypatch.setattr(reg.at, "ties", lambda views: tied)
+    known = {p.path.name: i for i, p in enumerate(photos)}
+
+    def tied(views: list[Any]) -> NDArray[np.bool_]:
+        asked = [known[p.name] for p in model.calls[-1]]
+        return np.array([[(min(i, j), max(i, j)) in ties for j in asked] for i in asked])
+
+    monkeypatch.setattr(reg.at, "ties", tied)
     got = reg.register(FusedMap(tmp_path), photos, model).placed
+    last = None if (1, 4) in ties else "no_overlap"
     assert [(got[f"a{i}"].reason, got[f"a{i}"].duplicate_of) for i in range(5)] == [
-        (None, None), (None, None), ("duplicate", "a1"), ("duplicate", "a1"), (None, None)]
+        (None, None), (None, None), ("duplicate", "a1"), ("duplicate", "a1"), (last, None)]
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_the_first_in_name_order_stays_even_when_it_is_reached_last(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool) -> None:
+    photos = turn(model, tmp_path, 6)
+    photos[2] = photo(model, tmp_path, "a2", model.poses[photos[1].path])
+    name = {p.path: p.name for p in photos}
+    monkeypatch.setattr(reg, "MAX_IMAGES", 5)
+    monkeypatch.setattr(reg, "OLD_MAX", 4)
+
+    def tied(views: list[Any]) -> NDArray[np.bool_]:
+        asked = [name[p] for p in model.calls[-1]]
+        # a1 holds together with none in the first call, nor in the one without a2 (the fourth:
+        # a5 and then a1 are asked about by themselves) unless ``again``
+        lone = len(model.calls) == 1 or (len(model.calls) == 4 and not again)
+        return np.array([[i != j and not (lone and "a1" in (i, j)) for j in asked]
+                         for i in asked])
+
+    monkeypatch.setattr(reg.at, "ties", tied)
+    got = reg.register(FusedMap(tmp_path), photos, model).placed
+    assert len(model.calls) == 4
+    assert all(got[n].keyframe is not None for n in ("a0", "a3", "a4", "a5"))
+    assert [(got[n].reason, got[n].duplicate_of) for n in ("a1", "a2")] == (
+        [(None, None), ("duplicate", "a1")] if again else [("no_overlap", None)] * 2)
+
+
+def test_an_image_like_one_that_is_not_placed_is_no_duplicate(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """a1 is too near the scene, a2 holds together with it alone, a3 shows what a2 does."""
+    photos = turn(model, tmp_path, 3)
+    photos.append(photo(model, tmp_path, "a3", model.poses[photos[2].path]))
+    model.depth[photos[1].path] = model.depth[photos[1].path] * 0.01
+    known = {p.path: i for i, p in enumerate(photos)}
+
+    def tied(views: list[Any]) -> NDArray[np.bool_]:
+        asked = [known[p] for p in model.calls[-1]]
+        return np.array([[abs(i - j) == 1 for j in asked] for i in asked])
+
+    monkeypatch.setattr(reg.at, "ties", tied)
+    monkeypatch.setattr(reg, "CONFIRMED_BY", 3)
+    got = reg.register(FusedMap(tmp_path), photos, model).placed
+    assert [got[f"a{i}"].reason for i in range(4)] == [
+        None, "too_close", "no_overlap", "no_overlap"]
 
 
 def test_images_that_confirm_each_other_are_not_too_close(model: Model, tmp_path: Path) -> None:

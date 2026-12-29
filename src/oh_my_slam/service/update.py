@@ -199,20 +199,22 @@ class Updater:
                 if w.map_created_at is not None:
                     self.store.require(w.map, w.map_created_at)
                 self.backend.require_inference()
-                self._run(job, w, base, workdir, changed)
+                state = self._run(job, w, base, workdir, changed)
         except ApiError as exc:
-            job.state, job.error = "failed", exc.body()
+            state, job.error = "failed", exc.body()
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
             tm["total"] = round(time.perf_counter() - t0, 3)
-        if job.state != "failed":  # what a prediction adds up (``Timings.predict_phases``)
+        job.state = state  # the last: who sees the end sees all of the job
+        if state != "failed":  # what a prediction adds up (``Timings.predict_phases``)
             self.timings.add("job_overhead", max(tm["total"] - sum(
                 tm.get(k, 0.0) for k in ("checks", "register", "fusion", "commit")), 0.0))
 
     # -- the job -------------------------------------------------------------------------------
 
     def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
-             changed: Callable[[], None]) -> None:
+             changed: Callable[[], None]) -> str:
+        """The job's work; the state it ends in."""
         tm = job.timings_s
         mapper = workdir / "mapper"
         mapper.mkdir(parents=True)
@@ -252,8 +254,8 @@ class Updater:
         job.scale_source, job.scale_sigma_rel = fm.scale_source, fm.scale_sigma_rel
         job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
         if not job.quality["accepted"]:
-            job.state, job.progress = "rejected", 1.0
-            return
+            job.progress = 1.0
+            return "rejected"
         assert om is not None
         t = time.perf_counter()
         records = om.records()
@@ -273,9 +275,10 @@ class Updater:
                   "bounds_m": cloud_box(fm.cloud.points()),
                   "points": len(fm.cloud.keys), "labels": labels}
         job.updated_at = self.store.commit(w.map, record, mapper, records, w.cameras, w.masks)
-        job.state, job.progress = "committed", 1.0
+        job.progress = 1.0
         tm["commit"] = round(time.perf_counter() - t, 3)  # it grows with the map
         self.timings.add("commit_per_keyframe", tm["commit"] / len(rows))
+        return "committed"
 
     def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
               heights: Callable[[], list[float]], job: Job
