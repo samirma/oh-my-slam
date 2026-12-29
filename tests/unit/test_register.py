@@ -617,10 +617,11 @@ def test_a_repeated_floor_alone_places_no_image(model: Model, tmp_path: Path,
     monkeypatch.setattr(sys.modules[__name__], "ROOM", Room(floor="tiles"))
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
-    for i in range(4):
-        p = photo(model, tmp_path, f"b{i}", base_pose(170.0 + 10 * i, 0.1, 0.0, height=0.5))
+    r = np.random.default_rng(2)
+    for i in range(12):
+        p = photo(model, tmp_path, f"b{i}", base_pose(170.0 + 8 * i, 0.1 * (i % 3), 0.0, height=0.5))
         assert any(verified(p.feats, p.K, fm.feats_of(k), k.K) for k in fm.keyframes)
-        model.poses[p.path] = base_pose(25.0 * i, 0.1 * i, 0.3, height=0.5)
+        model.poses[p.path] = base_pose(r.uniform(0, 100), *r.uniform(-1.0, 1.0, 2), height=0.5)
         assert reg.register(fm, [p], model).placed[p.name].reason == "no_overlap"
         assert reg.locate(fm, p, model) is None
 
