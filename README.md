@@ -1676,6 +1676,7 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s (14.6 s behind a call of 20 images); a dry run of 5 images 11.5 s alone |
   | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 4.2-4.7 s |
   | `update.sigma_containment` | ≥ 99 % | 96.5-99.3 % |
+  | `gate.warping_rejected` | 1.0 | not met: a warping update goes in as the newest state (*The evaluators*) |
 
   A locate is that slow because it waits for LoopMap: its own call, and under load the update's call in hand. Nothing works around it.
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
@@ -1697,6 +1698,17 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   and 5.6° (p90) on `examples/camera`, taken through a wide-angle lens, by 1.6° and 7.4° on
   `office_sequence`, and by 0.5° and 1.5° in the robot's rooms. There this measure is itself 0.7° and
   1.8° off the truth, 13° at worst, so single large values say little.
+* **A camera on an arm**, close to things, is placed less exactly: in the one recording of one the
+  directions were 3.3° (median) and 4.9° (worst) off, and the size 0.68 of the true one.
+* **Walls.** 22 % of the points at wall height lie more than 10 cm from the true wall (*How images
+  are placed*), mostly by LoopMap's depth.
+* **A right image can be refused** (`no_overlap`): when the old images that go along show nothing of
+  it although others do, or when it shares too few details. In 15 recordings that nothing was tuned
+  on, 2 updates were refused whole that way; no image was placed wrong. Photos of another place in
+  the same request make it worse: 2 to 4 in every update of the run with 162 placed images kept 32
+  of these out.
+* **Time.** An update of 2 images takes 9-11 s, the first one after a start 13-14 s, and one of 12
+  images 20-31 s.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
