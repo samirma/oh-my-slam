@@ -1,7 +1,8 @@
 """Which images show the same (README "How images are placed"): SIFT matches between two images.
 
-They choose the old images that go along with new ones (``verified``) and tell a view the map
-already has from one that shows something new (``shows_same``). They never place an image."""
+They choose the old images that go along with new ones, say of two images on which the model wavers
+whether they hold together (``verified``), and tell a view the map already has from one that shows
+something new (``shows_same``). No pose is computed from them."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ SIFT_CONTRAST = 0.02
 ROOTSIFT_QUANT = 512.0
 RATIO = 0.8  # Lowe's ratio test
 EPIPOLAR_THRESHOLD = 1.5 / 600  # of a match to the two-view geometry, in focal lengths
-MIN_MATCHES = 15  # verified matches for an old image to be chosen by
+MIN_MATCHES = 15  # verified matches of two images that show the same place
 # two images of a still camera differ by more than this many grey levels in at most this share of
 # their pixels, blurred: 10 levels were measured there, and 20 or more where a patch of 25 x 25
 # pixels of 640 x 480 had changed (README "Duplicates")

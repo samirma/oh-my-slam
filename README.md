@@ -273,8 +273,8 @@ just before its commit, `Job.checkpoint`), committing nothing. The long steps lo
 themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a second,
 and the fusion ten times a second (`Updater._fuse`); what still runs then is dropped once done, and
 a service told to stop meanwhile ends after it. A job cancelled while it fuses has its `inputs`,
-and its `quality` (map.md §4) once the camera heights are compared, the last thing asked of the
-models; until then `quality` is null. A cancel that arrives once the job has passed its last
+and its `quality` (map.md §4) once the camera heights are compared, which the models are asked
+for after the first look for objects; until then `quality` is null. A cancel that arrives once the job has passed its last
 checkpoint, or after it ended, changes nothing: the job ends as it would have.
 
 **Cameras** are known to a map once the job that brought them commits: a job records its
@@ -317,20 +317,19 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    image in turn the stored one with the most verified matches (SIFT, ≤ 1500 a photo, ratio 0.8, an
    essential matrix, at least 15 inliers), then in the same way those that match these. No other
    goes along, as one of another place misleads the model: with two of them it placed none of 5
-   images, without them all. When none matches, the last ones added go. The matches choose images;
-   they place none.
+   images, without them all. When none matches, the last ones added go.
 2. **One LoopMap call** (*LoopMap* below) with the old and the new images, at most 32. It gives each
    image a pose, a focal length and a depth in one frame and one unit of its own. More images take
    several calls, in name order; the images one call placed are known to the next, and an image
    nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
    their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
-   two share 15 verified matches. An image with few features needs the matches in any case. On the
-   29 updates below, the 1131 pairs of the first kind were right within 3.6° and 0.16 m, and the 21
-   of the second within 2.0° and 0.22 m.
+   two share 15 verified matches. A pair with an image of few features needs the matches in any
+   case. On the 29 updates below, the 1131 pairs of the first kind were right within 3.6° and
+   0.16 m, and the 21 of the second within 2.0° and 0.22 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
-   (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
+   (3°, 10 % in place and size), at least two unless only one went along, places the images that hold
    together with it, directly or through each other, but not through one that is itself rejected.
    The next set places those that hold together with it alone. The stored cameras stay. Another old
    image that holds together with them and lies elsewhere on the map changes nothing in an update:
@@ -404,7 +403,7 @@ later view replaces a surface of the same colour up to 20 % behind it.
 
 `inputs[]` has one entry per frame, in request order: `registered` with `T_map_cam`,
 `sigma_pos_m` and `sigma_rot_deg`, or `rejected` with a reason; with `too_close`, `min_distance_m` (0.30) and `scene_distance_m`. A frame
-that passes the checks and gets no pose is `no_overlap`, whatever its feature count.
+that passes the checks and gets no pose is `few_features` when it has that few, else `no_overlap`.
 
 | Reason | When (`mapping.checks`, `service.update`) |
 | --- | --- |
@@ -480,7 +479,7 @@ only when given:
 `GET /api/maps/{name}/objects` [`Objects`] (`mapping.map_objects`, called by `service.update`
 once the update's frames are placed):
 
-* **Detections.** Every frame that passes the checks is segmented (YOLOE-26x + MobileCLIP2 in the
+* **Detections.** Every frame that the model is asked to place is segmented (YOLOE-26x + MobileCLIP2 in the
   inference server, `segmentation.api.detect_on_grid`) while it is matched with the map's images,
   masks on a grid of 640 px on the long side. Those of a placed frame that gives content are
   brought onto the keyframe's depth grid. Each detection is lifted
@@ -681,14 +680,14 @@ once the update's frames are placed):
   on the top, `mean_rgb` exact, struck and moved with ids kept.
 ### Locate (O5)
 
-Each frame is placed by itself with 4 images of the map, as an update places it (*How images are placed*;
+Each frame is placed by itself with at most 4 images of the map, as an update places it (*How images are placed*;
 `register.locate`), its inference requests ahead of an update's fusion. It needs the
 inference server.
 
 * **Checks.** `plain`, `blur` and `few_features` as in an update; `too_close` is no locate reason.
 * **Rivals.** Each set of agreeing old images is a place. `support` is the number of its old images
   over the largest one's. Another place farther than 0.10 m or 5° with a support of 0.25 or more is a
-  rival. Only places among the 4 images asked about can be one.
+  rival. Only places among the images asked about can be one.
 * **Camera height** (api.md §6, `register._height_off`). A place more than three sigmas off the
   expected height comes after every other, and the difference is the least position sigma.
 * **Time.** About 4 s for a frame, most of it LoopMap's (*Known limitations*).
@@ -1680,8 +1679,8 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
-  into 3.1 m, and two updates went in up to 0.63 m off. The images it needed for that are no longer
-  asked about (*Checks*, `few_features`), but nothing tells such an answer from a right one, and new
+  into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
+  are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
   images win over old ones.
 * **An earlier image as the duplicate of a later one**, where it is on the map by that one alone, and
   in rare cases of several equal images that depend on each other (*Duplicates*).

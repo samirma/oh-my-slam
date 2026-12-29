@@ -45,6 +45,10 @@ RIVAL_M, RIVAL_DEG = 0.10, 5.0  # api.md §6 "Ambiguity": a rival is farther off
 RIVAL_SUPPORT = 0.25  # ... and supported by this share of the best place's images
 
 
+def _few(f: Features) -> bool:
+    return len(f.at) < FEW_FEATURES
+
+
 @dataclass
 class Photo:
     """An image to place, on its camera's canonical pinhole."""
@@ -62,7 +66,7 @@ class Photo:
     @property
     def few(self) -> bool:
         """Whether it has ``few_features``: it holds together only with what it matches."""
-        return len(self.feats.at) < FEW_FEATURES
+        return _few(self.feats)
 
     @property
     def can_match(self) -> bool:
@@ -167,10 +171,11 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
             a.depth[off] = 0.0
     views = [at.View(a.before, a.T, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
     seen = [(fm.feats_of(k), k.K) for k in old] + [(p.feats, p.K) for p in new]
+    few = [_few(f) for f, _ in seen]
     tied, near = at.ties(views), at.ties(views, at.AGREE_DEG, at.AGREE_SHIFT)
-    for i, p in enumerate(new, len(old)):
+    for i in range(len(old), len(seen)):
         for j in np.flatnonzero(near[i]):
-            if p.few or not tied[i, j]:
+            if few[i] or few[j] or not tied[i, j]:
                 tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
     return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)

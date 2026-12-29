@@ -165,8 +165,8 @@ becomes a job with a `job_id`. A job goes through these states:
     `gauge_shift`, and each other option the field of its name;
   * a null value passes, and a field left out applies no check;
   * a job that fails a check is `rejected`, with `accepted` false and the check in `failed_checks`.
-* **Hard limits** apply with or without `accept_if`. An update that would make the map inconsistent
-  is refused, and `failed_checks` says why:
+* **Hard limits** apply with or without `accept_if`. An update is refused for one of these,
+  and `failed_checks` says why:
   * `hard_limit`: it registers no frame;
   * `rotation_inconsistent`: its images contradict each other, or the map, on how the cameras are
     turned, by more than a limit in `README.md`. When leaving out at most half of the new frames that

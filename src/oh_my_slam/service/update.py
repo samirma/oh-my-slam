@@ -292,9 +292,9 @@ class Updater:
               found: dict[str, Future[list[Detection]]], heights: Callable[[], list[float]],
               job: Job, asking: ThreadPoolExecutor) -> tuple[ObjectMap | None, list[float]]:
         """The placed frames into the map ``fm``: their points, then their objects, ``found`` in
-        each image by its name; with the answer of ``heights`` (``height_ratios``). A cancel ends it at once, without objects when
-        all that ``quality`` needs is known, else with the job: what still runs is left to itself,
-        on data nothing else reads."""
+        each image by its name; with the answer of ``heights`` (``height_ratios``). A cancel ends
+        it at once, without objects when all that ``quality`` needs is known, else with the job:
+        what still runs is left to itself, on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
         seen = [(k, p.path, found[p.name]) for k, p in photos if k.contributes()]

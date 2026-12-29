@@ -377,6 +377,29 @@ def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
     assert [got[p.name].reason for p in new] == [None] * 3
 
 
+def test_the_place_most_old_images_agree_on_stays(model: Model, tmp_path: Path) -> None:
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 5, height=0.5, sigma=0.01), model))
+    model.poses |= {fm.image_path(k): model.poses[tmp_path / f"{k.name}.jpg"]
+                    for k in fm.keyframes}
+    for k in fm.keyframes[3:]:
+        k.T[0, 3] += 1.0
+    new = turn(model, tmp_path, 5, start=5)
+    got = reg.register(fm, new, model)
+    assert len(model.calls[-1]) == 10 and max(off(got, p.name, model, tmp_path) for p in new) < 0.05
+
+
+def test_a_stored_image_with_few_features_holds_only_what_it_matches(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 1), model))
+    [new] = turn(model, tmp_path, 1, start=1)
+    monkeypatch.setattr(reg, "_few", lambda f: f is not new.feats)
+    assert reg.register(fm, [new], model).placed["a1"].reason is None
+    monkeypatch.setattr(reg, "verified", lambda *a: 0)
+    assert reg.register(fm, [new], model).placed["a1"].reason == "no_overlap"
+
+
 def test_the_images_that_go_along_show_the_place(
         model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Those the new one matches, then those these match, no other; the last ones without any."""
@@ -521,7 +544,7 @@ def test_an_image_with_few_features_is_held_by_what_it_matches(
         return [got[p.name].reason for p in photos]
 
     photos = turn(model, tmp_path, 3)
-    monkeypatch.setattr(reg.Photo, "few", property(lambda p: p.name in ("a0", "a1")))
+    monkeypatch.setattr(reg, "_few", lambda f: f is photos[0].feats or f is photos[1].feats)
     assert reasons(photos) == [None, None, None]
     real, bare = reg.verified, photos[0].feats
     monkeypatch.setattr(reg, "verified", lambda a, Ka, b, Kb: 0 if a is bare or b is bare
