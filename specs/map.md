@@ -130,8 +130,9 @@ becomes a job with a `job_id`. A job goes through these states:
     there once.
   * Where the images of a new frame tie it to the map but contradict other stored frames, on where
     things are or on how the cameras are turned, the new frame is placed all the same, and the map
-    shows what it shows. Where the stored frames it ties to contradict each other, the newest of
-    them that another stored frame agrees with gives its place; where there is none, the newest does.
+    shows what it shows. Where the stored frames it ties to contradict each other, those that
+    agree go together, and the group with the newest frame gives its place; a stored frame that no
+    other agrees with comes after every group, the newest first.
   * A difference within the uncertainty of the two observations is no change, and more observations
     that agree make the map less noisy.
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,

@@ -592,9 +592,7 @@ def test_images_turned_otherwise_than_others_of_the_update(
     new = turn(model, tmp_path, 2, 4)
     got = reg.register(fm, new, model)  # the map alone says so: they are placed (map.md §3)
     assert not got.contradicted and [p.reason for p in got.placed.values()] == [None] * 2
-    whole = at.fits
-    monkeypatch.setattr(reg.at, "fits", lambda views, old, tied: whole(
-        views, [replace(o, same_update=True, roots=frozenset("m")) for o in old], tied))
+    monkeypatch.setattr(reg._Links, "contradicts", lambda *a: True)
     got = reg.register(fm, new, model)
     assert got.contradicted  # leaving out more than half would not do
     assert [p.reason for p in got.placed.values()] == ["rotation_inconsistent"] * 2
@@ -654,6 +652,28 @@ def test_photos_that_disagree_only_as_the_map_does_are_placed(
     got = reg.register(fm, new, model)
     assert len(model.calls) == (3 if split else 1) and not got.contradicted
     assert [got.placed[p.name].reason for p in new] == [None] * 6
+
+
+def test_photos_that_contradict_each_other_are_refused_whatever_goes_along(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §4: the calls share no image of the map, which agrees with itself; the second sees
+    b1, which the first placed, turned otherwise."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
+    new = [replace(p, name=f"b{i}") for i, p in enumerate(turn(model, tmp_path, 4, 4))]
+    real = model.views
+
+    def views(images: list[Path]) -> list[Answer]:
+        if new[1].path in images and new[2].path in images:
+            model.seen[new[1].path] = pose(120, 0.3, 0, z=0.5)
+        return real(images)
+
+    monkeypatch.setattr(model, "views", views)
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(
+        held[:2] if len(held) == 4 else [*held[2:4], held[5]]))
+    monkeypatch.setattr(reg, "MAX_IMAGES", reg.OLD_MAX + 2)
+    got = reg.register(fm, new, model)
+    assert [got.placed[p.name].reason for p in new] == [None] * 2 + ["rotation_inconsistent"] * 2
 
 
 def test_more_images_than_a_call_takes(model: Model, tmp_path: Path,

@@ -76,32 +76,29 @@ class Similarity:
 
 @dataclass
 class Old:
-    """An image the map holds: its pose and its depth (metres) there, its sigmas, its turn in the
-    order of addition, whether the update at hand placed it, and the images its place comes from:
-    itself, or those that the update found on the map."""
+    """An image the map holds: its pose and its depth (metres) there, its sigmas, and its turn in
+    the order of addition."""
 
     T: Array
     depth: NDArray[np.float32]
     sigma_pos_m: float
     sigma_rot_deg: float
     order: int = 0
-    same_update: bool = False
-    roots: frozenset[str] = frozenset()
 
 
 @dataclass
 class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
-    the new ones it places, the sigmas of these, the new ones that hold together with one this
-    update placed by the same images which says they are turned otherwise, and every image that
-    holds together with these old ones, through whichever images."""
+    the new ones it places, the sigmas of these, for each new one the old images that hold
+    together with it and say it is turned otherwise, and every image that holds together with these
+    old ones, through whichever images."""
 
     onto: Similarity
     old: list[int]
     new: set[int]
     sigma_pos_m: float
     sigma_rot_deg: float
-    contradicted: set[int]
+    turned: dict[int, set[int]]
     reach: set[int]
     spread_m: float  # how far these old images disagree on where they are
 
@@ -233,12 +230,10 @@ def _fit(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_], bes
     own = np.median([[old[p].sigma_pos_m, old[p].sigma_rot_deg] for p in best], axis=0)
     base = sigma_m(views, size)
     new = joined(tied, best, range(len(old), len(views))) - set(best)
-    roots = frozenset[str]().union(*(old[p].roots for p in best))
-    other = [p for p in single if old[p].same_update and old[p].roots & roots
-             and turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
+    other = [p for p in single if turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
     return Fit(onto, best, new, max(math.hypot(base, spread[0]), own[0]),
                max(math.hypot(SIGMA_DEG, spread[1]), own[1]),
-               {q for q in new if tied[q, other].any()},
+               {q: {p for p in other if tied[q, p]} for q in new},
                joined(tied, best, range(len(views))), float(spread[0]))
 
 

@@ -60,7 +60,7 @@ def test_joined_goes_through_other_images() -> None:
 def test_new_images_take_the_metres_and_the_frame_of_the_old_ones() -> None:
     views = [view(T) for T in POSES[:6]]
     [fit] = at.fits(views, olds(4), at.ties(views))
-    assert fit.old == [0, 1, 2, 3] and fit.new == {4, 5} and not fit.contradicted
+    assert fit.old == [0, 1, 2, 3] and fit.new == {4, 5} and not any(fit.turned.values())
     assert fit.onto.size == pytest.approx(UNIT, abs=1e-6)
     for i in (4, 5):
         assert np.allclose(fit.onto.pose(views[i].T), POSES[i], atol=1e-6)
@@ -82,16 +82,12 @@ def test_the_sigmas_are_at_least_those_of_the_old_images_and_grow_as_they_disagr
     assert fit.sigma_pos_m == pytest.approx(math.hypot(at.SIGMA_SHIFT * 2.0, 0.05), abs=1e-3)
 
 
-def test_one_of_the_same_update_that_says_turned_otherwise_is_a_contradiction() -> None:
+def test_an_old_image_that_says_turned_otherwise_is_named() -> None:
     views = [view(T) for T in POSES[:6]]
     off = POSES[3] @ np.linalg.inv(pose(0, 0, 0)) @ pose(30, 0, 0)
     old = olds(4, {3: off})
-    assert not any(f.contradicted for f in at.fits(views, old, at.ties(views)))  # a stored one
-    old[3].same_update = True
-    assert not any(f.contradicted for f in at.fits(views, old, at.ties(views)))  # by other images
-    old[2].roots = old[3].roots = frozenset({"m"})
     fits = at.fits(views, old, at.ties(views))
-    assert [f.old for f in fits] == [[0, 1, 2], [3]] and fits[0].contradicted == {4, 5}
+    assert [f.old for f in fits] == [[0, 1, 2], [3]] and fits[0].turned == {4: {3}, 5: {3}}
 
 
 def test_where_no_old_images_agree_the_newest_places_first() -> None:
