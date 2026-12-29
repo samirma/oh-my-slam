@@ -231,7 +231,7 @@ The map in three dimensions, z up.
   passage's `kind`.
 * **Active jobs.** A queued or running job is polled (§9). It can be cancelled (§12).
 * **No commit.** A job that ended without a commit is followed by what to try, in plain words
-  chosen from its inputs' reasons and `failed_checks`; one that was to make a new map says that
+  chosen from its inputs' reasons; one that was to make a new map says that
   no map was created.
 
 ## 8. Service view

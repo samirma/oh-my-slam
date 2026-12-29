@@ -27,13 +27,13 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   * What stays fixed in the image while the camera turns, such as the robot's own body, does not
     decide where a frame is placed.
   * Which frames are placed, and where, does not depend on their order in the request, two frames of
-    the same name apart (api.md §4, `duplicate`).
+    the same name (api.md §4, `duplicate`) and frames that contradict each other (§3) apart.
   * **Repeated floor texture** (planks, tiles, carpet) alone never places a frame, in an update or a
     locate: the frame is `rejected` `no_overlap`. A pose that rests mostly on such texture is not
     given as sure: its sigmas, or in a locate its `rivals`, cover the other places that fit.
   * **Limit.** Other repeated or symmetric content (a patterned wall, rooms alike) can make images
-    agree on a wrong place, or contradict a right one. This is not always detected: a frame can then
-    be committed at a wrong position, or a correct update refused.
+    agree on a wrong place. This is not always detected: a frame can then be committed at a wrong
+    position.
 * **Scale.** A map's first update fixes its metres for good, with `scale_source` and
   `scale_sigma_rel`. They come from the first available of:
   1. `camera_height`: the camera heights above the floor sent for the frames which that update
@@ -132,7 +132,7 @@ becomes a job with a `job_id`. A job goes through these states:
     shows what it shows. Where the frames it ties to contradict each other, all those that agree go
     together, and the group with the newest frame gives its place; a frame that no other agrees with
     comes after every group, the newest first. Frames of one update that contradict each other count
-    the same way, in name order whatever their order in the request.
+    the same way, the later in the request as the newer.
   * A difference within the uncertainty of the two observations is no change, and more observations
     that agree make the map less noisy.
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,

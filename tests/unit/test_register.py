@@ -615,24 +615,40 @@ def test_photos_that_disagree_only_as_the_map_does_are_placed(
 
 
 @pytest.mark.parametrize("backwards", [False, True])
-def test_of_photos_that_contradict_each_other_the_later_wins(
-        backwards: bool, model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("apart", [False, True])
+def test_of_photos_that_contradict_each_other_the_later_in_the_request_wins(
+        backwards: bool, apart: bool, model: Model, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §3: b0 and b1 come onto the map in the first call, each by one old image; these say
-    they are a metre apart from each other. b2, in the next, ties to both and goes with b1."""
+    they are a metre apart from each other. b2, in the next call or update, ties to both."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 2), model))
     new = [replace(p, name=f"b{i}") for i, p in enumerate(turn(model, tmp_path, 3, 2))]
-    fm.keyframes[1 - backwards].T[1, 3] += 1.0
-    pairs = {frozenset({fm.image_path(fm.keyframes[i ^ backwards]), new[i].path}) for i in (0, 1)} \
-        | {frozenset({new[2].path, new[i].path}) for i in (0, 1)}
-    monkeypatch.setattr(reg.at, "ties", lambda views, *limits: np.array(
-        [[frozenset({a, b}) in pairs for b in model.calls[-1]] for a in model.calls[-1]]))
+    fm.keyframes[1].T[1, 3] += 1.0
+    paths = {k.name: fm.image_path(k) for k in fm.keyframes} | {p.name: p.path for p in new}
+    pairs = {frozenset(x) for x in (("a0", "b0"), ("a1", "b1"), ("b0", "b2"), ("b1", "b2"))}
+
+    def ties(views: Any, *limits: float) -> np.ndarray:
+        paths.update({k.name: fm.image_path(k) for k in fm.keyframes})
+        name = {p: n for n, p in paths.items()}
+        seen = [name[p] for p in model.calls[-1]]
+        return np.array([[frozenset({a, b}) in pairs for b in seen] for a in seen])
+
+    monkeypatch.setattr(reg.at, "ties", ties)
     monkeypatch.setattr(reg, "verified", lambda *a: 0)
     monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(held))
     monkeypatch.setattr(reg, "MAX_IMAGES", reg.OLD_MAX + 2)
-    got = {n: p.keyframe for n, p in reg.register(fm, new, model).placed.items()}
-    assert all(got.values()) and [got[n].T[1, 3] > 0.5 for n in ("b0", "b1", "b2")] \
-        == [False, True, True]
+    order = [new[1], new[0]] if backwards else new[:2]
+    if apart:
+        first = reg.register(fm, order, model)
+        for p in order:  # as an update adds them
+            k = first.placed[p.name].keyframe
+            assert k is not None
+            fm.add(k)
+        there = reg.locate(fm, new[2], model)
+        assert there is not None and (there.T[1, 3] > 0.5) is not backwards
+    k = reg.register(fm, [new[2]] if apart else [*order, new[2]], model).placed["b2"].keyframe
+    assert k is not None and (k.T[1, 3] > 0.5) is not backwards
 
 
 def test_more_images_than_a_call_takes(model: Model, tmp_path: Path,

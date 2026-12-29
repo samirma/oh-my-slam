@@ -122,11 +122,9 @@ class Registration:
 
 @dataclass
 class _Call:
-    """One call of the model: the old images it held, then the new ones. ``order``: the turns of
-    the old ones in the order of addition."""
+    """One call of the model: the old images it held, then the new ones."""
 
     old: list[Keyframe]
-    order: list[int]
     new: list[Photo]
     views: list[at.View]
     grids: list[Intrinsics]
@@ -177,15 +175,17 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         for j in np.flatnonzero(near[i]):
             if few[i] or few[j] or not tied[i, j]:
                 tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
-    turn = {k.name: i for i, k in enumerate(held)}
-    return _Call(old, [turn[k.name] for k in old], new, views, grids, tied,
+    return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
 
 
-def _fits(fm: FusedMap, call: _Call) -> list[at.Fit]:
-    old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i)
-           for k, i in zip(call.old, call.order, strict=True)]
+def _fits(fm: FusedMap, call: _Call, photos: Sequence[Photo]) -> list[at.Fit]:
+    """How a call's answer lies on the map; the images of the update, ``photos``, are newer than
+    the map's, in their order in the request (map.md §3)."""
+    turn = {x.name: i for i, x in enumerate([*fm.keyframes, *photos])}
+    old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, turn[k.name])
+           for k in call.old]
     return at.fits(call.views, old, call.tied)
 
 
@@ -241,7 +241,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
                       if ties.sum() >= CONFIRMED_BY}
         out.placed |= {p.name: Placed(p.name, "no_overlap") for p in batch}
         if held:
-            _add(fm, call, links, out)
+            _add(fm, call, photos, links, out)
         else:
             _begin(call, alone, links, out)
         held = links.settle(out)
@@ -415,12 +415,13 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
     return float(np.median(each)) if each else 1.0
 
 
-def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
+def _add(fm: FusedMap, call: _Call, photos: Sequence[Photo], links: _Links, out: Registration
+         ) -> None:
     """New images onto a map, each by the newest agreeing old ones that hold together with it
     (map.md §3)."""
     n = len(call.old)
     done: set[int] = set()
-    for fit in _fits(fm, call):
+    for fit in _fits(fm, call, photos):
         links.put(call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
                                       fit.spread_m) for j in fit.new - done}, set(fit.old), out)
         done |= fit.new
@@ -472,7 +473,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     (api.md §6)."""
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
-    fits = [f for f in _fits(fm, call) if n in f.reach]  # none that ties to it is left out
+    fits = [f for f in _fits(fm, call, []) if n in f.reach]  # none that ties to it is left out
     if not fits:
         return None
     best = max(len(f.old) for f in fits)
