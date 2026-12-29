@@ -328,12 +328,12 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    case. On the 29 updates below, the 1131 pairs of the first kind were right within 3.6° and
    0.16 m, and the 21 of the second within 2.0° and 0.22 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
-   its stored pose, and its stored depth over the new one. The largest set of old images that agree
-   (3°, 10 % in place and size) places the new ones that hold together with it, directly or through
-   each other, but not through one that is itself rejected. The next set places those that hold
-   together with it alone. Of sets of one size, the one with the newest image goes first: where no
-   two old images agree, the newest places alone (map.md §3). An answer has one unit, so the metres
-   of the first set are those of all. The stored cameras stay. Every other image is `no_overlap`.
+   its stored pose, and its stored depth over the new one. Old images that agree (3°, 10 % in place
+   and size) form a set. The set of two or more with the newest image places the new ones that hold
+   together with it, directly or through each other, but not through one that is itself rejected.
+   The next set places those that hold together with it alone. Single old images come last, the
+   newest first (map.md §3). An answer has one unit, so the metres of the first one are those of
+   all. The stored cameras stay. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -371,10 +371,11 @@ more than 3 sigmas (`height_inconsistent`), and the floor it shows at more than 
 (`FLOOR_JUDGED_REL`; `floor_not_judged`). The floor it shows is the level surface nearest the map's
 floor; one more than that limit above the map's floor is a thing on it.
 
-**Turned otherwise** (`rotation_inconsistent`). A new image that holds together with an old one whose
-stored direction differs by more than 10° (`CONTRADICT_DEG`) from where the agreeing old images put
-the answer is rejected. When these are more than the images placed, over all the calls of an update,
-the update is.
+**Turned otherwise** (`rotation_inconsistent`). A new image that holds together with another of the
+same update, placed by an earlier call, whose direction differs by more than 10° (`CONTRADICT_DEG`)
+from where the old images that place the new one put the answer, is rejected. When these are more
+than the images placed, over all the calls of an update, the update is. A stored image that says so
+rejects nothing (map.md §3).
 
 **Duplicates** (`register._equal`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
@@ -411,7 +412,7 @@ that passes the checks and gets no pose is `few_features` when it has that few, 
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer than 60 of the SIFT keypoints that are matched (`register.FEW_FEATURES`), and no image it holds together with shares 15 verified matches with it (`matching.MIN_MATCHES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer keypoints up to 9° off and was sure of them; those with such matches were within 0.7°. |
 | `no_overlap` | Nothing ties it to the map (*How images are placed*). |
-| `rotation_inconsistent` | An image of the map says that the frame is turned otherwise (*Turned otherwise*, above). |
+| `rotation_inconsistent` | Another image of the update says that the frame is turned otherwise (*Turned otherwise*, above). |
 
 `plain` and `blur` reject a frame before mapping. An update that registers nothing
 fails the hard limit on content (`failed_checks: ["hard_limit"]`). `low_confidence_share` counts
@@ -1676,10 +1677,11 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
-* **A wrong answer where the map's images disagree.** The newest image of the map then places the new
-  ones alone, and nothing tells an outdated map from a distorted answer of LoopMap. In the recorded
-  runs all 25 such images were within 0.15 m. Their `sigma_pos_m` does not say that another image of
-  the map contradicts them; a locate names the other place as a rival.
+* **A wrong answer where the map's images disagree.** The newest images of the map then place the
+  new ones, however many older ones say otherwise, on the place as on the direction, and nothing
+  tells an outdated map from a distorted answer of LoopMap. In the recorded runs the 35 images that
+  a single one placed were within 0.15 m. Their `sigma_pos_m` does not say that another image of the
+  map contradicts them; a locate names the other place as a rival.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
@@ -1696,8 +1698,8 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **The sky** gets a depth from LoopMap and is fused where that is within the fusion range.
 * **A small change before a camera that stands still** (a patch under about 35 pixels of 640 that
   differs little in brightness) may be taken for a `duplicate`.
-* **`rotation_inconsistent`** is judged against images of the map only: a first update that fits one
-  call has none.
+* **`rotation_inconsistent`** is judged between the calls of an update only: one whose images fit a
+  single call has none.
 * **Labels come from an open-vocabulary detector (YOLOE with text prompts) and inherit its
   confusions.** On the rendered `ainex-captures` kitchen, prompting each label alone on the
   mislabelled instances shows that the detector itself prefers the wrong label. A kettle scores 0.63

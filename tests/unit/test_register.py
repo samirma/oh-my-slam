@@ -4,6 +4,7 @@ api.md §4, §6)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -332,8 +333,8 @@ def test_only_a_registered_image_ties_another(model: Model, tmp_path: Path, reas
 
 def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
         model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §3: the new one is placed as most old ones say, else as the newest; a locate names
-    the other place."""
+    """map.md §3: the new one is placed as the newest old ones that agree say, else as the newest;
+    a locate names the other place."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     new = turn(model, tmp_path, 1, start=4)
@@ -350,10 +351,11 @@ def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
     assert newest is not None and np.allclose(newest.T[:3, 3] - before.T[:3, 3], [0, 1, 0],
                                               atol=0.02)
     monkeypatch.undo()
-    # one the map says is turned otherwise is said to be, whatever else the map contradicts
+    # so is one that the map says is turned otherwise
     fm.keyframes[2].T[:3, :3] = fm.keyframes[2].T[:3, :3] @ cv2.Rodrigues(
         np.array([0.0, 0.4, 0.0]))[0]
-    assert reg.register(fm, new, model).contradicted
+    turned = reg.register(fm, new, model)
+    assert not turned.contradicted and turned.placed["a4"].reason is None
 
 
 def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
@@ -378,7 +380,7 @@ def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
     assert [got[p.name].reason for p in new] == [None] * 3
 
 
-def test_the_place_most_old_images_agree_on_stays(model: Model, tmp_path: Path) -> None:
+def test_the_newest_old_images_that_agree_give_the_place(model: Model, tmp_path: Path) -> None:
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 5, height=0.5, sigma=0.01), model))
     model.poses |= {fm.image_path(k): model.poses[tmp_path / f"{k.name}.jpg"]
@@ -387,7 +389,11 @@ def test_the_place_most_old_images_agree_on_stays(model: Model, tmp_path: Path) 
         k.T[0, 3] += 1.0
     new = turn(model, tmp_path, 5, start=5)
     got = reg.register(fm, new, model)
-    assert len(model.calls[-1]) == 10 and max(off(got, p.name, model, tmp_path) for p in new) < 0.05
+    assert len(model.calls[-1]) == 10  # three older ones say otherwise
+    assert [round(off(got, p.name, model, tmp_path), 1) for p in new] == [1.0] * 5
+    fm.keyframes[3].T[0, 3] -= 1.0  # the newest is alone now
+    got = reg.register(fm, new, model)
+    assert max(off(got, p.name, model, tmp_path) for p in new) < 0.05
 
 
 def test_a_stored_image_with_few_features_holds_only_what_it_matches(
@@ -578,11 +584,18 @@ def test_another_camera_in_the_same_place_is_no_duplicate(model: Model, tmp_path
     assert reg.register(fm, [again], model).placed["b"].reason is None
 
 
-def test_images_turned_otherwise_than_the_map(model: Model, tmp_path: Path) -> None:
+def test_images_turned_otherwise_than_others_of_the_update(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     model.seen[fm.image_path(fm.keyframes[3])] = pose(120, 0.3, 0, z=0.5)
-    got = reg.register(fm, turn(model, tmp_path, 2, 4), model)
+    new = turn(model, tmp_path, 2, 4)
+    got = reg.register(fm, new, model)  # the map alone says so: they are placed (map.md §3)
+    assert not got.contradicted and [p.reason for p in got.placed.values()] == [None] * 2
+    whole = at.fits
+    monkeypatch.setattr(reg.at, "fits", lambda views, old, tied: whole(
+        views, [replace(o, same_update=True) for o in old], tied))
+    got = reg.register(fm, new, model)
     assert got.contradicted  # leaving out more than half would not do
     assert [p.reason for p in got.placed.values()] == ["rotation_inconsistent"] * 2
     # when half of them at most are turned, those alone are left out: a3 holds together with a4,

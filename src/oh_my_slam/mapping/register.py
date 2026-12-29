@@ -107,7 +107,7 @@ class Placed:
 @dataclass
 class Registration:
     """What ``register`` found: every image by name, the scale (the map's, or the one a first
-    update gives it), whether the images contradict the map beyond repair (map.md §4: more of them
+    update gives it), whether the images contradict each other beyond repair (map.md §4: more of them
     are ``rotation_inconsistent`` than placed), the placed images whose sent camera height is
     compared (``height_ratios``), what the model said of images by themselves, and per call each
     image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
@@ -186,8 +186,9 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
 
 
 def _fits(fm: FusedMap, call: _Call) -> list[at.Fit]:
-    return at.fits(call.views, [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i)
-                                for k, i in zip(call.old, call.order, strict=True)], call.tied)
+    old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i, i >= len(fm.keyframes))
+           for k, i in zip(call.old, call.order, strict=True)]
+    return at.fits(call.views, old, call.tied)
 
 
 def _keyframe(call: _Call, i: int, onto: at.Similarity, sigma_pos_m: float, sigma_rot_deg: float,
@@ -419,8 +420,8 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
 
 
 def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
-    """New images onto a map, each by the most agreeing old ones that hold together with it; not
-    one that an old image says is turned otherwise (map.md §4)."""
+    """New images onto a map, each by the newest agreeing old ones that hold together with it; not
+    one that another of the update says is turned otherwise (map.md §4)."""
     n = len(call.old)
     done: set[int] = set()
     for fit in _fits(fm, call):

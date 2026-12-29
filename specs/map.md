@@ -128,10 +128,10 @@ becomes a job with a `job_id`. A job goes through these states:
     is `struck` or `moved` (§5), what the image sees through is removed from the points and the
     grid, and the surface behind it takes its place. Nothing stays in the map only because it was
     there once.
-  * Where the images of a new frame tie it to the map but contradict other stored frames on where
-    things are, the new frame is placed all the same, and the map shows what it shows. Where no two
-    of the stored frames it ties to agree, the newest of them gives its place. Only a contradiction
-    on how the cameras are turned rejects a frame (§4, Hard limits).
+  * Where the images of a new frame tie it to the map but contradict other stored frames, on where
+    things are or on how the cameras are turned, the new frame is placed all the same, and the map
+    shows what it shows. Where the stored frames it ties to contradict each other, the newest that
+    another of them agrees with gives its place; where no two agree, the newest does.
   * A difference within the uncertainty of the two observations is no change, and more observations
     that agree make the map less noisy.
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
@@ -169,8 +169,8 @@ becomes a job with a `job_id`. A job goes through these states:
 * **Hard limits** apply with or without `accept_if`. An update is refused for one of these,
   and `failed_checks` says why:
   * `hard_limit`: it registers no frame;
-  * `rotation_inconsistent`: its images contradict each other, or the map, on how the cameras are
-    turned, by more than a limit in `README.md`. When leaving out at most half of the new frames that
+  * `rotation_inconsistent`: its images contradict each other on how the cameras are turned, by
+    more than a limit in `README.md`. When leaving out at most half of the new frames that
     were placed resolves the contradiction, only these are `rejected`, with this
     `reason`, and the update goes on with the others.
 

@@ -301,7 +301,7 @@
         "unusable_image",
         "rotation_inconsistent"
       ],
-      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map. rotation_inconsistent: the images of the frame contradict the others, or the map, on how its camera is turned."
+      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map. rotation_inconsistent: the images of the frame contradict the others of the update on how its camera is turned."
     },
     "InputStatus": {
       "type": "object",
@@ -590,7 +590,7 @@
               "rotation_inconsistent"
             ]
           },
-          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing. rotation_inconsistent: its images contradict each other, or the map, on how the cameras are turned, by more than a limit in README.md (map.md section 4, Hard limits)."
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing. rotation_inconsistent: its images contradict each other on how the cameras are turned, by more than a limit in README.md (map.md section 4, Hard limits)."
         },
         "height_inconsistent": {
           "type": "array",

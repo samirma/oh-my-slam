@@ -221,7 +221,7 @@ error code `invalid_request` (§9).
     `min_distance_m`; a frame that other images clearly confirm (a limit in `README.md`) is never
     rejected for distance. `plain`: a bare surface. `blur`: not sharp. `few_features`: too little
     detail to be placed by.
-  * `rotation_inconsistent`: the images of the frame contradict the others, or the map, on how its
+  * `rotation_inconsistent`: the images of the frame contradict the others of the update on how its
     camera is turned (map.md §4, Hard limits).
   * `duplicate`: `duplicate_of` names the frame it duplicates.
     * A frame whose name the map or the request already holds is always rejected (§3): of two frames

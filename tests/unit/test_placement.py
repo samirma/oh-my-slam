@@ -82,10 +82,13 @@ def test_the_sigmas_are_at_least_those_of_the_old_images_and_grow_as_they_disagr
     assert fit.sigma_pos_m == pytest.approx(math.hypot(at.SIGMA_SHIFT * 2.0, 0.05), abs=1e-3)
 
 
-def test_an_old_image_that_says_turned_otherwise_is_a_contradiction() -> None:
+def test_one_of_the_same_update_that_says_turned_otherwise_is_a_contradiction() -> None:
     views = [view(T) for T in POSES[:6]]
     off = POSES[3] @ np.linalg.inv(pose(0, 0, 0)) @ pose(30, 0, 0)
-    fits = at.fits(views, olds(4, {3: off}), at.ties(views))
+    old = olds(4, {3: off})
+    assert not any(f.contradicted for f in at.fits(views, old, at.ties(views)))  # a stored one
+    old[3].same_update = True
+    fits = at.fits(views, old, at.ties(views))
     assert [f.old for f in fits] == [[0, 1, 2], [3]] and fits[0].contradicted == {4, 5}
 
 

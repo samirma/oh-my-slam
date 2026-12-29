@@ -76,21 +76,22 @@ class Similarity:
 
 @dataclass
 class Old:
-    """An image the map holds: its pose and its depth (metres) there, its sigmas, and its turn in
-    the order of addition."""
+    """An image the map holds: its pose and its depth (metres) there, its sigmas, its turn in the
+    order of addition, and whether the update at hand placed it."""
 
     T: Array
     depth: NDArray[np.float32]
     sigma_pos_m: float
     sigma_rot_deg: float
     order: int = 0
+    same_update: bool = False
 
 
 @dataclass
 class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
-    the new ones it places, the sigmas of these, the new ones that hold together with an
-    old image which says they are turned otherwise, and every image that holds together with these
+    the new ones it places, the sigmas of these, the new ones that hold together with one
+    this update placed which says they are turned otherwise, and every image that holds together with these
     old ones, through whichever images."""
 
     onto: Similarity
@@ -184,8 +185,8 @@ def _size(old: Old, view: View) -> float:
 
 
 def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> list[Fit]:
-    """The ways an answer lies on the map, the one most old images agree on first, and the newest of
-    them where as many do; the first ``len(old)`` views are of the old images. An answer has one
+    """The ways an answer lies on the map, those that two old images or more agree on first, and of
+    these the one with the newest image, as later images win (map.md §3); the first ``len(old)`` views are of the old images. An answer has one
     unit: the metres of the first way are those of all."""
     n, everything = len(old), range(len(views))
 
@@ -207,7 +208,8 @@ def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> 
     out, left = [], set(single)
     while left:
         best = max(([q for q in sorted(left) if q in group[p] and agree(p, q)]
-                    for p in sorted(left)), key=lambda b: (len(b), max(old[q].order for q in b)))
+                    for p in sorted(left)), key=lambda b: (
+                       len(b) > 1, max(old[q].order for q in b), len(b)))
         left -= set(best)
         out.append(_fit(views, old, tied, best, single))
         single |= {p: onto(p, out[0].onto.size) for p in left}
@@ -228,7 +230,7 @@ def _fit(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_], bes
     own = np.median([[old[p].sigma_pos_m, old[p].sigma_rot_deg] for p in best], axis=0)
     base = sigma_m(views, size)
     new = joined(tied, best, range(len(old), len(views))) - set(best)
-    other = [p for p in single if turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
+    other = [p for p in single if old[p].same_update and turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
     return Fit(onto, best, new, max(math.hypot(base, spread[0]), own[0]),
                max(math.hypot(SIGMA_DEG, spread[1]), own[1]),
                {q for q in new if tied[q, other].any()},
