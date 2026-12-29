@@ -330,9 +330,9 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    nothing in common, too: beside old images it matched nothing of, an image held together with some
    in 56 of 185 calls, and 11 of the 46 places with a known error were 0.5 to 7 m off. So each new
    image must share details with another one of the call (`_doubt`): 3 SIFT matches that lie where
-   the answer puts them, within 3°, or half of the matches, 15 at least, within 9° (a wide lens turns
-   the answer by more than 3°; the tiles of a floor match anywhere, but not so many in one place).
-   Of new images that hold together, one at least must share them with an old one. That
+   the answer puts them, within 3°, or half of the matches, 15 at least, within 9° of it (a wide
+   lens turns the answer by more than 3°; the tiles of a floor match anywhere, but not so many in
+   one place). Of new images that hold together, one at least must share them with an old one. That
    refuses all 11, 26 of the 35 right ones, and 5 of the 172 images the double-wall episode places.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. Old images that agree (3°, 10 % in place
@@ -1690,6 +1690,11 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   `sigma_pos_m`. Of 70 updates built that way, LoopMap put such a group wrong in 4, by 0.8 to 5.5 m
   and up to 178°. Asking for an unbroken chain of shared details or surfaces to the map would refuse
   all 4, and 14 more of the 172 images that the double-wall episode places rightly.
+* **Directions of hand-held photos** are less exact than the robot's, and `sigma_rot_deg` (1.2°) does
+  not say so. The turn between two images is off what their matches and depths say by 2.6° (median)
+  and 5.6° (p90) on `examples/camera`, taken through a wide-angle lens, by 1.6° and 7.4° on
+  `office_sequence`, and by 0.5° and 1.5° in the robot's rooms. There this measure is itself 0.7° and
+  1.8° off the truth, 13° at worst, so single large values say little.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
