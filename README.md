@@ -326,8 +326,8 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    take several calls, in name order; the images one call placed are known to the next, and an
    image nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
-   their relative pose (0.5°, and 2 % of the scene's median depth). Of such pairs, 1186 were right and 6 wrong by more than 5°
-   or 0.25 m, none by more than 20° or 0.6 m.
+   their relative pose (0.5°, and 2 % of the scene's median depth). Of 1563 such
+   pairs measured against the true poses, all were right within 2.8° and 0.24 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
@@ -404,11 +404,11 @@ feature count.
 | `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that nothing ties or that fails a check. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
-| `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer up to 6.5° off and was sure of them; with 120 or more the worst was 1.6°. The checks' verdict only (api.md §4), never given after registration. |
+| `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer up to 6.5° off and was sure of them; with 120 or more the worst was 1.6°. The checks' verdict only (api.md §4), never given after registration. In an update such an image still goes into the LoopMap call and may tie others to each other. |
 | `no_overlap` | Nothing ties it to the map (*How images are placed*). |
 | `rotation_inconsistent` | An image of the map says that the frame is turned otherwise (*Turned otherwise*, above). |
 
-`plain`, `blur` and `few_features` reject a frame before mapping. An update that registers nothing
+`plain`, `blur` and `few_features` reject a frame before mapping (one with `few_features` may still tie others). An update that registers nothing
 fails the hard limit on content (`failed_checks: ["hard_limit"]`). `low_confidence_share` counts
 registered frames with `sigma_pos_m` > 0.10 m, over the registered frames. On a job the gate
 rejects, `T_map_cam` and the sigmas are those the job would have committed (the input statuses are

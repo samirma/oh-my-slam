@@ -121,6 +121,27 @@ def test_a_first_update_with_heights(model: Model, tmp_path: Path) -> None:
     assert reg.height_ratios(got, model) == []
 
 
+def test_an_image_that_only_ties_joins_others_and_is_not_placed(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fm = FusedMap(tmp_path)
+    photos = turn(model, tmp_path, 7, height=0.5)
+    for start, end in ((0, 3), (3, 7)):  # a new map, then an update of it
+        photos[start + 1].only_ties = True
+        got = reg.register(fm, photos[start:end], model)
+        assert {n: p.reason for n, p in got.placed.items()} \
+            == {f"a{i}": "few_features" if i == start + 1 else None for i in range(start, end)}
+        assert got.placed[f"a{start + 1}"].keyframe is None
+        assert len(model.calls[-1]) == end - start + len(fm.keyframes)
+        add(fm, got)
+    # each image holds together with the next alone: the one after it is reached through it
+    monkeypatch.setattr(reg.at, "ties", lambda views: np.eye(len(views), k=1, dtype=bool)
+                        | np.eye(len(views), k=-1, dtype=bool))
+    row = turn(model, tmp_path, 3, start=8)
+    row[1].only_ties = True
+    got = reg.register(FusedMap(tmp_path / "row"), row, model)
+    assert [got.placed[f"a{i}"].reason for i in (8, 9, 10)] == [None, "few_features", None]
+
+
 def test_a_first_update_without_heights_takes_the_models_metres(model: Model, tmp_path: Path
                                                                 ) -> None:
     model.metres = 0.8

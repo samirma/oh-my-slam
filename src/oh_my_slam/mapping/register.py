@@ -57,6 +57,8 @@ class Photo:
     ignore: NDArray[np.bool_] | None = None
     height_m: float | None = None  # of the camera above the floor, as sent; and its sigma
     height_sigma_m: float | None = None
+    # it is not placed itself (``few_features``): it only ties others to each other
+    only_ties: bool = False
 
 
 @dataclass
@@ -185,6 +187,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     out = Registration(scale_source=fm.scale_source, scale_sigma_rel=fm.scale_sigma_rel,
                        on_floor=fm.on_floor)
     held, floor_z = list(fm.keyframes), fm.floor_z
+    out.placed = {p.name: Placed(p.name, "few_features") for p in photos if p.only_ties}
     by_name = {p.name: p for p in photos}
     stored = len(held)
     todo, idle = sorted(photos, key=lambda p: at.natural_key(p.name)), 0
@@ -241,10 +244,11 @@ def height_ratios(reg: Registration, models: Models) -> list[float]:
 def _begin(call: _Call, alone: Callable[[Photo], Single], out: Registration) -> bool:
     """A map's first images: those that hold together with the first one, in the frame of the
     answer. One too near the scene gives way to the next. Whether any was placed."""
-    left = list(range(len(call.new)))
+    left = [i for i, p in enumerate(call.new) if not p.only_ties]
+    ties = {i for i, p in enumerate(call.new) if p.only_ties}
     while left:
         first = left[0]
-        group = sorted(at.joined(call.tied, [first], left))
+        group = sorted(at.joined(call.tied, [first], ties.union(left)) - ties)
         photos, views = [call.new[i] for i in group], [call.views[i] for i in group]
         _, size = _metres(views, photos, alone)
         onto = at.Similarity(size, np.eye(3), np.zeros(3))
@@ -318,15 +322,16 @@ def _add(fm: FusedMap, call: _Call, out: Registration) -> bool:
     """New images onto a map, by the old ones that hold together with them; whether any was
     placed. Those an old image says are turned otherwise are not (map.md §4)."""
     for p in call.new:
-        out.placed[p.name] = Placed(p.name, "no_overlap")
+        out.placed.setdefault(p.name, Placed(p.name, "no_overlap"))
     fits = _fits(fm, call)
     if not fits:
         return False
     fit, n = fits[0], len(call.old)
     keep = at.joined(call.tied, fit.old, fit.new - fit.contradicted) - set(fit.old)
-    for j in fit.contradicted:
+    ties = {n + i for i, p in enumerate(call.new) if p.only_ties}
+    for j in fit.contradicted - ties:
         out.placed[call.new[j - n].name].reason = "rotation_inconsistent"
-    for j in keep:
+    for j in keep - ties:
         k = _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
                       fit.spread_m)
         scene = _too_near(call, j - n, k)

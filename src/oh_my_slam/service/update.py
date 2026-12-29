@@ -5,7 +5,8 @@
    ``unusable_image``. The others are measured (``mapping.checks``): one that is ``plain``,
    ``blur`` or has ``few_features`` is not placed.
 2. **Registration** (``Updater.place``): ``mapping.register`` places the other frames on the map,
-   on their cameras' canonical pinholes (``cameras``). A dry run ends here (``Updater.dry_run``).
+   on their cameras' canonical pinholes (``cameras``); one with ``few_features`` only ties others.
+   A dry run ends here (``Updater.dry_run``).
 3. **Fusion** (``Updater._fuse``), on a clone of the map's mapper folder: the depth of the placed
    frames into the cloud, and their detections into the objects, in request order.
 4. **Quality and commit**: the report, the gate, and the clone as the map's new state."""
@@ -18,7 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -319,7 +320,9 @@ class Updater:
         fm = FusedMap(mapper) if base is None else FusedMap.load(mapper)
         models = Models(backend, workdir, changed, stop)
         good = [fr.photo for fr in frames if fr.result.reason is None and fr.photo is not None]
-        reg = register(fm, good, models)
+        ties = [replace(fr.photo, only_ties=True) for fr in frames
+                if fr.result.reason == "few_features" and fr.photo is not None]
+        reg = register(fm, [*good, *ties] if good else [], models)
         for fr in frames:
             if fr.result.reason is None:
                 fr.result = reg.placed[fr.work.name]
