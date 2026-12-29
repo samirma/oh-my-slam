@@ -331,8 +331,9 @@ def test_only_a_registered_image_ties_another(model: Model, tmp_path: Path, reas
 
 
 def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
-        model: Model, tmp_path: Path) -> None:
-    """map.md §3: the new one wins; a locate says how far apart the two are."""
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §3: the new one is placed as most old ones say, else as the newest; a locate names
+    the other place."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     new = turn(model, tmp_path, 1, start=4)
@@ -342,13 +343,13 @@ def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
     assert before is not None and after is not None
     assert np.allclose(after.T, before.T, atol=0.02)
     there = reg.locate(fm, new[0], model)
-    assert there is not None and there.sigma_pos_m == pytest.approx(1.0, abs=0.05)
-    # an image that belongs to another place gives a rival, not a sigma
-    far = turn(model, tmp_path, 2, start=5)
-    fm.keyframes[2].T[:3, 3] += [0.0, 1.0, 0.0]
-    two = reg.locate(fm, far[0], model)
-    assert two is not None and two.sigma_pos_m < 0.1 and len(two.rivals) == 1
-    fm.keyframes[2].T[:3, 3] -= [0.0, 1.0, 0.0]
+    assert there is not None
+    assert [(round(m, 1), share) for m, _, share in there.rivals] == [(1.0, 1 / 3)]
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: held[:1:-1])
+    newest = reg.register(fm, new, model).placed["a4"].keyframe
+    assert newest is not None and np.allclose(newest.T[:3, 3] - before.T[:3, 3], [0, 1, 0],
+                                              atol=0.02)
+    monkeypatch.undo()
     # one the map says is turned otherwise is said to be, whatever else the map contradicts
     fm.keyframes[2].T[:3, :3] = fm.keyframes[2].T[:3, :3] @ cv2.Rodrigues(
         np.array([0.0, 0.4, 0.0]))[0]

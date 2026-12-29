@@ -124,9 +124,11 @@ class Registration:
 
 @dataclass
 class _Call:
-    """One call of the model: the old images it held, then the new ones."""
+    """One call of the model: the old images it held, then the new ones. ``order``: the turns of
+    the old ones in the order of addition."""
 
     old: list[Keyframe]
+    order: list[int]
     new: list[Photo]
     views: list[at.View]
     grids: list[Intrinsics]
@@ -177,14 +179,15 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         for j in np.flatnonzero(near[i]):
             if few[i] or few[j] or not tied[i, j]:
                 tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
-    return _Call(old, new, views, grids, tied,
+    turn = {k.name: i for i, k in enumerate(held)}
+    return _Call(old, [turn[k.name] for k in old], new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
 
 
 def _fits(fm: FusedMap, call: _Call) -> list[at.Fit]:
-    return at.fits(call.views, [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg)
-                                for k in call.old], call.tied)
+    return at.fits(call.views, [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, i)
+                                for k, i in zip(call.old, call.order, strict=True)], call.tied)
 
 
 def _keyframe(call: _Call, i: int, onto: at.Similarity, sigma_pos_m: float, sigma_rot_deg: float,
@@ -489,13 +492,11 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     places.sort(key=lambda p: (not p[0], -p[1]))
     sure, _, T, fit, off = places[0]
     rivals: list[tuple[Array, float]] = []
-    unsure = dict(fit.contested_m)  # by old images that give no rival
-    for _, support, other, there, _ in sorted(places[1:], key=lambda p: -p[1]):
+    for _, support, other, _, _ in sorted(places[1:], key=lambda p: -p[1]):
         if support >= RIVAL_SUPPORT and all(
                 _elsewhere(other, x) for x in [T, *(r[0] for r in rivals)]):
             rivals.append((other, support))
-            unsure = {p: m for p, m in unsure.items() if p not in there.old}
-    return Located(T, max(fit.sigma_pos_m, off or 0.0, *unsure.values()), fit.sigma_rot_deg,
+    return Located(T, max(fit.sigma_pos_m, off or 0.0), fit.sigma_rot_deg,
                    [(*at.apart(r, T), support) for r, support in rivals],
                    None if off is None else sure)
 

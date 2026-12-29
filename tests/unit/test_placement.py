@@ -82,49 +82,35 @@ def test_the_sigmas_are_at_least_those_of_the_old_images_and_grow_as_they_disagr
     assert fit.sigma_pos_m == pytest.approx(math.hypot(at.SIGMA_SHIFT * 2.0, 0.05), abs=1e-3)
 
 
-def test_an_old_image_that_disagrees_places_nothing_and_is_a_contradiction() -> None:
+def test_an_old_image_that_says_turned_otherwise_is_a_contradiction() -> None:
     views = [view(T) for T in POSES[:6]]
     off = POSES[3] @ np.linalg.inv(pose(0, 0, 0)) @ pose(30, 0, 0)
     fits = at.fits(views, olds(4, {3: off}), at.ties(views))
-    assert [f.old for f in fits] == [[0, 1, 2]] and fits[0].contradicted == {4, 5}
+    assert [f.old for f in fits] == [[0, 1, 2], [3]] and fits[0].contradicted == {4, 5}
 
 
-@pytest.mark.parametrize(("moved_m", "contested"), [(0.1, False), (0.6, True)])
-def test_an_old_image_that_lies_elsewhere_contests_the_place(moved_m: float, contested: bool
-                                                             ) -> None:
-    views = [view(T) for T in POSES[:6]]
-    off = POSES[3].copy()
-    off[1, 3] += moved_m
-    turned = at.fits(views, olds(4, {3: off @ pose(30, 0, 0)}), at.ties(views))[0]
-    assert turned.contradicted and not turned.contested_m  # it is no witness of the place
-    fits = at.fits(views, olds(4, {3: off}), at.ties(views))
-    assert not fits[0].contradicted and bool(fits[0].contested_m) is contested
-    tied = at.ties(views)
-    tied[3] = tied[:, 3] = False  # it holds together with none
-    assert not at.fits(views, olds(4, {3: off}), tied)[0].contested_m
-
-
-def test_an_old_image_far_from_the_others_may_lie_farther_off() -> None:
-    far = POSES[3].copy()
-    far[1, 3] += 20.0
-    views = [view(T) for T in [*POSES[:3], far]]
-    tied = np.ones((4, 4), bool) & ~np.eye(4, dtype=bool)
-    for moved_m, contested in ((0.9, False), (3.0, True)):
-        off = far.copy()
-        off[1, 3] += moved_m
-        old = olds(4, {3: off})
-        old[3].depth = old[3].depth * 1.3  # its size disagrees in any case
-        fit = at.fits(views, old, tied)[0]
-        assert fit.old == [0, 1, 2] and bool(fit.contested_m) is contested, moved_m
-
-
-def test_one_agreeing_old_image_is_not_enough_unless_the_map_has_one() -> None:
+def test_where_no_old_images_agree_the_newest_places_first() -> None:
     views = [view(T) for T in POSES[:4]]
-    far = POSES[1].copy()
-    far[0, 3] += 3.0
-    assert at.fits(views, olds(2, {1: far}), at.ties(views)) == []
-    alone = [view(T) for T in POSES[:2]]
-    assert len(at.fits(alone, olds(1), at.ties(alone))) == 1
+    far = {i: POSES[i] + np.array([[0, 0, 0, 3.0 * i]] + [[0] * 4] * 3) for i in range(3)}
+    old = olds(3, far)
+    for o, order in zip(old, (4, 9, 7), strict=True):
+        o.order = order
+    fits = at.fits(views, old, at.ties(views))
+    assert [f.old for f in fits] == [[1], [2], [0]]
+    assert np.allclose(fits[0].onto.pose(views[3].T)[:3, 3], POSES[3][:3, 3] + [3.0, 0, 0])
+
+
+def test_an_answer_has_the_metres_of_its_first_fit() -> None:
+    """The newest image's: the depth the map has of the other one is a fifth too small."""
+    views, old = [view(T) for T in POSES[:4]], olds(2)
+    old[1].order, old[0].depth = 1, old[0].depth * np.float32(0.8)
+    tied = np.zeros((4, 4), bool)
+    for i, j in ((0, 2), (1, 3)):
+        tied[i, j] = tied[j, i] = True
+    fits = at.fits(views, old, tied)
+    assert [(f.old, f.new) for f in fits] == [([1], {3}), ([0], {2})]
+    for f, i in zip(fits, (3, 2), strict=True):
+        assert np.allclose(f.onto.pose(views[i].T), POSES[i], atol=1e-6)
 
 
 def test_two_places_that_fit_are_two_fits() -> None:

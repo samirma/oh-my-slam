@@ -329,14 +329,11 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    0.16 m, and the 21 of the second within 2.0° and 0.22 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
-   (3°, 10 % in place and size), at least two unless only one went along, places the images that hold
-   together with it, directly or through each other, but not through one that is itself rejected.
-   The next set places those that hold together with it alone. The stored cameras stay. Another old
-   image that holds together with them and lies elsewhere on the map changes nothing in an update:
-   the new images win (map.md §3). A locate says how far off it is (`Fit.contested_m`): by that
-   distance, when more than 10 % of its distance to the nearest of them or of the scene's median
-   depth, the larger, as its least position sigma, unless the image belongs to a rival. Every other
-   image is `no_overlap`.
+   (3°, 10 % in place and size) places the new ones that hold together with it, directly or through
+   each other, but not through one that is itself rejected. The next set places those that hold
+   together with it alone. Of sets of one size, the one with the newest image goes first: where no
+   two old images agree, the newest places alone (map.md §3). An answer has one unit, so the metres
+   of the first set are those of all. The stored cameras stay. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -1678,6 +1675,9 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
+* **A wrong answer where the map's images disagree.** The newest image of the map then places the new
+  ones alone, and nothing tells an outdated map from a distorted answer of LoopMap. In the recorded
+  runs all 25 such images were within 0.15 m.
 * **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new

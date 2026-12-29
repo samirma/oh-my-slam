@@ -35,7 +35,6 @@ SHIFT = 0.02  # ... and relative position, as a share of the scene's median dept
 AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn, ...
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
-AGREE_MIN = 2  # old images that must agree, unless only one went along
 CONTRADICT_DEG = 10.0  # an old image that holds together with a new one says otherwise from here
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
@@ -77,20 +76,21 @@ class Similarity:
 
 @dataclass
 class Old:
-    """An image the map holds: its pose and its depth (metres) there, its sigmas."""
+    """An image the map holds: its pose and its depth (metres) there, its sigmas, and its turn in
+    the order of addition."""
 
     T: Array
     depth: NDArray[np.float32]
     sigma_pos_m: float
     sigma_rot_deg: float
+    order: int = 0
 
 
 @dataclass
 class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
-    the new ones it places, the sigmas of these, the new ones that hold together with an old
-    image which says they are turned otherwise, and by how much each old image that holds together
-    with these lies elsewhere on the map."""
+    the new ones it places, the sigmas of these, and the new ones that hold together with an
+    old image which says they are turned otherwise."""
 
     onto: Similarity
     old: list[int]
@@ -99,7 +99,6 @@ class Fit:
     sigma_rot_deg: float
     contradicted: set[int]
     spread_m: float  # how far these old images disagree on where they are
-    contested_m: dict[int, float]
 
 
 def turn_deg(R: Array) -> float:
@@ -183,14 +182,17 @@ def _size(old: Old, view: View) -> float:
 
 
 def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> list[Fit]:
-    """The ways an answer lies on the map, the one most old images agree on first; the first
-    ``len(old)`` views are of the old images."""
+    """The ways an answer lies on the map, the one most old images agree on first, and the newest of
+    them where as many do; the first ``len(old)`` views are of the old images. An answer has one
+    unit: the metres of the first way are those of all."""
     n, everything = len(old), range(len(views))
-    single = {}
-    for p in (p for p in range(n) if tied[p].any()):
-        if (size := _size(old[p], views[p])) > 0:
-            R = old[p].T[:3, :3] @ views[p].T[:3, :3].T
-            single[p] = Similarity(size, R, old[p].T[:3, 3] - size * R @ views[p].T[:3, 3])
+
+    def onto(p: int, size: float) -> Similarity:
+        R = old[p].T[:3, :3] @ views[p].T[:3, :3].T
+        return Similarity(size, R, old[p].T[:3, 3] - size * R @ views[p].T[:3, 3])
+
+    single = {p: onto(p, size) for p in range(n)
+              if tied[p].any() and (size := _size(old[p], views[p])) > 0}
     depth = scene_depth(views)
 
     def agree(p: int, q: int) -> bool:
@@ -203,10 +205,10 @@ def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> 
     out, left = [], set(single)
     while left:
         best = max(([q for q in sorted(left) if q in group[p] and agree(p, q)]
-                    for p in sorted(left)), key=len)
+                    for p in sorted(left)), key=lambda b: (len(b), max(old[q].order for q in b)))
         left -= set(best)
-        if len(best) >= min(AGREE_MIN, n):
-            out.append(_fit(views, old, tied, best, single))
+        out.append(_fit(views, old, tied, best, single))
+        single |= {p: onto(p, out[0].onto.size) for p in left}
     return out
 
 
@@ -225,13 +227,9 @@ def _fit(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_], bes
     base = sigma_m(views, size)
     new = joined(tied, best, range(len(old), len(views))) - set(best)
     other = [p for p in single if turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
-    contested_m = {
-        p: far for p in joined(tied, best, range(len(views))) - {*best, *other} if p < len(old)
-        and (far := apart(onto.pose(views[p].T), old[p].T)[0]) > AGREE_SHIFT * max(
-            size * scene_depth(views), min(apart(old[p].T, old[q].T)[0] for q in best))}
     return Fit(onto, best, new, max(math.hypot(base, spread[0]), own[0]),
                max(math.hypot(SIGMA_DEG, spread[1]), own[1]),
-               {q for q in new if tied[q, other].any()}, float(spread[0]), contested_m)
+               {q for q in new if tied[q, other].any()}, float(spread[0]))
 
 
 # -- a new map's level and metres ------------------------------------------------------------------
