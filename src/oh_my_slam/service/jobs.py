@@ -4,8 +4,8 @@ worker, never cancelled by a client disconnect.
 States: ``queued`` → ``registering`` → ``committed``, or ``rejected`` (the quality gate or a
 hard limit), ``cancelled`` (``DELETE /api/jobs/{id}``) or ``failed`` (an error). A job commits
 once. A cancel ends a queued job at once; a running one ends at its next checkpoint
-(each ``changed()``, and just before its commit), committing nothing; once the job commits, a
-cancel changes nothing (map.md §3 Cancel: there is no fusion phase to stop). Each job is kept as
+(each ``changed()``, ten times a second while it fuses, and just before its commit), committing
+nothing; once the job commits, a cancel changes nothing (map.md §3 Cancel). Each job is kept as
 ``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends
 (api.md §4); one that was running when the service stopped is
 ``failed`` when it starts again."""

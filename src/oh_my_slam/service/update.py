@@ -2,7 +2,7 @@
 
 1. **Checks** (``Updater._check``). A frame whose name the map or the request already holds is a
    ``duplicate``, one whose image does not decode or does not have its camera's size is
-   ``unusable_image``. The others are measured (``mapping.checks``): one that is ``plain``,
+   ``unusable_image``. The others are measured (``mapping.checks``): one that is ``plain`` or
    ``blur`` is not placed, one that has ``few_features`` only by what it matches.
 2. **Registration** (``Updater.place``): ``mapping.register`` places the other frames on the map,
    on their cameras' canonical pinholes (``cameras``). A dry run ends here (``Updater.dry_run``).
@@ -231,6 +231,7 @@ class Updater:
         if base is None:
             fm.scale_source, fm.scale_sigma_rel = reg.scale_source, reg.scale_sigma_rel
             fm.on_floor = reg.on_floor
+        job.inputs = [_input(fr) for fr in placing.frames]
         om = None
         heights = functools.partial(height_ratios, reg,
                                     Models(self.backend, workdir, job.checkpoint))
@@ -247,7 +248,6 @@ class Updater:
         else:
             ratios = heights()
         job.progress = 0.95
-        job.inputs = [_input(fr) for fr in placing.frames]
         job.quality = placing.report(ratios, w.accept_if)
         job.scale_source, job.scale_sigma_rel = fm.scale_source, fm.scale_sigma_rel
         job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
@@ -286,12 +286,11 @@ class Updater:
         on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
-        # the models look for the objects while the points are fused, and at the heights while the
-        # objects are
+        # the models look at the heights, then for the objects, while the points are fused
         asking, fusing = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
+        ratios = asking.submit(heights)
         found = [(k, p.path, asking.submit(self.backend.detect, p.path, detection_grid(p.K),
                                            labels)) for k, p in photos if k.contributes()]
-        ratios = asking.submit(heights)
 
         def fuse() -> tuple[ObjectMap, float]:
             for k, _ in photos:
@@ -307,9 +306,9 @@ class Updater:
             running: list[Future[Any]] = [fused, ratios]
             while wait(running, CANCEL_S).not_done:
                 if job.cancelling():
-                    if placing.reg.heights and not ratios.done():
+                    if not ratios.done() or ratios.exception() is not None:
                         job.checkpoint()
-                    return None, ratios.result() if ratios.done() else []
+                    return None, ratios.result()
             om, job.timings_s["objects"] = fused.result()
             return om, ratios.result()
         finally:

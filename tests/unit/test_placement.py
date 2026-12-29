@@ -90,6 +90,19 @@ def test_an_old_image_that_disagrees_places_nothing_and_is_a_contradiction() -> 
     assert [f.old for f in fits] == [[0, 1, 2]] and fits[0].contradicted == {4, 5}
 
 
+@pytest.mark.parametrize(("moved_m", "contested"), [(0.1, False), (0.6, True)])
+def test_an_old_image_that_lies_elsewhere_contests_the_place(moved_m: float, contested: bool
+                                                             ) -> None:
+    views = [view(T) for T in POSES[:6]]
+    off = POSES[3].copy()
+    off[1, 3] += moved_m
+    fits = at.fits(views, olds(4, {3: off}), at.ties(views))
+    assert not fits[0].contradicted and fits[0].contested is contested
+    tied = at.ties(views)
+    tied[3] = tied[:, 3] = False  # it holds together with none
+    assert not at.fits(views, olds(4, {3: off}), tied)[0].contested
+
+
 def test_one_agreeing_old_image_is_not_enough_unless_the_map_has_one() -> None:
     views = [view(T) for T in POSES[:4]]
     far = POSES[1].copy()

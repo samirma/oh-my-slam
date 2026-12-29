@@ -268,16 +268,14 @@ null, and its error says to send it again. Jobs are kept 24 hours after they end
 submit or start.
 
 **Cancel** (`DELETE /api/jobs/{id}`, map.md §3) answers the job as it then is. A queued job ends
-`cancelled` at once. A registering one is asked to stop: it ends `cancelled` at its next
-checkpoint (each progress or state change, and just before its commit, `Job.checkpoint`),
-committing nothing, so a cancel takes effect within one work step, not at once. The long steps look
-for it themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a
-second, and the fusion ten times a second (`Updater._fuse`): the job ends, and what still runs is
-dropped once done. A job cancelled while it fuses has its `inputs` and `quality` (map.md §4) once
-all of the report is known, the camera heights last; before that both are null. A cancel that
-arrives once the job has passed its last checkpoint, or after it ended, changes nothing: the job
-ends as it would have. With one phase (`O3-jobs`) there is no fusion phase to stop, so a
-cancelled job commits nothing.
+`cancelled` at once. A running one ends at its next checkpoint (each progress or state change, and
+just before its commit, `Job.checkpoint`), committing nothing. The long steps look for a cancel
+themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a second,
+and the fusion ten times a second (`Updater._fuse`); what still runs then is dropped once done, and
+a service told to stop meanwhile ends after it. A job cancelled while it fuses has its `inputs`,
+and its `quality` (map.md §4) once the camera heights are compared, the first thing asked of the
+models; until then `quality` is null. A cancel that arrives once the job has passed its last
+checkpoint, or after it ended, changes nothing: the job ends as it would have.
 
 **Cameras** are known to a map once the job that brought them commits: a job records its
 new cameras (and their ignore masks) with its commit, so a rejected or failed job
@@ -331,7 +329,10 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
    together with it, directly or through each other, but not through one that is itself rejected.
-   The stored cameras stay. Every other image is
+   The stored cameras stay. Nothing is placed when an old image that holds together with the
+   agreeing ones lies elsewhere on the map, by more than 10 % of its distance to them or of the
+   scene's (`Fit.contested`): the answer is then stretched, or the map is. A locate goes on, with
+   its rivals. Every other image is
    `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
@@ -400,7 +401,7 @@ that passes the checks and gets no pose is `no_overlap`, whatever its feature co
 | --- | --- |
 | `unusable_image` | The image does not decode as an 8-bit JPEG/PNG, or is not its camera's size. |
 | `duplicate` | A name the map or the request already holds, whatever the image; or a view the map or an earlier image of the job (in name order) already gives (*Duplicates*, above). |
-| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that nothing ties or that fails a check. |
+| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that fails a check, or that nothing ties to the map nor to 2 other images. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer than 60 SIFT keypoints at ≤ 1024 px (`checks.FEW_FEATURES`), and no image it holds together with shares 15 verified matches with it (`matching.MIN_MATCHES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer keypoints up to 9° off and was sure of them; those with such matches were within 0.7°. |

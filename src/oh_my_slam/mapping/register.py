@@ -198,6 +198,7 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     by_name = {p.name: p for p in photos}
     stored = len(held)
     todo, idle = sorted(photos, key=lambda p: at.natural_key(p.name)), 0
+    confirmed: set[str] = set()  # by enough other images, wherever they are
 
     def alone(p: Photo) -> Single:
         if p.name not in out.single:
@@ -209,13 +210,15 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
         batch, todo = todo[:min(room, len(todo) - idle)], todo[min(room, len(todo) - idle):]
         call = _ask(fm, held, batch, models)
         out.focal.append(call.focal)
+        confirmed |= {p.name for p, ties in zip(batch, call.tied[len(call.old):], strict=True)
+                      if ties.sum() >= CONFIRMED_BY}
         got = _add(fm, call, held, out) if held else _begin(fm, call, alone, held, out)
         left = [p for p in batch if out.placed[p.name].reason == "no_overlap"]
         todo += left
         idle = len(left) if got else idle + len(left)
     turned = sum(p.reason == "rotation_inconsistent" for p in out.placed.values())
     out.contradicted = turned > len(held) - stored
-    for p in todo:  # what nothing ties may only be too near the scene
+    for p in (p for p in todo if p.name not in confirmed):  # it may be too near the scene
         scene = median_depth(alone(p).depth)
         if scene is not None and scene < TOO_CLOSE_M:
             out.placed[p.name] = Placed(p.name, "too_close", scene_m=scene)
@@ -275,11 +278,18 @@ def _keep(fm: FusedMap, call: _Call, new: dict[int, Keyframe], known: set[int],
         k = new[i]
         if (scene := _too_near(call, i - len(call.old), k)) is not None:
             out.placed[k.name] = Placed(k.name, "too_close", scene_m=scene)
-        elif (o := _shown(fm, k, held)) is not None:
+        elif (o := _shown(fm, k, held)) is not None and (
+                o.name not in out.placed or at.natural_key(o.name) < at.natural_key(k.name)):
             out.placed[k.name] = Placed(k.name, "duplicate", duplicate_of=o.name)
         else:
             out.placed[k.name] = Placed(k.name, keyframe=k)
             held.append(k)
+            if o is not None:  # the later in name order is the duplicate, whichever came first
+                held[:] = [h for h in held if h is not o]
+                out.placed[o.name] = Placed(o.name, "duplicate")
+                for p in out.placed.values():
+                    if p.duplicate_of == o.name or p.name == o.name:
+                        p.duplicate_of = k.name
             known = known | {i}
             continue
         if not known:
@@ -339,11 +349,12 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
 
 def _add(fm: FusedMap, call: _Call, held: list[Keyframe], out: Registration) -> bool:
     """New images onto a map, by the old ones that hold together with them; whether any was
-    placed. Those an old image says are turned otherwise are not (map.md §4)."""
+    placed. None is where these old images contradict each other on the place, nor those an old
+    image says are turned otherwise (map.md §4)."""
     for p in call.new:
         out.placed[p.name] = Placed(p.name, "no_overlap")
     fits = _fits(fm, call)
-    if not fits:
+    if not fits or fits[0].contested:
         return False
     fit, n = fits[0], len(call.old)
     for j in fit.contradicted:

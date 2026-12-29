@@ -306,7 +306,7 @@ def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.Mo
     if known:
         assert job["quality"]["scale_check"]["frames"] == 3 and len(job["inputs"]) == 3
     else:
-        assert job["quality"] is None and job["inputs"] is None
+        assert job["quality"] is None and len(job["inputs"]) == 3
     assert robot.http.get("/api/maps/m").status_code == 404
 
 

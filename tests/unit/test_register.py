@@ -329,6 +329,44 @@ def test_only_a_registered_image_ties_another(model: Model, tmp_path: Path, reas
     assert [got[f"a{i}"].reason for i in range(4)] == [None, reason, "no_overlap", "no_overlap"]
 
 
+def test_nothing_is_placed_where_the_map_contradicts_the_answer(model: Model, tmp_path: Path
+                                                                 ) -> None:
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
+    new = turn(model, tmp_path, 1, start=4)
+    assert reg.register(fm, new, model).placed["a4"].reason is None
+    fm.keyframes[3].T[:3, 3] += [0.0, 1.0, 0.0]
+    assert reg.register(fm, new, model).placed["a4"].reason == "no_overlap"
+    assert reg.locate(fm, new[0], model) is not None
+
+
+def test_of_two_equal_images_the_later_in_name_order_is_the_duplicate(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    photos = turn(model, tmp_path, 5)
+    same = model.poses[photos[1].path]
+    photos[2], photos[3] = (photo(model, tmp_path, n, same) for n in ("a2", "a3"))
+    # a1, a2 and a3 show the same; a1 is reached last
+    tied = np.zeros((5, 5), bool)
+    for i, j in ((0, 2), (0, 3), (0, 4), (4, 1)):
+        tied[i, j] = tied[j, i] = True
+    monkeypatch.setattr(reg.at, "ties", lambda views: tied)
+    got = reg.register(FusedMap(tmp_path), photos, model).placed
+    assert [(got[f"a{i}"].reason, got[f"a{i}"].duplicate_of) for i in range(5)] == [
+        (None, None), (None, None), ("duplicate", "a1"), ("duplicate", "a1"), (None, None)]
+
+
+def test_images_that_confirm_each_other_are_not_too_close(model: Model, tmp_path: Path) -> None:
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
+    model.metres = 0.05  # the monocular model sees everything near
+    new = turn(model, tmp_path, 3, start=3)
+    for k in fm.keyframes:  # the new ones hold together with each other alone
+        model.loose.add(fm.image_path(k))
+    got = reg.register(fm, new, model).placed
+    assert {p.reason for p in got.values()} == {"no_overlap"}
+    assert reg.register(fm, new[:1], model).placed["a3"].reason == "too_close"
+
+
 def test_an_image_with_few_features_is_held_by_what_it_matches(
         model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def reasons(photos: list[reg.Photo]) -> list[str | None]:
