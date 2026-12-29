@@ -29,7 +29,14 @@ from oh_my_slam.core.images import on_grid
 from oh_my_slam.mapping import checks, quality
 from oh_my_slam.mapping.fused_map import FusedMap, Keyframe
 from oh_my_slam.mapping.map_objects import ObjectMap, fuse_objects
-from oh_my_slam.mapping.register import Photo, Placed, Registration, Single, register
+from oh_my_slam.mapping.register import (
+    Photo,
+    Placed,
+    Registration,
+    Single,
+    height_ratios,
+    register,
+)
 from oh_my_slam.reconstruction.multiview import Answer
 from oh_my_slam.segmentation.detect import normalize_label, vocabulary
 from oh_my_slam.service import focal_check
@@ -143,10 +150,10 @@ class _Placing:
         """The registered frames, in request order."""
         return [fr.result.keyframe for fr in self.frames if fr.result.keyframe is not None]
 
-    def report(self, accept_if: dict[str, float] | None) -> dict[str, Any]:
+    def report(self, ratios: list[float], accept_if: dict[str, float] | None) -> dict[str, Any]:
         return quality.report(self.kept, len(self.frames),
                               None if self.base is None else len(self.base.record["frames"]),
-                              self.reg.ratios, self.reg.contradicted, accept_if)
+                              ratios, self.reg.contradicted, accept_if)
 
 
 def reason_fields(r: Placed) -> dict[str, Any]:
@@ -224,19 +231,23 @@ class Updater:
             fm.scale_source, fm.scale_sigma_rel = reg.scale_source, reg.scale_sigma_rel
             fm.on_floor = reg.on_floor
         om = None
+        heights = functools.partial(height_ratios, reg,
+                                    Models(self.backend, workdir, stop=job.cancelling))
         if kept and not reg.contradicted:
             changed()  # the last checkpoint before a cancel ends the job with its report
             t = time.perf_counter()
             fm.stop = job.cancelling
-            om = self._fuse(fm, placing, labels, tm)
+            om, ratios = self._fuse(fm, placing, labels, heights, tm)
             if not job.cancelling():
                 fm.save()
                 om.save()
                 tm["fusion"] = round(time.perf_counter() - t, 3)
                 self.timings.add("fusion_per_frame", tm["fusion"] / len(kept), len(kept))
+        else:
+            ratios = heights()
         job.progress = 0.95
         job.inputs = [_input(fr) for fr in placing.frames]
-        job.quality = placing.report(w.accept_if)
+        job.quality = placing.report(ratios, w.accept_if)
         job.scale_source, job.scale_sigma_rel = fm.scale_source, fm.scale_sigma_rel
         job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
         if not job.quality["accepted"]:
@@ -265,15 +276,19 @@ class Updater:
         tm["commit"] = round(time.perf_counter() - t, 3)  # it grows with the map
         self.timings.add("commit_per_keyframe", tm["commit"] / len(rows))
 
-    def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str], tm: dict[str, float]
-              ) -> ObjectMap:
-        """The placed frames into the map ``fm``: their points, then their objects."""
+    def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
+              heights: Callable[[], list[float]], tm: dict[str, float]
+              ) -> tuple[ObjectMap, list[float]]:
+        """The placed frames into the map ``fm``: their points, then their objects; with the
+        answer of ``heights`` (``height_ratios``)."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
-        # the model looks for the objects while the points are fused
+        # the models look for the objects while the points are fused, and at the heights while the
+        # objects are
         with ThreadPoolExecutor(1) as pool:
             found = [(k, p.path, pool.submit(self.backend.detect, p.path, detection_grid(p.K),
                                              labels)) for k, p in photos if k.contributes()]
+            ratios = pool.submit(heights)
             try:
                 for k, _ in photos:
                     if fm.stop():
@@ -283,9 +298,9 @@ class Updater:
                 om = fuse_objects(fm, found, functools.partial(self.backend.look_closer,
                                                                labels=labels), asked=labels)
                 tm["objects"] = round(time.perf_counter() - t, 3)
+                return om, [] if fm.stop() else ratios.result()
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
-        return om
 
     # -- where the frames are ------------------------------------------------------------------
 
@@ -394,20 +409,22 @@ class Updater:
         workdir = self.store.work / f"dry-{uuid.uuid4().hex}"
         mapper = workdir / "none" if base is None else base.mapper
         try:
-            got = self.place(w, base, mapper, workdir, self.backend.interactive(), {})
+            backend = self.backend.interactive()
+            got = self.place(w, base, mapper, workdir, backend, {})
             fm, reg = got.map, got.reg
             rows = [{"name": fr.work.name, "plain": fr.plain,
                      "too_close": fr.result.reason == "too_close",
                      "predicted_status": "rejected" if fr.result.keyframe is None
                      else "registered", "predicted_reason": fr.result.reason,
                      **reason_fields(fr.result)} for fr in got.frames]
+            ratios = height_ratios(reg, Models(backend, workdir))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         asked = sum(fr.photo is not None for fr in got.frames)
         register_s, fusion_s = self.timings.predict_phases(len(rows), asked, len(got.kept),
                                                            len(fm.keyframes))
         return {"map": w.map, "updated_at": None if base is None else base.updated_at,
-                "frames": rows, "quality": got.report(w.accept_if),
+                "frames": rows, "quality": got.report(ratios, w.accept_if),
                 "scale_source": reg.scale_source, "scale_sigma_rel": reg.scale_sigma_rel,
                 "predicted_s": {"registration": round(register_s, 3), "fusion": round(fusion_s, 3)},
                 # what detection would be asked for: the defaults, and the map's labels with the

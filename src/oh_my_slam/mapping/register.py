@@ -93,16 +93,17 @@ class Placed:
 class Registration:
     """What ``register`` found: every image by name, the scale (the map's, or the one a first
     update gives it), whether the images contradict the map beyond repair (map.md §4: more of them
-    are ``rotation_inconsistent`` than placed), the ratios of ``quality.scale_check``, and per call
-    each image's camera, lens and focal length found (in pixels of the image;
-    ``focal_warnings``)."""
+    are ``rotation_inconsistent`` than placed), the placed images whose sent camera height is
+    compared (``height_ratios``), what the model said of images by themselves, and per call each
+    image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
 
     placed: dict[str, Placed] = field(default_factory=dict)
     scale_source: str = ""
     scale_sigma_rel: float = 0.0
     on_floor: bool = False
     contradicted: bool = False
-    ratios: list[float] = field(default_factory=list)
+    heights: list[tuple[Keyframe, Photo]] = field(default_factory=list)
+    single: dict[str, Single] = field(default_factory=dict)
     focal: list[list[tuple[str, Intrinsics, float]]] = field(default_factory=list)
 
 
@@ -187,12 +188,11 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     by_name = {p.name: p for p in photos}
     stored = len(held)
     todo, idle = sorted(photos, key=lambda p: at.natural_key(p.name)), 0
-    single: dict[str, Single] = {}
 
     def alone(p: Photo) -> Single:
-        if p.name not in single:
-            single[p.name] = models.single(p, up=not stored)  # a new map's level
-        return single[p.name]
+        if p.name not in out.single:
+            out.single[p.name] = models.single(p, up=not stored)  # a new map's level
+        return out.single[p.name]
 
     while len(todo) > idle:
         room = MAX_IMAGES - (OLD_MAX if held else 0)
@@ -216,16 +216,25 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
                  key=lambda k: at.natural_key(k.name))
     if not stored:
         floor_z = _fix(fm, new, [by_name[k.name] for k in new], alone, out)
-    for k in new:
-        if k.height_m is None:
-            continue
-        if out.scale_source == "camera_height" and not _withhold(k, floor_z):
-            continue
-        s = alone(by_name[k.name])
+    out.heights = [(k, by_name[k.name]) for k in new if k.height_m is not None and (
+        out.scale_source != "camera_height" or _withhold(k, floor_z))]
+    return out
+
+
+def height_ratios(reg: Registration, models: Models) -> list[float]:
+    """The ratios of ``quality.scale_check`` (api.md §4): each sent camera height over the one the
+    image shows by itself, where it shows the floor; those had when ``models`` stops. Apart from
+    ``register``: an update asks for them while it fuses."""
+    out = []
+    for k, p in reg.heights:
+        if models.stop():
+            break
+        assert k.height_m is not None
+        s = reg.single.get(p.name) or models.single(p)
         shown = own_floor(s.depth, s.K, k.T[:3, :3], k.height_m,
                           floor_band("mono", k.height_m, k.height_sigma_m))
         if shown is not None:
-            out.ratios.append(k.height_m / shown)
+            out.append(k.height_m / shown)
     return out
 
 

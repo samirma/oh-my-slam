@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.core.constants import IGNORED_DETECTION_MAX_SHARE
-from oh_my_slam.core.images import masked_view, on_grid
+from oh_my_slam.core.images import masked_views, on_grid
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import map_objects as ao
 from oh_my_slam.mapping.floor import edge_free
@@ -1118,9 +1118,17 @@ def _cam_down(z: float = 2.0) -> np.ndarray:
 
 
 def test_masked_view_measures_the_projected_box() -> None:
-    """``core.images.masked_view``: the object's projected box, clipped to the image, on the
+    """``core.images.masked_views``: the object's projected box, clipped to the image, on the
     ignored pixels by more than ``IGNORED_DETECTION_MAX_SHARE`` (any grid of the image)."""
     K = Intrinsics(100.0, 100.0, 50.0, 40.0, 100, 80)
+
+    def masked_view(corners: np.ndarray, K: Intrinsics, ign: np.ndarray | None) -> bool:
+        # among other views, one without a mask and one that has ignored nothing
+        others = [(np.eye(4), K, None), (np.eye(4), K, np.zeros((80, 100), bool))]
+        got = masked_views(corners, [*others, (np.eye(4), K, ign)])
+        assert not got[:2].any()
+        return bool(got[2])
+
     box = np.array([[x, y, 2.0] for x in (-0.2, 0.2) for y in (-0.2, 0.2)])  # u 40-60, v 30-50
     ign = np.zeros((80, 100), bool)
     assert not masked_view(box, K, None) and not masked_view(box, K, ign)

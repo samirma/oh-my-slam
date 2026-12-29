@@ -123,7 +123,7 @@ from oh_my_slam.core.constants import (
     floor_band_m,
 )
 from oh_my_slam.core.geometry import project, unproject_pixels, voxel_keys
-from oh_my_slam.core.images import masked_view
+from oh_my_slam.core.images import masked_views
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.core.types import Intrinsics, Pose
 from oh_my_slam.segmentation.api import (
@@ -1705,7 +1705,7 @@ def masked_by(o: MapObject,
               cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]]
               ) -> set[str]:
     """The keyframes of ``cameras`` whose view is no view of the object (map.md §5 "Ignored
-    pixels", ``core.images.masked_view``): its box projected there lies mostly on their ignored
+    pixels", ``core.images.masked_views``): its box projected there lies mostly on their ignored
     pixels. Empty without a box."""
     if o.box is None:
         return set()
@@ -1713,8 +1713,8 @@ def masked_by(o: MapObject,
     local = np.array([[x, y, z] for x in (-h[0], h[0]) for y in (-h[1], h[1])
                       for z in (-h[2], h[2])])
     corners = local @ o.box.R.T + o.box.centre
-    return {kid for kid, T, K, ign in cameras
-            if masked_view((corners - T[:3, 3]) @ T[:3, :3], K, ign)}
+    masked = masked_views(corners, [(T, K, ign) for _, T, K, ign in cameras])
+    return {cam[0] for cam, off in zip(cameras, masked, strict=True) if off}
 
 
 def extent_seen(o: MapObject, support: bool = True) -> dict[str, str]:

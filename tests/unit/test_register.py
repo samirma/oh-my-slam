@@ -115,7 +115,10 @@ def test_a_first_update_with_heights(model: Model, tmp_path: Path) -> None:
     assert max(off(got, p.name, model, tmp_path) for p in photos) < 0.02
     assert np.allclose(got.placed["a0"].keyframe.T[:2, 3], 0.0)  # type: ignore[union-attr]
     # the sent heights over those of the monocular model
-    assert len(got.ratios) == 5 and np.median(got.ratios) == pytest.approx(1.25, rel=0.02)
+    ratios = reg.height_ratios(got, model)
+    assert len(ratios) == 5 and np.median(ratios) == pytest.approx(1.25, rel=0.02)
+    model.stop = lambda: True  # type: ignore[method-assign]
+    assert reg.height_ratios(got, model) == []
 
 
 def test_a_first_update_without_heights_takes_the_models_metres(model: Model, tmp_path: Path
