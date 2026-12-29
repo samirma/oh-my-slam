@@ -9,8 +9,7 @@ Part of the [high-level specification](../high_level_spec.md) (§5). Field names
   changes scale afterwards, and no update moves a camera the map already holds, also when its images
   close a loop.
 * **How it is fixed.** By one image of that update: the first, in name order, that can be used (api.md
-  §4) and is not `rejected` `rotation_inconsistent`. It is `registered` whether or not another image
-  overlaps it.
+  §4). It is `registered` whether or not another image overlaps it.
   * On a `camera_height` map (Scale, below), when that image has a sent height, z = 0 is the floor
     and the origin is the floor point straight below its optical centre. Otherwise the origin is its
     optical centre.
@@ -130,9 +129,10 @@ becomes a job with a `job_id`. A job goes through these states:
     there once.
   * Where the images of a new frame tie it to the map but contradict other stored frames, on where
     things are or on how the cameras are turned, the new frame is placed all the same, and the map
-    shows what it shows. Where the stored frames it ties to contradict each other, those that
-    agree go together, and the group with the newest frame gives its place; a stored frame that no
-    other agrees with comes after every group, the newest first.
+    shows what it shows. Where the frames it ties to contradict each other, all those that agree go
+    together, and the group with the newest frame gives its place; a frame that no other agrees with
+    comes after every group, the newest first. Frames of one update that contradict each other count
+    the same way, in name order whatever their order in the request.
   * A difference within the uncertainty of the two observations is no change, and more observations
     that agree make the map less noisy.
 * **Split updates.** Mapping one sequence in one job, or split across several in the same order,
@@ -167,13 +167,8 @@ becomes a job with a `job_id`. A job goes through these states:
     `gauge_shift`, and each other option the field of its name;
   * a null value passes, and a field left out applies no check;
   * a job that fails a check is `rejected`, with `accepted` false and the check in `failed_checks`.
-* **Hard limits** apply with or without `accept_if`. An update is refused for one of these,
-  and `failed_checks` says why:
-  * `hard_limit`: it registers no frame;
-  * `rotation_inconsistent`: its images contradict each other on how the cameras are turned, by
-    more than a limit in `README.md`. When leaving out at most half of the new frames that
-    were placed resolves the contradiction, only these are `rejected`, with this
-    `reason`, and the update goes on with the others.
+* **Hard limit.** With or without `accept_if`, an update that registers no frame is refused, with
+  `hard_limit` in `failed_checks`.
 
 ## 5. Objects (O8)
 

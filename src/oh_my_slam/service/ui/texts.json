@@ -20,8 +20,7 @@
     "too_close": "because the camera was too close to the scene.",
     "blur": "because the image is blurred.",
     "duplicate": "because its name, or the same view, is already in the map or in the request.",
-    "unusable_image": "because the image does not decode or is not its camera's size.",
-    "rotation_inconsistent": "because its image contradicts the others of the update on how its camera is turned."
+    "unusable_image": "because the image does not decode or is not its camera's size."
   },
   "detail": {
     "floor_not_judged": "The floor it shows contradicts the camera height sent with it."
@@ -44,8 +43,7 @@
     "max_displacement_m": "A new image would be placed farther from where the image itself puts it than the accept_if distance limit.",
     "max_displacement_deg": "A new image would be turned more from how the image itself puts it than the accept_if angle limit.",
     "max_rejected_share": "Too large a share of the frames was rejected.",
-    "hard_limit": "No image of the update could be placed in the map.",
-    "rotation_inconsistent": "The images contradict each other on how the cameras are turned."
+    "hard_limit": "No image of the update could be placed in the map."
   },
   "locate_reason": {
     "no_overlap": "The image shows too little of what the map holds, so no place in the map fits it. Take it where the map has images, or check that this is the right map.",
@@ -76,8 +74,7 @@
     "too_close": "it was taken too close to the scene",
     "blur": "it is blurred",
     "duplicate": "its name, or the same view, is already in the map or in this list",
-    "unusable_image": "it does not decode, or is not its camera's size",
-    "rotation_inconsistent": "it contradicts the others of the update on how its camera is turned"
+    "unusable_image": "it does not decode, or is not its camera's size"
   },
   "advice": {
     "overlap": "Take photos that share more of the scene: each should show at least half of what the one before it shows. When adding to a map, include some views of places the map already has.",
@@ -85,8 +82,7 @@
     "blur": "Some images are blurred: hold the camera still for each photo.",
     "too_close": "Some images were taken too close to what they show: step back.",
     "duplicate": "Some images are already in the map, by name or by content: remove them, or give them new names.",
-    "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them.",
-    "camera": "The images contradict each other's rotation: check the focal length, above all when it is a guess, and leave out photos of repeated patterns."
+    "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them."
   },
   "write": {
     "no_map_yet": "There is no map yet. Make one from photos of a place.",

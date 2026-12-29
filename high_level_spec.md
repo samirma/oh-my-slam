@@ -73,7 +73,7 @@ used.
 | C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_source`, `scale_sigma_rel` on every metric output |
 | C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state, also while an update job runs (map.md §2–§3) |
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
-| C6 | To reject an update automatically when it would damage the map. | Quality report, `accept_if` gate and hard limits (map.md §4) |
+| C6 | To reject an update automatically when it would damage the map. | Quality report, `accept_if` gate and hard limit (map.md §4) |
 | C7 | To check frames before sending them as an update. | Dry run (api.md §4) |
 | C8 | Where the camera of each image it sends is, with an uncertainty and a warning when the answer is ambiguous. | Locate, which adds the frames to the map only when asked (`update_map`, api.md §6) |
 | C9 | Where the robot can go: free, occupied and unknown floor, the frontiers, rooms and doorways. | Navigation grid (map.md §6) |

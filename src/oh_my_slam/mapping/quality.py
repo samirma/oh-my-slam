@@ -12,7 +12,7 @@ LOW_CONFIDENCE_SIGMA_M = 0.10  # README "Per-input status"
 
 
 def report(kept: list[Keyframe], sent: int, stored: int | None, ratios: list[float],
-           contradicted: bool, accept_if: dict[str, float] | None) -> dict[str, Any]:
+           accept_if: dict[str, float] | None) -> dict[str, Any]:
     """The quality report with its gate of an update that placed ``kept`` of the ``sent`` frames
     on a map of ``stored`` cameras (None: a new one). No camera the map holds moves, and a new one
     stands where its images place it, so every movement is 0."""
@@ -26,7 +26,7 @@ def report(kept: list[Keyframe], sent: int, stored: int | None, ratios: list[flo
                                "count": stored} if stored else None,
         "rejected_share": round(1.0 - len(kept) / sent, 4),
         "low_confidence_share": round(low / len(kept), 4) if kept else 0.0,
-        "scale_check": scale_check(ratios)}, bool(kept), accept_if, contradicted)
+        "scale_check": scale_check(ratios)}, bool(kept), accept_if)
 
 
 def scale_check(ratios: list[float]) -> dict[str, Any] | None:
@@ -43,18 +43,14 @@ def scale_check(ratios: list[float]) -> dict[str, Any] | None:
             "frames": len(ratios)}
 
 
-def gate(q: dict[str, Any], kept_any: bool, accept_if: dict[str, float] | None,
-         rotation_inconsistent: bool = False) -> dict[str, Any]:
+def gate(q: dict[str, Any], kept_any: bool, accept_if: dict[str, float] | None) -> dict[str, Any]:
     """``accepted`` and ``failed_checks`` of a quality report (map.md §4): nothing kept is the
-    hard limit, and so are images that contradict the map on how the cameras are turned
-    (``rotation_inconsistent``). The ``accept_if`` checks apply each on its own and only when
-    given; a null value passes."""
+    hard limit. The ``accept_if`` checks apply each on its own and only when given; a null value
+    passes."""
     prev_res, gauge = q["previous_residuals"], q["gauge_shift"]
     failed = []
     if not kept_any:
         failed.append("hard_limit")
-    if rotation_inconsistent:
-        failed.append("rotation_inconsistent")
     a = accept_if or {}
     if "max_residual_m" in a and prev_res and prev_res["max_m"] > a["max_residual_m"]:
         failed.append("max_residual_m")

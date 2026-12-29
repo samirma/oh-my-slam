@@ -269,15 +269,14 @@ export function statusCounts(inputs) {
 }
 
 // What to try when frames were not used: keys of the texts file's `advice`, the most general
-// first. `inputs` are input statuses, `failed` the failed checks.
-export function adviceKeys(inputs, failed = []) {
+// first. `inputs` are input statuses.
+export function adviceKeys(inputs) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
   for (const [reason, key] of [['no_overlap', 'overlap'], ['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
     ['duplicate', 'duplicate'], ['unusable_image', 'unusable']]) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
-  if (reasons.has('rotation_inconsistent') || failed.includes('rotation_inconsistent')) out.push('camera');
   return out;
 }
 
@@ -286,7 +285,7 @@ export function adviceKeys(inputs, failed = []) {
 export function jobOutcome(job, maps) {
   if (!job || !['rejected', 'cancelled', 'failed'].includes(job.state)) return null;
   const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map);
-  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), listOf(job.quality, 'failed_checks')) : [];
+  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs')) : [];
   return { noMap, advice };
 }
 
@@ -304,7 +303,7 @@ export function checkSummary(texts, dry, { isNew }) {
     uncertain: count ? say(texts, 'check_uncertain', { count }) : null,
     lines: [say(texts, accepted ? 'check_accepted' : isNew ? 'check_refused_new' : 'check_refused', { placed, of: inputs.length }),
       ...failed.map((c) => words(texts, 'failed_checks', c))],
-    advice: adviceKeys(inputs, failed),
+    advice: adviceKeys(inputs),
     rows: inputs.map((i) => ({ name: i.name, status: i.status, text: predictedLine(texts, i) })),
   };
 }

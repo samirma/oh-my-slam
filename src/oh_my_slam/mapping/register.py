@@ -9,10 +9,9 @@ multi-view model about the new images together with a few the map holds, and tak
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from itertools import combinations, product
 from pathlib import Path
 from typing import Protocol
 
@@ -108,8 +107,7 @@ class Placed:
 @dataclass
 class Registration:
     """What ``register`` found: every image by name, the scale (the map's, or the one a first
-    update gives it), whether the images contradict each other beyond repair (map.md §4: more
-    of them are ``rotation_inconsistent`` than placed), the placed images whose sent camera height
+    update gives it), the placed images whose sent camera height
     is compared (``height_ratios``), what the model said of images by themselves, and per call each
     image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
 
@@ -117,7 +115,6 @@ class Registration:
     scale_source: str = ""
     scale_sigma_rel: float = 0.0
     on_floor: bool = False
-    contradicted: bool = False
     heights: list[tuple[Keyframe, Photo]] = field(default_factory=list)
     single: dict[str, Single] = field(default_factory=dict)
     focal: list[list[tuple[str, Intrinsics, float]]] = field(default_factory=list)
@@ -252,8 +249,6 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
         left = [p for p in batch if out.placed[p.name].reason == "no_overlap"]
         todo += left
         idle = len(left) if got else idle + len(left)
-    turned = sum(p.reason == "rotation_inconsistent" for p in out.placed.values())
-    out.contradicted = turned > len(held) - stored
     for p in (p for p in todo if p.name not in confirmed):  # it may be too near the scene
         scene = median_depth(alone(p).depth)
         if scene is not None and scene < TOO_CLOSE_M:
@@ -304,61 +299,34 @@ def _begin(call: _Call, alone: Callable[[Photo], Single], links: _Links, out: Re
 @dataclass
 class _Links:
     """What the calls of an update say together: the images they place, by name, and which hold
-    together with which. ``base``: the map's images, or a new map's first one. ``roots``: the
-    images of the map that the place of each comes from; ``clash``: the pairs of these that a call
-    shows turned otherwise than the map has them."""
+    together with which. ``base``: the map's images, or a new map's first one."""
 
     fm: FusedMap
     base: list[Keyframe]
     found: dict[str, Keyframe] = field(default_factory=dict)
     ties: dict[str, set[str]] = field(default_factory=dict)
-    roots: dict[str, set[str]] = field(default_factory=dict)
-    clash: set[frozenset[str]] = field(default_factory=set)
 
     def put(self, call: _Call, new: dict[int, Keyframe], known: set[int],
             out: Registration) -> None:
         """The images ``new`` of a call and what they hold together with, among each other and
         ``known``; not one too near the scene."""
         names = [k.name for k in call.old] + [p.name for p in call.new]
-        roots = self.behind(names[i] for i in known)
         for i, k in new.items():
             if (scene := _too_near(call, i - len(call.old), k)) is not None:
                 out.placed[k.name] = Placed(k.name, "too_close", scene_m=scene)
                 self.found.pop(k.name, None)
                 continue
-            self.found[k.name], self.roots[k.name] = k, roots
+            self.found[k.name] = k
             self.ties.setdefault(k.name, set())
             for j in (j for j in known | new.keys() if call.tied[i, j]):
                 self.ties[k.name].add(names[j])
                 self.ties.setdefault(names[j], set()).add(k.name)
 
-    def behind(self, names: Iterable[str]) -> set[str]:
-        """The images of the map that the places of ``names`` come from: their own, if stored."""
-        return {r for n in names for r in self.roots.get(n, {n})}
-
-    def compare(self, call: _Call, fits: Sequence[at.Fit]) -> None:
-        """Which images of the map a call shows to contradict each other on their directions."""
-        for a, b in combinations(fits, 2):
-            if not a.reach.isdisjoint(b.old) \
-                    and at.turn_deg(a.onto.R.T @ b.onto.R) > at.CONTRADICT_DEG:
-                self.clash |= {frozenset({x, y}) for x, y in product(*(
-                    [call.old[i].name for i in f.old if call.old[i].name not in self.roots]
-                    for f in (a, b)))}
-
-    def contradicts(self, call: _Call, p: int, fit: at.Fit) -> bool:
-        """Whether old image ``p``, turned otherwise than ``fit``, makes the update's images
-        contradict each other (map.md §4): it is one of them, and the map does not say the same
-        of the images behind the two places."""
-        name = call.old[p].name
-        return name in self.roots and self.clash.isdisjoint(
-            frozenset({x, y}) for x in self.roots[name]
-            for y in self.behind(call.old[i].name for i in fit.old))
-
     def settle(self, out: Registration) -> list[Keyframe]:
         """Say of every image found whether it is on the map (map.md §1) or shows what another
-        gives (api.md §4, ``duplicate``); the images on the map. Of two equal images the later in
-        name order is the duplicate, unless the other is on the map by it alone; the first names
-        go first."""
+        gives (api.md §4, ``duplicate``); the images on the map, the new ones in name order. Of two
+        equal images the later in name order is the duplicate, unless the other is on the map by
+        it alone; the first names go first."""
         order = sorted(self.found, key=at.natural_key)
         first: list[str] = []
         kept, same = self._grow(set())
@@ -378,7 +346,7 @@ class _Links:
                 out.placed[name] = Placed(name, "duplicate", duplicate_of=same[name])
             else:
                 out.placed[name] = Placed(name, "no_overlap")
-        return [*self.fm.keyframes, *(k for name, k in self.found.items() if name in kept)]
+        return [*self.fm.keyframes, *(self.found[name] for name in order if name in kept)]
 
     def _grow(self, last: set[str]) -> tuple[dict[str, Keyframe], dict[str, str]]:
         """From ``base``, one image after the other that holds together with one on the map, the
@@ -448,22 +416,13 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
 
 
 def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
-    """New images onto a map, each by the newest agreeing old ones that hold together with it; not
-    one that another of the update says is turned otherwise (map.md §4)."""
+    """New images onto a map, each by the newest agreeing old ones that hold together with it
+    (map.md §3)."""
     n = len(call.old)
     done: set[int] = set()
-    fits = _fits(fm, call)
-    links.compare(call, fits)
-    for fit in fits:
-        turned = {j for j, old in fit.turned.items()
-                  if any(links.contradicts(call, p, fit) for p in old)}
-        for j in turned - done:
-            name = call.new[j - n].name
-            out.placed[name].reason = "rotation_inconsistent"
-            links.found.pop(name, None)
+    for fit in _fits(fm, call):
         links.put(call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                                      fit.spread_m) for j in fit.new - turned - done},
-                  set(fit.old), out)
+                                      fit.spread_m) for j in fit.new - done}, set(fit.old), out)
         done |= fit.new
 
 

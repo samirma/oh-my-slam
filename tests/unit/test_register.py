@@ -259,7 +259,7 @@ def test_a_later_update(model: Model, tmp_path: Path) -> None:
     unsure = photo(model, tmp_path, "d", base_pose(33, 0.1, 0.2, height=0.5), 0.9)
     model.loose.add(lost.path)
     got = reg.register(fm, [*new, lost, wrong, unsure], model)
-    assert got.scale_source == "camera_height" and not got.contradicted
+    assert got.scale_source == "camera_height"
     assert max(off(got, p.name, model, tmp_path) for p in new) < 0.03
     assert got.placed["b"].reason == "no_overlap"
     c, d = got.placed["c"].keyframe, got.placed["d"].keyframe
@@ -355,7 +355,7 @@ def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
     fm.keyframes[2].T[:3, :3] = fm.keyframes[2].T[:3, :3] @ cv2.Rodrigues(
         np.array([0.0, 0.4, 0.0]))[0]
     turned = reg.register(fm, new, model)
-    assert not turned.contradicted and turned.placed["a4"].reason is None
+    assert turned.placed["a4"].reason is None
 
 
 def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
@@ -584,46 +584,6 @@ def test_another_camera_in_the_same_place_is_no_duplicate(model: Model, tmp_path
     assert reg.register(fm, [again], model).placed["b"].reason is None
 
 
-def test_images_turned_otherwise_than_others_of_the_update(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
-    model.seen[fm.image_path(fm.keyframes[3])] = pose(120, 0.3, 0, z=0.5)
-    new = turn(model, tmp_path, 2, 4)
-    got = reg.register(fm, new, model)  # the map alone says so: they are placed (map.md §3)
-    assert not got.contradicted and [p.reason for p in got.placed.values()] == [None] * 2
-    monkeypatch.setattr(reg._Links, "contradicts", lambda *a: True)
-    got = reg.register(fm, new, model)
-    assert got.contradicted  # leaving out more than half would not do
-    assert [p.reason for p in got.placed.values()] == ["rotation_inconsistent"] * 2
-    # when half of them at most are turned, those alone are left out: a3 holds together with a4,
-    # which holds together with the rest of the map too, and with nothing else
-    model.unsure = {fm.image_path(fm.keyframes[3]): 3.3, tmp_path / "a4.jpg": 2.9}
-    got = reg.register(fm, turn(model, tmp_path, 2, 4), model)
-    assert not got.contradicted
-    assert [got.placed[n].reason for n in ("a4", "a5")] == ["rotation_inconsistent", None]
-
-
-def test_the_images_turned_otherwise_count_over_the_whole_update(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §4: one of the five placed, though it is alone in its call."""
-    monkeypatch.setattr(reg, "MAX_IMAGES", 12)
-    fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
-    real = model.views
-
-    def views(images: list[Path]) -> list[Answer]:
-        if len(images) == 5:  # the last call: four old images, one of which says otherwise
-            model.seen[images[0]] = pose(120, 0.3, 0, z=0.5)
-        return real(images)
-
-    monkeypatch.setattr(model, "views", views)
-    got = reg.register(fm, turn(model, tmp_path, 5, 4), model)
-    assert [len(c) for c in model.calls[1:]] == [8, 5] and not got.contradicted
-    assert [got.placed[f"a{i}"].reason for i in range(4, 9)] \
-        == [None] * 4 + ["rotation_inconsistent"]
-
-
 @pytest.mark.parametrize("split", [False, True])
 def test_photos_that_disagree_only_as_the_map_does_are_placed(
         split: bool, model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -650,30 +610,29 @@ def test_photos_that_disagree_only_as_the_map_does_are_placed(
         monkeypatch.setattr(reg, "MAX_IMAGES", reg.OLD_MAX + 2)
     model.calls.clear()
     got = reg.register(fm, new, model)
-    assert len(model.calls) == (3 if split else 1) and not got.contradicted
+    assert len(model.calls) == (3 if split else 1)
     assert [got.placed[p.name].reason for p in new] == [None] * 6
 
 
-def test_photos_that_contradict_each_other_are_refused_whatever_goes_along(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §4: the calls share no image of the map, which agrees with itself; the second sees
-    b1, which the first placed, turned otherwise."""
+@pytest.mark.parametrize("backwards", [False, True])
+def test_of_photos_that_contradict_each_other_the_later_wins(
+        backwards: bool, model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §3: b0 and b1 come onto the map in the first call, each by one old image; these say
+    they are a metre apart from each other. b2, in the next, ties to both and goes with b1."""
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
-    new = [replace(p, name=f"b{i}") for i, p in enumerate(turn(model, tmp_path, 4, 4))]
-    real = model.views
-
-    def views(images: list[Path]) -> list[Answer]:
-        if new[1].path in images and new[2].path in images:
-            model.seen[new[1].path] = pose(120, 0.3, 0, z=0.5)
-        return real(images)
-
-    monkeypatch.setattr(model, "views", views)
-    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(
-        held[:2] if len(held) == 4 else [*held[2:4], held[5]]))
+    add(fm, reg.register(fm, turn(model, tmp_path, 2), model))
+    new = [replace(p, name=f"b{i}") for i, p in enumerate(turn(model, tmp_path, 3, 2))]
+    fm.keyframes[1 - backwards].T[1, 3] += 1.0
+    pairs = {frozenset({fm.image_path(fm.keyframes[i ^ backwards]), new[i].path}) for i in (0, 1)} \
+        | {frozenset({new[2].path, new[i].path}) for i in (0, 1)}
+    monkeypatch.setattr(reg.at, "ties", lambda views, *limits: np.array(
+        [[frozenset({a, b}) in pairs for b in model.calls[-1]] for a in model.calls[-1]]))
+    monkeypatch.setattr(reg, "verified", lambda *a: 0)
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(held))
     monkeypatch.setattr(reg, "MAX_IMAGES", reg.OLD_MAX + 2)
-    got = reg.register(fm, new, model)
-    assert [got.placed[p.name].reason for p in new] == [None] * 2 + ["rotation_inconsistent"] * 2
+    got = {n: p.keyframe for n, p in reg.register(fm, new, model).placed.items()}
+    assert all(got.values()) and [got[n].T[1, 3] > 0.5 for n in ("b0", "b1", "b2")] \
+        == [False, True, True]
 
 
 def test_more_images_than_a_call_takes(model: Model, tmp_path: Path,

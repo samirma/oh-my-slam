@@ -165,13 +165,11 @@ test('a run stops at the first failure, and by the operator', async () => {
   assert.match(runLine(texts, gone.r, []).text, /not known/);
 });
 
-test('what to try comes from the reasons and the failed checks, the most general first', () => {
+test('what to try comes from the reasons, the most general first', () => {
   const input = (reason, status = 'rejected') => ({ name: 'a', status, reason });
   assert.deepEqual(adviceKeys([input('no_overlap'), input('blur'), input('few_features'), input('plain')]), ['overlap', 'texture', 'blur']);
-  assert.deepEqual(adviceKeys([input('no_overlap')], ['hard_limit']), ['overlap']);
-  assert.deepEqual(adviceKeys([], ['rotation_inconsistent']), ['camera']);
+  assert.deepEqual(adviceKeys([input('no_overlap')]), ['overlap']);
   assert.deepEqual(adviceKeys([input(null, 'registered')]), []);
-  assert.deepEqual(adviceKeys([input('rotation_inconsistent')]), ['camera']);
   for (const r of ['too_close', 'duplicate', 'unusable_image']) {
     const [key] = adviceKeys([input(r)]);
     assert.ok(texts.advice[key], r);
@@ -200,10 +198,10 @@ test('the check tells the counts, whether it would be accepted, and each image i
   assert.equal(ok.uncertain, null);
   const unsure = dry(true, []);
   for (const f of unsure.frames) f.prediction_uncertain = true;
-  unsure.frames[1].predicted_reason = 'rotation_inconsistent';
+  unsure.frames[1].predicted_reason = 'no_overlap';
   const may = checkSummary(texts, unsure, { isNew: true });
   assert.match(may.uncertain, /uncertain prediction: 2\. .*update may end otherwise/);
-  assert.deepEqual(may.rows.map((r) => r.text), ['Will be placed in the map (uncertain)', `Will be rejected: ${texts.predicted_reason.rotation_inconsistent} (uncertain)`]);
+  assert.deepEqual(may.rows.map((r) => r.text), ['Will be placed in the map (uncertain)', `Will be rejected: ${texts.predicted_reason.no_overlap} (uncertain)`]);
 });
 
 test('every {name} of a text is filled in by its use', () => {

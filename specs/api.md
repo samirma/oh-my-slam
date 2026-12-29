@@ -191,7 +191,7 @@ error code `invalid_request` (§9).
   | `name` | The frame's name. |
   | `camera_id` | The `camera_id` the request gave for the frame, whatever the frame's `status`. Once the job has committed, it is the camera of that id in the map summary's `cameras`. |
   | `status` | `registered`, `provisional` (registered, its points, grid and objects not yet in the map; only with `O3`) or `rejected` (Choosing a status, below). A `rejected` frame is no part of the map. |
-  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate`, `unusable_image` or `rotation_inconsistent`. |
+  | `reason` | Null for `registered` and `provisional`. Set for `rejected`: `no_overlap`, `few_features`, `plain`, `too_close`, `blur`, `duplicate` or `unusable_image`. |
   | `T_map_cam`, `sigma_pos_m`, `sigma_rot_deg` | The pose and its uncertainty. Null for a frame whose `status` is `rejected`. In a job that ends `rejected` (map.md §4) the frames keep their own statuses, and these fields hold the pose and sigmas that would have been committed. |
   | `min_distance_m`, `scene_distance_m` | With reason `too_close` only: the distance limit applied, and the frame's median scene depth. |
   | `duplicate_of` | With reason `duplicate` only: the name of the frame it duplicates. |
@@ -221,8 +221,6 @@ error code `invalid_request` (§9).
     `min_distance_m`; a frame that other images clearly confirm (a limit in `README.md`) is never
     rejected for distance. `plain`: a bare surface. `blur`: not sharp. `few_features`: too little
     detail to be placed by.
-  * `rotation_inconsistent`: the images of the frame contradict the others of the update on how its
-    camera is turned (map.md §4, Hard limits).
   * `duplicate`: `duplicate_of` names the frame it duplicates.
     * A frame whose name the map or the request already holds is always rejected (§3): of two frames
       of one request with the same name, the later in the request.

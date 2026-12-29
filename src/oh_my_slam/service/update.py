@@ -154,7 +154,7 @@ class _Placing:
     def report(self, ratios: list[float], accept_if: dict[str, float] | None) -> dict[str, Any]:
         return quality.report(self.kept, len(self.frames),
                               None if self.base is None else len(self.base.record["frames"]),
-                              ratios, self.reg.contradicted, accept_if)
+                              ratios, accept_if)
 
 
 def reason_fields(r: Placed) -> dict[str, Any]:
@@ -245,7 +245,7 @@ class Updater:
         om = None
         heights = functools.partial(height_ratios, reg,
                                     Models(self.backend, workdir, job.checkpoint))
-        if kept and not reg.contradicted:
+        if kept:
             changed()  # the last checkpoint before a cancel ends the job with its report
             t = time.perf_counter()
             fm.stop = job.cancelling

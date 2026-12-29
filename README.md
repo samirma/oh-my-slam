@@ -171,7 +171,7 @@ it; one with no file before it (§1, Pruning) is of `high_level_spec.md`.
 | oms/3.2 | Optional `camera_id` on a job's inputs, for the console (§1, Pruning). No new shape: the console draws the cameras of all the images of the last update, and every camera as a frustum fixed in the map | api.md §4; ui.md §14, §15 |
 | oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
 | oms/3.4 | No new shape: when both frames of a pair carry depth, every reading of its matches takes the depth confirmation, and one that explains clearly fewer of them than another is dropped; `rotation_pairs` and `rotation_inconsistent` follow | map.md §1, §4 |
-| oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read. An unknown query parameter and an empty `name` or `camera_id` of a locate's frame are `invalid_request`. | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
+| oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. `rotation_inconsistent` is removed as a `reason` and a failed check: where images contradict each other, the newer ones win. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read. An unknown query parameter and an empty `name` or `camera_id` of a locate's frame are `invalid_request`. | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
 
 ### Removed features
 
@@ -332,8 +332,9 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    and size) form a set. The set of two or more with the newest image places the new ones that hold
    together with it, directly or through each other, but not through one that is itself rejected.
    The next set places those that hold together with it alone. Single old images come last, the
-   newest first (map.md §3). An answer has one unit, so the metres of the first one are those of
-   all. The stored cameras stay. Every other image is `no_overlap`.
+   newest first (map.md §3). The images of the same update that an earlier call placed count as the
+   newest, in name order. An answer has one unit, so the metres of the first one are those of all.
+   The stored cameras stay. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -371,13 +372,6 @@ more than 3 sigmas (`height_inconsistent`), and the floor it shows at more than 
 (`FLOOR_JUDGED_REL`; `floor_not_judged`). The floor it shows is the level surface nearest the map's
 floor; one more than that limit above the map's floor is a thing on it.
 
-**Turned otherwise** (`rotation_inconsistent`). A new image that holds together with another of the
-same update, placed by an earlier call, whose direction differs by more than 10° (`CONTRADICT_DEG`)
-from where the old images that place the new one put the answer, is rejected. When these are more
-than the images placed, over all the calls of an update, the update is. A stored image that says so
-rejects nothing, nor does one whose place comes from stored images that a call showed to be turned
-otherwise than those behind the new one's place (`_Links.clash`; map.md §3).
-
 **Duplicates** (`register._equal`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
 by more than 15 grey levels in at most 0.1 % of the pixels. Photos of a camera standing still differ
@@ -413,7 +407,6 @@ that passes the checks and gets no pose is `few_features` when it has that few, 
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer than 60 of the SIFT keypoints that are matched (`register.FEW_FEATURES`), and no image it holds together with shares 15 verified matches with it (`matching.MIN_MATCHES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer keypoints up to 9° off and was sure of them; those with such matches were within 0.7°. |
 | `no_overlap` | Nothing ties it to the map (*How images are placed*). |
-| `rotation_inconsistent` | Another image of the update says that the frame is turned otherwise (*Turned otherwise*, above). |
 
 `plain` and `blur` reject a frame before mapping. An update that registers nothing
 fails the hard limit on content (`failed_checks: ["hard_limit"]`). `low_confidence_share` counts
@@ -432,7 +425,7 @@ only when given:
 | `max_displacement_m`, `max_displacement_deg` | `quality.max_displacement_m` / `_deg` exceeds it: always 0, since a frame is committed where its images place it. |
 | `max_rejected_share` | `rejected_share` (rejected over sent) exceeds it. |
 
-`failed_checks` also lists `hard_limit` (nothing registered) and `rotation_inconsistent`.
+`failed_checks` also lists `hard_limit` (nothing registered).
 
 ### Objects, surfaces and relations (O8)
 
@@ -1544,11 +1537,9 @@ commit and with nothing else.
   are analysed with the truth labels of the objects in view.
 * **What the targets measure without poses in the requests.**
   * `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an update warps by the poses
-    its job answers. A warping update is rejected by `rotation_inconsistent`, `max_rejected_share`
-    or a hard limit only: `max_displacement_m` / `_deg`, `max_residual_m` and `max_gauge_shift_m`
-    read 0, since a stored pose never moves. `rotation_inconsistent` compares the calls of one
-    update only; nothing detects a slip against the map alone, which goes in as the newest state
-    (map.md §3), nor one that keeps the rotations right.
+    its job answers. A warping update is rejected by `max_rejected_share` or the hard limit only:
+    `max_displacement_m` / `_deg`, `max_residual_m` and `max_gauge_shift_m` read 0, since a stored
+    pose never moves. Nothing else detects a slip: it goes in as the newest state (map.md §3).
   * `analysis.range_scan_error` and `analysis.label_match` place an analysis through `T_level_cam`
     and the truth pose, so they measure its own levelling too.
   * A metric that compares the map with the truth uses a transform fitted on the answered poses,
@@ -1701,8 +1692,6 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **The sky** gets a depth from LoopMap and is fused where that is within the fusion range.
 * **A small change before a camera that stands still** (a patch under about 35 pixels of 640 that
   differs little in brightness) may be taken for a `duplicate`.
-* **`rotation_inconsistent`** is judged between the calls of an update only: one whose images fit a
-  single call has none.
 * **Labels come from an open-vocabulary detector (YOLOE with text prompts) and inherit its
   confusions.** On the rendered `ainex-captures` kitchen, prompting each label alone on the
   mislabelled instances shows that the detector itself prefers the wrong label. A kettle scores 0.63

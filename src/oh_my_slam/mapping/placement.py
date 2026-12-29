@@ -35,7 +35,6 @@ SHIFT = 0.02  # ... and relative position, as a share of the scene's median dept
 AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn, ...
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
-CONTRADICT_DEG = 10.0  # an old image that holds together with a new one says otherwise from here
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -89,8 +88,7 @@ class Old:
 @dataclass
 class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
-    the new ones it places, the sigmas of these, for each new one the old images that hold
-    together with it and say it is turned otherwise, and every image that holds together with these
+    the new ones it places, the sigmas of these, and every image that holds together with these
     old ones, through whichever images."""
 
     onto: Similarity
@@ -98,7 +96,6 @@ class Fit:
     new: set[int]
     sigma_pos_m: float
     sigma_rot_deg: float
-    turned: dict[int, set[int]]
     reach: set[int]
     spread_m: float  # how far these old images disagree on where they are
 
@@ -230,10 +227,8 @@ def _fit(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_], bes
     own = np.median([[old[p].sigma_pos_m, old[p].sigma_rot_deg] for p in best], axis=0)
     base = sigma_m(views, size)
     new = joined(tied, best, range(len(old), len(views))) - set(best)
-    other = [p for p in single if turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
     return Fit(onto, best, new, max(math.hypot(base, spread[0]), own[0]),
                max(math.hypot(SIGMA_DEG, spread[1]), own[1]),
-               {q: {p for p in other if tied[q, p]} for q in new},
                joined(tied, best, range(len(views))), float(spread[0]))
 
 
