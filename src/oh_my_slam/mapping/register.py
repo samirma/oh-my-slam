@@ -12,7 +12,7 @@ import math
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import cache, partial
+from functools import cache
 from pathlib import Path
 from typing import Protocol
 
@@ -40,7 +40,6 @@ OLD_MIN, OLD_MAX = 4, 8  # old images that go along: as many as new ones, within
 MATCH_THREADS = 8  # old images matched at once (OpenCV and numpy release the GIL)
 FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
 MEETING = 3  # matches that lie where the answer puts them: details two images share
-NEAR = 0.15  # ... or half of them, at least ``MIN_MATCHES``, this near (about 9 deg; a wide lens)
 CONFIRMED_BY = 2  # an image that holds together with this many others is never ``too_close``
 DUPLICATE_M, DUPLICATE_DEG = 0.02, 2.0  # api.md §4
 HEIGHTS_SIGMA_REL = 0.03  # of a map's metres from camera heights, at least (README "Scale")
@@ -205,8 +204,8 @@ def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
             return False
         (f, K), (g, L) = seen[i], seen[j]
         a, b = matches(f, g)
-        met = partial(at.meeting, views[i], views[j], K.rays(f.at[a]), L.rays(g.at[b]))
-        return met() >= MEETING or met(NEAR) >= max(MIN_MATCHES, len(a) / 2)
+        both = views[i], views[j], K.rays(f.at[a]), L.rays(g.at[b])
+        return at.meeting(*both) >= MEETING or at.bearing_out(*both) >= MIN_MATCHES
 
     everything = range(len(seen))
     alone = [i for i in everything[n:] if tied[i].any()

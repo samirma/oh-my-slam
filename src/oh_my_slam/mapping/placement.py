@@ -22,6 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -36,6 +37,8 @@ AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn,
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
 MEET = 0.05  # a match lies where the answer puts it: rays apart, about ``AGREE_DEG``
+OWN_DEG, OWN_SHIFT = 6.0, 0.3  # the pose that two images' matches give is near the answer's: turn,
+OWN_MEET = 0.02  # ... position (share of the depth); a match lies this near where that puts it
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -161,20 +164,43 @@ def ties(views: Sequence[View], turn: float = TURN_DEG, shift: float = SHIFT
     return out
 
 
-def meeting(a: View, b: View, rays_a: Array, rays_b: Array, within: float = MEET) -> int:
-    """How many matches of two images (their rays, ``Intrinsics.rays``) the answer explains: each
-    point, at its depth, is seen from the other image where its partner is, or ``within`` it."""
+def _points(v: View, rays: Array) -> tuple[Array, NDArray[np.bool_]]:
+    """What a view sees along ``rays`` (``Intrinsics.rays``), at its depth, and where it has one."""
+    h, width = v.depth.shape
+    cols, rows = (rays * v.K[[0, 1], [0, 1]] + v.K[:2, 2]).astype(int).T
+    z = v.depth[rows.clip(0, h - 1), cols.clip(0, width - 1)].astype(float)
+    return np.column_stack([rays, np.ones(len(rays))]) * z[:, None], z > 0
+
+
+def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
+    """How many matches of two images (their rays) the answer explains: each point, at its depth,
+    is seen from the other image where its partner is (``MEET``)."""
     ok = np.ones(len(rays_a), bool)
     for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
-        h, width = v.depth.shape
-        cols, rows = (seen * v.K[[0, 1], [0, 1]] + v.K[:2, 2]).astype(int).T
-        z = v.depth[rows.clip(0, h - 1), cols.clip(0, width - 1)]
         T = np.linalg.inv(w.T) @ v.T
-        x = (np.column_stack([seen, np.ones(len(seen))]) * z[:, None]) @ T[:3, :3].T + T[:3, 3]
-        front = (z > 0) & (x[:, 2] > 0)
+        points, has = _points(v, seen)
+        x = points @ T[:3, :3].T + T[:3, 3]
+        front = has & (x[:, 2] > 0)
         at = x[:, :2] / np.where(front, x[:, 2], 1.0)[:, None]
-        ok &= front & (np.linalg.norm(at - there, axis=1) < within)
+        ok &= front & (np.linalg.norm(at - there, axis=1) < MEET)
     return len(np.unique(rays_a[ok].round(3), axis=0))
+
+
+def bearing_out(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
+    """How many matches of two images give, with the depths of ``a``, about the pose of ``b`` that
+    the answer gives (``OWN_DEG``, ``OWN_SHIFT``); none when most of them do not."""
+    points, has = _points(a, rays_a)
+    if has.sum() < 6:
+        return 0
+    points, there = points[has], rays_b[has].astype(float)
+    found, turn, shift, on = cv2.solvePnPRansac(points, there, np.eye(3), None, None, None, False,
+                                                300, OWN_MEET, 0.999)
+    if not found or 2 * len(on) < len(rays_a):
+        return 0
+    own = np.eye(4)
+    own[:3, :3], own[:3, 3] = cv2.Rodrigues(turn)[0], shift[:, 0]
+    off, deg = apart(np.linalg.inv(own), np.linalg.inv(a.T) @ b.T)
+    return len(on) if deg < OWN_DEG and off < OWN_SHIFT * np.median(points[:, 2]) else 0
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:

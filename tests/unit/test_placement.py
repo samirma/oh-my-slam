@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import cv2
 import numpy as np
 import pytest
 
@@ -140,6 +141,29 @@ def test_matches_meet_where_the_answer_puts_them() -> None:
     blind = at.View(T, T, np.zeros_like(a.depth), a.K)
     behind = at.View(T, np.diag([-1.0, 1, -1, 1]), a.depth, a.K)
     assert at.meeting(a, blind, seen, there) == at.meeting(a, behind, seen, there) == 0
+
+
+def test_matches_bear_the_answer_out_when_their_own_pose_is_near_it() -> None:
+    r = np.random.default_rng(0)
+    depth = r.uniform(1.0, 3.0, (48, 64)).astype(np.float32)
+    a = at.View(np.eye(4), np.eye(4), depth, view(np.eye(4)).K)
+    pixels = np.column_stack([r.permutation(64)[:40], r.permutation(48)[:40]])
+    seen = (pixels + 0.5 - a.K[:2, 2]) / a.K[[0, 1], [0, 1]]
+    points = np.column_stack([seen, np.ones(40)]) * depth[pixels[:, 1], pixels[:, 0]][:, None]
+    there = (points - [0.3, 0.0, 0.0])[:, :2] / points[:, 2:]  # b stands 0.3 to the right
+
+    def answer(turn: float, shift: float) -> at.View:
+        T = pose(0, 0, 0, z=0)
+        T[:3, :3] = cv2.Rodrigues(np.array([0.0, np.radians(turn), 0.0]))[0]
+        T[:3, 3] = [0.3, shift, 0.0]
+        return at.View(T, T, depth, a.K)
+
+    assert at.bearing_out(a, answer(5.0, 0.4), seen, there) == 40
+    assert at.bearing_out(a, answer(8.0, 0.0), seen, there) == 0
+    assert at.bearing_out(a, answer(0.0, 1.0), seen, there) == 0
+    there[:25] = r.uniform(-0.5, 0.5, (25, 2))  # most lie anywhere
+    assert at.bearing_out(a, answer(0.0, 0.0), seen, there) == 0
+    assert at.bearing_out(a, answer(0.0, 0.0), seen[:5], there[:5]) == 0
 
 
 def test_two_places_that_fit_are_two_fits() -> None:
