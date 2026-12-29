@@ -86,7 +86,8 @@ and `?dry_run=1` is `O10`. `O4` is per-input status in update and dry-run result
 `O2` (§5).
 
 A map's `{name}` is 1–64 letters (A–Z, a–z), digits, `.`, `_` and `-`, starting with a letter or
-digit, and is matched exactly. Another name is `invalid_request`.
+digit, and is matched exactly. Another name is `invalid_request`, and so is the name of a new map
+that differs only in upper and lower case from that of a map or of a map a waiting job creates.
 
 Every `GET` under `/api/maps/{name}`, a locate and a dry run answer from the map's current state and
 name it in `updated_at` (map.md §2, `updated_at` and Reads). No parameter or field asks for an

@@ -149,10 +149,12 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         if (off := on_grid(ignore, a.depth.shape)) is not None:
             a.depth[off] = 0.0
     views = [at.View(a.before, a.T, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
-    tied, seen = at.ties(views), [(fm.feats_of(k), k.K) for k in old] + [(p.feats, p.K) for p in new]
+    seen = [(fm.feats_of(k), k.K) for k in old] + [(p.feats, p.K) for p in new]
+    tied, near = at.ties(views), at.ties(views, at.AGREE_DEG, at.AGREE_SHIFT)
     for i, p in enumerate(new, len(old)):
-        for j in np.flatnonzero(tied[i]) if p.few else ():
-            tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
+        for j in np.flatnonzero(near[i]):
+            if p.few or not tied[i, j]:
+                tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
     return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
                   for (cid, K, _), a, G in zip(images, got, grids, strict=True)])
@@ -392,21 +394,19 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
 
 
 def _add(fm: FusedMap, call: _Call, links: _Links, out: Registration) -> None:
-    """New images onto a map, by the old ones that hold together with them. None is where these
-    old images contradict each other on the place, nor those an old image says are turned
-    otherwise (map.md §4)."""
-    fits = _fits(fm, call)
-    if not fits:
-        return
-    fit, n = fits[0], len(call.old)
-    for j in fit.contradicted:
-        name = call.new[j - n].name
-        out.placed[name].reason = "rotation_inconsistent"
-        links.found.pop(name, None)
-    if not fit.contested_m:
+    """New images onto a map, each by the most agreeing old ones that hold together with it; not
+    one that an old image says is turned otherwise (map.md §4)."""
+    n = len(call.old)
+    done: set[int] = set()
+    for fit in _fits(fm, call):
+        for j in fit.contradicted - done:
+            name = call.new[j - n].name
+            out.placed[name].reason = "rotation_inconsistent"
+            links.found.pop(name, None)
         links.put(call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                                      fit.spread_m) for j in fit.new - fit.contradicted},
+                                      fit.spread_m) for j in fit.new - fit.contradicted - done},
                   set(fit.old), out)
+        done |= fit.new
 
 
 def _equal(fm: FusedMap, k: Keyframe, o: Keyframe) -> bool:

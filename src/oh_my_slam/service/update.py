@@ -289,11 +289,11 @@ class Updater:
         on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
-        # the models look at the heights, then for the objects, while the points are fused
+        # the models look for the objects, then at the heights, while the points are fused
         asking, fusing = ThreadPoolExecutor(1), ThreadPoolExecutor(1)
-        ratios = asking.submit(heights)
         found = [(k, p.path, asking.submit(self.backend.detect, p.path, detection_grid(p.K),
                                            labels)) for k, p in photos if k.contributes()]
+        ratios = asking.submit(heights)
 
         def fuse() -> tuple[ObjectMap, float]:
             for k, _ in photos:

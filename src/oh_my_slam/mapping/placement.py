@@ -90,7 +90,7 @@ class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
     the new ones it places, the sigmas of these, the new ones that hold together with an old
     image which says they are turned otherwise, and by how much each old image that holds together
-    with these lies elsewhere on the map (the answer is then stretched, or the map is)."""
+    with these lies elsewhere on the map."""
 
     onto: Similarity
     old: list[int]
@@ -141,8 +141,10 @@ def sigma_m(views: Sequence[View], size: float) -> float:
     return SIGMA_SHIFT * size * scene_depth(views)
 
 
-def ties(views: Sequence[View]) -> NDArray[np.bool_]:
-    """Which images of an answer hold together, pair by pair."""
+def ties(views: Sequence[View], turn: float = TURN_DEG, shift: float = SHIFT
+         ) -> NDArray[np.bool_]:
+    """On which pairs of images the last two passes agree, within ``turn`` degrees and ``shift``
+    of the scene's median depth."""
     a, b = (np.array([getattr(v, k) for v in views]) for k in ("before", "T"))
 
     def spread(T: Array) -> float:
@@ -155,8 +157,8 @@ def ties(views: Sequence[View]) -> NDArray[np.bool_]:
     for p, q in ((i, j) for i in range(n) for j in range(i)):
         moved = [(np.linalg.inv(a[i]) @ a[j], np.linalg.inv(b[i]) @ b[j])
                  for i, j in ((p, q), (q, p))]
-        out[p, q] = out[q, p] = turn_deg(moved[0][0][:3, :3].T @ moved[0][1][:3, :3]) <= TURN_DEG \
-            and all(np.linalg.norm(x[:3, 3] - y[:3, 3]) <= SHIFT * depth for x, y in moved)
+        out[p, q] = out[q, p] = turn_deg(moved[0][0][:3, :3].T @ moved[0][1][:3, :3]) <= turn \
+            and all(np.linalg.norm(x[:3, 3] - y[:3, 3]) <= shift * depth for x, y in moved)
     return out
 
 

@@ -273,7 +273,7 @@ just before its commit, `Job.checkpoint`), committing nothing. The long steps lo
 themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a second,
 and the fusion ten times a second (`Updater._fuse`); what still runs then is dropped once done, and
 a service told to stop meanwhile ends after it. A job cancelled while it fuses has its `inputs`,
-and its `quality` (map.md §4) once the camera heights are compared, the first thing asked of the
+and its `quality` (map.md §4) once the camera heights are compared, the last thing asked of the
 models; until then `quality` is null. A cancel that arrives once the job has passed its last
 checkpoint, or after it ended, changes nothing: the job ends as it would have.
 
@@ -322,19 +322,19 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    take several calls, in name order; the images one call placed are known to the next, and an
    image nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
-   their relative pose (0.5°, and 2 % of the scene's median depth). An image with few features must
-   share 15 verified matches with the other besides. Of such pairs, 1186 were right and 6 wrong by more than 5°
+   their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
+   two share 15 verified matches. An image with few features needs the matches in any case. Of such pairs, 1186 were right and 6 wrong by more than 5°
    or 0.25 m, none by more than 20° or 0.6 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
    together with it, directly or through each other, but not through one that is itself rejected.
-   The stored cameras stay. An update places nothing by them when another old image that holds
-   together with them lies elsewhere on the map (`Fit.contested_m`): by more than 10 % of its
-   distance to the nearest of them or of the scene's median depth, the larger. The answer is then
-   stretched, or the map is; LoopMap once shortened a straight drive by a quarter, and two updates
-   went in up to 0.63 m off. A locate answers all the same, with that distance as its least
-   position sigma unless the image belongs to a rival. Every other image is `no_overlap`.
+   The next set places those that hold together with it alone.
+   The stored cameras stay. Another old image that holds
+   together with them and lies elsewhere on the map changes nothing in an update: the new images win
+   (map.md §3). A locate says how far off it is (`Fit.contested_m`): by that distance, when more than
+   10 % of its distance to the nearest of them or of the scene's median depth, the larger, as its
+   least position sigma, unless the image belongs to a rival. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -677,7 +677,7 @@ once the update's frames are placed):
 ### Locate (O5)
 
 Each frame is placed by itself with 4 images of the map, as an update places it (*How images are placed*;
-`register.locate`) but for step 4's contradicting old images, its inference requests ahead of an update's fusion. It needs the
+`register.locate`), its inference requests ahead of an update's fusion. It needs the
 inference server.
 
 * **Checks.** `plain`, `blur` and `few_features` as in an update; `too_close` is no locate reason.
@@ -1675,9 +1675,10 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
-* **A map that contradicts itself.** Where the map has drifted, or holds one misplaced image, new
-  images that see both sides of the fault are `no_overlap`, though they do overlap the map (*How
-  images are placed*, step 4), each time they are sent.
+* **A shortened stretch.** LoopMap can shorten a straight drive past little detail: it once made 3.6 m
+  into 3.1 m, and two updates went in up to 0.63 m off. The images it needed for that are no longer
+  asked about (*Checks*, `few_features`), but nothing tells such an answer from a right one, and new
+  images win over old ones.
 * **An earlier image as the duplicate of a later one**, where it is on the map by that one alone, and
   in rare cases of several equal images that depend on each other (*Duplicates*).
 * **No `quality` in a job cancelled early in its fusion**: it ends within a second, and the comparison

@@ -310,7 +310,7 @@ def test_duplicates_show_the_same_from_the_same_place(model: Model, tmp_path: Pa
 
 def row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each image holds together with the next of the call alone."""
-    monkeypatch.setattr(reg.at, "ties", lambda views: np.eye(len(views), k=1, dtype=bool)
+    monkeypatch.setattr(reg.at, "ties", lambda views, *limits: np.eye(len(views), k=1, dtype=bool)
                         | np.eye(len(views), k=-1, dtype=bool))
 
 
@@ -330,14 +330,17 @@ def test_only_a_registered_image_ties_another(model: Model, tmp_path: Path, reas
     assert [got[f"a{i}"].reason for i in range(4)] == [None, reason, "no_overlap", "no_overlap"]
 
 
-def test_nothing_is_placed_where_the_map_contradicts_the_answer(model: Model, tmp_path: Path
-                                                                 ) -> None:
+def test_an_image_is_placed_where_another_on_the_map_contradicts_the_place(
+        model: Model, tmp_path: Path) -> None:
+    """map.md §3: the new one wins; a locate says how far apart the two are."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     new = turn(model, tmp_path, 1, start=4)
-    assert reg.register(fm, new, model).placed["a4"].reason is None
+    before = reg.register(fm, new, model).placed["a4"].keyframe
     fm.keyframes[3].T[:3, 3] += [0.0, 1.0, 0.0]
-    assert reg.register(fm, new, model).placed["a4"].reason == "no_overlap"
+    after = reg.register(fm, new, model).placed["a4"].keyframe
+    assert before is not None and after is not None
+    assert np.allclose(after.T, before.T, atol=0.02)
     there = reg.locate(fm, new[0], model)
     assert there is not None and there.sigma_pos_m == pytest.approx(1.0, abs=0.05)
     # an image that belongs to another place gives a rival, not a sigma
@@ -352,13 +355,49 @@ def test_nothing_is_placed_where_the_map_contradicts_the_answer(model: Model, tm
     assert reg.register(fm, new, model).contradicted
 
 
+def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fm = FusedMap(tmp_path)
+    old = turn(model, tmp_path, 5)
+    add(fm, reg.register(fm, old, model))
+    stored = {k.name: fm.image_path(k) for k in fm.keyframes}
+    model.poses |= {path: model.poses[tmp_path / f"{n}.jpg"] for n, path in stored.items()}
+    new = turn(model, tmp_path, 3, start=5)
+    parts = [{"a0", "a1", "a2", "a7"}, {"a3", "a4", "a5", "a6"}]
+    name = {**{path: n for n, path in stored.items()}, **{p.path: p.name for p in new}}
+
+    def tied(views: list[Any], *limits: float) -> NDArray[np.bool_]:
+        asked = [name[p] for p in model.calls[-1]]
+        return np.array([[i != j and any({i, j} <= p for p in parts) for j in asked]
+                         for i in asked])
+
+    monkeypatch.setattr(reg.at, "ties", tied)
+    monkeypatch.setattr(reg.at, "choose", lambda votes, names, n: names)
+    got = reg.register(fm, new, model).placed
+    assert [got[p.name].reason for p in new] == [None] * 3
+
+
+def test_images_that_match_hold_together_where_the_passes_nearly_agree(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
+    [new] = turn(model, tmp_path, 1, start=3)
+    model.unsure = {new.path: 2.0}
+    assert reg.register(fm, [new], model).placed["a3"].reason is None
+    model.unsure = {new.path: 4.0}
+    assert reg.register(fm, [new], model).placed["a3"].reason == "no_overlap"
+    model.unsure = {new.path: 2.0}
+    monkeypatch.setattr(reg, "verified", lambda *a: 0)
+    assert reg.register(fm, [new], model).placed["a3"].reason == "no_overlap"
+
+
 def tie(monkeypatch: pytest.MonkeyPatch, model: Model, photos: list[reg.Photo],
         *calls: list[tuple[int, int]]) -> None:
     """Which images hold together, by their places in ``photos``, call by call (then as in the
     last one)."""
     at_ = {p.path: i for i, p in enumerate(photos)}
 
-    def tied(views: list[Any]) -> NDArray[np.bool_]:
+    def tied(views: list[Any], *limits: float) -> NDArray[np.bool_]:
         asked = [at_[p] for p in model.calls[-1]]
         ties = calls[min(len(model.calls), len(calls)) - 1]
         return np.array([[(min(i, j), max(i, j)) in ties for j in asked] for i in asked])
@@ -505,7 +544,7 @@ def test_images_turned_otherwise_than_the_map(model: Model, tmp_path: Path) -> N
     assert [p.reason for p in got.placed.values()] == ["rotation_inconsistent"] * 2
     # when half of them at most are turned, those alone are left out: a3 holds together with a4,
     # which holds together with the rest of the map too, and with nothing else
-    model.unsure = {fm.image_path(fm.keyframes[3]): 0.8, tmp_path / "a4.jpg": 0.4}
+    model.unsure = {fm.image_path(fm.keyframes[3]): 3.3, tmp_path / "a4.jpg": 2.9}
     got = reg.register(fm, turn(model, tmp_path, 2, 4), model)
     assert not got.contradicted
     assert [got.placed[n].reason for n in ("a4", "a5")] == ["rotation_inconsistent", None]
