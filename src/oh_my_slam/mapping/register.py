@@ -217,8 +217,9 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     new = sorted(held[stored:], key=lambda k: at.natural_key(k.name))
     if not stored:
         floor_z = _fix(fm, new, [by_name[k.name] for k in new], alone, out)
-    out.heights = [(k, by_name[k.name]) for k in new if k.height_m is not None and (
-        out.scale_source != "camera_height" or _withhold(k, floor_z))]
+    for k in (k for k in new if k.height_m is not None):
+        if out.scale_source != "camera_height" or _withhold(k, floor_z):
+            out.heights.append((k, by_name[k.name]))
     return out
 
 

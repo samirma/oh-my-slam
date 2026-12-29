@@ -124,7 +124,7 @@ they need.
   the reads, however many clients wait.
 * **Server-Timing** on every response: the request's stages (`upload`, `validate`) and `total`. A
   job's stages are in its body, `timings_s` (`checks`, `register`, `fusion`, `objects`, `commit`,
-  `total`; `objects` is the part of `fusion` after the cloud).
+  `total`; `objects` is the part of `fusion` after the cloud, but for the end of the camera-height check, which runs beside it).
 * **Lanes.** No lanes until O3: one job worker, reported as the single lane `lanes.worker` (busy
   while a job runs, the queue, the age of the oldest job; inference.md). The inference server's
   device queue is a priority queue: requests sent with `x-oms-priority: interactive` (locates, dry
@@ -1675,8 +1675,8 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 * **The robot's own body** in the image, and any ignored pixel, is seen by LoopMap as the rest is,
   so it can influence the poses (how much is not measured). Its depth is dropped afterwards.
 * **The sky** gets a depth from LoopMap and is fused where that is within the fusion range.
-* **A small change before a camera that stands still** (a patch under about 35 pixels of 640) may be
-  taken for a `duplicate`.
+* **A small change before a camera that stands still** (a patch under about 35 pixels of 640 that
+  differs little in brightness) may be taken for a `duplicate`.
 * **`rotation_inconsistent`** is judged against images of the map only: a first update that fits one
   call has none.
 * **Labels come from an open-vocabulary detector (YOLOE with text prompts) and inherit its
