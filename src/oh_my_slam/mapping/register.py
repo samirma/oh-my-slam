@@ -214,7 +214,7 @@ def _too_near(call: _Call, i: int, k: Keyframe) -> float | None:
 
 def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registration:
     """Place the images of an update on the map ``fm`` (without keyframes: a new one), whatever
-    their order. At most ``MAX_IMAGES`` images go into a call: more take several, in the order of
+    their order, but that the later of two that contradict each other wins. At most ``MAX_IMAGES`` images go into a call: more take several, in the order of
     their names, the ones a call places being known to the next. One that nothing ties is asked
     about again once a later call placed some. The images that stay fix a new map's frame and
     metres (``_fix``)."""

@@ -646,9 +646,9 @@ def test_of_photos_that_contradict_each_other_the_later_in_the_request_wins(
             assert k is not None
             fm.add(k)
         there = reg.locate(fm, new[2], model)
-        assert there is not None and (there.T[1, 3] > 0.5) is not backwards
+        assert there is not None and bool(there.T[1, 3] > 0.5) is not backwards
     k = reg.register(fm, [new[2]] if apart else [*order, new[2]], model).placed["b2"].keyframe
-    assert k is not None and (k.T[1, 3] > 0.5) is not backwards
+    assert k is not None and bool(k.T[1, 3] > 0.5) is not backwards
 
 
 def test_more_images_than_a_call_takes(model: Model, tmp_path: Path,

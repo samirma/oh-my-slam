@@ -183,8 +183,8 @@ def _size(old: Old, view: View) -> float:
 def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> list[Fit]:
     """The ways an answer lies on the map, those that two old images or more agree on first, and of
     these the one with the newest image, as later images win (map.md §3); the first ``len(old)``
-    views are of the old images. An answer has one unit: the metres of the first way are those of
-    all."""
+    views are of the old images. An answer has one unit: its metres are those that
+    the old images give whose own agree with the first way's."""
     n, everything = len(old), range(len(views))
 
     def onto(p: int, size: float) -> Similarity:
@@ -202,14 +202,18 @@ def fits(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_]) -> 
             and float(np.linalg.norm(a.pose(views[q].T)[:3, 3] - old[q].T[:3, 3])) <= near
 
     group = {p: joined(tied, [p], everything) for p in single}
-    out, left = [], set(single)
+    out: list[Fit] = []
+    left = set(single)
     while left:
         best = max(([q for q in sorted(left) if q in group[p] and agree(p, q)]
                     for p in sorted(left)), key=lambda b: (
                        len(b) > 1, max(old[q].order for q in b), len(b)))
+        if not out:
+            first = float(np.median([math.log(single[p].size) for p in best]))
+            near = [m for s in single.values() if abs((m := math.log(s.size)) - first) <= AGREE_SIZE]
+            single = {p: onto(p, math.exp(float(np.median(near)))) for p in single}
         left -= set(best)
         out.append(_fit(views, old, tied, best, single))
-        single |= {p: onto(p, out[0].onto.size) for p in left}
     return out
 
 

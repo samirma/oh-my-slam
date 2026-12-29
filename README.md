@@ -333,8 +333,9 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    together with it, directly or through each other, but not through one that is itself rejected.
    The next set places those that hold together with it alone. Single old images come last, the
    newest first (map.md §3). The images of the same update that an earlier call placed count as the
-   newest, in request order. An answer has one unit, so the metres of the first one are those of
-   all. The stored cameras stay. Every other image is `no_overlap`.
+   newest, in request order. An answer has one unit: its metres are the median of those that the old
+   images give within 10 % of the first set's. The stored cameras stay. Every other image is
+   `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 

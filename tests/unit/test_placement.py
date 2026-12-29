@@ -114,6 +114,18 @@ def test_an_answer_has_the_metres_of_its_first_fit() -> None:
         assert np.allclose(f.onto.pose(views[i].T), POSES[i], atol=1e-6)
 
 
+def test_the_metres_do_not_depend_on_which_of_two_places_is_the_newer() -> None:
+    """map.md §1: the two differ in size by less than the tolerance, and nothing contradicts."""
+    views, tied, got = [view(T) for T in POSES[:4]], np.zeros((4, 4), bool), []
+    for i, j in ((0, 2), (1, 3)):
+        tied[i, j] = tied[j, i] = True
+    for newest in (0, 1):
+        old = olds(2)
+        old[newest].order, old[0].depth = 1, old[0].depth * np.float32(0.92)
+        got.append({n: f.onto.pose(views[n].T) for f in at.fits(views, old, tied) for n in f.new})
+    assert all(np.allclose(got[0][n], got[1][n]) for n in (2, 3))
+
+
 def test_two_places_that_fit_are_two_fits() -> None:
     there = {i: POSES[i] + np.array([[0, 0, 0, 5.0]] + [[0] * 4] * 3) for i in (3, 4)}
     views = [view(T) for T in POSES[:6]]
