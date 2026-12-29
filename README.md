@@ -684,9 +684,9 @@ inference server.
 
 * **Checks.** `plain`, `blur` and `few_features` as in an update; `too_close` is no locate reason.
 * **Rivals.** Each set of agreeing old images that holds together with the image, directly or
-  through other old ones, is a place. `support` is the number of its old images over the largest
-  one's. Another place farther than 0.10 m or 5° with a support of 0.25 or more is a rival. Only
-  places of the images asked about can be one.
+  through other old ones, is a place. The one reported is the one an update would take. `support` is
+  the number of its old images over the largest one's. Another place farther than 0.10 m or 5° with
+  a support of 0.25 or more is a rival. Only places of the images asked about can be one.
 * **Camera height** (api.md §6, `register._height_off`). A place more than three sigmas off the
   expected height comes after every other, and the difference is the least position sigma.
 * **Time.** About 4 s for a frame, most of it LoopMap's (*Known limitations*).

@@ -476,8 +476,8 @@ class Located:
 
 
 def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
-    """Where an image was taken on the map, None when nothing ties it. The place most old images
-    agree on comes first, one that contradicts the expected camera height after every other
+    """Where an image was taken on the map, None when nothing ties it. The place an update would
+    give it comes first, one that contradicts the expected camera height after every other
     (api.md §6)."""
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
@@ -490,7 +490,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
         T = f.onto.pose(call.views[n].T)
         off, sure = _height_off(fm, photo, T, f, call)
         places.append((off is None or sure, len(f.old) / best, T, f, off))
-    places.sort(key=lambda p: (not p[0], -p[1]))
+    places.sort(key=lambda p: (not p[0], n not in p[3].new))  # each in the order of ``fits``
     sure, _, T, fit, off = places[0]
     rivals: list[tuple[Array, float]] = []
     for _, support, other, _, _ in sorted(places[1:], key=lambda p: -p[1]):

@@ -292,9 +292,10 @@ error code `invalid_request` (§9).
   | `rivals` | `[{pos_m, rot_deg, support}]`, every rival; empty when none. |
   | `height_consistent` | Whether the located camera height agrees with the expected one (Camera height, below); null without one. |
 
-* **The reported pose** is the place the images support most, one that disagrees with the expected
-  camera height ranking below every one that agrees (Camera height, below). For a place that
-  repeated floor texture supports, map.md §1 applies.
+* **The reported pose** is the place an update would give the image: where stored frames contradict
+  each other, the newest win (map.md §3). A place that disagrees with the expected camera height
+  ranks below every one that agrees (Camera height, below). For a place that repeated floor texture
+  supports, map.md §1 applies.
 * **Sigma convention.** `sigma_pos_m` and `sigma_rot_deg` are 3-D RMS, for update and locate
   alike: σ² is the trace of the position or rotation covariance.
 * **Locate sigmas** come from the images, the map and, on a `camera_height` map, the camera height,

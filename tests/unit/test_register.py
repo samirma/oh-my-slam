@@ -712,6 +712,20 @@ def test_another_place_that_fits_is_a_rival(model: Model, tmp_path: Path) -> Non
     assert m == pytest.approx(np.hypot(3, 1), abs=0.05) and deg < 1.0 and support == 1.0
 
 
+def test_a_locate_and_an_update_give_one_place(model: Model, tmp_path: Path) -> None:
+    """api.md §6: the newest two images of the map win over the three before them."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 5), model))
+    for k in fm.keyframes[3:]:
+        k.T[0, 3] += 1.0
+    query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1))
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(reg, "_along", lambda fm, held, new, models: list(held))
+        got, k = reg.locate(fm, query, model), reg.register(fm, [query], model).placed["q"].keyframe
+    assert got is not None and k is not None and np.allclose(got.T, k.T)
+    assert [(round(m, 1), share) for m, _, share in got.rivals] == [(1.0, 1.0)]
+
+
 def test_a_place_of_images_that_tie_to_the_photo_through_others_only_counts(
         model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The photo holds together with the last image alone, which stands a metre off the others."""
@@ -732,20 +746,20 @@ def test_a_place_of_images_that_tie_to_the_photo_through_others_only_counts(
     monkeypatch.setattr(reg, "verified", lambda *a: 0)
     got = reg.locate(fm, query, model)
     assert before is not None and got is not None
-    assert np.allclose(got.T[:3, 3], before.T[:3, 3], atol=0.02)
-    assert [(round(m, 1), share) for m, _, share in got.rivals] == [(1.0, 1 / 3)]
+    assert np.allclose(got.T[:3, 3], before.T[:3, 3] + [0.0, 1.0, 0.0], atol=0.02)
+    assert [(round(m, 1), share) for m, _, share in got.rivals] == [(1.0, 1.0)]
 
 
 @pytest.fixture
 def two_places(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FusedMap:
-    """A map all of whose images go along, the last two of which say another place, 1 m higher."""
+    """A map all of whose images go along, the oldest two of which say another place, 1 m higher."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 11, height=0.5, sigma=0.01), model))
     monkeypatch.setattr(reg, "OLD_MIN", 11)
     monkeypatch.setattr(reg, "OLD_MAX", 11)
     up = np.eye(4)
     up[2, 3] = -1.0
-    for k in fm.keyframes[-2:]:
+    for k in fm.keyframes[:2]:
         model.seen[fm.image_path(k)] = up @ model.poses[fm.image_path(k)]
     return fm
 
@@ -765,7 +779,7 @@ def test_a_place_at_the_wrong_height_comes_after_the_others(two_places: FusedMap
 def test_a_rival_has_a_quarter_of_the_best_place_s_support(two_places: FusedMap, model: Model,
                                                            tmp_path: Path, best: int, listed: bool
                                                            ) -> None:
-    del two_places.keyframes[:9 - best]
+    del two_places.keyframes[2:11 - best]
     query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1, height=0.5))
     got = reg.locate(two_places, query, model)
     assert got is not None and [r[2] for r in got.rivals] == ([2 / 8] if listed else [])

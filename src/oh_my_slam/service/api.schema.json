@@ -1897,7 +1897,7 @@
               "type": "null"
             }
           ],
-          "description": "The place the images support most, one that disagrees with the expected camera height ranking below every one that agrees (api.md section 6, The reported pose). Null for a rejected frame."
+          "description": "The place an update would give the image, one that disagrees with the expected camera height ranking below every one that agrees (api.md section 6, The reported pose). Null for a rejected frame."
         },
         "sigma_pos_m": {
           "type": [
