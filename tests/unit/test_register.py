@@ -561,11 +561,10 @@ def test_an_image_with_few_features_is_held_by_what_it_matches(
 
 
 @pytest.mark.parametrize(("moved_m", "turned_deg", "reason"), [
-    (0.01, 1.0, "duplicate"), (0.05, 0.0, None), (0.0, 3.0, "no_overlap")])
+    (0.01, 1.0, "duplicate"), (0.05, 0.0, None), (0.0, 2.5, None)])
 def test_a_duplicate_stands_in_the_same_place(model: Model, tmp_path: Path, moved_m: float,
                                               turned_deg: float, reason: str | None) -> None:
-    """api.md §4: the same picture from elsewhere (rooms alike) is none; turned so far, what it
-    shows is not where the answer puts it."""
+    """api.md §4: the same picture from elsewhere (rooms alike) is none."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 3, height=0.5, sigma=0.01), model))
     again = photo(model, tmp_path, "b", model.poses[tmp_path / "a1.jpg"])

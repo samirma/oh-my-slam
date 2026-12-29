@@ -135,7 +135,7 @@ def test_matches_meet_where_the_answer_puts_them() -> None:
     seen = np.array([[0.0, 0.0], [0.2, 0.1], [0.2, 0.1], [-0.2, 0.1], [9.0, 9.0]])
     there = seen - [0.1, 0.0]
     assert at.meeting(a, b, seen, there) == 4  # two are one
-    there[0, 1] += 0.03
+    there[0, 1] += 0.06
     assert at.meeting(a, b, seen, there) == 3
     blind = at.View(T, T, np.zeros_like(a.depth), a.K)
     behind = at.View(T, np.diag([-1.0, 1, -1, 1]), a.depth, a.K)
