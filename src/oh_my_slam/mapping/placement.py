@@ -123,12 +123,12 @@ def natural_key(name: str) -> tuple[Any, ...]:
     return tuple(out), name
 
 
-def choose(votes: Sequence[dict[str, int]], placed: Sequence[str], n: int) -> list[str]:
-    """The ``n`` old images to go along: the best verified matches of each new image
-    (``votes``: old image -> matches) in turn, then the last ones ``placed``."""
+def choose(votes: Sequence[dict[str, int]], n: int) -> list[str]:
+    """At most ``n`` old images: the best verified matches of each image (``votes``: old image ->
+    matches) in turn."""
     best = [sorted(v, key=lambda k: (-v[k], k)) for v in votes]
     turns = [ids[i] for i in range(max(map(len, best), default=0)) for ids in best if i < len(ids)]
-    return list(dict.fromkeys([*turns, *reversed(placed)]))[:n]
+    return list(dict.fromkeys(turns))[:n]
 
 
 def scene_depth(views: Sequence[View]) -> float:

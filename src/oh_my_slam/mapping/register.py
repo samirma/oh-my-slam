@@ -130,21 +130,33 @@ class _Call:
     focal: list[tuple[str, Intrinsics, float]]
 
 
+def _along(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Models
+           ) -> list[Keyframe]:
+    """The images of ``held`` that go along with ``new``: those that match them best, then those
+    that match these, as one that shows another place misleads the model; the last ones placed
+    when none matches."""
+    by_name = {k.name: k for k in held}
+    most = min(max(OLD_MIN, len(new)), OLD_MAX)
+
+    def best(seen: list[tuple[Features, Intrinsics]]) -> list[str]:
+        def matched(k: Keyframe) -> list[int]:
+            return [0 if models.stop() else verified(f, K, fm.feats_of(k), k.K) for f, K in seen]
+
+        with ThreadPoolExecutor(MATCH_THREADS) as pool:
+            rows = list(pool.map(matched, held))
+        return at.choose([{k.name: row[i] for k, row in zip(held, rows, strict=True) if row[i]}
+                          for i in range(len(seen))], most)
+
+    names = best([(p.feats, p.K) for p in new])
+    if 0 < len(names) < most:
+        names += best([(fm.feats_of(k), k.K) for k in map(by_name.__getitem__, names)])
+    names = names or [k.name for k in reversed(held)]
+    return [by_name[n] for n in list(dict.fromkeys(names))[:most]]
+
+
 def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Models) -> _Call:
     """The model's answer on ``new`` with the images of ``held`` that show most of the same."""
-    by_name = {k.name: k for k in held}
-    votes: list[dict[str, int]] = [{} for _ in new]
-
-    def matched(k: Keyframe) -> list[int]:
-        return [0 if models.stop() else verified(p.feats, p.K, fm.feats_of(k), k.K) for p in new]
-
-    with ThreadPoolExecutor(MATCH_THREADS) as pool:
-        for k, each in zip(held, pool.map(matched, held), strict=True):
-            for n, vote in zip(each, votes, strict=True):
-                if n:
-                    vote[k.name] = n
-    names = at.choose(votes, [k.name for k in held], min(max(OLD_MIN, len(new)), OLD_MAX))
-    old = [by_name[n] for n in names]
+    old = _along(fm, held, new, models)
     images = [(k.camera_id, k.K, fm.ignore_of(k)) for k in old] \
         + [(p.camera_id, p.K, p.ignore) for p in new]
     got = models.views([fm.image_path(k) for k in old] + [p.path for p in new])

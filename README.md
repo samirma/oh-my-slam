@@ -313,28 +313,30 @@ the new state. A rejected or failed job leaves the map as it was.
 One way for an update, a dry run and a locate (`mapping.register`; the geometry without state in
 `mapping.placement`):
 
-1. **Old images to go along** (`_ask`). As many as new ones, at least 4 and at most 8: for each new
-   image in turn the stored one with the most verified matches (SIFT, ≤ 1500 a photo, ratio 0.8,
-   an essential matrix, at least 15 inliers), then the last ones added. The matches choose images;
+1. **Old images to go along** (`_along`). As many as new ones, but 4 to 8 at most: for each new
+   image in turn the stored one with the most verified matches (SIFT, ≤ 1500 a photo, ratio 0.8, an
+   essential matrix, at least 15 inliers), then in the same way those that match these. No other
+   goes along, as one of another place misleads the model: with two of them it placed none of 5
+   images, without them all. When none matches, the last ones added go. The matches choose images;
    they place none.
-2. **One LoopMap call** (*LoopMap* below) with the old and the new images, at most 32. It gives
-   each image a pose, a focal length and a depth in one frame and one unit of its own. More images
-   take several calls, in name order; the images one call placed are known to the next, and an
-   image nothing ties is asked about again after a call that placed some.
+2. **One LoopMap call** (*LoopMap* below) with the old and the new images, at most 32. It gives each
+   image a pose, a focal length and a depth in one frame and one unit of its own. More images take
+   several calls, in name order; the images one call placed are known to the next, and an image
+   nothing ties is asked about again after a call that placed some.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
    their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
-   two share 15 verified matches. An image with few features needs the matches in any case. Of such pairs, 1186 were right and 6 wrong by more than 5°
-   or 0.25 m, none by more than 20° or 0.6 m.
+   two share 15 verified matches. An image with few features needs the matches in any case. Of such
+   pairs, 1186 were right and 6 wrong by more than 5° or 0.25 m, none by more than 20° or 0.6 m.
 4. **Onto the map** (`fits`). Each old image that holds together with another gives a similarity:
    its stored pose, and its stored depth over the new one. The largest set of old images that agree
    (3°, 10 % in place and size), at least two unless the map has one, places the images that hold
    together with it, directly or through each other, but not through one that is itself rejected.
-   The next set places those that hold together with it alone.
-   The stored cameras stay. Another old image that holds
-   together with them and lies elsewhere on the map changes nothing in an update: the new images win
-   (map.md §3). A locate says how far off it is (`Fit.contested_m`): by that distance, when more than
-   10 % of its distance to the nearest of them or of the scene's median depth, the larger, as its
-   least position sigma, unless the image belongs to a rival. Every other image is `no_overlap`.
+   The next set places those that hold together with it alone. The stored cameras stay. Another old
+   image that holds together with them and lies elsewhere on the map changes nothing in an update:
+   the new images win (map.md §3). A locate says how far off it is (`Fit.contested_m`): by that
+   distance, when more than 10 % of its distance to the nearest of them or of the scene's median
+   depth, the larger, as its least position sigma, unless the image belongs to a rival. Every other
+   image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 

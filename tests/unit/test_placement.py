@@ -35,12 +35,11 @@ def test_natural_order() -> None:
         == ["a", "f1b", "f02", "f2", "f10"]
 
 
-def test_choose_takes_each_images_best_in_turn_then_the_last_placed() -> None:
+def test_choose_takes_each_images_best_in_turn() -> None:
     votes = [{"a": 90, "b": 80}, {"a": 50, "c": 20}]
-    placed = ["a", "b", "c", "d", "e"]
-    assert set(at.choose(votes, placed, 2)) == {"a", "b"}
-    assert set(at.choose(votes, placed, 4)) == {"a", "b", "c", "e"}
-    assert at.choose([{}], [], 4) == []
+    assert at.choose(votes, 2) == ["a", "b"]
+    assert at.choose(votes, 4) == ["a", "b", "c"]
+    assert at.choose([{}], 4) == []
 
 
 def test_images_hold_together_when_the_passes_agree() -> None:

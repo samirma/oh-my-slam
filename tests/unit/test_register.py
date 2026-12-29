@@ -372,9 +372,28 @@ def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
                          for i in asked])
 
     monkeypatch.setattr(reg.at, "ties", tied)
-    monkeypatch.setattr(reg.at, "choose", lambda votes, names, n: names)
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: held)
     got = reg.register(fm, new, model).placed
     assert [got[p.name].reason for p in new] == [None] * 3
+
+
+def test_the_images_that_go_along_show_the_place(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Those the new one matches, then those these match, no other; the last ones without any."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 6), model))
+    held = fm.keyframes
+    [new] = turn(model, tmp_path, 1, start=6)
+    at = {id(new.feats): 6, **{id(fm.feats_of(k)): i for i, k in enumerate(held)}}
+
+    def along(like: set[frozenset[int]]) -> list[str]:
+        monkeypatch.setattr(reg, "verified", lambda a, Ka, b, Kb: 20 * (
+            frozenset({at[id(a)], at[id(b)]}) in like))
+        return [k.name for k in reg._along(fm, held, [new], model)]
+
+    assert along({frozenset({6, 1}), frozenset({1, 3}), frozenset({3, 4})}) == ["a1", "a3"]
+    assert along({frozenset({6, i}) for i in range(5)}) == ["a0", "a1", "a2", "a3"]
+    assert along(set()) == ["a5", "a4", "a3", "a2"]
 
 
 def test_images_that_match_hold_together_where_the_passes_nearly_agree(
