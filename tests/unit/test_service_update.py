@@ -310,6 +310,22 @@ def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.Mo
     assert robot.http.get("/api/maps/m").status_code == 404
 
 
+def test_a_job_shows_its_end_once_it_is_complete(robot: Robot, monkeypatch: pytest.MonkeyPatch
+                                                 ) -> None:
+    seen = []
+    commit = robot.store.commit
+
+    def committed(*a: Any, **k: Any) -> Any:
+        out = commit(*a, **k)
+        [job] = robot.get("/api/jobs", "Jobs")["jobs"]
+        seen.append(job["state"])
+        return out
+
+    monkeypatch.setattr(robot.store, "commit", committed)
+    assert robot.update(robot.turn(3), cameras={"cam": CAM})["state"] == "committed"
+    assert seen == ["registering"]
+
+
 def test_a_cancel_ends_a_job_whose_heights_failed(robot: Robot, monkeypatch: pytest.MonkeyPatch
                                                    ) -> None:
     """The heights are the first thing asked of the models while the points are fused."""

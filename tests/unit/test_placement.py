@@ -99,10 +99,24 @@ def test_an_old_image_that_lies_elsewhere_contests_the_place(moved_m: float, con
     turned = at.fits(views, olds(4, {3: off @ pose(30, 0, 0)}), at.ties(views))[0]
     assert turned.contradicted and not turned.contested_m  # it is no witness of the place
     fits = at.fits(views, olds(4, {3: off}), at.ties(views))
-    assert not fits[0].contradicted and (fits[0].contested_m > 0) is contested
+    assert not fits[0].contradicted and bool(fits[0].contested_m) is contested
     tied = at.ties(views)
     tied[3] = tied[:, 3] = False  # it holds together with none
     assert not at.fits(views, olds(4, {3: off}), tied)[0].contested_m
+
+
+def test_an_old_image_far_from_the_others_may_lie_farther_off() -> None:
+    far = POSES[3].copy()
+    far[1, 3] += 20.0
+    views = [view(T) for T in [*POSES[:3], far]]
+    tied = np.ones((4, 4), bool) & ~np.eye(4, dtype=bool)
+    for moved_m, contested in ((0.9, False), (3.0, True)):
+        off = far.copy()
+        off[1, 3] += moved_m
+        old = olds(4, {3: off})
+        old[3].depth = old[3].depth * 1.3  # its size disagrees in any case
+        fit = at.fits(views, old, tied)[0]
+        assert fit.old == [0, 1, 2] and bool(fit.contested_m) is contested, moved_m
 
 
 def test_one_agreeing_old_image_is_not_enough_unless_the_map_has_one() -> None:

@@ -89,8 +89,8 @@ class Old:
 class Fit:
     """One way the answer lies on the map: the old images that agree on it (indices), those of
     the new ones it places, the sigmas of these, the new ones that hold together with an old
-    image which says they are turned otherwise, and how far elsewhere on the map an old image lies
-    that holds together with these (0: none does; else the answer is stretched, or the map is)."""
+    image which says they are turned otherwise, and by how much each old image that holds together
+    with these lies elsewhere on the map (the answer is then stretched, or the map is)."""
 
     onto: Similarity
     old: list[int]
@@ -99,7 +99,7 @@ class Fit:
     sigma_rot_deg: float
     contradicted: set[int]
     spread_m: float  # how far these old images disagree on where they are
-    contested_m: float
+    contested_m: dict[int, float]
 
 
 def turn_deg(R: Array) -> float:
@@ -223,11 +223,10 @@ def _fit(views: Sequence[View], old: Sequence[Old], tied: NDArray[np.bool_], bes
     base = sigma_m(views, size)
     new = joined(tied, best, range(len(old), len(views))) - set(best)
     other = [p for p in single if turn_deg(single[p].R.T @ R) > CONTRADICT_DEG]
-    contested_m = max(
-        (far for p in joined(tied, best, range(len(views))) - {*best, *other} if p < len(old)
-         and (far := apart(onto.pose(views[p].T), old[p].T)[0]) > AGREE_SHIFT * max(
-             size * scene_depth(views), min(apart(old[p].T, old[q].T)[0] for q in best))),
-        default=0.0)
+    contested_m = {
+        p: far for p in joined(tied, best, range(len(views))) - {*best, *other} if p < len(old)
+        and (far := apart(onto.pose(views[p].T), old[p].T)[0]) > AGREE_SHIFT * max(
+            size * scene_depth(views), min(apart(old[p].T, old[q].T)[0] for q in best))}
     return Fit(onto, best, new, max(math.hypot(base, spread[0]), own[0]),
                max(math.hypot(SIGMA_DEG, spread[1]), own[1]),
                {q for q in new if tied[q, other].any()}, float(spread[0]), contested_m)

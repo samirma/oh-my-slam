@@ -334,7 +334,7 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    distance to the nearest of them or of the scene's median depth, the larger. The answer is then
    stretched, or the map is; LoopMap once shortened a straight drive by a quarter, and two updates
    went in up to 0.63 m off. A locate answers all the same, with that distance as its least
-   position sigma. Every other image is `no_overlap`.
+   position sigma unless the image belongs to a rival. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
@@ -379,8 +379,10 @@ the update is.
 **Duplicates** (`register._shown`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
 by more than 15 grey levels in at most 0.1 % of the pixels. Photos of a camera standing still differ
-by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more. Where the later
-in name order was placed by an earlier call, the update is placed again without it.
+by up to 10 levels; a changed patch of 25 x 25 pixels of 640 x 480 gives 20 or more. Of two
+frames of one job the later in name order is the duplicate, whatever call placed it, and what only it
+held is not on the map (`_Links.settle`). Where the earlier one is on the map by the later alone, the
+earlier is the duplicate: else neither could be.
 
 **Fusion range** (`FusedMap`, `fusion_range_m`). A frame's depth is LoopMap's from the call that placed
 it. It is fused up to 2.5 times its median depth, at least 6 m and at most 30 m: LoopMap's depth does

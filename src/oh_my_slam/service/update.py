@@ -205,7 +205,7 @@ class Updater:
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
             tm["total"] = round(time.perf_counter() - t0, 3)
-        job.state = state  # the last: who sees the end sees all of the job
+        job.state = state  # the last: the job is complete by then
         if state != "failed":  # what a prediction adds up (``Timings.predict_phases``)
             self.timings.add("job_overhead", max(tm["total"] - sum(
                 tm.get(k, 0.0) for k in ("checks", "register", "fusion", "commit")), 0.0))

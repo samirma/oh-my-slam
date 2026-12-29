@@ -340,57 +340,66 @@ def test_nothing_is_placed_where_the_map_contradicts_the_answer(model: Model, tm
     assert reg.register(fm, new, model).placed["a4"].reason == "no_overlap"
     there = reg.locate(fm, new[0], model)
     assert there is not None and there.sigma_pos_m == pytest.approx(1.0, abs=0.05)
+    # an image that belongs to another place gives a rival, not a sigma
+    far = turn(model, tmp_path, 2, start=5)
+    fm.keyframes[2].T[:3, 3] += [0.0, 1.0, 0.0]
+    two = reg.locate(fm, far[0], model)
+    assert two is not None and two.sigma_pos_m < 0.1 and len(two.rivals) == 1
+    fm.keyframes[2].T[:3, 3] -= [0.0, 1.0, 0.0]
     # one the map says is turned otherwise is said to be, whatever else the map contradicts
     fm.keyframes[2].T[:3, :3] = fm.keyframes[2].T[:3, :3] @ cv2.Rodrigues(
         np.array([0.0, 0.4, 0.0]))[0]
     assert reg.register(fm, new, model).contradicted
 
 
-@pytest.mark.parametrize("ties", [
-    [(0, 2), (0, 3), (0, 4), (1, 4)],  # a1 through a4
-    [(0, 1), (0, 2), (0, 3), (3, 4)]])  # a4 through a3, a duplicate
-def test_of_equal_images_the_first_in_name_order_stays(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-        ties: list[tuple[int, int]]) -> None:
-    photos = turn(model, tmp_path, 5)
-    same = model.poses[photos[1].path]
-    photos[2], photos[3] = (photo(model, tmp_path, n, same) for n in ("a2", "a3"))
-    known = {p.path.name: i for i, p in enumerate(photos)}
+def tie(monkeypatch: pytest.MonkeyPatch, model: Model, photos: list[reg.Photo],
+        *calls: list[tuple[int, int]]) -> None:
+    """Which images hold together, by their places in ``photos``, call by call (then as in the
+    last one)."""
+    at_ = {p.path: i for i, p in enumerate(photos)}
 
     def tied(views: list[Any]) -> NDArray[np.bool_]:
-        asked = [known[p.name] for p in model.calls[-1]]
+        asked = [at_[p] for p in model.calls[-1]]
+        ties = calls[min(len(model.calls), len(calls)) - 1]
         return np.array([[(min(i, j), max(i, j)) in ties for j in asked] for i in asked])
 
     monkeypatch.setattr(reg.at, "ties", tied)
+
+
+@pytest.mark.parametrize(("ties", "expected"), [
+    # a1, a2 and a3 show the same. The first by name stays, though it is reached last ...
+    ([(0, 2), (0, 3), (0, 4), (1, 4)], [None, None, "a1", "a1", None]),
+    # ... and a duplicate holds nothing ...
+    ([(0, 1), (0, 2), (0, 3), (3, 4)], [None, None, "a1", "a1", "no_overlap"]),
+    # ... but one that is on the map only by its equal is the duplicate itself
+    ([(0, 3), (1, 3), (3, 4)], [None, "a3", "no_overlap", None, None]),
+    ([(0, 3), (1, 2), (1, 3), (3, 4)], [None, "a3", "no_overlap", None, None])])
+def test_which_of_equal_images_is_the_duplicate(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        ties: list[tuple[int, int]], expected: list[str | None]) -> None:
+    photos = turn(model, tmp_path, 5)
+    same = model.poses[photos[1].path]
+    photos[2], photos[3] = (photo(model, tmp_path, n, same) for n in ("a2", "a3"))
+    tie(monkeypatch, model, photos, ties)
     got = reg.register(FusedMap(tmp_path), photos, model).placed
-    last = None if (1, 4) in ties else "no_overlap"
-    assert [(got[f"a{i}"].reason, got[f"a{i}"].duplicate_of) for i in range(5)] == [
-        (None, None), (None, None), ("duplicate", "a1"), ("duplicate", "a1"), (last, None)]
+    assert [got[p.name].duplicate_of or got[p.name].reason for p in photos] == expected
 
 
-@pytest.mark.parametrize("again", [True, False])
-def test_the_first_in_name_order_stays_even_when_it_is_reached_last(
-        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, again: bool) -> None:
+@pytest.mark.parametrize("by_itself", [True, False])
+def test_equal_images_of_two_calls(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                   by_itself: bool) -> None:
+    """a1 and a2 show the same; the first call finds a2 and what a2 alone holds, a4."""
     photos = turn(model, tmp_path, 6)
     photos[2] = photo(model, tmp_path, "a2", model.poses[photos[1].path])
-    name = {p.path: p.name for p in photos}
     monkeypatch.setattr(reg, "MAX_IMAGES", 5)
     monkeypatch.setattr(reg, "OLD_MAX", 4)
-
-    def tied(views: list[Any]) -> NDArray[np.bool_]:
-        asked = [name[p] for p in model.calls[-1]]
-        # a1 holds together with none in the first call, nor in the one without a2 (the fourth:
-        # a5 and then a1 are asked about by themselves) unless ``again``
-        lone = len(model.calls) == 1 or (len(model.calls) == 4 and not again)
-        return np.array([[i != j and not (lone and "a1" in (i, j)) for j in asked]
-                         for i in asked])
-
-    monkeypatch.setattr(reg.at, "ties", tied)
+    first = [(0, 2), (0, 3), (2, 3), (2, 4), (0, 5), (3, 5)]
+    tie(monkeypatch, model, photos, first, [*first, (1, 2), *([(1, 3)] if by_itself else [])])
     got = reg.register(FusedMap(tmp_path), photos, model).placed
-    assert len(model.calls) == 4
-    assert all(got[n].keyframe is not None for n in ("a0", "a3", "a4", "a5"))
-    assert [(got[n].reason, got[n].duplicate_of) for n in ("a1", "a2")] == (
-        [(None, None), ("duplicate", "a1")] if again else [("no_overlap", None)] * 2)
+    assert len(model.calls) == 3
+    assert [got[p.name].duplicate_of or got[p.name].reason for p in photos] == (
+        [None, None, "a1", None, "no_overlap", None] if by_itself
+        else [None, "a2", None, None, None, None])
 
 
 def test_an_image_like_one_that_is_not_placed_is_no_duplicate(
@@ -399,13 +408,7 @@ def test_an_image_like_one_that_is_not_placed_is_no_duplicate(
     photos = turn(model, tmp_path, 3)
     photos.append(photo(model, tmp_path, "a3", model.poses[photos[2].path]))
     model.depth[photos[1].path] = model.depth[photos[1].path] * 0.01
-    known = {p.path: i for i, p in enumerate(photos)}
-
-    def tied(views: list[Any]) -> NDArray[np.bool_]:
-        asked = [known[p] for p in model.calls[-1]]
-        return np.array([[abs(i - j) == 1 for j in asked] for i in asked])
-
-    monkeypatch.setattr(reg.at, "ties", tied)
+    tie(monkeypatch, model, photos, [(0, 1), (1, 2), (2, 3)])
     monkeypatch.setattr(reg, "CONFIRMED_BY", 3)
     got = reg.register(FusedMap(tmp_path), photos, model).placed
     assert [got[f"a{i}"].reason for i in range(4)] == [
