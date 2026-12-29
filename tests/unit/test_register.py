@@ -561,10 +561,11 @@ def test_an_image_with_few_features_is_held_by_what_it_matches(
 
 
 @pytest.mark.parametrize(("moved_m", "turned_deg", "reason"), [
-    (0.01, 1.0, "duplicate"), (0.05, 0.0, None), (0.0, 3.0, None)])
+    (0.01, 1.0, "duplicate"), (0.05, 0.0, None), (0.0, 3.0, "no_overlap")])
 def test_a_duplicate_stands_in_the_same_place(model: Model, tmp_path: Path, moved_m: float,
                                               turned_deg: float, reason: str | None) -> None:
-    """api.md §4: the same picture from elsewhere (rooms alike) is none."""
+    """api.md §4: the same picture from elsewhere (rooms alike) is none; turned so far, what it
+    shows is not where the answer puts it."""
     fm = FusedMap(tmp_path)
     add(fm, reg.register(fm, turn(model, tmp_path, 3, height=0.5, sigma=0.01), model))
     again = photo(model, tmp_path, "b", model.poses[tmp_path / "a1.jpg"])
@@ -573,6 +574,20 @@ def test_a_duplicate_stands_in_the_same_place(model: Model, tmp_path: Path, move
     T[:3, :3] = T[:3, :3] @ cv2.Rodrigues(np.array([0.0, np.radians(turned_deg), 0.0]))[0]
     model.poses[again.path] = T
     assert reg.register(fm, [again], model).placed["b"].reason == reason
+
+
+def test_an_image_that_shows_nothing_of_the_map_has_no_place(model: Model, tmp_path: Path
+                                                             ) -> None:
+    """map.md §1: though the model's passes agree on it. One that holds together with a new image
+    that does show something has one."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
+    other = photo(model, tmp_path, "b", base_pose(200.0, 0.3, 0.0, height=0.5))
+    model.poses[other.path] = base_pose(110.0, 0.3, 0.0, height=0.5)
+    assert reg.register(fm, [other], model).placed["b"].reason == "no_overlap"
+    assert reg.locate(fm, other, model) is None
+    got = reg.register(fm, [other, *turn(model, tmp_path, 1, 3)], model)
+    assert got.placed["a3"].reason is None and got.placed["b"].reason is None
 
 
 def test_another_camera_in_the_same_place_is_no_duplicate(model: Model, tmp_path: Path) -> None:

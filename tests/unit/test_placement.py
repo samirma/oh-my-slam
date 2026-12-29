@@ -126,6 +126,22 @@ def test_the_metres_do_not_depend_on_which_of_two_places_is_the_newer() -> None:
     assert all(np.allclose(got[0][n], got[1][n]) for n in (2, 3))
 
 
+def test_matches_meet_where_the_answer_puts_them() -> None:
+    a = at.View(np.eye(4), np.eye(4), np.full((10, 20), 2.0, np.float32),
+                np.array([[20.0, 0, 10], [0, 20.0, 5], [0, 0, 1]]))
+    T = np.eye(4)
+    T[0, 3] = 0.2
+    b = at.View(T, T, a.depth, a.K)
+    seen = np.array([[0.0, 0.0], [0.2, 0.1], [0.2, 0.1], [-0.2, 0.1], [9.0, 9.0]])
+    there = seen - [0.1, 0.0]
+    assert at.meeting(a, b, seen, there) == 4  # two are one
+    there[0, 1] += 0.03
+    assert at.meeting(a, b, seen, there) == 3
+    blind = at.View(T, T, np.zeros_like(a.depth), a.K)
+    behind = at.View(T, np.diag([-1.0, 1, -1, 1]), a.depth, a.K)
+    assert at.meeting(a, blind, seen, there) == at.meeting(a, behind, seen, there) == 0
+
+
 def test_two_places_that_fit_are_two_fits() -> None:
     there = {i: POSES[i] + np.array([[0, 0, 0, 5.0]] + [[0] * 4] * 3) for i in (3, 4)}
     views = [view(T) for T in POSES[:6]]

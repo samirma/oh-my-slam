@@ -30,7 +30,7 @@ from oh_my_slam.mapping.floor import (
     own_floor,
 )
 from oh_my_slam.mapping.fused_map import FusedMap, Keyframe
-from oh_my_slam.mapping.matching import MIN_MATCHES, Features, shows_same, verified
+from oh_my_slam.mapping.matching import MIN_MATCHES, Features, matches, shows_same, verified
 from oh_my_slam.reconstruction.multiview import MAX_IMAGES, Answer
 
 Array = NDArray[np.float64]
@@ -38,6 +38,7 @@ Array = NDArray[np.float64]
 OLD_MIN, OLD_MAX = 4, 8  # old images that go along: as many as new ones, within these
 MATCH_THREADS = 8  # old images matched at once (OpenCV and numpy release the GIL)
 FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 or more 1.6 deg
+MEETING = 3  # matches that lie where the answer puts them: chance gave 1 at most (README)
 CONFIRMED_BY = 2  # an image that holds together with this many others is never ``too_close``
 DUPLICATE_M, DUPLICATE_DEG = 0.02, 2.0  # api.md §4
 HEIGHTS_SIGMA_REL = 0.03  # of a map's metres from camera heights, at least (README "Scale")
@@ -187,6 +188,28 @@ def _fits(fm: FusedMap, call: _Call, photos: Sequence[Photo]) -> list[at.Fit]:
     old = [at.Old(k.T, fm.depth_of(k), k.sigma_pos_m, k.sigma_rot_deg, turn[k.name])
            for k in call.old]
     return at.fits(call.views, old, call.tied)
+
+
+def _shown(fm: FusedMap, call: _Call, new: set[int]) -> set[int]:
+    """Those of the ``new`` images of a call that show something of an old one, by themselves or
+    through others of them that they hold together with: the model's two passes can agree on images
+    that show nothing in common, and then the place is wrong."""
+
+    def meets(i: int, o: int) -> bool:
+        p, k = call.new[i - len(call.old)], call.old[o]
+        old = fm.feats_of(k)
+        a, b = matches(p.feats, old)
+        return at.meeting(call.views[i], call.views[o], p.K.rays(p.feats.at[a]),
+                          k.K.rays(old.at[b])) >= MEETING
+
+    out: set[int] = set()
+    left = set(new)
+    while left:
+        group = at.joined(call.tied, [min(left)], left)
+        left -= group
+        if any(meets(i, o) for o in range(len(call.old)) for i in sorted(group)):
+            out |= group
+    return out
 
 
 def _keyframe(call: _Call, i: int, onto: at.Similarity, sigma_pos_m: float, sigma_rot_deg: float,
@@ -422,9 +445,10 @@ def _add(fm: FusedMap, call: _Call, photos: Sequence[Photo], links: _Links, out:
     n = len(call.old)
     done: set[int] = set()
     for fit in _fits(fm, call, photos):
+        new = _shown(fm, call, fit.new - done)
         links.put(call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                                      fit.spread_m) for j in fit.new - done}, set(fit.old), out)
-        done |= fit.new
+                                      fit.spread_m) for j in new}, set(fit.old), out)
+        done |= new
 
 
 def _equal(fm: FusedMap, k: Keyframe, o: Keyframe) -> bool:
@@ -474,7 +498,7 @@ def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
     fits = [f for f in _fits(fm, call, []) if n in f.reach]  # none that ties to it is left out
-    if not fits:
+    if not fits or not _shown(fm, call, {n}):
         return None
     best = max(len(f.old) for f in fits)
     places = []

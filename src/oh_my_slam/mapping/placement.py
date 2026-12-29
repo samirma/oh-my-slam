@@ -35,6 +35,7 @@ SHIFT = 0.02  # ... and relative position, as a share of the scene's median dept
 AGREE_DEG = 3.0  # two old images agree on how the answer lies on the map: turn, ...
 AGREE_SHIFT = 0.1  # ... position (share of the scene's depth, or of their distance), ...
 AGREE_SIZE = 0.1  # ... size (ln)
+MEET = 0.02  # a match lies where the answer puts it, within this share of the focal length
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -158,6 +159,22 @@ def ties(views: Sequence[View], turn: float = TURN_DEG, shift: float = SHIFT
         out[p, q] = out[q, p] = turn_deg(moved[0][0][:3, :3].T @ moved[0][1][:3, :3]) <= turn \
             and all(np.linalg.norm(x[:3, 3] - y[:3, 3]) <= shift * depth for x, y in moved)
     return out
+
+
+def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
+    """How many matches of two images (their rays, ``Intrinsics.rays``) the answer explains: each
+    point, at its depth, is seen from the other image where its partner is (``MEET``)."""
+    ok = np.ones(len(rays_a), bool)
+    for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
+        h, width = v.depth.shape
+        cols, rows = (seen * v.K[[0, 1], [0, 1]] + v.K[:2, 2]).astype(int).T
+        z = v.depth[rows.clip(0, h - 1), cols.clip(0, width - 1)]
+        T = np.linalg.inv(w.T) @ v.T
+        x = (np.column_stack([seen, np.ones(len(seen))]) * z[:, None]) @ T[:3, :3].T + T[:3, 3]
+        front = (z > 0) & (x[:, 2] > 0)
+        at = x[:, :2] / np.where(front, x[:, 2], 1.0)[:, None]
+        ok &= front & (np.linalg.norm(at - there, axis=1) < MEET)
+    return len(np.unique(rays_a[ok].round(3), axis=0))
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:

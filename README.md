@@ -334,8 +334,11 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    The next set places those that hold together with it alone. Single old images come last, the
    newest first (map.md §3). The images of the same update that an earlier call placed count as the
    newest, in request order. An answer has one unit: its metres are the median of those that the old
-   images give within 10 % of the first set's. The stored cameras stay. Every other image is
-   `no_overlap`.
+   images give within 10 % of the first set's. The stored cameras stay. Of the new images that hold
+   together, one at least must show something of an old one (`_shown`): 3 SIFT matches that lie
+   where LoopMap's answer puts them, within 2 % of the focal length. LoopMap's passes can agree on
+   images with nothing in common, and most of those places were metres off; chance gave 1 such match
+   at most in 7281 pairs. Every other image is `no_overlap`.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
 
