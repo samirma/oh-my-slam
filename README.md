@@ -1733,6 +1733,10 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   into 3.1 m, and two updates went in up to 0.63 m off. Images that show almost nothing
   are not asked about (`Photo.can_match`), but nothing tells such an answer from a right one, and new
   images win over old ones.
+* **Cameras too near each other** (*How images are placed*, step 2) are corrected call by call, and
+  only where 3 pairs of images tell. A first update of 1 or 2 images is not, and the later images
+  then disagree with it. Right images that share details only with two wrong ones are moved with
+  them: in 1 of 253 made-up scenes with a misplaced group of 2 or 3 by more than 3 sigma.
 * **An earlier image as the duplicate of a later one**, where it is on the map by that one alone, and
   in rare cases of several equal images that depend on each other (*Duplicates*).
 * **No `quality` in a job cancelled early in its fusion**: it ends within a second, and the comparison
