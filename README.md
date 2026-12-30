@@ -327,10 +327,10 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    with their depths, how far apart the cameras are (`travel`, asked of pairs that are 0.1 of the
    depth apart or more, and not counted where they point another way). When all pairs say more than
    15 % more than the answer, and 3 pairs or more, not all of one image, are 0.4 of the depth apart,
-   its positions are scaled by what these say (`stretch`, their median). Pairs of right answers say
-   up to 6 % more or less, those of a camera that looks straight down at a table from 0.4 m 50 %
-   more at least. Pairs that say less are not followed: a repeated pattern says that. This adds up
-   to 4 s to a call of 32 images.
+   its positions are scaled by what these say (`stretch`, their median). Pairs that far apart say up
+   to 12 % more in right answers, those of a camera that looks straight down at a table from 0.4 m
+   50 % more at least. Pairs that say less are not followed: a repeated pattern says that. It was
+   measured on one recording that needs it. It adds up to 4 s to a call of 32 images.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
    their relative pose (0.5°, and 2 % of the scene's median depth), or nearly do (3°, 10 %) and the
    two share 15 verified matches. A pair with an image of few features needs the matches in any
