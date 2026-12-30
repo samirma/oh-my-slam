@@ -1451,7 +1451,7 @@ only, **the outputs (poses, depth, so the maps built with it) included**.
   `TIMEOUT_S`) ends the process, and a new one loads at once; a cancel is answered in 0.04 s. A
   server that is killed leaves the process only until the call in hand is done.
 * *Times* (M3 Pro, 2026-12-28): 1 image about 2.2 s, 2 images 2.4 s, 5 images 4.7-5.0 s, 6 images
-  5.7 s, 20 images 12.2 s.
+  5.7 s, 20 images 12.2-14.7 s, 32 images 33 s.
 * *Turns* (`server/turns.py`). The process is suspended while an interactive request needs the
   device: at most 4 s at a time (`PAUSE_MAX_S`), then it runs for 0.5 s (`RUN_MIN_S`). It waits for
   the device after each attention and linear layer (`run_loopmap.short_queue`; the answer is the
@@ -1556,8 +1556,8 @@ commit and with nothing else.
     once the registered cameras span 0.5 m (evaluation.md). An episode that never spans it (one
     image, only turns on the spot) does not measure them.
   * The missed targets are listed in *Known limitations*. None is lowered. The replay of the robot's
-    episodes has not run with LoopMap yet, so whether the other targets of the map (`grid.*`,
-    `passages.*`, `objects.*`, `scale.*`, `locate.*`) are met is not known.
+    episodes has not run with LoopMap yet, so whether the targets that need the
+    simulator's truth (`grid.*`, `passages.*`, `objects.*`, `scale.*`, `locate.*`) are met is not known.
 * **Machines.** Both evaluators take `--machine NAME`: `serving` (the default) is the serving
   machine where targets are measured (high_level_spec.md §10); any other name (an M4 Max, a CUDA
   host) labels the result (`machine` in the result, and the summary's first line) as reported
@@ -1664,21 +1664,26 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 
 ## Known limitations
 
-* **Not measured yet with LoopMap**: the example maps against their photos and the replay of the
-  robot's episodes (*The evaluators*).
+* **Not measured yet with LoopMap**: the replay of the robot's episodes (*The evaluators*).
 * **Ceilings.** The 3-D view opens at full height, so from above the ceiling hides the rooms; the
   console's *Clip* slider takes it off.
-* **Targets that are missed** (`examples/targets.json`; M3 Pro, 2026-12-28):
+* **Targets that are missed** (`examples/targets.json`; M3 Pro, 2026-12-30, with the example maps):
 
   | Target | Asked | Measured |
   | --- | --- | --- |
-  | `locate.latency_idle` | ≤ 2.0 s | 4.2-4.7 s |
-  | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s (14.6 s behind a call of 20 images); a dry run of 5 images 11.5 s alone |
-  | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 4.2-4.7 s |
+  | `locate.latency_idle` | ≤ 2.0 s | 4.9 s |
+  | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s beside an update of up to 12 images, 35 s beside one of 40, 2.7 × idle; a dry run of 5 images 11.5 s alone |
+  | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 4.9 s |
+  | `reads.latency` | ≤ 0.5 s | 1.6 s |
+  | `jobs.eta_accuracy` | ≥ 80 % | 37 % |
+  | `grid.camera_cells_free` | 100 % | 9.7 % |
+  | `objects.centre_error` | ≤ 0.10 m | 0.13 m |
+  | `objects.label_agreement` | ≥ 95 % | 77 % |
   | `update.sigma_containment` | ≥ 99 % | 96.5-99.3 % |
   | `gate.warping_rejected` | 1.0 | not met: a warping update goes in as the newest state (*The evaluators*) |
 
-  A locate is that slow because it waits for LoopMap: its own call, and under load the update's call in hand. Nothing works around it.
+  A locate is that slow because it waits for LoopMap: its own call, and under load the
+  update's call in hand, which takes 33 s (47 s at worst) with 32 images. Nothing works around it.
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.

@@ -240,6 +240,19 @@ def test_a_slope_is_not_taken_for_level() -> None:
     assert np.allclose(got.up, lean, atol=1e-6)
 
 
+def test_the_surfaces_count_more_where_the_images_disagree_on_up() -> None:
+    """Images that look straight down at a table: the up directions they show are far off, each
+    another way."""
+    T = [pose(20.0 * i, 0.1 * i, 0.05 * i, z=0.4, tilt_deg=85) for i in range(5)]
+    wrong = [np.array([math.sin(a), 0.7 * (i % 2), math.cos(a)])
+             for i, a in enumerate(np.radians([85, 35, 60, -40, -30]))]
+    ups = [t[:3, :3].T @ (w / np.linalg.norm(w)) for t, w in zip(T, wrong, strict=True)]
+    assert at.mean_up([w / np.linalg.norm(w) for w in wrong])[2] < math.cos(math.radians(26))
+    got = at.level([floor_view(t) for t in T], ups, [0.4] * 5, UNIT)
+    assert got.up @ [0, 0, 1] > 0.9999
+    assert got.size == pytest.approx(UNIT, rel=0.02) and got.shown == (0, 1, 2, 3, 4)
+
+
 def test_a_floor_lies_below_every_camera() -> None:
     """A table top is most of what the high camera shows, and its height fits it as well as the
     floor: only the other camera, which stands lower than the top, tells the two apart."""

@@ -44,7 +44,8 @@ SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
 LEVEL_COS = (0.9, 0.96, 0.985)  # surfaces that face up, sought ever closer to the up direction
 LEVEL_POINTS = 200
-LEVEL_TILT_DEG = 10.0  # how far the level surfaces may lie from the up the images show
+LEVEL_TILT_DEG = 10.0, 45.0  # how far the level surfaces may lie from the up the images show:
+#   as far as these disagree, within these bounds (past the last a wall is as near as the floor)
 LEVEL_M = 0.02  # points this near a level belong to it
 LEVEL_CAMERAS = 0.06  # the cameras' sizes over one level: their median deviation at most (ln)
 LEVEL_SHOWN = 0.02  # an image shows the floor with this share of its points on it
@@ -325,19 +326,23 @@ def level(views: Sequence[View], ups: Sequence[Array], heights: Sequence[float |
           own: float) -> Level:
     """The level of an answer: ``ups`` are the up directions its images show, in their cameras,
     ``heights`` the camera heights sent, ``own`` the answer's unit as the monocular model sees it.
-    The up direction is that of the level surfaces near the images' own. The floor is the level
+    The up direction is that of the level surfaces near the images' own mean, as near as these
+    agree with it: they say little of images that look straight down. The floor is the level
     below every camera above which those with a height stand at it with one size, holding the most
     points; when all have one height each level fits with a size of its own, so the points count
     the less the farther that is from ``own``. The size is the median of the images that show the
     floor, without those farther than ``AGREE_SIZE`` from what all the heights say together."""
-    seen = up = mean_up([v.T[:3, :3] @ u for v, u in zip(views, ups, strict=True)])
+    each = np.array([v.T[:3, :3] @ u for v, u in zip(views, ups, strict=True)])
+    seen = up = mean_up(list(each))
+    apart = math.degrees(math.acos(min(1.0, max(-1.0, float(np.median(each @ seen))))))
+    near = math.cos(math.radians(min(max(apart, LEVEL_TILT_DEG[0]), LEVEL_TILT_DEG[1])))
     points, facing, image = _facing_up(views)
-    for least in LEVEL_COS:
+    for least in (min(LEVEL_COS[0], near), *LEVEL_COS[1:]):
         flat = facing @ up > least
         if flat.sum() < LEVEL_POINTS:
             break
         up = mean_up([np.median(facing[flat], axis=0)])
-    if float(up @ seen) < math.cos(math.radians(LEVEL_TILT_DEG)):
+    if float(up @ seen) < near:
         up = seen
     flat = facing @ up > LEVEL_COS[-1]
     y, image = points[flat] @ up, image[flat]
