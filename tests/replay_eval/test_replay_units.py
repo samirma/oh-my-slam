@@ -13,7 +13,7 @@ import replay_eval
 from rpl_api import ApiError, Log
 from rpl_episode import Event, load_episode
 from rpl_layout import load_layout
-from rpl_replay import JobObs, Options, Replayer
+from rpl_replay import GATE, JobObs, Options, Replayer
 
 from . import synth
 from .fake_server import Config, Fake, Sim
@@ -45,9 +45,7 @@ def ep(tmp_path: Path) -> Any:
 
 
 def replayer(ep: Any, handler: Handler, caps: tuple[str, ...] = ("O1",), **opt: Any) -> Replayer:
-    r = Replayer(StubApi(handler), ep, "none", list(caps), "m", Options(**opt))  # type: ignore
-    r.anchor_run = "r1"
-    return r
+    return Replayer(StubApi(handler), ep, list(caps), "m", Options(**opt))  # type: ignore
 
 
 def test_probe_warnings(ep: Any) -> None:
@@ -119,37 +117,17 @@ def test_fallback_locates(tmp_path: Path) -> None:
     sets = [synth.SetSpec("r1", "start", [(0, 0, 0), (0.2, 0, 0), (0.4, 0, 0), (0.6, 0, 0)])]
     syn = synth.build(root, sets=sets)  # four frames: nothing held out, no locate set
     rej = syn.names["r1/start"][1]
-    cfg = Config(truth=syn.truth, metric_sim=Sim(1.0, 0.0, tuple(syn.start["r1"][:3, 3])),
+    cfg = Config(truth=syn.truth, sim=Sim(1.0, 0.0, tuple(syn.start["r1"][:3, 3])),
                  reject={rej: "blur"}, capabilities=["O1", "O2", "O4", "O5"],
                  durations=(0.0, 0.0, 0.0))
     with Fake(cfg) as fake:
         out = tmp_path / "r.json"
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
-                                 str(out), "--priors", "metric", "--no-probes"]) == 0
+                                 str(out), "--no-probes"]) == 0
     res = json.loads(out.read_text())
-    run = res["episodes"]["e041"]["runs"]["metric"]
+    run = res["episodes"]["e041"]["run"]
     assert run["locates"] == 1
     assert res["overall"]["locate.recall"]["value"] == 1.0
-
-
-def test_moved_keyframes_are_located_until_the_map_is_aligned(
-        ep: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """evaluation.md "Camera poses": located where a metric measures the map; final_reads does
-    so at the end."""
-    r = replayer(ep, lambda *a: None)
-    placed: list[str] = []
-
-    def update(event: Event, frames: Any) -> JobObs:
-        at = f"t{len(r.rec.jobs) + 1}"
-        r.rec.frames[at] = {"updated_at": at, "frames": [], "unplaced": []}
-        return JobObs(event.set_key, [], 0.0, job={"updated_at": at})
-
-    monkeypatch.setattr(r, "update", update)
-    monkeypatch.setattr(r, "final_reads", lambda: None)
-    monkeypatch.setattr(r.ledger, "place", lambda body: placed.append(body["updated_at"]))
-    r.aligned = lambda rec: len(rec.jobs) >= 2
-    r.run()
-    assert len(r.rec.jobs) > 2 and placed == ["t1", "t2"]
 
 
 def test_idle_locate_per_frame_and_first(ep: Any) -> None:
@@ -157,3 +135,61 @@ def test_idle_locate_per_frame_and_first(ep: Any) -> None:
     r.idle_locate(3.0, 3)
     r.idle_locate(0.4, 1)
     assert r.rec.idle_locate_s == [1.0, 0.4] and r.rec.first_locate_s == 1.0
+
+
+def test_accept_if_holds_only_the_thresholds_of_the_api(ep: Any) -> None:
+    """A recorded job keeps its own gate, as far as the API has its thresholds; any other update
+    sends the gate parameters (evaluation.md)."""
+    sent: list[dict[str, Any]] = []
+
+    def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
+        if route == "POST updates":
+            sent.append(kw["body"]["accept_if"])
+        raise err("map_not_found", 404)
+
+    r = replayer(ep, handler, caps=("O9",), probes=False)
+    event = ep.events[0]
+    r.update(event, ep.frames(event))
+    event.accept_if = {"max_rejected_share": 0.2, "max_prior_disagreement_deg": 5}
+    r.update(event, ep.frames(event))
+    assert sent == [GATE, {"max_rejected_share": 0.2}]
+
+
+def test_a_locate_before_any_update_is_not_sent(ep: Any) -> None:
+    f = ep.frames(ep.events[0])[0]
+    ep.events = [Event("locate", "r1/loc", [f.name])]
+    routes: list[str] = []
+
+    def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
+        routes.append(route)
+
+    assert replayer(ep, handler, caps=("O5",)).run().locates == []
+    assert routes == ["DELETE map", "DELETE map"]
+
+
+def test_a_cancel_that_does_not_end_the_job(ep: Any) -> None:
+    """A job still running a job timeout after its cancel is left."""
+    calls: list[str] = []
+
+    def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
+        calls.append(route)
+        if route == "GET map":
+            raise err("map_not_found", 404)
+        return {"job_id": "j", "state": "fusing", "updated_at": None}
+
+    r = replayer(ep, handler, probes=False, job_timeout_s=0.01, wait_s=0.0)
+    event = ep.events[0]
+    obs = r.update(event, ep.frames(event))
+    assert calls.count("DELETE job") == 1 and "GET job" in calls
+    assert obs.job["state"] == "fusing" and "timed out" in (obs.error or "")
+
+
+def test_the_footprint_grid_is_read_only_past_a_known_worktop(ep: Any) -> None:
+    def handler(method: str, path: str, route: str, kw: dict[str, Any]) -> Any:
+        return {"updated_at": "t1"}
+
+    ep.worktop_bounds = None
+    r = replayer(ep, handler, caps=("O6",))
+    r.rec.frames["t1"] = {"frames": []}
+    r.final_reads()
+    assert r.rec.grid == {"updated_at": "t1"} and r.rec.grid_footprint is None

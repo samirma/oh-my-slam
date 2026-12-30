@@ -120,3 +120,11 @@ def test_the_contracts_of_a_commit_and_of_none() -> None:
     api.odd["/objects"] = ApiError(500, "internal", "boom", False)
     with pytest.raises(ApiError, match="boom"):
         rr.content(api, "/m", {"O8"})
+
+
+def test_one_entry_for_each_image_with_a_pose_when_not_rejected() -> None:
+    placed = {"name": "a", "status": "located", "T_map_cam": []}
+    out = {"name": "b", "status": "rejected", "T_map_cam": None}
+    assert rr.one_entry_each(["a", "b"], [placed, out])
+    assert not rr.one_entry_each(["b", "a"], [placed, out])
+    assert not rr.one_entry_each(["a"], [{**placed, "T_map_cam": None}])

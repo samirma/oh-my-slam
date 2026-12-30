@@ -2,7 +2,8 @@
 build update requests.
 
 ``FakeBackend`` plays the inference server: each image's bytes name its true camera pose in a
-world frame (``truth``), its depth and its detections."""
+world frame (``truth``), its depth and its detections. Its multi-view answer has the true poses, so
+every image it was given (``add``) holds together with every other one, and no other image does."""
 
 from __future__ import annotations
 
@@ -22,13 +23,10 @@ import numpy as np
 from PIL import Image
 
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.service.backend import (
-    Cloud,
-    InternalMap,
-    Mono,
-    MvView,
-)
-from oh_my_slam.service.store import STATE, State, Store, clone_tree
+from oh_my_slam.mapping.placement import natural_key
+from oh_my_slam.reconstruction.multiview import Answer
+from oh_my_slam.service.backend import Cloud, InternalMap, Mono
+from oh_my_slam.service.store import State, Store, clone_tree
 
 
 def state(store: Store, name: str = "m") -> State:
@@ -52,18 +50,6 @@ def recommit(store: Store, name: str, change: Callable[[dict[str, Any]], Any],
         change(rec)
         masks = {c: (d, now.mask(c) or b"") for c, d in rec["masks"].items()}
         return store.commit(to or name, rec, mapper, now.objects(), rec["cameras"], masks)
-
-
-def rewrite(service: Any, name: str, change: Callable[[dict[str, Any]], Any]) -> Path:
-    """The map's state's record changed on disk, as an earlier release stored it, and read again
-    as after a restart; the file."""
-    path = state(service.store, name).dir / STATE
-    rec = json.loads(path.read_text())
-    change(rec)
-    path.write_text(json.dumps(rec))
-    with service.derived._lock:
-        service.derived._states.clear()
-    return path
 
 
 def commit(store: Store, name: str, rec: dict[str, Any], cameras: dict[str, Any] | None = None,
@@ -90,44 +76,57 @@ def textured(seed: int, w: int = 320, h: int = 240) -> bytes:
 
 
 def sparse(seed: int, w: int = 320, h: int = 240) -> bytes:
-    """A sharp JPEG with few features (a few dozen), which no other seed's image matches."""
+    """A sharp JPEG with few features (a hundred or two), which no other seed's image matches."""
     rng = np.random.default_rng(seed)
     img = np.full((h, w, 3), 128, np.uint8)
-    for _ in range(18):
+    for _ in range(60):
         x, y = (int(v) for v in rng.integers(10, [w - 40, h - 40]))
         a, b = (int(v) for v in rng.integers(12, 34, 2))
         cv2.rectangle(img, (x, y), (x + a, y + b), tuple(int(c) for c in rng.integers(0, 255, 3)), -1)
     return cv2.imencode(".jpg", img)[1].tobytes()
 
 
-def placed_at_priors(monkeypatch: Any) -> None:
-    """The engine registers every frame at its metric prior: its images are not looked at
-    (tests of what the service derives from a map, on images that show nothing of the scene)."""
-    from oh_my_slam.mapping.anchored import AnchoredMap, Placement
-
-    real = AnchoredMap._place_images
-
-    def place(self: Any, f: Any, feats: Any, cands: Any, pred: Any, ln: Any) -> Placement:
-        if pred is None:  # no prior: the engine's own
-            return real(self, f, feats, cands, pred, ln)
-        T, sp, sr = pred
-        depth, K, *_ = f.mono()
-        v, u = (a.ravel() for a in np.mgrid[8:K.height:24, 8:K.width:24])
-        z = depth[v, u].astype(np.float64)
-        ok = z > 0
-        cam = np.column_stack([(u - K.cx) / K.fx * z, (v - K.cy) / K.fy * z, z])[ok]
-        uv = np.column_stack([u, v])[ok] * [f.K.width / K.width, f.K.height / K.height]
-        return Placement(f.name, "registered", None, T, sp, sr, 100, "pnp", (0.0, 0.0),
-                         align_T=T, image_sigmas=(sp, sr), prior_ref=T, has_prior=True,
-                         lifted=(cam @ T[:3, :3].T + T[:3, 3], uv.astype(np.float64)))
-
-    monkeypatch.setattr(AnchoredMap, "_place_images", place)
-
-
 def plain(w: int = 320, h: int = 240) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (w, h), (200, 198, 190)).save(buf, format="JPEG", quality=95)
     return buf.getvalue()
+
+
+def listed_objects(monkeypatch: Any, backend: FakeBackend) -> None:
+    """Every commit lists ``backend.objects``: the images show none to detect."""
+    from oh_my_slam.mapping.map_objects import ObjectMap
+
+    def records(self: ObjectMap) -> dict[str, Any]:
+        return {"surfaces": [], "objects": [
+            {"id": o["id"], "label": o["label"], "detected_as": [], "score": o.get("score", 0.8),
+             "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
+             "extent_seen": {a: "full" for a in "xyz"}, "mean_rgb": [200, 40, 40],
+             "detection_votes": o.get("votes", []), "state": "confirmed", "moved_from_m": None,
+             "supported_by": None, "inside_of": None, "seen_from": []}
+            for o in backend.objects]}
+
+    monkeypatch.setattr(ObjectMap, "records", records)
+
+
+def placed_at_truth(monkeypatch: Any, backend: FakeBackend) -> None:
+    """A map's frame is that of the poses ``FakeBackend.add`` was given, for the tests of what the
+    service does with a map: its first image stands where they say, and the others with it. Of
+    ``backend`` alone: the services of several fixtures live side by side."""
+    from oh_my_slam.service import update
+
+    real = update.register
+
+    def register(fm: Any, photos: Any, models: Any) -> Any:
+        out = real(fm, photos, models)
+        placed = [p.keyframe for p in out.placed.values() if p.keyframe is not None]
+        if not fm.keyframes and placed and models.backend is backend:
+            first = min(placed, key=lambda k: natural_key(k.name))
+            onto = backend.truth[backend.known(first.path) or ""] @ np.linalg.inv(first.T)
+            for k in placed:
+                k.T = onto @ k.T
+        return out
+
+    monkeypatch.setattr(update, "register", register)
 
 
 def _thumb(image: bytes) -> np.ndarray:
@@ -165,27 +164,21 @@ class FakeBackend:
     ready: bool = True
     mono_depth: dict[str, np.ndarray] = field(default_factory=dict)  # sha -> true z-depth
     mono_scale: float = 1.0
-    descriptors: dict[str, np.ndarray] = field(default_factory=dict)
     infers: list[tuple[str, bool]] = field(default_factory=list)
     infer_ignores: list[np.ndarray | None] = field(default_factory=list)
     infer_error: bool = False
     # set: what every map's cloud and objects are (map frame), in place of the engine's own
     cloud: Cloud | None = None
     objects: list[dict[str, Any]] = field(default_factory=list)  # center/R/size
-    # MapAnything (``geometry_views``): each image's pose (sha -> T_world_cam, else ``truth``,
-    # else the identity) relative to the call's first view, its depth ``mono_depth`` (else a
-    # flat 2 m), both times ``mv_scale``; out of memory above ``mv_oom`` views. An image whose
-    # bytes are unknown (a keyframe's re-encoded JPEG) is the known one it looks like
-    # (``mv_add``)
-    mv_pose: dict[str, np.ndarray] = field(default_factory=dict)
-    mv_thumbs: dict[str, np.ndarray] = field(default_factory=dict)
-    mv_scale: float = 1.0
-    mv_oom: int | None = None
-    mv_calls: list[list[str]] = field(default_factory=list)
-    # an external engine (``joint_views``): as MapAnything's double, without poses
-    joint_calls: list[list[str]] = field(default_factory=list)
-    joint_error: Exception | None = None
-    joint_fx: float | None = None  # the focal length it estimates for every view
+    # the multi-view model (``views``): its unit in metres; the focal length it finds over the
+    # image's width; the images each call held; what it raises; and by image (sha) a rotation (deg)
+    # its last pass turns it by, without which every image added is placed at its truth
+    unit: float = 0.5
+    focal: float = 300.0 / 320.0
+    calls: list[list[str]] = field(default_factory=list)
+    views_error: Exception | None = None
+    turned: dict[str, float] = field(default_factory=dict)
+    thumbs: dict[str, np.ndarray] = field(default_factory=dict)
     # sha256 of an image -> its detections (masks on any grid: resampled to the one asked)
     detections: dict[str, list[Any]] = field(default_factory=dict)
     detected: list[tuple[str, tuple[int, int]]] = field(default_factory=list)
@@ -198,8 +191,10 @@ class FakeBackend:
     # image whose bytes are unknown (a frame the service encoded again)
     asked: list[tuple[float, bool]] = field(default_factory=list)
     # the up direction of every image; None: that of single images by their sha256 (``ups``),
-    # else a known image's true one, else a level camera's
+    # else a known image's true one, else a level camera's; ``image_up``: that of the image alone
+    # (None: the same)
     up: Any = None
+    image_up: Any = None
     ups: dict[str, Any] = field(default_factory=dict)
     other_detections: list[Any] = field(default_factory=list)
     other_depth: np.ndarray | None = None
@@ -211,6 +206,7 @@ class FakeBackend:
         """``image`` seen from ``T``; ``depth_m``: its flat monocular depth (else 2 m)."""
         sha = hashlib.sha256(image).hexdigest()
         self.truth[sha] = T
+        self.thumbs[sha] = _thumb(image)
         if depth_m is not None:
             with Image.open(io.BytesIO(image)) as img:
                 self.mono_depth[sha] = np.full((img.height, img.width), depth_m)
@@ -230,7 +226,7 @@ class FakeBackend:
     def infer(self, image: Path, K: Intrinsics, gravity: bool = False,
               ignore: np.ndarray | None = None) -> Mono:
         """Monocular depth: ``mono_depth`` of the image's bytes (times ``mono_scale``), else a
-        flat 2 m; the retrieval descriptor ``descriptors`` gives; up when asked."""
+        flat 2 m; up when asked."""
         from oh_my_slam.service.errors import ApiError
 
         self.infers.append((image.name, gravity))
@@ -243,8 +239,9 @@ class FakeBackend:
         depth = (np.full((K.height, K.width), 2.0) if d is None else d * self.mono_scale)
         if depth.shape != (K.height, K.width):  # a depth grid smaller than the image
             K = K.resized(depth.shape[1], depth.shape[0])
-        return Mono(depth.astype(np.float32), K, self.descriptors.get(sha),
-                    self._up(sha) if gravity else None)
+        up = self._up(sha) if gravity else None
+        return Mono(depth.astype(np.float32), K, up,
+                    up if self.image_up is None else np.asarray(self.image_up, np.float64))
 
     def _up(self, sha: str) -> np.ndarray:
         up = self.ups.get(sha) if self.up is None else self.up
@@ -252,48 +249,35 @@ class FakeBackend:
             up = self.truth[sha][2, :3]  # T_world_cam's rotation, transposed, times z
         return np.asarray((0.0, -1.0, 0.0) if up is None else up, np.float64)
 
-    def mv_add(self, image: bytes, T: np.ndarray) -> None:
-        sha = hashlib.sha256(image).hexdigest()
-        self.mv_pose[sha] = T
-        self.mv_thumbs[sha] = _thumb(image)
-
-    def _mv_sha(self, path: Path) -> str:
+    def known(self, path: Path) -> str | None:
+        """The image added that a file shows (a keyframe's is encoded again), None: none."""
         data = path.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
-        if sha in self.mv_pose or not self.mv_thumbs:
-            return sha
+        if sha in self.truth or not self.thumbs:
+            return sha if sha in self.truth else None
         t = _thumb(data)
-        best = max(self.mv_thumbs, key=lambda k: float((self.mv_thumbs[k] * t).sum()))
-        return best if float((self.mv_thumbs[best] * t).sum()) > 0.99 else sha
+        best = max(self.thumbs, key=lambda k: float((self.thumbs[k] * t).sum()))
+        return best if float((self.thumbs[best] * t).sum()) > 0.95 else None
 
-    def geometry_views(self, images: list[Path], intrinsics: list[Intrinsics],
-                       poses: list[np.ndarray | None], out_dir: Path) -> list[MvView]:
-        from oh_my_slam.service.errors import ApiError
-
-        self.mv_calls.append([p.name for p in images])
-        if self.mv_oom is not None and len(images) > self.mv_oom:
-            raise ApiError("out_of_memory", "out of memory (test)")
-        shas = [self._mv_sha(p) for p in images]
-        Ts = [self.mv_pose.get(h, self.truth.get(h, np.eye(4))) for h in shas]
-        ref = np.linalg.inv(Ts[0])
+    def views(self, images: list[Path], out_dir: Path,
+              stop: Callable[[], bool] = lambda: False) -> list[Answer]:
+        self.calls.append([p.name for p in images])
+        if self.views_error is not None:
+            raise self.views_error
         out = []
-        for h, T, K in zip(shas, Ts, intrinsics, strict=True):
-            rel = ref @ T
-            rel[:3, 3] *= self.mv_scale
-            d = self.mono_depth.get(h)
-            depth = np.full((K.height, K.width), 2.0) if d is None else d
-            out.append(MvView(rel, (depth * self.mv_scale).astype(np.float32), K.K()))
-        return out
-
-    def joint_views(self, engine: str, images: list[Path], intrinsics: list[Intrinsics],
-                    out_dir: Path, stop: Any = None) -> list[MvView]:
-        self.joint_calls.append([p.name for p in images])
-        if self.joint_error is not None:
-            raise self.joint_error
-        out = self.geometry_views(images, intrinsics, [None] * len(images), out_dir)
-        self.mv_calls.pop()
-        for v in out:
-            v.fx_px = self.joint_fx
+        for i, path in enumerate(images):
+            sha = self.known(path)
+            T = np.array(self.truth[sha] if sha else np.eye(4), np.float64)
+            T[:3, 3] /= self.unit
+            before = T.copy()
+            deg = self.turned.get(sha or "", 0.0) if sha else 20.0 + 10.0 * i
+            before[:3, :3] = before[:3, :3] @ pose(deg, 0, 0)[:3, :3].T @ pose(0, 0, 0)[:3, :3]
+            depth = self.mono_depth.get(sha or "")
+            if depth is None:
+                with Image.open(path) as img:
+                    depth = np.full((img.height // 4, img.width // 4), 2.0)
+            depth = (np.where(depth > 0, depth, 10.0) / self.unit).astype(np.float32)
+            out.append(Answer(before, T, self.focal * depth.shape[1], depth))
         return out
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Any = (),
@@ -327,13 +311,11 @@ class FakeBackend:
         return list(self.closer(image, regions, dets))
 
     def read(self, mapper_dir: Path) -> InternalMap:
-        from oh_my_slam.service.backend import read_anchored
+        from oh_my_slam.service.backend import read_map
 
-        m = read_anchored(mapper_dir)
+        m = read_map(mapper_dir)
         if self.cloud is not None:
             m.cloud = lambda: self.cloud
-        if self.objects:
-            m.objects = lambda: self.objects
         return m
 
     def terminate(self) -> None:

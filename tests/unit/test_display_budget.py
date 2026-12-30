@@ -39,7 +39,7 @@ def test_at_most_the_budget_with_the_smallest_edge(budget: int) -> None:
     assert (0.97 if budget >= 10_000 else 0.9) * budget <= len(idx) <= budget
     # minimal: a finer edge less than 2 % below was counted and does not fit
     assert grid.finer is not None and grid.edge / grid.finer <= 1 + g.BUDGET_EDGE_TOL
-    assert grid.finer_count == occupied(pts, grid.finer) > budget
+    assert occupied(pts, grid.finer) > budget
     # the edge found once gives the same selection without a search (the per-source cache)
     again, edge = g.budget_voxel_indices(pts, budget, grid.edge)
     assert edge == grid.edge and np.array_equal(again, idx)

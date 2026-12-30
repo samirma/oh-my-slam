@@ -27,7 +27,6 @@ dependencies = [
     "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@3fab839f0be9931dac7c8488eb0e1600c236e183",
     "pipeline @ git+https://github.com/EasternJournalist/pipeline.git@866f059d2a05cde05e4a52211ec5051fd5f276d6",
     "geocalib @ git+https://github.com/cvg/GeoCalib.git@97b8968e7798a66bf04fcf791fb535624241bda7",
-    "mapanything @ git+https://github.com/facebookresearch/map-anything.git@3d10cf7a3016fc0f9bb13a071ee66c47b10be0d9",
 ]
 
 [dependency-groups]
@@ -63,23 +62,12 @@ environments = [
     "sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 override-dependencies = [
-    # One OpenCV distribution only: MapAnything pins headless 4.10, MoGe/GeoCalib/Ultralytics want
-    # the GUI build. Both provide `cv2`; keep the headless build and drop the GUI one.
+    # One OpenCV distribution only: MoGe/GeoCalib/Ultralytics want the GUI build. Both provide
+    # `cv2`; keep the headless build and drop the GUI one.
     "opencv-python-headless>=4.12,<5",
     "opencv-python; sys_platform == 'never'",
     # MoGe lists gradio for its demo app only; never imported by inference.
     "gradio; sys_platform == 'never'",
-    # MapAnything and UniCeption list these for training, evaluation and visualisation only: no
-    # model the inference server loads imports them.
-    "rerun-sdk; sys_platform == 'never'",
-    "tensorboard; sys_platform == 'never'",
-    "natsort; sys_platform == 'never'",
-    "plyfile; sys_platform == 'never'",
-    "python-box; sys_platform == 'never'",
-    "scikit-learn; sys_platform == 'never'",
-    "minio; sys_platform == 'never'",
-    "torchmetrics; sys_platform == 'never'",
-    "torchaudio; sys_platform == 'never'",
 ]
 
 [tool.ruff]
@@ -216,7 +204,7 @@ source_modules = [
     "oh_my_slam.client",
     "oh_my_slam.core",
 ]
-forbidden_modules = ["torch", "ultralytics", "moge", "geocalib", "mapanything", "transformers"]
+forbidden_modules = ["torch", "ultralytics", "moge", "geocalib", "transformers"]
 
 [[tool.importlinter.contracts]]
 name = "Reconstruction never touches segmentation or mapping"

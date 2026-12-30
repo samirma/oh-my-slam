@@ -50,3 +50,25 @@ def test_every_endpoint_carries_the_groups_api_md_names() -> None:
     assert doc["paths"]["/api/health"]["get"]["tags"] == ["base"]
     assert doc["paths"]["/api/jobs/{id}"]["delete"]["tags"] == ["O3", "O3-jobs"]
     assert "| `GET /api/maps/{name}/objects` | O8 |" in skill.render()
+
+
+def test_every_body_has_an_example_its_schema_accepts() -> None:
+    from oh_my_slam.service import schema
+    from oh_my_slam.service.app import CAPABILITIES
+    from oh_my_slam.service.openapi import build
+    from oh_my_slam.service.routes import GROUPS
+
+    for e in ENDPOINTS:
+        assert (e.request is None) is (e.example is None), e.path
+        if e.request is not None and e.example is not None:
+            schema.validate(e.request, e.example)
+    doc = build("test")
+    post = doc["paths"]["/api/maps/{name}/updates"]["post"]
+    sent = post["requestBody"]["content"]["multipart/form-data"]["example"]["request"]
+    assert sent["frames"][0]["name"] == "f0"
+    assert post["responses"]["200"]["description"] != post["responses"]["202"]["description"]
+    assert "inference_unavailable (retryable)" in post["responses"]["503"]["description"]
+    # every tag is explained, and every group the service claims is a tag
+    assert {t["name"] for t in doc["tags"]} == set(GROUPS) >= {*CAPABILITIES, "base"}
+    assert {t for ops in doc["paths"].values() for op in ops.values()
+            for t in op["tags"]} <= set(GROUPS)

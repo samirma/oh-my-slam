@@ -7,7 +7,8 @@ image always covers the whole map — every map point and every OBB footprint �
 pixel grid. No camera is drawn or counts in that extent: the keyframe cameras only give the height
 the ceiling is sought above, which the metadata does not record. From bottom to top:
 
-* ``cloud`` — the map cloud in its photos' colours, each pixel the highest point that falls in it, without the ceiling or roof (``ceiling_cut``).
+* ``cloud`` — the map cloud in its photos' colours, each pixel the highest point that falls in it,
+  without the ceiling or roof (``ceiling_cut``).
 * ``obb`` — every object of the map as the footprint of its upright OBB, outlined opaque in its
   colour (``OUTLINE_PX``, no anti-aliasing: the colour contract's exact triple), with its id in
   that colour on a tag of the background colour above the footprint; the tags lie under every

@@ -1,4 +1,4 @@
-// ui.md §11 "Logic": the limits of §9 against a fake clock and a fake fetch, every path within
+// ui.md §11: the limits of §9 against a fake clock and a fake fetch, every path within
 // api.md §2, and the one request function (a GET). The heavy reads kept: reads.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -278,7 +278,7 @@ test('every path is a GET route of api.md §2, and none asks for a past state', 
   const isApiRoute = (path) => ROUTES.some((r) => r.test(path.split('?')[0]));
   for (const p of sent) assert.ok(!p.includes('version'), p);
   for (const p of sent) assert.ok(isApiRoute(p), p);
-  for (const gone of ['versions', 'revert', 'frames', 'frames/image?frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
+  for (const gone of ['frames', 'frames/image?frame=a', 'other', 'locate']) assert.ok(!isApiRoute(`/api/maps/m/${gone}`), gone);
   assert.ok(!isApiRoute('/api/frames/analyse'));
   assert.equal(paths.jobs('a&b'), '/api/jobs?map=a%26b&limit=50');
   assert.equal(paths.jobs(), '/api/jobs?limit=50');
@@ -295,7 +295,7 @@ test('the one request function sends a GET and types the errors', async () => {
   assert.deepEqual(await get('/api/health', { fetcher }), { status: 200, body: { a: 1 } });
   assert.deepEqual((await get('/x', { fetcher, as: 'blob' })).body, 'BLOB');
   assert.deepEqual(seen.map((s) => s[1]), ['GET', 'GET']);
-  const typed = async () => ({ ok: false, status: 404, json: async () => ({ schema: 'oms/3.0', error: { code: 'map_not_found', message: 'gone' } }) });
+  const typed = async () => ({ ok: false, status: 404, json: async () => ({ schema: 'oms/4.0', error: { code: 'map_not_found', message: 'gone' } }) });
   await assert.rejects(get('/x', { fetcher: typed }), (e) => e instanceof ReadError && e.code === 'map_not_found' && e.status === 404 && e.message === 'gone');
   const plain = async () => ({ ok: false, status: 502, json: async () => { throw new Error('no json'); } });
   await assert.rejects(get('/x', { fetcher: plain }), (e) => e.code === 'http_502');

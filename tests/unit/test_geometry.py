@@ -4,38 +4,7 @@ import numpy as np
 import pytest
 
 from oh_my_slam.core import geometry as g
-from oh_my_slam.core.types import Intrinsics, Pose
-
-
-def random_rotation(rng: np.random.Generator) -> np.ndarray:
-    q = rng.normal(size=4)
-    return g.quat_to_rot(q / np.linalg.norm(q))
-
-
-def test_quaternion_roundtrip(rng: np.random.Generator) -> None:
-    for _ in range(200):
-        R = random_rotation(rng)
-        q = g.rot_to_quat(R)
-        assert q[3] >= 0
-        assert abs(np.linalg.norm(q) - 1) < 1e-12
-        np.testing.assert_allclose(g.quat_to_rot(q), R, atol=1e-10)
-
-
-def test_quaternion_scalar_last_convention() -> None:
-    # 90 degrees about z: (0, 0, sin45, cos45)
-    q = g.rot_to_quat(g.rot_z(np.pi / 2))
-    np.testing.assert_allclose(q, [0, 0, np.sqrt(0.5), np.sqrt(0.5)], atol=1e-12)
-    np.testing.assert_allclose(g.quat_to_rot([0, 0, 0, 1]), np.eye(3))
-
-
-def test_pose_compose_inverse(rng: np.random.Generator) -> None:
-    a = Pose(random_rotation(rng), rng.normal(size=3))
-    b = Pose(random_rotation(rng), rng.normal(size=3))
-    p = rng.normal(size=(10, 3))
-    np.testing.assert_allclose(a.compose(b).apply(p), a.apply(b.apply(p)), atol=1e-10)
-    np.testing.assert_allclose(a.inverse().apply(a.apply(p)), p, atol=1e-10)
-    d = a.to_dict()
-    np.testing.assert_allclose(Pose.from_dict(d).matrix(), a.matrix(), atol=1e-10)
+from oh_my_slam.core.types import Intrinsics
 
 
 def test_rotation_between_and_angles(rng: np.random.Generator) -> None:

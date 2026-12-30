@@ -7,6 +7,7 @@ schema gives a pose to an image's own status only."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import re
@@ -28,9 +29,17 @@ from oh_my_slam.service.routes import ENDPOINTS
 from oh_my_slam.service.store import Store, cloud_box
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import FakeBackend, FakeInference, multipart, plain, record, rewrite, state
-from tests.synth.table import K_TABLE
-from tests.unit.test_anchored_objects import EYES
+from tests.fakes.service import (
+    FakeBackend,
+    FakeInference,
+    commit,
+    multipart,
+    placed_at_truth,
+    record,
+    state,
+)
+from tests.synth.room import png_depth
+from tests.unit.test_map_objects import EYES
 from tests.unit.test_service_analyse import ALL, An
 from tests.unit.test_service_objects import CAM, _shot, frames
 
@@ -42,10 +51,11 @@ THIRD = (EYES[4][0] + 0.0171, EYES[4][1] + 0.0091, EYES[4][2] + 0.0113)
 
 
 @pytest.fixture
-def app(tmp_path: Path) -> Iterator[An]:
+def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[An]:
     store = Store(tmp_path / "data")
     store.create()
-    backend = FakeBackend()
+    backend = FakeBackend(focal=CAM["fx"] / CAM["width"])
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     updater = Updater(store, backend, timings)
     jobs = Jobs(store.jobs, updater, timings.predict_update)
@@ -53,12 +63,18 @@ def app(tmp_path: Path) -> Iterator[An]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run, derived=derived,
+                      version="test", backend=backend, dry_run=updater.dry_run, derived=derived,
                       analyser=Analyser(store, backend))
     with TestClient(create_app(service)) as http:
         yield An(http, backend, service)
     jobs.stop(timeout=10)
     derived.stop()
+
+
+def cameras_of(c: An, fr: list[dict[str, Any]], files: dict[str, bytes]) -> dict[str, np.ndarray]:
+    """Where each frame's camera was, by its name."""
+    return {f["name"]: c.backend.truth[hashlib.sha256(files[f["image"]]).hexdigest()][:3, 3]
+            for f in fr}
 
 
 # -- the walk --------------------------------------------------------------------------------------
@@ -174,14 +190,14 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
     first = app.update("t", fr, files, labels=["Red Mug"], cameras={"cam": CAM})
     assert first["state"] == "committed", first
     fr2, files2 = frames(app, "full", SECOND, "second")
-    # each image's camera, as sent and as the map holds it, by a name of its own
-    sent = {f["name"]: np.asarray(f["prior"]["T_map_cam"])[:3, 3] for f in fr + fr2}
+    # each image's camera, where it was and as the map holds it, by a name of its own
+    true = {**cameras_of(app, fr, files), **cameras_of(app, fr2, files2)}
     mine = frozenset(f["name"] for f in fr2)
 
     def cameras(but: frozenset[str] = frozenset()) -> dict[str, np.ndarray]:
         held = {r["name"]: np.asarray(r["T_map_cam"])[:3, 3]
                 for r in record(app.service.store, "t")["frames"]}
-        return {**{f"{n} as sent": c for n, c in sent.items() if n not in but},
+        return {**{f"{n} as it was": c for n, c in true.items() if n not in but},
                 **{f"{n} as held": c for n, c in held.items() if n not in but}}
 
     # requests with images: their own images' poses alone
@@ -196,19 +212,20 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
     assert leaks(second, cameras(mine), mine) == []
     assert len(cameras()) == 2 * (len(FIRST) + len(SECOND))  # every image is in the map
 
-    img, dep, T, _ = _shot("full", THIRD)
+    img, z, T, _ = _shot("full", THIRD)
+    app.backend.add(img, T)
     data, ctype = multipart({"frames": [{"name": "q", "image": "q", "camera_id": "cam"}]},
                             {"q": img})
     r = app.http.post("/api/maps/t/locate", content=data, headers={"content-type": ctype})
     found = app.check(r, "Locate")
     assert found["frames"][0]["status"] == "located", found
     assert leaks(found, cameras(), frozenset({"q"})) == []
-    app.backend.up = (0.0, -1.0, 0.0)
     seen = app.analyse({"image": "i", "depth": "d", "camera_id": "cam", "map": "t",
-                        "T_map_cam": T.tolist(), "outputs": ALL}, {"i": img, "d": dep})
-    assert seen["frame"] == "map" and leaks(seen, cameras()) == []
+                        "outputs": ALL}, {"i": img, "d": png_depth(z)})
+    # its own camera at the origin of the frame it answers in, no place in any map
+    assert not np.asarray(seen.pop("T_level_cam"))[:3, 3].any() and leaks(seen, cameras()) == []
 
-    # a place, tied to the keyframes near it, answers its own numbers only (api.md §12)
+    # a place answers its own numbers only (api.md §12)
     r = app.http.put("/api/maps/t/places/mug", json={
         "map_created_at": app.get("/api/maps/t")["created_at"], "name": "mug", "kind": "thing",
         "position_m": [0.1, 0.2, 0.3], "stand": {"position_m": [0.4, 0.5], "yaw_deg": 10},
@@ -239,13 +256,11 @@ def test_no_answer_gives_a_camera_of_another_request(app: An) -> None:
 # -- extents ---------------------------------------------------------------------------------------
 
 
-def test_the_bounds_are_the_cloud_s_whatever_the_cameras_and_the_record(app: An) -> None:
-    """One view from above of a table: its camera lies outside its cloud. A record an earlier
-    release wrote, whose box covers the camera, answers the cloud's box too, and is left as it
-    is."""
+def test_the_bounds_are_the_cloud_s_whatever_the_cameras(app: An) -> None:
+    """One view from above of a table: its camera lies outside its cloud."""
     fr, files = frames(app, "full", FIRST[:1], "a")
     assert app.update("t", fr, files, cameras={"cam": CAM})["state"] == "committed"
-    centre = np.asarray(fr[0]["prior"]["T_map_cam"])[:3, 3]
+    (centre,) = cameras_of(app, fr, files).values()
     d = app.service.derived
     assert d is not None
     xyz = d.get(state(app.service.store, "t")).cloud()["xyz"]
@@ -259,26 +274,20 @@ def test_the_bounds_are_the_cloud_s_whatever_the_cameras_and_the_record(app: An)
     assert set(text) == {"map", "updated_at", "Description", "pixel_to_map", "map_to_pixel",
                          "metres_per_pixel", "legend", "scale_source", "scale_sigma_rel"}
 
-    def earlier(rec: dict[str, Any]) -> None:
-        del rec["bounds_of"]
-        rec["bounds_m"] = cloud_box(np.vstack([xyz, centre]))
-
-    path = rewrite(app.service, "t", earlier)
-    stored = path.read_text()
-    assert json.loads(stored)["bounds_m"] != summary["bounds_m"]
-    for _ in range(2):  # computed once, then kept
-        assert app.get("/api/maps/t", "MapSummary") == summary
-    assert path.read_text() == stored
-
 
 def test_a_map_without_points_answers_its_origin(app: An) -> None:
-    """A first image that shows nothing is kept at its prior and gives no point: the bounds are
-    the empty box at the map's origin and the image is drawn around it, wherever it stood."""
-    prior = frames(app, "full", FIRST[:1], "a")[0][0]["prior"]
-    job = app.update("t", [{"name": "w", "image": "w", "camera_id": "cam", "prior": prior}],
-                     {"w": plain(K_TABLE.width, K_TABLE.height)}, cameras={"cam": CAM})
-    assert job["state"] == "committed" and job["inputs"][0]["status"] == "kept_at_prior", job
-    assert record(app.service.store, "t")["points"] == 0
+    """Its bounds are the empty box at the map's origin and its image is drawn around it, wherever
+    the cameras stood."""
+    T = np.eye(4)
+    T[:3, 3] = [4.0, -3.0, 1.0]
+    commit(app.service.store, "t", {
+        "job_id": "j", "frames": [{"name": "w", "camera_id": "cam", "T_map_cam": T.tolist(),
+                                   "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1,
+                                   "pose_state": "fused", "contributes": True,
+                                   "height_above_floor_m": None, "internal": "k000000"}],
+        "objects": 0, "floor_z_m": None, "floor_sigma_m": 0.02, "labels": [],
+        "scale_source": "camera_height", "scale_sigma_rel": 0.01,
+        "bounds_m": cloud_box(np.zeros((0, 3)))}, {"cam": CAM})
     zero = {"min": [0.0] * 3, "max": [0.0] * 3}
     assert app.get("/api/maps/t", "MapSummary")["bounds_m"] == zero
     meta = app.get("/api/maps/t/birdseye", "Birdseye")
@@ -321,5 +330,4 @@ def test_an_answer_s_schema_gives_a_pose_to_its_own_images_only() -> None:
                 todo.append(to)
     assert poses == {
         ("InputStatus", "T_map_cam"), ("LocateResult", "T_map_cam"),  # an image of the request
-        ("Analysis", "T_ref_frame_refined"),  # the request's second view, in its first
-        ("BodyMount", "T_body_cam")}  # a camera's mount, as the client sent it: no camera's place
+        ("Analysis", "T_level_cam")}  # the image's own camera, at the origin of its own frame

@@ -11,7 +11,6 @@ from typing import Any
 import numpy as np
 from rpl_api import Api, ApiError, Part
 from rpl_episode import Episode, Event, Frame
-from rpl_geometry import Arr, inv_T
 from rpl_images import mime
 from rpl_keyframes import Ledger, held
 from rpl_reads import AtomicReads, commits, content
@@ -38,15 +37,8 @@ class Options:
     z_band_m: tuple[float, float] = (0.05, 1.8)
     range_scans: int = 5
     job_timeout_s: float = 1800.0
-    depth: bool = True  # send v2 depth images with updates
     locate_batch: int = 8
-    sigma_pos_m: float = 0.02
-    sigma_rot_deg: float = 1.0
-    height_sigma_m: float = 0.02
-    # the `metric` replay's prior trust per robot kind (default metric), and the share of the
-    # distance travelled added to sigma_pos_m (odometry over-counts)
-    prior_trust: dict[str, str] = field(default_factory=dict)
-    travel_share: dict[str, float] = field(default_factory=lambda: {"base": 0.10})
+    height_sigma_m: float = 0.02  # sent for a height whose recording states no sigma
 
 
 @dataclass
@@ -68,7 +60,6 @@ class JobObs:
     job_id_recorded: str | None = None  # v2: the episode's job
     recorded_s: float | None = None  # v2: its measured time in the episode
     commits_seen: list[tuple[float, str]] = field(default_factory=list)  # job updated_at
-    priors: dict[str, dict[str, Any]] = field(default_factory=dict)  # frame name -> prior sent
 
     def observe(self, t: float, job: dict[str, Any]) -> None:
         self.job = job
@@ -94,13 +85,12 @@ class LocateObs:
 @dataclass
 class Record:
     episode: str
-    mode: str
     map: str
     capabilities: list[str]
     sent: list[str] = field(default_factory=list)
     jobs: list[JobObs] = field(default_factory=list)
-    # by the updated_at of each committed job: the map's keyframes (rpl_keyframes.Ledger.commit),
-    # and its objects and grid read then
+    # by the updated_at of each committed job: the map's scale and keyframes
+    # (rpl_keyframes.Ledger.commit), and its objects and grid read then
     frames: dict[str, dict[str, Any]] = field(default_factory=dict)
     shifts: list[dict[str, Any]] = field(default_factory=list)  # frame.shift (Ledger.shift)
     objects: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -121,7 +111,7 @@ class Record:
     grids: dict[str, dict[str, Any]] = field(default_factory=dict)
     grid_footprint: dict[str, Any] | None = None  # the final grid with blind_disc footprint
     objects_s: float | None = None
-    analyses: list[tuple[str, list[list[float]], dict[str, Any]]] = field(default_factory=list)
+    analyses: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # (frame, answer)
     contracts: list[tuple[str, bool]] = field(default_factory=list)  # (rpl_reads.commits)
     summary: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
@@ -129,81 +119,39 @@ class Record:
 
 
 class Replayer:
-    def __init__(self, api: Api, episode: Episode, mode: str, capabilities: list[str],
-                 map_name: str, options: Options) -> None:
-        self.api, self.ep, self.mode, self.opt = api, episode, mode, options
+    def __init__(self, api: Api, episode: Episode, capabilities: list[str], map_name: str,
+                 options: Options) -> None:
+        self.api, self.ep, self.opt = api, episode, options
         self.caps = set(capabilities)
-        self.rec = Record(episode.id, mode, map_name, sorted(capabilities))
+        self.rec = Record(episode.id, map_name, sorted(capabilities))
         self.by_name = {f.name: f for f in episode.all_frames()}
         self.path = MAP.format(name=map_name)
         self.ledger = Ledger(self.locate_again if "O5" in self.caps else None)
-        self.anchor_run: str | None = None
         self.probe_frame: Frame | None = None
         # analysis.label_match: the truth labels of the objects in a frame's view, sent as
         # labels with the keyframes' analyses (none: no labels)
         self.labels_for: Callable[[Frame], list[str]] | None = None
-        # whether the record fixes the map's alignment: its poses are measured up to then
-        self.aligned: Callable[[Record], bool] = lambda rec: False
 
     # ---- requests -------------------------------------------------------------------------
-    def prior_pose(self, f: Frame) -> Arr:
-        """The views.json pose in the map frame: the first run's start frame. A later run's
-        poses are moved into it through the truth start poses (README "Assumptions")."""
-        assert self.anchor_run is not None
-        if f.run == self.anchor_run:
-            return f.pose
-        sp = self.ep.start_poses
-        return inv_T(sp[self.anchor_run]) @ sp[f.run] @ f.pose
-
-    def frame_entry_v2(self, f: Frame, entry: dict[str, Any]) -> dict[str, Any]:
-        """A v2 frame as the skill sent it: its sidecar prior (prior replay) and height."""
-        p = f.prior
-        if self.mode == "metric" and p is not None and p.get("trust", "none") != "none":
-            prior = {"trust": p["trust"], "T_map_cam": f.pose.tolist()}
-            for key in ("sigma_pos_m", "sigma_rot_deg"):
-                if p.get(key) is not None:
-                    prior[key] = float(p[key])
-            entry["prior"] = prior
-        else:
-            entry["prior"] = {"trust": "none"}
-        if self.opt.heights and f.height_m is not None:
-            entry["height_above_floor_m"] = f.height_m
-            entry["height_sigma_m"] = f.height_sigma_m if f.height_sigma_m is not None \
-                else self.opt.height_sigma_m
-        return entry
+    def height(self, f: Frame) -> dict[str, float]:
+        """The camera height a request states for ``f``: the recorded one, or nothing."""
+        if not self.opt.heights or f.height_m is None:
+            return {}
+        return {"height_above_floor_m": f.height_m,
+                "height_sigma_m": self.opt.height_sigma_m if f.height_sigma_m is None
+                else f.height_sigma_m}
 
     def frame_entry(self, f: Frame, part: str) -> dict[str, Any]:
-        entry: dict[str, Any] = {"name": f.name, "image": part, "camera_id": f.camera_id}
-        if self.ep.version == 2:
-            return self.frame_entry_v2(f, entry)
-        if self.mode == "metric":
-            kind = self.ep.kind
-            sigma = max(self.opt.sigma_pos_m, self.opt.travel_share.get(kind, 0.0) * f.travel_m)
-            entry["prior"] = {"trust": self.opt.prior_trust.get(kind, "metric"),
-                              "T_map_cam": self.prior_pose(f).tolist(), "sigma_pos_m": sigma,
-                              "sigma_rot_deg": self.opt.sigma_rot_deg}
-        else:
-            entry["prior"] = {"trust": "none"}
-            if self.opt.heights and f.height_m is not None:
-                entry["height_above_floor_m"] = f.height_m
-                entry["height_sigma_m"] = self.opt.height_sigma_m
-        return entry
+        return {"name": f.name, "image": part, "camera_id": f.camera_id, **self.height(f)}
 
-    def body_and_parts(self, frames: list[Frame],
-                       depth: bool = False) -> tuple[dict[str, Any], list[Part]]:
-        """The request body and file parts; ``depth`` adds each frame's depth image (updates
-        only: locate frames carry none)."""
+    def body_and_parts(self, frames: list[Frame]) -> tuple[dict[str, Any], list[Part]]:
+        """The body and file parts of an update or a locate."""
         parts: list[Part] = []
         entries = []
         for i, f in enumerate(frames):
             data = f.path.read_bytes()
             parts.append((f"f{i}", f.file, data, mime(data)))
-            entry = self.frame_entry(f, f"f{i}")
-            if depth and self.opt.depth and f.depth_path is not None:
-                parts.append((f"d{i}", f.depth_path.name, f.depth_path.read_bytes(),
-                              "image/png"))
-                entry["depth"] = f"d{i}"
-            entries.append(entry)
+            entries.append(self.frame_entry(f, f"f{i}"))
         cams = {f.camera_id: self.ep.cameras[f.camera_id] for f in frames}
         return {"cameras": cams, "frames": entries}, parts
 
@@ -215,27 +163,26 @@ class Replayer:
         return dict(res), s
 
     def locate_again(self, names: list[str]) -> list[dict[str, Any]]:
-        """Images of earlier updates located without a prior (evaluation.md "Camera poses")."""
-        body, parts = self.body_and_parts([self.by_name[n] for n in names])
-        for entry in body["frames"]:
-            entry["prior"] = {"trust": "none"}
-        res, _ = self.api.call("POST", self.path + "/locate", "POST locate", "Locate",
-                               body=body, parts=parts)
-        return list(res["frames"])
+        """Images of earlier updates located again (evaluation.md "Camera poses")."""
+        return list(self.locate([self.by_name[n] for n in names])[0]["frames"])
 
-    def analyse(self, f: Frame, T_map_cam: list[list[float]] | None = None,
-                api: Api | None = None, labels: list[str] | None = None
-                ) -> tuple[dict[str, Any], float]:
+    def analyse(self, f: Frame, api: Api | None = None,
+                labels: list[str] | None = None) -> tuple[dict[str, Any], float]:
+        """One frame analysed, its camera inline with the frame's own height, and its depth image
+        when one was recorded."""
         data = f.path.read_bytes()
-        body: dict[str, Any] = {"image": "image", "camera_id": f.camera_id, "map": self.rec.map,
-                                "outputs": ["range_scan"], "z_band_m": list(self.opt.z_band_m)}
-        if T_map_cam is not None:
-            body["T_map_cam"] = T_map_cam
+        body: dict[str, Any] = {"image": "image",
+                                "camera": {**self.ep.cameras[f.camera_id], **self.height(f)},
+                                "map": self.rec.map, "outputs": ["range_scan"],
+                                "z_band_m": list(self.opt.z_band_m)}
+        parts: list[Part] = [("image", f.file, data, mime(data))]
+        if f.depth_path is not None:
+            body["depth"] = "depth"
+            parts.append(("depth", f.depth_path.name, f.depth_path.read_bytes(), "image/png"))
         if labels:
             body["labels"] = labels
         res, s = (api or self.api).call("POST", "/api/frames/analyse", "POST analyse",
-                                        "Analysis", body=body,
-                                        parts=[("image", f.file, data, mime(data))])
+                                        "Analysis", body=body, parts=parts)
         return dict(res), s
 
     def dry_run(self, frames: list[Frame], api: Api | None = None) -> float:
@@ -275,14 +222,12 @@ class Replayer:
 
     # ---- one update -----------------------------------------------------------------------
     def update(self, event: Event, frames: list[Frame]) -> JobObs:
-        body, parts = self.body_and_parts(frames, depth=True)
-        if "O9" in self.caps:  # a v2 job keeps its own gate
-            gate = event.accept_if if event.accept_if is not None else self.opt.accept_if
-            body["accept_if"] = dict(gate)
+        body, parts = self.body_and_parts(frames)
+        if "O9" in self.caps:  # a v2 job keeps its own gate, as far as accept_if has it
+            body["accept_if"] = dict(self.opt.accept_if) if event.accept_if is None else \
+                {k: v for k, v in event.accept_if.items() if k in GATE}
         obs = JobObs(event.set_key, [f.name for f in frames], time.monotonic(),
                      job_id_recorded=event.job_id, recorded_s=event.measured_s)
-        obs.priors = {e["name"]: e["prior"] for e in body["frames"]
-                      if e.get("prior", {}).get("trust", "none") != "none"}
         before = content(self.api, self.path, self.caps)
         if "O10" in self.caps:
             obs.dry, obs.dry_s = self.api.call("POST", self.path + "/updates", "POST dry run",
@@ -338,7 +283,7 @@ class Replayer:
         self.rec.contracts += commits(job, before, content(self.api, self.path, self.caps)).items()
         at = job.get("updated_at")
         if at is not None:
-            self.rec.frames[at] = self.ledger.commit(job, lambda n: self.by_name[n].camera_id)
+            self.rec.frames[at] = self.ledger.commit(job)
             if "O8" in self.caps:
                 objs, _ = self.api.call("GET", self.path + "/objects", "GET objects", "Objects")
                 self.rec.objects[at] = objs
@@ -386,7 +331,6 @@ class Replayer:
     # ---- the whole replay -----------------------------------------------------------------
     def run(self) -> Record:
         t0 = time.monotonic()
-        aligned = False
         try:
             self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
         except ApiError as e:
@@ -397,14 +341,8 @@ class Replayer:
             if not frames:
                 continue
             if event.op == "update":
-                if self.anchor_run is None:
-                    self.anchor_run = frames[0].run
                 self.rec.jobs.append(self.update(event, frames))
-                at = self.rec.jobs[-1].job.get("updated_at")
-                if at is not None and not aligned:
-                    self.ledger.place(self.rec.frames[at])
-                    aligned = self.aligned(self.rec)
-            elif "O5" in self.caps and self.anchor_run is not None:
+            elif "O5" in self.caps and self.rec.jobs:
                 self.plan_locate(frames, "plan")
         self.rec.timings_s["replay_s"] = time.monotonic() - t0
         t1 = time.monotonic()
@@ -423,7 +361,6 @@ class Replayer:
         summary, _ = self.api.call("GET", self.path, "GET map", "MapSummary")
         self.rec.summary = summary
         latest = self.rec.frames[max(self.rec.frames)]
-        self.ledger.place(latest)
         keyframes = latest["frames"]
         if "O5" in self.caps and not any(lo.source == "plan" for lo in self.rec.locates):
             kept = set(held(latest))
@@ -445,8 +382,7 @@ class Replayer:
             pick = np.unique(np.linspace(0, len(keyframes) - 1,
                                          self.opt.range_scans).round().astype(int))
             for i in pick:
-                r = keyframes[int(i)]
-                f = self.by_name[r["name"]]
-                res, _ = self.analyse(f, r["T_map_cam"], labels=None if self.labels_for is None
+                f = self.by_name[keyframes[int(i)]["name"]]
+                res, _ = self.analyse(f, labels=None if self.labels_for is None
                                       else self.labels_for(f))
-                self.rec.analyses.append((r["name"], r["T_map_cam"], res))
+                self.rec.analyses.append((f.name, res))

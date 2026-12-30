@@ -4,8 +4,8 @@ worker, never cancelled by a client disconnect.
 States: ``queued`` → ``registering`` → ``committed``, or ``rejected`` (the quality gate or a
 hard limit), ``cancelled`` (``DELETE /api/jobs/{id}``) or ``failed`` (an error). A job commits
 once. A cancel ends a queued job at once; a running one ends at its next checkpoint
-(each ``changed()``, and just before its commit), committing nothing; once the job commits, a
-cancel changes nothing (map.md §3 Cancel: there is no fusion phase to stop). Each job is kept as
+(each ``changed()``, ten times a second while it fuses, and just before its commit), committing
+nothing; once the job commits, a cancel changes nothing (map.md §3 Cancel). Each job is kept as
 ``<data>/oms/jobs/<id>.json``, rewritten at every change, for ``JOB_KEEP_S`` after it ends
 (api.md §4); one that was running when the service stopped is
 ``failed`` when it starts again."""
@@ -27,15 +27,15 @@ from typing import Any
 from oh_my_slam.core.atomic import atomic_write_json
 from oh_my_slam.core.log import get_logger, log_context
 from oh_my_slam.service.errors import ApiError
-from oh_my_slam.service.schema import SCHEMA_VERSION
-from oh_my_slam.service.store import read_scale, utc
+from oh_my_slam.service.schema import SCHEMA_VERSION, same_major
+from oh_my_slam.service.store import utc
 
 log = get_logger("oh_my_slam.service.jobs")
 
 JOB_KEEP_S = 24 * 3600.0  # how long a job is kept after it ends (api.md §4)
 MAX_WAIT_S = 30.0
 ACTIVE = ("queued", "registering", "fusing")
-STATUSES = ("registered", "provisional", "kept_at_prior", "rejected")  # an input's (api.md §4)
+STATUSES = ("registered", "provisional", "rejected")  # an input's (api.md §4)
 # the fields a ``JobEntry`` (api.md §10) takes from the ``Job`` body as they are
 ENTRY_KEYS = ("job_id", "map", "state", "progress", "eta_s", "created_at", "ended_at",
               "updated_at")
@@ -66,8 +66,6 @@ class Job:
     ended: float | None = None
     frames: int = 0  # frames sent
     focal_warnings: list[dict[str, Any]] = field(default_factory=list)  # ``focal_check``
-    camera_only: int = 0  # ... of them for the multi-view engine (``prior_first.none_engine``)
-    classes: dict[str, int] = field(default_factory=dict)  # ... by fusion class (``timings``)
     keyframes: int = 0  # the map's keyframes when it was queued
     started: float | None = None
     # the request, kept while the job runs (not part of the body)
@@ -84,9 +82,8 @@ class Job:
     def checkpoint(self, commit: bool = False) -> None:
         """``JobCancelledError`` when a cancel was requested and the job has not committed; with
         ``commit``, the job's last checkpoint, just before its commit: a cancel requested after
-        it changes nothing. Once its registration is complete a job has no other checkpoint: a
-        cancel then stops its fusion between two keyframes (``cancelling``) and ends it there,
-        with its quality report (map.md §4)."""
+        it changes nothing. A cancel during fusion (``cancelling``) ends it there, with its
+        quality report once all of that is known (map.md §4)."""
         with _CANCEL:
             if self.cancel_requested and not self.committing:
                 raise JobCancelledError(self.id)
@@ -116,11 +113,13 @@ class Job:
 
     @staticmethod
     def from_record(d: dict[str, Any]) -> Job:
-        d = read_scale(dict(d))
-        return Job(d["job_id"], d["map"], float(d["created"]), d["state"], float(d["progress"]),
-                   d["eta_s"], d.get("updated_at"), d["inputs"],
-                   d["quality"], d.get("scale_source"), d.get("scale_sigma_rel"),
-                   d.get("timings_s", {}), d["error"], d.get("ended"), int(d.get("frames", 0)),
+        """The job of a stored record; ``ValueError`` for one of another major schema
+        version."""
+        if not same_major(d):
+            raise ValueError(f"a job of schema {d.get('schema')!r}")
+        return Job(d["job_id"], d["map"], d["created"], d["state"], d["progress"], d["eta_s"],
+                   d["updated_at"], d["inputs"], d["quality"], d["scale_source"],
+                   d["scale_sigma_rel"], d["timings_s"], d["error"], d["ended"], d["frames"],
                    focal_warnings=d.get("focal_warnings", []))
 
 
@@ -129,34 +128,14 @@ Runner = Callable[[Job, Callable[[], None]], None]
 
 def job_summary(job: Job) -> dict[str, Any] | None:
     """The service log's one line of an ended update job (README "Service log"): its id, map,
-    state and ``updated_at``, ``quality.drift_correction``, and per input its name, status,
-    committed ``sigma_pos_m`` / ``sigma_rot_deg``, its prior's kind and sigmas (as used: the trust's
-    defaults for one sent without) and its ``prior_residual_*``; a client joins it with its own
-    truth on the job id and the input names to measure sigma containment. None for a job
-    without inputs."""
-    from oh_my_slam.mapping.anchor import prior_sigmas
-
+    state and ``updated_at``, and per input its name, status and committed ``sigma_pos_m`` /
+    ``sigma_rot_deg``; a client joins it with its own truth on the job id and the input names
+    to measure sigma containment. None for a job without inputs."""
     if job.inputs is None:
         return None
-    priors = {f.name: f.prior for f in getattr(job.work, "frames", None) or []}
-    rows = []
-    for r in job.inputs:
-        p = priors.get(r["name"])
-        sp, sr = prior_sigmas(p) if p is not None and p.get("trust") in (
-            "metric", "drifting") else (None, None)
-        rows.append({"name": r["name"], "status": r["status"], "sigma_pos_m": r["sigma_pos_m"],
-                     "sigma_rot_deg": r["sigma_rot_deg"],
-                     "prior": None if p is None else p.get("trust"),
-                     "prior_sigma_pos_m": sp, "prior_sigma_rot_deg": sr,
-                     "prior_sigma_tilt_deg": None if p is None else p.get("sigma_tilt_deg"),
-                     "prior_residual_m": r["prior_residual_m"],
-                     "prior_residual_deg": r["prior_residual_deg"],
-                     "prior_residual_sent_m": r.get("prior_residual_sent_m"),
-                     "prior_residual_sent_deg": r.get("prior_residual_sent_deg")})
-    q = job.quality or {}
-    return {"job_id": job.id, "map": job.map, "state": job.state,
-            "updated_at": job.updated_at, "drift_correction": q.get("drift_correction"),
-            "inputs": rows}
+    return {"job_id": job.id, "map": job.map, "state": job.state, "updated_at": job.updated_at,
+            "inputs": [{k: r[k] for k in ("name", "status", "sigma_pos_m", "sigma_rot_deg")}
+                       for r in job.inputs]}
 
 
 class Jobs:
@@ -168,7 +147,7 @@ class Jobs:
                  predict: Callable[..., float] = lambda *a: 0.0) -> None:
         self.folder = folder
         self.runner = runner
-        self.predict = predict  # seconds an update of so many frames (camera-only) takes
+        self.predict = predict  # seconds an update of so many frames takes
         self._jobs: dict[str, Job] = {}
         self._lock = threading.RLock()
         # the long polls waiting now (``wait``): each one's event loop and wake-up
@@ -180,13 +159,14 @@ class Jobs:
     # -- persistence -----------------------------------------------------------------------------
 
     def load(self, commits: dict[str, str] | None = None) -> None:
-        """The kept jobs of an earlier run: those it left running are failed, one stopped after
-        its commit with that commit's ``updated_at`` (``commits``: ``Store.commits``)."""
+        """The kept jobs of an earlier run, a record of another major schema version or a
+        damaged one deleted: those it left running are failed, one stopped after its commit with
+        that commit's ``updated_at`` (``commits``: ``Store.commits``)."""
         now = time.time()
         for p in sorted(self.folder.glob("*.json")):
             try:
                 job = Job.from_record(json.loads(p.read_text()))
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 p.unlink(missing_ok=True)
                 continue
             if job.active:
@@ -222,10 +202,9 @@ class Jobs:
 
     # -- jobs ------------------------------------------------------------------------------------
 
-    def submit(self, map_name: str, work: Any, frames: int = 0, camera_only: int = 0,
-               classes: dict[str, int] | None = None, keyframes: int = 0) -> Job:
+    def submit(self, map_name: str, work: Any, frames: int = 0, keyframes: int = 0) -> Job:
         job = Job(uuid.uuid4().hex[:16], map_name, time.time(), work=work, frames=frames,
-                  camera_only=camera_only, classes=dict(classes or {}), keyframes=keyframes)
+                  keyframes=keyframes)
         with self._lock:
             self._expire()
             self._jobs[job.id] = job
@@ -244,7 +223,7 @@ class Jobs:
         return job
 
     def _remaining(self, job: Job, now: float) -> float:
-        own = self.predict(job.frames, job.camera_only, job.classes, job.keyframes)
+        own = self.predict(job.frames, job.keyframes)
         return max(0.0, own - (now - job.started)) if job.started is not None else own
 
     def _eta(self, job: Job) -> float:
@@ -397,6 +376,7 @@ class Jobs:
     def _run(self, job: Job) -> None:
         """One job on the worker (``_work``), then its summary line (``job_summary``)."""
         jid = job.id
+        log.info("job %s started on map %s", jid, job.map)  # the work in hand, should it crash
         try:
             try:
                 self.runner(job, lambda j=job: self.changed(j))  # type: ignore[misc]

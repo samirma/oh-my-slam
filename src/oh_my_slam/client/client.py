@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
 from pathlib import Path
 from typing import TypeVar
 
 import httpx
-import numpy as np
 from pydantic import BaseModel
 
 from oh_my_slam.client import protocol as p
@@ -24,7 +22,6 @@ from oh_my_slam.core.errors import (
     DeviceMemoryError,
     InferenceError,
     InputError,
-    MultiviewEngineError,
     ServerBusyError,
     ServerLoadingError,
     ServerModelsFailedError,
@@ -90,8 +87,8 @@ class InferenceClient:
 
     def require_ready(self, wait_loading_s: float = LOADING_WAIT_S) -> p.Health:
         """Fail fast if the server is down or speaks another protocol (started before an
-        upgrade); wait (bounded) while it is still loading. ``degraded`` (short of device memory)
-        is accepted with a warning naming the restart; every other status but ``ready`` has its
+        upgrade); wait (bounded) while it is still loading. ``degraded`` is
+        accepted with a warning naming the restart; every other status but ``ready`` has its
         own actionable error (exit 3): down, other protocol, models failed, still loading after
         the wait, stopping."""
         h = self.health()
@@ -108,8 +105,8 @@ class InferenceClient:
         if h.status == "ready":
             return h
         if h.status == "degraded":
-            log.warning("inference server is short of device memory (%s) — if this fails, "
-                        "restart it with %s", h.memory_note(), RESTART_INFERENCE_SERVER)
+            log.warning("inference server is degraded (%s) — if this fails, "
+                        "restart it with %s", h.why_degraded(), RESTART_INFERENCE_SERVER)
             return h
         if h.status == "error":
             raise ServerModelsFailedError(h.failures() or "no detail", str(paths.server_log()))
@@ -139,7 +136,7 @@ class InferenceClient:
             body = _error_body(r)
             if r.status_code == 503:
                 if cancelled():
-                    raise MultiviewEngineError("cancelled while the server was busy")
+                    raise InferenceError(f"{route}: cancelled while the server was busy")
                 if time.monotonic() > deadline:
                     raise ServerBusyError(f"{route}: server busy ({body})")
                 time.sleep(delay)
@@ -151,8 +148,6 @@ class InferenceClient:
             if r.status_code == 500 and (body.startswith(f"{p.OUT_OF_MEMORY}:")
                                          or "out of memory" in body):
                 raise DeviceMemoryError(f"{route} failed: {body}")
-            if body.startswith(f"{p.MULTIVIEW_ENGINE}:"):
-                raise MultiviewEngineError(body.partition(": ")[2])
             raise InferenceError(f"{route} failed: {body}")
 
     # The image of a request is sent at the size the server reads it (``client.images``); what
@@ -186,29 +181,8 @@ class InferenceClient:
                               p.SegmentResponse)
 
     def multiview(self, req: p.MultiviewRequest) -> p.MultiviewResponse:
-        with ExitStack() as stack:
-            sent = [stack.enter_context(request_image(Path(i), p.MULTIVIEW_SIDE))
-                    for i in req.image_paths]
-            K = req.intrinsics
-            if K is not None:  # the server scales them to the file it reads, in float32
-                K = [k if k is None or not s.downscaled else
-                     _scaled_intrinsics(k, s.scale) for k, s in zip(K, sent, strict=True)]
-            res = self._post(p.ROUTE_MULTIVIEW, req.model_copy(update={
-                "image_paths": [str(s.path) for s in sent], "intrinsics": K}),
-                p.MultiviewResponse, lambda: p.cancel_requested(req))
-            for v, s in zip(res.views, sent, strict=False):
-                if v.fx_px is not None and s.downscaled:
-                    v.fx_px /= s.scale[0]
-            return res
-
-
-def _scaled_intrinsics(K: list[list[float]], scale: tuple[float, float]) -> list[list[float]]:
-    """A full-resolution 3x3 ``K`` in pixels of the downscaled file, as the multi-view server
-    scales it for the image it reads (float32 rows), so that it reads it unchanged."""
-    k = np.asarray(K, dtype=np.float32).copy()
-    k[0] *= scale[0]
-    k[1] *= scale[1]
-    return [[float(v) for v in row] for row in k]
+        return self._post(p.ROUTE_MULTIVIEW, req, p.MultiviewResponse,
+                          lambda: p.cancel_requested(req))
 
 
 def _error_body(r: httpx.Response) -> str:

@@ -1,6 +1,6 @@
 """Keyframe poses as a client knows them (specs/evaluation.md "Camera poses"). No read returns
-them, so the evaluators keep each job's own ``inputs[]``, locate a keyframe's image where a later
-job may have moved it, and measure ``frame.shift`` by locating images before an update and after
+them, so the evaluators keep the ones each job answered in its ``inputs[]``, which hold for every
+later state of the map, and measure ``frame.shift`` by locating images before an update and after
 its commit."""
 
 from __future__ import annotations
@@ -24,80 +24,40 @@ def located(locate: Locate, names: list[str]) -> dict[str, dict[str, Any]]:
             for r in locate(names[i:i + LOCATE_BATCH]) if r["status"] == "located"}
 
 
-def keyframes(body: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every keyframe of a map (``Ledger.commit``); one without a known pose in the map has
-    no ``T_map_cam``."""
-    return [*body["frames"], *body.get("unplaced", [])]
-
-
 def held(body: dict[str, Any]) -> list[str]:
-    """The names of every keyframe of a map, its pose known or not."""
-    return [r["name"] for r in keyframes(body)]
+    """The names of every keyframe of a map (``Ledger.commit``)."""
+    return [r["name"] for r in body["frames"]]
 
 
 class Ledger:
     """One map's keyframes, from the jobs that added them. ``locate`` is None on a service
-    without O5: a keyframe that may have moved then has no pose."""
+    without O5: ``frame.shift`` is not measured then."""
 
     def __init__(self, locate: Locate | None) -> None:
         self.locate = locate
-        self.rows: dict[str, dict[str, Any]] = {}
+        self.rows: list[dict[str, Any]] = []
         self.updates: list[list[str]] = []  # the names each committed job added
-        self.moved: set[str] = set()
-        self.placed: set[str] = set()  # the commits after which moved keyframes were located
         self.latest: str | None = None  # the last committed job's updated_at
         self.gauge: dict[str, Any] = {}  # and its stated gauge shift
         # frame.shift: the images chosen for the next update, and those located before it
         self.before: tuple[list[str], dict[str, dict[str, Any]]] = ([], {})
 
-    def commit(self, job: dict[str, Any], camera_of: Callable[[str], str]) -> dict[str, Any]:
-        """Add a committed job. The map's keyframes after it: ``frames``, each with its pose in
-        the map, and ``unplaced``, those that may have moved, without a pose (``place``)."""
-        quality = job.get("quality") or {}
-        self.gauge = quality.get("gauge_shift") or {}
-        confirmed = {r["name"] for r in quality.get("reregistered") or []}
-        moved = confirmed | {r["name"] for r in quality.get("replaced") or []}
-        self.moved |= set(self.rows) if quality.get("rebuilt") else moved & set(self.rows)
-        for n in confirmed & set(self.rows):
-            self.rows[n]["pose_state"] = "fused"
-        new = {i["name"]: {
-            "name": i["name"], "camera_id": camera_of(i["name"]), "T_map_cam": i["T_map_cam"],
-            "pose_state": "kept_at_prior" if i["status"] == "kept_at_prior" else "fused"}
-            for i in job.get("inputs") or [] if i["status"] != "rejected"}
-        self.rows.update(new)
-        self.updates.append(list(new))
+    def commit(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Add a committed job. The map after it: its scale and its keyframes (``frames``),
+        each with its pose in the map."""
+        self.gauge = (job.get("quality") or {}).get("gauge_shift") or {}
+        new = [{k: i[k] for k in ("name", "camera_id", "T_map_cam")}
+               for i in job.get("inputs") or [] if i["status"] != "rejected"]
+        self.rows += new
+        self.updates.append([r["name"] for r in new])
         self.latest = str(job["updated_at"])
-        return {"updated_at": self.latest, "scale_sigma_rel": job.get("scale_sigma_rel"),
-                "frames": [dict(r) for n, r in self.rows.items() if n not in self.moved],
-                "unplaced": [{k: v for k, v in r.items() if k != "T_map_cam"}
-                             for n, r in self.rows.items() if n in self.moved]}
-
-    def place(self, body: dict[str, Any]) -> None:
-        """Locate the ``unplaced`` keyframes of the last commit, whose poses a metric measures,
-        once and before the next update: those located join its ``frames``, in the ledger's
-        order."""
-        if self.locate is None or body["updated_at"] in self.placed:
-            return
-        assert body["updated_at"] == self.latest  # only the map as it is now can be asked
-        self.placed.add(body["updated_at"])
-        found = located(self.locate, [r["name"] for r in body["unplaced"]])
-        order = {n: i for i, n in enumerate(self.rows)}
-        body["frames"] = sorted(
-            body["frames"] + [{**r, "T_map_cam": found[r["name"]]["T_map_cam"]}
-                              for r in body["unplaced"] if r["name"] in found],
-            key=lambda r: order[r["name"]])
-        body["unplaced"] = [r for r in body["unplaced"] if r["name"] not in found]
-
-    def shift_images(self, updates: list[list[str]]) -> list[str]:
-        """``spread`` over the image-confirmed keyframes of ``updates``, or over all of them
-        when fewer than SHIFT_IMAGES are confirmed (a kept image seldom locates)."""
-        sure = [[n for n in u if self.rows[n]["pose_state"] == "fused"] for u in updates]
-        return spread(sure if sum(map(len, sure)) >= SHIFT_IMAGES else updates, SHIFT_IMAGES)
+        return {"updated_at": self.latest, "scale_source": job.get("scale_source"),
+                "scale_sigma_rel": job.get("scale_sigma_rel"), "frames": list(self.rows)}
 
     def before_update(self) -> None:
         """frame.shift, before an update is sent: images of the earlier ones located."""
         if self.locate is not None:
-            names = self.shift_images(self.updates)
+            names = spread(self.updates, SHIFT_IMAGES)
             self.before = names, located(self.locate, names)
 
     def shift(self) -> dict[str, Any] | None:

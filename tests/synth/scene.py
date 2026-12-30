@@ -50,6 +50,11 @@ class Room:
                 *((box, k + 2) for k, box in enumerate(self.boxes))]
 
 
+def matrix(pose: Pose) -> NDArray[np.float64]:
+    """The 4x4 matrix of a pose."""
+    return np.vstack([np.column_stack([pose.R, pose.t]), [0.0, 0.0, 0.0, 1.0]])
+
+
 def look_at(eye: NDArray, target: NDArray, up: NDArray = np.array([0.0, 0.0, 1.0])) -> Pose:
     """Camera-to-map pose with OpenCV axes looking from ``eye`` at ``target``."""
     eye = np.asarray(eye, float)

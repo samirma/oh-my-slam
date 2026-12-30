@@ -13,7 +13,7 @@ footprint the bird's-eye image draws, within 2 px; an object label that holds ma
 text; a viewing session's requests are all ``GET`` of the console's files and of the reads of ui.md
 §9, within its reference session; every control is reached with the keyboard; a link to a map of
 500 keyframes has its plan view drawn with objects within 3 s of the navigation's start (ui.md §10
-"Time to first view"); and the operator's writes (ui.md §12): a map created from files, extended
+"Time to a first view"); and the operator's writes (ui.md §12): a map created from files, extended
 and deleted, a queued job cancelled, the dialogs' focus.
 
 Through Playwright (Edge, else Chrome, else its own Chromium); skipped when it or a browser is
@@ -22,6 +22,7 @@ missing. The server listens on an ephemeral port of the loopback (never a fixed 
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import io
 import itertools
@@ -38,8 +39,10 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import numpy as np
 import pytest
+from PIL import Image
 from starlette.testclient import TestClient
 
+from oh_my_slam.mapping import checks, register
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.backend import Cloud
 from oh_my_slam.service.derived import Derived
@@ -51,8 +54,9 @@ from tests.fakes.service import (
     CAMERA,
     FakeBackend,
     FakeInference,
+    listed_objects,
     multipart,
-    placed_at_priors,
+    placed_at_truth,
     pose,
     textured,
 )
@@ -71,6 +75,14 @@ IMAGE_RGB = (0x00, 0xFF, 0x00)  # the input image's colour, no other mark's (pla
 LAST_RGB = (0x22, 0xD3, 0xEE)  # a last camera's (PALETTE.last)
 
 
+def sharp_images() -> Iterator[bytes]:
+    """The images of ``textured`` well above the blur check's limit: some lie at it."""
+    for image in map(textured, itertools.count()):
+        rgb = np.asarray(Image.open(io.BytesIO(image)).convert("RGB"))
+        if checks.measure(rgb).sharpness > 1.05 * checks.BLUR_SHARPNESS:
+            yield image
+
+
 def objects(backend: FakeBackend) -> None:
     """One object (id 3, labelled ``LABEL``) on a grey floor: its points carry its id, so the
     service lists it with a colour and the bird's-eye image draws its footprint."""
@@ -86,21 +98,6 @@ def objects(backend: FakeBackend) -> None:
                         "size": [2.4, 1.6, 0.8], "score": 0.8}]
 
 
-def listed_objects(mp: pytest.MonkeyPatch, backend: FakeBackend) -> None:
-    """Every commit lists ``backend.objects``: the images show none to detect."""
-    from oh_my_slam.mapping.anchored_objects import ObjectMap
-
-    def records(self: ObjectMap) -> dict[str, Any]:
-        return {"surfaces": [], "objects": [
-            {"id": o["id"], "label": o["label"], "detected_as": [], "score": o["score"],
-             "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
-             "extent_seen": 1.0, "mean_rgb": [200, 40, 40], "detection_votes": [],
-             "state": "confirmed", "moved_from_m": None, "supported_by": None, "inside_of": None, "seen_from": []}
-            for o in backend.objects]}
-
-    mp.setattr(ObjectMap, "records", records)
-
-
 class Site:
     def __init__(self, http: TestClient, backend: FakeBackend, store: Store, url: str,
                  jobs: Jobs) -> None:
@@ -110,13 +107,14 @@ class Site:
         self.store = store
         self.url = url
         self.n = 0
+        self.images = sharp_images()
         self.shots: dict[tuple[str, str], bytes] = {}  # (map, frame name) -> the image committed
 
     def commit(self, name: str, names: list[str], poses: list[Any] | None = None,
                cameras: list[str] | None = None, timeout: float = 30) -> dict[str, Any]:
-        """One update of map ``name`` with frames named ``names`` (at ``poses``, else the four
-        of ``POSES`` in turn) sent as metric priors, each by its one of ``cameras``, else all by
-        one, waited for."""
+        """One update of map ``name`` with frames named ``names``, which the double places at
+        ``poses``, else at the four of ``POSES`` in turn, each by its one of ``cameras``, else
+        all by one, waited for."""
         by = cameras or ["cam"] * len(names)
         frames: list[dict[str, Any]] = []
         files: dict[str, bytes] = {}
@@ -124,9 +122,8 @@ class Site:
             i = self.n
             self.n += 1
             T = POSES[i % 4] if poses is None else poses[k]
-            files[f"img{i}"] = self.shots[name, frame] = self.backend.add(textured(i), T)
-            frames.append({"name": frame, "image": f"img{i}", "camera_id": by[k],
-                           "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
+            files[f"img{i}"] = self.shots[name, frame] = self.backend.add(next(self.images), T)
+            frames.append({"name": frame, "image": f"img{i}", "camera_id": by[k]})
         data, ctype = multipart({"cameras": dict.fromkeys(by, CAMERA), "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
@@ -171,7 +168,8 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", dry_run=updater.dry_run, derived=derived)
+                      version="test", dry_run=updater.dry_run, derived=derived,
+                      backend=backend)
     app = create_app(service)
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))  # an ephemeral port
@@ -179,7 +177,7 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     with pytest.MonkeyPatch.context() as mp, TestClient(app) as http:
-        placed_at_priors(mp)  # these random textures share no feature
+        placed_at_truth(mp, backend)
         listed_objects(mp, backend)
         s = Site(http, backend, store, f"http://127.0.0.1:{port}", jobs)
         build(s)
@@ -193,6 +191,14 @@ def serve(data: Path, backend: FakeBackend, build: Callable[[Site], None]
         thread.join(timeout=10)
     jobs.stop(timeout=10)
     derived.stop()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _noise_pictures() -> Iterator[None]:
+    """The sites' pictures are noise, which shows nothing of each other (``noise_pictures``)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(register, "MEETING", 0)
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -510,8 +516,6 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
         site: Site, page: Page) -> None:
     """The plan view at the image's own size (one image pixel a screen pixel): there the image's
     outline (2 px, Pillow) and the overlay (the selection colour) share their sides within 2 px."""
-    from PIL import Image
-
     colour = tuple(site.http.get("/api/maps/shop/objects").json()["objects"][0]["color"])
     pg = page.open(f"{site.url}/ui/" + frag(  # no last camera: its colour is near the selection's
         map="shop", view="plan", select="object:3", last_camera="off"))
@@ -553,9 +557,9 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
 
 
 def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = None,
-                 prior: dict[str, Any] | None = None, add: bool = False) -> None:
+                 add: bool = False) -> None:
     """Locate ``image`` (query.jpg, else each by its file name) in the map chosen, through the
-    dialog, with ``prior`` by file name; the page has answered on return."""
+    dialog; the page has answered on return."""
     images = image if isinstance(image, dict) else {"query.jpg": image}
     until(pg, "window.omsConsole && omsConsole.health "
               "&& !document.getElementById('locate-image').disabled")
@@ -567,11 +571,6 @@ def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = No
     pg.locator(f"[data-key='form-name-{len(images) - 1}']").wait_for()
     if name is not None:
         pg.fill("[data-key='form-name-0']", name)
-    if prior is not None:
-        pg.set_input_files("[data-key='form-priors']", {
-            "name": "priors.json", "mimeType": "application/json",
-            "buffer": json.dumps(prior).encode()})
-        pg.locator("[data-key='form-priors-remove']").wait_for()
     if add:
         option.check()
     until(pg, "!document.querySelector('[data-key=\"form-send\"]').disabled")
@@ -582,8 +581,6 @@ def locate_image(pg: Any, image: bytes | dict[str, bytes], name: str | None = No
 def marks(pg: Any, key: str, rgb: tuple[int, int, int] = IMAGE_RGB) -> Any:
     """Where the canvas ``key`` shows a camera's colour, the input image's or ``rgb`` (its page
     pixels, labels included)."""
-    from PIL import Image
-
     png = pg.locator(f"canvas[data-key='{key}']").screenshot()
     return _near(np.asarray(Image.open(io.BytesIO(png)).convert("RGB")), rgb, 40)
 
@@ -753,26 +750,26 @@ def test_several_images_located_each_show_their_camera_or_their_reason(
 def test_images_also_added_show_their_job_and_then_the_poses_the_job_committed(
         site: Site, page: Page, monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
-    infer = site.backend.infer  # the monocular depth its registration waits for
+    views = site.backend.views
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         release.wait(60)
-        return infer(*args, **kwargs)
+        return views(*args, **kwargs)
 
-    monkeypatch.setattr(site.backend, "infer", slow)
-    # the mapper double registers a frame at its prior: a prior 4 cm off tells the job's pose
-    # from the located one, which is the image's true pose
-    images = {"first.jpg": site.shots["loft", "loft-c"], "query.jpg": site.shots["loft", "loft-b"]}
-    priors = {}
-    for n, image in images.items():
-        T = site.backend.truth[hashlib.sha256(image).hexdigest()].copy()
-        T[0, 3] += 0.04
-        priors[n] = {"trust": "metric", "T_map_cam": T.tolist(), "sigma_pos_m": 0.05,
-                     "sigma_rot_deg": 2}
+    # the model finds the images 2.5 degrees apart for the locate and for the job, which tells the
+    # job's poses from the located ones
+    locates = copy.copy(site.backend)
+    locates.truth = dict(site.backend.truth)
+    images = {n: next(site.images) for n in ("first.jpg", "query.jpg")}
+    for image, yaw in zip(images.values(), (30, 50), strict=True):
+        site.backend.add(image, pose(yaw + 2.5, 0.5, 0.2))
+        locates.add(image, pose(yaw, 0.5, 0.2))
+    monkeypatch.setattr(site.backend, "interactive", lambda: locates)
+    monkeypatch.setattr(site.backend, "views", slow)
     before = site.updated_at("loft")
     pg = page.open(f"{site.url}/ui/" + frag(map="loft", view="plan"))
     try:
-        locate_image(pg, images, add=True, prior=priors)
+        locate_image(pg, images, add=True)
         panel = pg.locator("#side .image-panel")
         panel.get_by_text("The image is also being added to the map").wait_for()
         located = poses_shown(pg)
@@ -840,7 +837,7 @@ def test_an_image_that_is_not_located_shows_its_reason_and_no_camera(
 
 # apart from each other, and from the map's origin, whose axes are drawn over a camera: tilted,
 # straight down, level
-THREE = [pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90), pose(150, 3.4, 2.2)]
+THREE = [pose(80, 1.2, 2.4, tilt_deg=30), pose(-100, 2.4, 2.6, tilt_deg=90), pose(150, 3.4, 1.6)]
 # two cameras, each turning on the spot, their images alternating
 TURN = [T for i in range(6)
         for T in (pose(30 + 60 * i, 0.8, 2.4), pose(150 + 60 * i, 3.2, 1.8, tilt_deg=30))]
@@ -1036,8 +1033,6 @@ def walled(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
 
 
 def test_in_3d_a_camera_behind_a_wall_is_seen_through_it_fainter(walled: Site, page: Page) -> None:
-    from PIL import Image
-
     pg = page.open(f"{walled.url}/ui/" + frag(map="wall", view="3d"))
     until(pg, "omsConsole.lastCameras.length === 1 && omsConsole.view3d && omsConsole.view3d.vp")
     T = pg.evaluate("() => omsConsole.lastCameras[0].pose.T")
@@ -1142,7 +1137,7 @@ def test_a_session_stays_within_the_reference_session(site: Site, page: Page) ->
 
 def test_the_first_view_of_a_house_sized_map_is_drawn_within_3_s(
         big_house: Site, page: Page) -> None:
-    """ui.md §10 "Time to first view" (§11 "In a browser"): from the navigation's start to the
+    """ui.md §10 "Time to a first view" (§11 "In a browser"): from the navigation's start to the
     plan view drawn with its objects, on a link to a map of 500 keyframes. The time
     is the page's own clock (``performance.now()``, from the navigation's start) when the plan
     has drawn them; the poll that reads it can only make it later."""
@@ -1186,11 +1181,7 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
     files = []
     for k in range(3):
         p = tmp_path / f"shot{k + 1}.jpg"
-        # side by side before the flat 2 m the depth model sees: MapAnything's poses are confirmed
-        T = pose(0, 0, 0.2 * k)
-        image = site.backend.add(textured(5000 + k), T)
-        site.backend.mv_add(image, T)
-        p.write_bytes(image)
+        p.write_bytes(site.backend.add(next(site.images), pose(0, 0, 0.2 * k)))
         files.append(str(p))
     pg = page.open(f"{site.url}/ui/")
     # enabled in the page's HTML too, before the script listens to it
@@ -1235,16 +1226,16 @@ def test_a_map_is_created_extended_and_deleted_from_the_page(
 def test_a_running_job_is_cancelled_from_the_page(site: Site, page: Page,
                                                   monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
-    infer = site.backend.infer  # the monocular depth its registration waits for
+    detect = site.backend.detect  # the job waits for its objects; a locate asks for none
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         release.wait(30)
-        return infer(*args, **kwargs)
+        return detect(*args, **kwargs)
 
-    monkeypatch.setattr(site.backend, "infer", slow)
+    monkeypatch.setattr(site.backend, "detect", slow)
     data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": [
         {"name": "z0", "image": "z", "camera_id": "cam"}]},
-        {"z": site.backend.add(textured(6000), POSES[0])})
+        {"z": site.backend.add(next(site.images), POSES[0])})
     job = site.http.post("/api/maps/stopped/updates", content=data,
                          headers={"content-type": ctype}).json()["job_id"]
     try:

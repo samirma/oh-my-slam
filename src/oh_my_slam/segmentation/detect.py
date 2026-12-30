@@ -4,7 +4,8 @@ ordering. Also owns the vocabulary and label rules.
 
 Grid-independent: what the detector is shown never depends on the caller's grid (1024 px for a
 single image, 768 px for map keyframes); only the masks are resampled onto it. The same image
-therefore gives the same detections to a single frame's segmentation and to the mapper (``DETECT_SIDE``, ``COARSE_SIDE``).
+therefore gives the same detections to a single frame's segmentation and to the mapper
+(``DETECT_SIDE``, ``COARSE_SIDE``).
 
 Stable across thresholds: the server is asked for every detection above ``request_floor``
 (``TRUSTED_SCORE`` for the default and higher thresholds, ``DETECTION_FLOOR`` below it, and
@@ -39,10 +40,10 @@ from oh_my_slam.core.constants import DEFAULT_MIN_SCORE as DEFAULT_MIN_SCORE
 from oh_my_slam.core.images import load_rgb, size_at_max_side, upright_size
 
 # Score floor requested from the server for a min_score below TRUSTED_SCORE; a min_score below
-# this floor is requested as such, since it drops only the detections below it. Lowering the floor never changes an object at or above the higher one:
-# detections are ordered and de-duplicated by score first, a lower tier claims only pixels no
-# higher tier covers (``claim_order``), and the detector suppresses a candidate only by a
-# higher-scoring one.
+# this floor is requested as such, since it drops only the detections below it. Lowering the floor
+# never changes an object at or above the higher one: detections are ordered and de-duplicated by
+# score first, a lower tier claims only pixels no higher tier covers (``claim_order``), and the
+# detector suppresses a candidate only by a higher-scoring one.
 DETECTION_FLOOR = 0.05
 # Detections scoring at least this claim overlapping pixels before lower-scoring ones
 # (``claim_order``): the default threshold, so the default output never depends on detections
@@ -118,22 +119,7 @@ COMPATIBLE_GROUPS: tuple[frozenset[str], ...] = (
 )
 
 
-# Doorways (map.md §5). A door opening is a passage of the grid, not an object: a detection
-# naming an opening (PASSAGE_LABELS) is never an object, and may only hint a passage. A detected
-# door is an object only as a leaf (``door_leaf``): an upright box thinner than DOOR_LEAF_MAX_M
-# across (its thin side horizontal, so the leaf stands vertical) and at least DOOR_LEAF_MIN_M tall.
-PASSAGE_LABELS = frozenset({"doorway", "gate", "opening", "archway", "entrance", "door frame"})
-DOOR_LABEL = "door"
-DOOR_LEAF_MAX_M = 0.20  # an open leaf seen at an angle measured 0.17 m
-DOOR_LEAF_MIN_M = 0.6
-
-
-def door_leaf(size: Any) -> bool:
-    """Whether an upright box of ``size`` (x the longer horizontal side, y, z up) is a door
-    leaf: thin across, vertical, tall enough (see ``DOOR_LEAF_MAX_M``)."""
-    x, y, z = (float(v) for v in size)
-    return min(x, y) < DOOR_LEAF_MAX_M and z >= DOOR_LEAF_MIN_M
-
+DOOR_LABEL = "door"  # an object of this label is a leaf of the passage near it (map.md §6)
 
 # Floor grounding (``segmentation.obb.ground_upright``). When a floor plane is known, the box of a
 # floor-standing class whose visible bottom floats at most the class's gap (metres) above the floor
@@ -181,8 +167,8 @@ GROUND_MIN_VISIBLE = 0.2
 # around a book lying on it, a rug under a chair): the detector splits one such surface into
 # several instances of the same kind around those items. Instances of these classes with
 # compatible labels that touch in one image with continuous depth are pieces of one surface
-# (joined by ``mapping.anchored_objects.ObjectMap._join_surfaces``). Other classes that touch side by side (two cabinets,
-# books on a shelf, chairs in a row) are usually separate objects.
+# (joined by ``mapping.map_objects.ObjectMap._join_surfaces``). Other classes that touch side
+# by side (two cabinets, books on a shelf, chairs in a row) are usually separate objects.
 SURFACES = TOP_SURFACE | frozenset({"rug", "carpet", "window sill"})
 
 
@@ -255,7 +241,7 @@ def default_prompts() -> tuple[str, ...]:
 
 
 def extra_labels(labels: Sequence[str] = ()) -> tuple[str, ...]:
-    """A map's label vocabulary (map.md §5, oms/2.3) beyond the defaults: each label trimmed,
+    """A map's label vocabulary (map.md §5) beyond the defaults: each label trimmed,
     those the defaults hold (as a label or its first prompt) or that repeat one before it, compared
     case-insensitively (``normalize_label``), left out. Another wording of a default label is a
     label of its own once a client asks for it (``label_of``)."""

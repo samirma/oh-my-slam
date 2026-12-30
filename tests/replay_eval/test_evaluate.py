@@ -101,7 +101,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert m["update.later_wins"]["value"]["ids_kept"] == 1.0
     assert m["update.later_wins"]["status"] == "fail"
     assert m["locate.recall"]["value"] == 1.0 and m["locate.recall"]["basis"]
-    for mid in ("update.readable_latency", "fusion.time_per_frame", "reads.latency",
+    for mid in ("fusion.time_per_frame", "reads.latency",
                 "locate.latency_idle", "frame.shift", "grid.id_stability", "reads.atomic",
                 "objects.id_stability", "objects.label_agreement", "objects.centre_error",
                 "features.region_set", "grid.camera_cells_free", "jobs.eta_accuracy",
@@ -179,7 +179,7 @@ def test_reference_run_metrics_contracts_and_baseline(examples: Path, tmp_path: 
     assert res["baseline"] == str(base)
     assert res["metrics"]["operator.lists_latency"]["reason"] == \
         "switched off (--lists-maps 0 --lists-jobs 0)"
-    assert res["metrics"]["update.readable_latency"]["baseline"]["regressed"] in (True, False)
+    assert res["metrics"]["fusion.time_per_frame"]["baseline"]["regressed"] in (True, False)
     assert "Baseline" in (out / "summary.md").read_text()
     assert res["machine"] == {"label": "serving", "serving": True, "device": "mps"}
     assert "the serving machine, where targets" in (out / "summary.md").read_text()
@@ -215,7 +215,7 @@ def test_reference_run_without_capabilities(examples: Path, tmp_path: Path) -> N
     m = res["metrics"]
     assert m["locate.recall"]["status"] == "not_measured"
     assert "no samples" in m["locate.recall"]["reason"]
-    assert m["update.readable_latency"]["status"] != "not_measured"
+    assert m["fusion.time_per_frame"]["status"] != "not_measured"
 
 
 def test_a_run_whose_last_job_is_rejected_and_a_commit_without_inputs_fail(
@@ -296,10 +296,10 @@ def test_operator_lists_short_and_failing(examples: Path, tmp_path: Path,
 
 
 def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
-    rec = tmp_path / "sets" / "e041-metric"
+    rec = tmp_path / "sets" / "e041"
     cam = {"fx": 50.0, "fy": 50.0, "cx": 32.0, "cy": 24.0, "width": 64, "height": 48}
     body = {"cameras": {"cam": cam}, "frames": [
-        {"name": n, "image": f"f{i}", "camera_id": "cam", "prior": {"trust": "none"}}
+        {"name": n, "image": f"f{i}", "camera_id": "cam"}
         for i, n in enumerate(NAMES[:2])]}
     parts = [(f"f{i}", n, jpeg(), "image/jpeg") for i, n in enumerate(NAMES[:2])]
     with Fake(config()) as fake:
@@ -322,10 +322,9 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
                  "--requests", str(tmp_path / "sets")])
         res = json.loads((out / "result.json").read_text())
         (r,) = res["requests"]
-        assert r["set"] == "e041-metric" and r["requests"] == len(lines) + 1
+        assert r["set"] == "e041" and r["requests"] == len(lines) + 1
         assert set(r["routes"]) == {"POST updates", "POST locate"}
         assert r["errors"] and "map_not_found" in r["errors"][0]
-        assert res["metrics"]["update.readable_latency"]["n"] >= 1
         assert res["metrics"]["locate.latency_idle"]["n"] == 1
         ev.main(["--url", fake.url, "--out", str(out), "--captures", "", "--requests", str(rec)])
         assert json.loads((out / "result.json").read_text())["requests"][0]["requests"] == \
@@ -342,7 +341,8 @@ port = int(sys.argv[sys.argv.index("--port") + 1])
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Type", "application/json")
-        self.end_headers(); self.wfile.write(b"{{}}")
+        self.end_headers()
+        self.wfile.write(json.dumps({{"inference": {{"state": "ready"}}}}).encode())
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 ' "$@"
@@ -502,11 +502,6 @@ def test_measures() -> None:
     renamed = {"objects": [{**obj, "label": "mug"}]}
     ev.later_wins([{"objects": [obj]}, renamed], [clouds[1], clouds[1]], ["cup"], s)
     assert s.values["update.later_wins#cup_struck"][-1] == 0.0
-    placed = {"name": "a", "status": "located", "T_map_cam": []}
-    out = {"name": "b", "status": "rejected", "T_map_cam": None}
-    assert ev.one_entry_each(["a", "b"], [placed, out])
-    assert not ev.one_entry_each(["b", "a"], [placed, out])
-    assert not ev.one_entry_each(["a"], [{**placed, "T_map_cam": None}])
     few = {"frames": [{"name": n, "T_map_cam": np.eye(4).tolist()} for n in "ab"]}
     assert ev.align(few, few) is None
     line = {"frames": [{"name": str(i), "T_map_cam": np.eye(4).tolist()} for i in range(3)]}
@@ -531,13 +526,12 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
-        "update.sigma_containment_kept", "scale.error_metric",
-        "scale.error_camera_height", "scale.error_by_direction", "frame.shift", "update.readable_latency",
+        "scale.error_camera_height", "scale.error_by_direction", "frame.shift",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",
         "passages.door_recall", "passages.geometry", "grid.floor_observed",
-        "grid.camera_cells_free", "grid.floor_false_obstacles", "grid.unconfirmed_occupancy",
+        "grid.camera_cells_free", "grid.floor_false_obstacles",
         "grid.drops", "grid.id_stability",
         "features.region_set", "grid.band_occupied", "grid.floor_height", "reads.latency",
         "objects.support_height", "objects.relations", "objects.centre_error",
@@ -548,11 +542,13 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
     assert set(t.metrics) == appendix  # exactly the appendix ids, no gate parameters
     assert t.param("passages.geometry", "centre_tolerance_m", 0) == 0.10
     assert t.param("nothing", "x", 7.0) == 7.0
-    for bad in ([], {"parts": {}}, {"parts": {"a": {"parts": {}}}}, {"op": "==", "value": 1},
+    bad: Any
+    for bad in ([], {"parts": {}}, {"parts": {"a": {"parts": {}}}},
+                {"parts": {"a": {"parts": {"b": {"op": "<", "value": 1}}}}}, {"op": "==", "value": 1},
                 {"op": "<=", "value": "x"}, {"op": "between", "value": 1},
                 {"op": "between", "value": [2, 1]}, {"op": "between", "value": [0, "x"]}):
         with pytest.raises(ValueError):
-            rt.Targets({"m": bad})  # type: ignore[dict-item]
+            rt.Targets({"m": bad})
     assert rt.reduce([1, 2], "sum") == 3 and rt.reduce([1, 3], "median") == 2
     assert rt.meets(1, "<", 2) and rt.meets(3, ">", 2) and not rt.meets(3, "<=", 2)
     parts = {"parts": {"a": {"op": "<=", "value": 1}, "b": {"op": ">=", "value": 1}}}

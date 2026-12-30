@@ -21,53 +21,6 @@ F64 = NDArray[np.float64]
 # --- rotations -----------------------------------------------------------------------------------
 
 
-def quat_to_rot(q: NDArray[Any]) -> F64:
-    """Rotation matrix from a scalar-last quaternion (normalised internally)."""
-    x, y, z, w = np.asarray(q, dtype=np.float64) / np.linalg.norm(q)
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
-def rot_to_quat(R: NDArray[Any]) -> F64:
-    """Scalar-last unit quaternion with ``qw >= 0`` from a rotation matrix."""
-    R = np.asarray(R, dtype=np.float64)
-    tr = np.trace(R)
-    if tr > 0:
-        s = np.sqrt(tr + 1.0) * 2
-        w = 0.25 * s
-        x = (R[2, 1] - R[1, 2]) / s
-        y = (R[0, 2] - R[2, 0]) / s
-        z = (R[1, 0] - R[0, 1]) / s
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        s = np.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2
-        w = (R[2, 1] - R[1, 2]) / s
-        x = 0.25 * s
-        y = (R[0, 1] + R[1, 0]) / s
-        z = (R[0, 2] + R[2, 0]) / s
-    elif R[1, 1] > R[2, 2]:
-        s = np.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2
-        w = (R[0, 2] - R[2, 0]) / s
-        x = (R[0, 1] + R[1, 0]) / s
-        y = 0.25 * s
-        z = (R[1, 2] + R[2, 1]) / s
-    else:
-        s = np.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2
-        w = (R[1, 0] - R[0, 1]) / s
-        x = (R[0, 2] + R[2, 0]) / s
-        y = (R[1, 2] + R[2, 1]) / s
-        z = 0.25 * s
-    q = np.array([x, y, z, w])
-    q /= np.linalg.norm(q)
-    if q[3] < 0:
-        q = -q
-    return q
-
-
 def rot_z(angle_rad: float) -> F64:
     c, s = np.cos(angle_rad), np.sin(angle_rad)
     return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
@@ -252,13 +205,12 @@ _MIN_EDGE_BITS = 60  # no grid finer than extent / 2**60: at that scale only dis
 class BudgetGrid:
     """The grid ``budget_voxel_grid`` chose: voxel ``edge`` (metres; 0 = no grid, every finite
     point or every distinct place fits), the ``count`` of points it keeps, the tightest counted
-    edge below it that did not fit (``finer``, with ``finer_count`` voxels; None when none was
+    edge below it that did not fit (``finer``; None when none was
     counted), and how many occupancy ``counts`` the search took."""
 
     edge: float
     count: int
     finer: float | None
-    finer_count: int | None
     counts: int
 
 
@@ -359,7 +311,7 @@ def budget_voxel_grid(points: NDArray[Any], max_points: int,
 
     n = len(pts)
     if n <= max_points:
-        return BudgetGrid(0.0, n, None, None, 0), out(np.arange(n, dtype=np.int64))
+        return BudgetGrid(0.0, n, None, 0), out(np.arange(n, dtype=np.int64))
     extent = float(np.max(pts.max(axis=0).astype(np.float64) - pts.min(axis=0)))
     floor = math.log(extent) - _MIN_EDGE_BITS * math.log(2.0) if extent > 0 else math.inf
 
@@ -385,7 +337,7 @@ def budget_voxel_grid(points: NDArray[Any], max_points: int,
         idx = _distinct_places(pts)
         if len(idx) > max_points:  # points around the origin occupy up to 8 voxels of any grid
             raise ValueError(f"no voxel grid holds these points in {max_points} voxels")
-        return BudgetGrid(0.0, len(idx), None, None, len(counted)), out(idx)
+        return BudgetGrid(0.0, len(idx), None, len(counted)), out(idx)
 
     def fitting() -> tuple[float, int]:
         x = min(k for k, c in counted.items() if c <= max_points)
@@ -400,7 +352,7 @@ def budget_voxel_grid(points: NDArray[Any], max_points: int,
             idx = _first_per_voxel(_voxel_codes(pts, math.exp(x), bounds))
         last[:] = [None, None, None]
         return (BudgetGrid(math.exp(x), c, None if finer is None else math.exp(finer),
-                           None if finer is None else counted[finer], len(counted)), out(idx))
+                           len(counted)), out(idx))
 
     if extent == 0.0:
         return places()
@@ -421,7 +373,7 @@ def budget_voxel_grid(points: NDArray[Any], max_points: int,
                 tried_places = True
                 idx = _distinct_places(pts)
                 if len(idx) <= max_points:
-                    return BudgetGrid(0.0, len(idx), None, None, len(counted)), out(idx)
+                    return BudgetGrid(0.0, len(idx), None, len(counted)), out(idx)
                 if x <= floor:
                     return result(*fitting())
         if hi is not None and lo is not None:

@@ -55,25 +55,25 @@ class Frame:
     path: Path
     name_time: float | None
     stamp: float | None
-    pose: Arr  # views.json: optical pose in the run's start frame
+    # the recorded optical pose in the run's start frame (views.json, or a v2 sidecar's): never
+    # sent, it only helps to find the truth pose
+    pose: Arr
     width: int
     height: int
     odom: tuple[float, float, float] | None = None  # views "base": [x, y, yaw rad]
-    travel_m: float = 0.0  # odometry distance since the run's first frame
     truth_t: float | None = None  # time of the matched truth sample
     intrinsics: dict[str, float] = field(default_factory=dict)
     camera_id: str = ""
     truth: Arr | None = None  # T_world_cam
     truth_source: str = ""
     height_m: float | None = None
-    # v2 layout: the sidecar's prior as the skill sent it, depth image, height sigma
-    prior: dict[str, Any] | None = None
+    # v2 layout: the sidecar's depth image (sent with analyses only) and height sigma
     depth_path: Path | None = None
     height_sigma_m: float | None = None
 
     @property
     def has_pose(self) -> bool:
-        """A views/prior pose is known (v2 frames without a prior have none)."""
+        """A recorded pose is known (a v2 sidecar may have none)."""
         return bool(np.isfinite(self.pose).all())
 
     @property
@@ -636,13 +636,6 @@ def assign_truth(ep: Episode, layout: dict[str, Any]) -> None:
                 if settled:
                     break
         ep.start_poses[run] = T_ws
-        travel, last = 0.0, None
-        for f in sorted(frames, key=lambda f: (f.time if f.time is not None else math.inf, f.file)):
-            if f.odom is not None:
-                if last is not None:
-                    travel += math.hypot(f.odom[0] - last[0], f.odom[1] - last[1])
-                last = f.odom
-            f.travel_m = travel
         for f, (pos, t, src) in zip(frames, matched, strict=True):
             f.truth = make_T((T_ws @ f.pose)[:3, :3], pos)
             f.truth_source = src

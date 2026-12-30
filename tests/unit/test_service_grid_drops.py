@@ -1,5 +1,5 @@
-"""The grid's drops and ``blind_disc`` through the API (map.md §6, oms/2.9): a wheeled robot's
-camera 0.5 m above a raised top of 1.1 m x 2 m (the priors' z 0), the room floor 1.1 m below
+"""The grid's drops and ``blind_disc`` through the API (map.md §6): a robot's camera 0.5 m above a
+raised top of 1.1 m x 2 m (the map's z 0), the room floor 1.1 m below
 (``tests.synth.rooms.raised_top``), the mapper replaced by ``tests.fakes.service.FakeBackend``.
 Every body is checked against api.schema.json."""
 
@@ -14,11 +14,20 @@ from oh_my_slam.service import schema
 from tests.synth import rooms
 from tests.unit.test_service_nav import CAM320, Nav, decode, nav, scene_frames  # noqa: F401
 
+pytestmark = pytest.mark.usefixtures("noise_pictures")
+
 DROP, BY_RULE = 3, 2
 
 
 def _map(nav: Nav, name: str, poses: list[np.ndarray]) -> Nav:  # noqa: F811
-    frames, files = scene_frames(nav, rooms.raised_top(), poses)
+    room = rooms.raised_top()
+    for a, b in (((-4.1, -4.1), (4.1, -4.0)), ((-4.1, 4.0), (4.1, 4.1)),
+                 ((-4.1, -4.1), (-4.0, 4.1)), ((4.0, -4.1), (4.1, 4.1))):
+        room.add((*a, -rooms.TOP_DROP), (*b, 2.0))
+    room.add((-4.1, -4.1, 2.0), (4.1, 4.1, 2.1))
+    frames, files = scene_frames(nav, room, poses)
+    for f, T in zip(frames, poses, strict=True):
+        f["height_above_floor_m"] = float(T[2, 3])
     job = nav.update(name, frames, files, {"cam": CAM320})
     assert job["state"] == "committed", (job["inputs"], job["quality"])
     return nav
@@ -46,16 +55,17 @@ def _cell(g: dict[str, Any], x: float, y: float) -> tuple[int, int]:
 
 def test_the_room_floor_past_the_top_is_occupied_as_a_drop(top_map: Nav) -> None:
     g = top_map.get("/api/maps/top/grid", "Grid")
-    assert g["schema"] == schema.SCHEMA_VERSION == "oms/3.4"
+    assert g["schema"] == schema.SCHEMA_VERSION
     assert g["blind_disc"] == "full"  # the default, echoed
-    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.01)  # the top: where the priors' origin is
+    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.01)  # the top, 0.5 m under the first camera
     state, floor, height, past = _layers(g)
     assert set(np.unique(floor)) <= {0, 1, BY_RULE, DROP}
     drop = floor == DROP
     # every cell over the room floor the cameras saw, past the strip the edge hides
     seen = (past > 0.45) & (past < 2.5)
     assert seen.sum() > 10000 and drop[seen].mean() > 0.99 and (state[drop] == 2).all()
-    assert height[drop] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
+    at = drop & (past < 2.5)  # short of the walls
+    assert height[at] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
     for x, y in ((2.5, 0.0), (0.0, 3.0), (-2.5, 0.5), (1.5, -2.0)):
         rc = _cell(g, x, y)
         assert (state[rc], floor[rc]) == (2, DROP)
@@ -66,8 +76,7 @@ def test_the_room_floor_past_the_top_is_occupied_as_a_drop(top_map: Nav) -> None
     assert (floor[on] == 1).mean() > 0.95 and not drop[past < 0].any()
     assert height[_cell(g, 0.2, 0.3)] == pytest.approx(0.0, abs=0.05)
     # no drop cell is free by rule (the layer has one value a cell), and no cell is free farther
-    # past the edge than the strip it hides, which no confirmed frame saw (0.33 m here, up to
-    # 0.48 m beside the seven frames this update keeps at their priors: they add no content)
+    # past the edge than the strip it hides, which no frame saw
     assert past[state == 1].max() < 0.5 and past[floor == BY_RULE].max() < 0.5
     # the drop bounds one region and makes neither a passage across the top nor a frontier
     assert len(g["regions"]) == 1 and g["passages"] == [] and g["frontiers"] == []
@@ -75,14 +84,14 @@ def test_the_room_floor_past_the_top_is_occupied_as_a_drop(top_map: Nav) -> None
     band = top_map.get("/api/maps/top/grid?z_min=0.5&z_max=1.0", "Grid")
     s2, f2, h2, _ = _layers(band)
     assert ((f2 == DROP) == drop).all() and (s2[drop] == 2).all()
-    assert h2[drop] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
+    assert h2[at] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
     # coarser and finer cells: a drop is occupied with its negative height in both
     for cell in (0.2, 0.025):
         r = top_map.get(f"/api/maps/top/grid?cell_m={cell}", "Grid")
         s3, f3, h3, p3 = _layers(r)
         d3 = f3 == DROP
         assert d3[(p3 > 0.5) & (p3 < 2.5)].mean() > 0.99 and (s3[d3] == 2).all()
-        assert h3[d3] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
+        assert h3[d3 & (p3 < 2.5)] == pytest.approx(-rooms.TOP_DROP, abs=0.05)
         assert not d3[p3 < 0].any() and (s3[p3 < -cell] == 1).all()
         assert r["passages"] == g["passages"] and len(r["regions"]) == 1
 

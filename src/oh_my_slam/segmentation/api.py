@@ -25,7 +25,6 @@ from oh_my_slam.segmentation.colors import UNSEGMENTED as UNSEGMENTED
 from oh_my_slam.segmentation.colors import color_for_id as color_for_id
 from oh_my_slam.segmentation.detect import (
     DEFAULT_MIN_SCORE,
-    GROUND_MIN_VISIBLE,
     PASS_IOU,
     claim_order,
     dedupe,
@@ -37,10 +36,8 @@ from oh_my_slam.segmentation.detect import (
     order,
 )
 from oh_my_slam.segmentation.detect import DOOR_LABEL as DOOR_LABEL
-from oh_my_slam.segmentation.detect import PASSAGE_LABELS as PASSAGE_LABELS
 from oh_my_slam.segmentation.detect import Detection as Detection
 from oh_my_slam.segmentation.detect import compatible as compatible
-from oh_my_slam.segmentation.detect import door_leaf as door_leaf
 from oh_my_slam.segmentation.detect import label_fit as label_fit
 from oh_my_slam.segmentation.detect import normalize_label as normalize_label
 from oh_my_slam.segmentation.detect import prompt_of as prompt_of
@@ -130,20 +127,17 @@ def on_the_floor(inst: LiftedInstance, up: NDArray[Any], floor_level: float, ban
 
 
 def fit_object_obb(points: NDArray[Any], label: str, up: NDArray[Any],
-                   floor_level: float | None = None, support_level: float | None = None) -> OBB:
+                   floor_level: float | None = None) -> OBB:
     """Upright OBB of an object's points; floor-standing classes are grounded on the floor at
     ``floor_level`` (the floor's coordinate along ``up``) when their visible bottom floats just
-    above it and the visible part is not a sliver of the grounded box (``detect.grounding``).
-    ``support_level``: the surface beneath an object whose lower part nothing saw (the mapper
-    decides it from its keyframes); the box rests on it unless its visible part is a sliver of
-    the box that would (``detect.GROUND_MIN_VISIBLE``, any class)."""
-    return fit_obb(points, up, floor_level, *grounding(label), support_level, GROUND_MIN_VISIBLE)
+    above it and the visible part is not a sliver of the grounded box (``detect.grounding``)."""
+    return fit_obb(points, up, floor_level, *grounding(label))
 
 
 def lift_on_grid(dets: list[Detection], depth: NDArray[Any], K: Intrinsics,
                  T_parent_cam: Pose, valid: NDArray[Any] | None = None) -> list[LiftedInstance]:
     """Exclusive masks of ``dets`` (on ``depth``'s grid, intrinsics ``K``) lifted into the parent
-    frame: a map's keyframe (``mapping.anchored_objects``) or a frame to analyse."""
+    frame: a map's keyframe (``mapping.map_objects``) or a frame to analyse."""
     d = np.asarray(depth, np.float32)
     v = (np.isfinite(d) & (d > 0)) if valid is None else np.asarray(valid, bool)
     edges = depth_edge_mask(np.where(v, d, 0.0))

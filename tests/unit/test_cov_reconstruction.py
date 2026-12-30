@@ -41,7 +41,6 @@ def test_gravity_of_an_image_without_a_floor_is_geocalibs(tmp_path: Path) -> Non
     frame = reconstruct_image(img, client=client)
     g = frame.gravity
     assert g is not None and g.source == "geocalib" and np.allclose(g.up_cam, UP)
-    assert g.floor_height is None
     assert frame.meta["geocalib_focal_px"] == K.fx
 
 
@@ -94,7 +93,7 @@ def test_a_single_floor_level_refines_the_prior() -> None:
     pts = np.r_[_plane(-1.5, 1200, rng), _above(-1.2, -0.5, 500, rng)]
     prior = GravityEstimate(up_cam=UP.copy(), source="geocalib")
     g = refine_with_floor(pts, prior, min_inliers=1000)
-    assert g.source == "geocalib+floor" and g.floor_height == pytest.approx(1.5, abs=1e-6)
+    assert g.source == "geocalib+floor" and np.allclose(g.up_cam, UP, atol=1e-6)
 
 
 # -- depth alignment -----------------------------------------------------------------------------

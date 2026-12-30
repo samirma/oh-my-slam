@@ -1,4 +1,4 @@
-// ui.md §11 "Logic": what the console computes from a body (geom.mjs), with Node's runner.
+// ui.md §11: what the console computes from a body (geom.mjs), with Node's runner.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -171,7 +171,7 @@ test('the outline of a frustum as drawn, and how far a point lies outside it', (
 test('a frustum in 3-D: map points only, the same for every orbit, pan and zoom; what is picked is what is drawn', async () => {
   const { View3d, cameraVertices } = await import('../../src/oh_my_slam/service/ui/js/view3d.mjs');
   const cam = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
-  const of = (id, x, more = {}) => ({ kind: 'last', id, name: id, camera: cam, lensKnown: true, stale: false, uncertain: false, pose: { T: T(LEVEL, [x, 0, 1]) }, ...more });
+  const of = (id, x, more = {}) => ({ kind: 'last', id, name: id, camera: cam, lensKnown: true, stale: false, pose: { T: T(LEVEL, [x, 0, 1]) }, ...more });
   const camera = of('a', 0);
   const f = g.frustum(cam, camera.pose.T);
   const { faces, lines } = cameraVertices([camera]);

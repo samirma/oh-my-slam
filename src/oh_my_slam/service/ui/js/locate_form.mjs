@@ -1,5 +1,5 @@
 // The form that locates images in the chosen map (ui.md §13), made of the update form's images,
-// cameras, height and priors (image_form.mjs). Its one option also sends them as an update.
+// cameras and height (image_form.mjs). Its one option also sends them as an update.
 
 import { append, button, fill, h } from './dom.mjs';
 import { redraw } from './dialogs.mjs';
@@ -101,7 +101,7 @@ export class LocateForm extends ImageForm {
   build() {
     const t = (k, v) => this.t(k, v);
     const part = (props = {}) => h('div', props);
-    this.el = { status: part({ class: 'dialog-status', id: 'form-status', role: 'status', 'aria-live': 'polite' }), note: part(), list: part({ class: 'images' }), cameras: part(), priors: part({ role: 'status' }), option: part(), jobs: part(), problems: part(), actions: part({ class: 'dialog-actions' }) };
+    this.el = { status: part({ class: 'dialog-status', id: 'form-status', role: 'status', 'aria-live': 'polite' }), note: part(), list: part({ class: 'images' }), cameras: part(), option: part(), jobs: part(), problems: part(), actions: part({ class: 'dialog-actions' }) };
     this.sendButton = button(t('locate_go'), () => this.submit(), { 'data-key': 'form-send', class: 'primary', 'aria-describedby': 'form-status' });
     this.stopButton = button(t('stop'), () => { if (this.busy) this.busy.abort(); }, { 'data-key': 'form-stop' });
     this.clearButton = button(t('clear'), () => { this.clear(); this.build(); this.refresh(); }, { 'data-key': 'form-clear' });
@@ -113,7 +113,6 @@ export class LocateForm extends ImageForm {
       h('section', {}, h('p', { class: 'muted' }, t('locate_help')), h('label', { class: 'drop' }, t('locate_image_label'), ' ', this.imagePicker({ multiple: true })), this.el.note, this.el.list),
       h('section', {}, this.el.option, this.el.jobs),
       h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('locate_camera_help')), this.el.cameras, this.heightPart(t('locate_height_title'), t('locate_height_help'))),
-      h('section', {}, h('h3', {}, t('locate_prior_title')), h('p', { class: 'muted' }, t('priors_help')), this.priorsPicker(), this.el.priors),
       this.el.problems);
   }
 
@@ -124,7 +123,7 @@ export class LocateForm extends ImageForm {
     const busy = Boolean(this.busy);
     redraw(el.note, [this.refused, this.upright, g.turned, this.items.length], () => [this.refusedNote(), this.uprightNote(g),
       this.items.length ? null : h('p', { class: 'empty' }, this.t('images_none'))]);
-    redraw(el.list, [this.items.map((i) => i.url), g.turned, g.prior.map((p) => p && p.trust), busy], () => (this.items.length
+    redraw(el.list, [this.items.map((i) => i.url), g.turned, busy], () => (this.items.length
       ? h('ul', {}, this.items.map((item, k) => this.imageRow(item, k, g, busy))) : []));
     // the option needs the update's groups: without them it is disabled, with the reason
     const off = writeOff('update', app);
@@ -134,7 +133,6 @@ export class LocateForm extends ImageForm {
       h('p', { class: 'muted', id: 'locate-add-help' }, missing ?? this.t(this.adding ? 'locate_add_on' : 'locate_add_off'))]);
     this.refreshJobs(el.jobs, this.map, !this.adding);
     this.refreshCameras(el.cameras, g);
-    this.refreshPriors(el.priors, g);
     this.refreshProblems(el.problems, g);
     const why = this.reason(g);
     const now = busy ? { tone: 'info', text: this.step || this.t('off_busy') } : this.error ? { tone: 'bad', text: this.error } : null;

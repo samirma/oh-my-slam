@@ -18,31 +18,37 @@ Commands:
 - Offline tests: `uv run pytest -m "not models" -q --cov=oh_my_slam` (fails below 100 % line and
   branch). Real models: `OH_MY_SLAM_TEST_REAL_SERVER=1 uv run pytest -m models` with the inference
   server running.
+- A single test: `uv run pytest tests/unit/test_register.py -q -k <name> --no-cov`.
+- Console tests: `node --test tests/ui/*.test.mjs`; in a real browser:
+  `uv run --group browser pytest -m browser`.
 - Lint/types/ownership: `uv run ruff check . && uv run mypy src && uv run lint-imports`.
 - `SKILL.md`: `uv run python -m oh_my_slam.service.skill` regenerates it after any API change;
   `tests/unit/test_service_skill.py` fails while it is stale.
-- Mapping features are SIFT (OpenCV); poses come from the prior-first engine
-  (`mapping/anchored.py`), with a multi-view model for frames nothing else places.
+- Poses and depth come from one multi-view model (LoopMap; README *How images are placed*,
+  *LoopMap*), judged and brought onto the map by `mapping/placement.py` and `mapping/register.py`:
+  one path for updates, dry runs and locates. SIFT (`mapping/matching.py`) only chooses the map's
+  images that go along and finds duplicates.
 - Evaluators (client-side, outside the package and its coverage rule; tests in
   `tests/replay_eval/`): `python tools/replay_eval/replay_eval.py ...` and
   `python tools/evaluate/evaluate.py [--url URL]` (specs/evaluation.md); thresholds in
   `examples/targets.json`, keyed by evaluation.md's metric ids.
 
-torch lives only in the inference server process: never import it in the service. Never edit files in `.staging/` of a map.
+torch lives only in the inference server process: never import it in the service.
 
 ## Spec invariants that span several sections
 
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
-  camera pose priors and camera parameters, but for places (below). A second, human audience —
-  the operator — gets a console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U10); it
-  creates, updates and deletes maps and cancels jobs only on an explicit operator action, through
-  the public API. It is no reason to keep a response field (exceptions: high_level_spec.md §1,
-  Pruning).
+  camera parameters, the camera's height above the floor included, but for places (below). A
+  second, human audience — the operator — gets a console at `/ui/` (O11, `specs/ui.md`, operator
+  contract U1–U10); it creates, updates and deletes maps and cancels jobs only on an explicit
+  operator action, through the public API. It is no reason to keep a response field (exceptions:
+  high_level_spec.md §1, Pruning).
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
-- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/3.x; minors are
-  additive but for the recorded exceptions of high_level_spec.md §7; a package copy at
+- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/4.x; minors are
+  additive but for the exceptions high_level_spec.md §7 allows, each recorded in the Schema
+  versions table of `README.md`; a package copy at
   `src/oh_my_slam/service/api.schema.json` must equal it). Requests are validated against it;
   tests check every response against it. `/api/openapi.json` and `SKILL.md` are generated from the
   same endpoint definitions (`service/routes.py`). Errors are typed (`code`, `retryable`); an
@@ -50,35 +56,35 @@ torch lives only in the inference server process: never import it in the service
 - **Capabilities.** `GET /api/health → capabilities` lists the groups really implemented (read it
   there, or `service/app.py` `CAPABILITIES`, rather than a list kept here); the order of work is
   high_level_spec.md §12.
-- **Map frame and state.** The map frame is fixed by a map's first update (the metric priors'
-  frame when given — the main path: every robot starts with metric priors — else the drifting
-  priors', else the first-camera rule) and never re-gauged: the mapper's frame is the map frame,
-  each update places its frames in it, and what is placed moves only when a job re-registers a
-  frame kept at its prior or re-places frames under a changed prior scale (map.md §1, §2). A map
-  has one current state: a commit replaces it whole, and answers name it by `updated_at`; there are
-  no map versions, no revert and no read of a past state (map.md §2). Every metric
-  output carries `scale_source` and `scale_sigma_rel`.
-- **Camera poses.** A request carries and an answer gives a camera pose only for an image of the
+- **Map frame and state.** The service alone works out where the cameras are: no request carries a
+  pose, a motion or a camera's mount on the robot, and only a frame analysis takes a depth image.
+  The map frame is fixed by a map's first update (its first usable image by name, gravity and the
+  floor; map.md §1) and never re-gauged, and that update fixes the scale, `scale_source` and
+  `scale_sigma_rel` for good: the mapper's frame is the map frame, each update places its frames in
+  it by their images alone, an image they do not place is `rejected`, and what is placed stays
+  (map.md §1, §2). A map has one current state: a commit replaces it whole, and answers name it by
+  `updated_at`; there are no map versions, no revert and no read of a past state (map.md §2). Every
+  metric output carries `scale_source` and `scale_sigma_rel`.
+- **Camera poses.** No request carries a camera pose; an answer gives one only for an image of the
   request itself (high_level_spec.md §5). The console reads the poses of the last update's
   images from that update's own job, and draws one frustum per camera, that of its newest placed
   image (`specs/ui.md` §14).
-- **Places** (O12, api.md §12). What clients write on a map for each other: stored, moved with the
-  keyframes near them, and used for nothing else. They are no part of the map's state (map.md §2):
-  a write is no commit and no job and leaves `updated_at`; a place's `stand` is no camera pose.
+- **Places** (O12, api.md §12). What clients write on a map for each other: stored as sent and used
+  for nothing else. They are no part of the map's state (map.md §2): a write is no commit and no
+  job and leaves `updated_at`; a place's `stand` is no camera pose.
 - **Jobs.** An update is an asynchronous job; a client disconnect never cancels it. Until O3
   a job commits once, after fusion, and fusion blocks it.
 - **Ownership** (import-linter in `pyproject.toml`, `tests/unit/test_ownership.py`): `service`
-  (HTTP, jobs, map store) > `mapping` (registration and anchoring, frame checks, fusion,
-  objects, grid, the mapper's store, bird's-eye) > `segmentation`
-  (detection, boxes, colours) > `reconstruction` (depth, point generation, cloud derivation) >
-  `client` > `core`; `server` owns the models only. Nothing imports `service`; reconstruction never
-  imports segmentation or mapping.
+  (HTTP, jobs, map store) > `mapping` (registration, frame checks, fusion, objects, grid, the
+  mapper's store, bird's-eye) > `segmentation` (detection, boxes, colours) > `reconstruction`
+  (depth, point generation, cloud derivation) > `client` > `core`; `server` owns the models only.
+  Nothing imports `service`; reconstruction never imports segmentation or mapping.
 - **Units and frames.** Metres, degrees, seconds; map frame gravity-aligned with z up; camera
   optical frame x right, y down, z forward; `T_a_b` is the pose of b in a.
 
 ## Machine and tooling facts (verified locally)
 
-- Apple M3 Pro, 18 GiB unified memory, macOS 27.0.1, no CUDA (`sysctl`, `sw_vers`, 2026-10-26).
+- Apple M3 Pro, 18 GiB unified memory, macOS 27.2, no CUDA (`sysctl`, `sw_vers`, 2026-12-29).
   This is the serving machine where targets are measured (high_level_spec.md §10); the M4 Max
   with 36 GB and CUDA hosts must also run the service, their numbers reported separately.
 - **PyTorch MPS:**
@@ -94,4 +100,31 @@ torch lives only in the inference server process: never import it in the service
   `-m models` command goes through one machine lock: `~/oh-my-slam-data/bin/heavy <cmd>` (Python `fcntl.flock` wrapper; macOS has no `flock`).
 - Research subagents verify claims online only: no installs, weight downloads or local benchmarks.
   This machine is the user's daily driver.
-- Only commit when the user requeres to
+- Only commit when the user requests it.
+
+## Changing the specs and the code
+
+The specs come first, then the code follows them. Each step is an evaluator-optimizer loop on a
+branch and worktree of its own: one agent (the optimizer) makes the change, another (the evaluator),
+which wrote none of it, checks it; findings go back to the optimizer until the evaluator passes it.
+The agents are Opus 5.6 at high effort.
+
+1. **Specs.** The evaluator checks that they
+   - state only what is expected from the project, never how the code is built: no engine or model
+     name, algorithm, matching step, fallback model, internal constant or process layout. Methods
+     belong in `README.md` and the code;
+   - were not changed to fit an engine. When an engine cannot do what the specs say, stop, tell the
+     user with numbers, and let them decide;
+   - make sense and are clear, concise and effective, each rule stated once and testable;
+   - hold no redundant or useless instruction, and no history: that belongs in `README.md`;
+   - keep no trace of what was removed, nor of what existed only for it;
+   - keep the invariants above, whatever the change is about: above all that an answer gives camera
+     poses only of the request's own images, and that a later image wins over an earlier one.
+2. **Code**, for every change of the code, also when the specs stay as they are. The evaluator checks
+   - that the code complies strictly with the specs, requirement by requirement, with file and line
+     as evidence. Where the two differ, the code is wrong, or the specs are changed first (step 1);
+     behaviour that the specs do not state is a finding too;
+   - that the tests would fail without the change, and that no leftover or temporary file remains.
+3. **Finish.** Run all tests; merge and push to main when the user has asked for it. Tell the
+   robot's session before the live service is restarted, wait for its answer, and tell it when the
+   service is back.

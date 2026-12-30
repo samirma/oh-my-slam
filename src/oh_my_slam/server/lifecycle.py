@@ -6,6 +6,7 @@ import contextlib
 import fcntl
 import json
 import os
+import signal
 import socket
 import time
 from pathlib import Path
@@ -123,6 +124,14 @@ def clear_state(sock_path: Path) -> None:
     if state is None or state.get("pid") == os.getpid():
         paths.state_file().unlink(missing_ok=True)
     sock_path.unlink(missing_ok=True)
+
+
+def ending(code: int) -> str:
+    """How a process ended, from its return code: ``SIGKILL`` or ``exit code 1``."""
+    try:
+        return signal.Signals(-code).name
+    except ValueError:
+        return f"exit code {code}"
 
 
 def pid_alive(pid: int) -> bool:

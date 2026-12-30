@@ -6,7 +6,6 @@ connection (no process, no socket)."""
 
 from __future__ import annotations
 
-import json
 import logging
 import socket
 import time
@@ -65,8 +64,9 @@ def served(sock: Path, handler: Handler) -> InferenceClient:
 
 
 def health(status: str, **models: str | None) -> Handler:
-    body = p.Health(status=status, models={k: p.ModelStatus(name=k.upper(), error=v)  # type: ignore[arg-type]
-                                           for k, v in models.items()}).model_dump()
+    body = p.Health(status=status, protocol=PROTOCOL_VERSION,  # type: ignore[arg-type]
+                    models={k: p.ModelStatus(name=k.upper(), error=v)
+                            for k, v in models.items()}).model_dump()
     return lambda req: httpx.Response(200, json=body)
 
 
@@ -266,18 +266,6 @@ def test_a_connection_lost_mid_request_means_not_running(sock: Path, image: Path
         served(sock, handler).gravity(p.GravityRequest(image_path=str(image)))
 
 
-def test_multiview_without_known_intrinsics_sends_none(sock: Path, image: Path) -> None:
-    seen: list[dict[str, Any]] = []
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(json.loads(req.content))
-        return httpx.Response(200, json={"views": []})
-
-    served(sock, handler).multiview(p.MultiviewRequest(image_paths=[str(image)] * 2,
-                                                       out_dir="/tmp/x"))
-    assert seen[0]["intrinsics"] is None and seen[0]["image_paths"] == [str(image)] * 2
-
-
 def test_connect_shares_one_client_and_checks_the_server_each_time(
         monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_mod, "_shared", None)
@@ -288,7 +276,7 @@ def test_connect_shares_one_client_and_checks_the_server_each_time(
 
     def ready(self: InferenceClient) -> p.Health:
         checked.append(self)
-        return p.Health(status="ready")
+        return p.Health(status="ready", protocol=PROTOCOL_VERSION)
 
     monkeypatch.setattr(InferenceClient, "require_ready", ready)
     assert client_mod.connect() is first and client_mod.connect() is first
@@ -306,6 +294,6 @@ def test_a_degraded_server_is_used_with_a_warning_naming_the_restart(sock: Path)
         assert served(sock, health("degraded")).require_ready().status == "degraded"
     finally:
         client_mod.log.removeHandler(handler)
-    assert lines == ["inference server is short of device memory (no detail) — if this fails, "
+    assert lines == ["inference server is degraded (no detail) — if this fails, "
                      "restart it with ./server.sh --stop && "
                      "./server.sh"]

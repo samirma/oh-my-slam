@@ -96,39 +96,6 @@ class Pose:
         M = np.asarray(T, dtype=np.float64)
         return Pose(np.array(M[:3, :3], dtype=np.float64), np.array(M[:3, 3], dtype=np.float64))
 
-    def matrix(self) -> NDArray[np.float64]:
-        T = np.eye(4)
-        T[:3, :3] = self.R
-        T[:3, 3] = self.t
-        return T
-
-    def inverse(self) -> Pose:
-        Rt = self.R.T
-        return Pose(Rt, -Rt @ self.t)
-
-    def compose(self, other: Pose) -> Pose:
-        """``self @ other`` (apply ``other`` first)."""
-        return Pose(self.R @ other.R, self.R @ other.t + self.t)
-
     def apply(self, points: FloatArray) -> NDArray[np.float64]:
         pts = np.asarray(points, dtype=np.float64)
         return pts @ self.R.T + self.t
-
-    @property
-    def center(self) -> NDArray[np.float64]:
-        """Camera centre in the parent frame."""
-        return self.t.copy()
-
-    def to_dict(self) -> dict[str, Any]:
-        from oh_my_slam.core.geometry import rot_to_quat
-
-        return {"quaternion_xyzw": rot_to_quat(self.R).tolist(), "translation": self.t.tolist()}
-
-    @staticmethod
-    def from_dict(d: dict[str, Any]) -> Pose:
-        from oh_my_slam.core.geometry import quat_to_rot
-
-        return Pose(
-            quat_to_rot(np.asarray(d["quaternion_xyzw"], dtype=np.float64)),
-            np.asarray(d["translation"], dtype=np.float64),
-        )

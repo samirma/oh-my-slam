@@ -15,7 +15,8 @@ import pytest
 from oh_my_slam.service import schema
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import JOB_KEEP_S, Job, JobCancelledError, Jobs
-from oh_my_slam.service.store import Store
+from tests.fakes.room import CAM, client, frames_for  # noqa: F401
+from tests.unit.test_service_api import Client
 from tests.unit.test_service_console import Console, ui  # noqa: F401
 
 
@@ -145,28 +146,16 @@ def test_a_cancelled_update_commits_nothing(ui: Console, monkeypatch: pytest.Mon
     assert ui.service.store.require("m")["updated_at"] == first["updated_at"]
 
 
-def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """api.md §4, map.md §4 on the prior-first engine: a cancel that arrives as the job fuses
-    ends it at the very next checkpoint it reaches, none skipped, and that one is its last, so
-    the job, whose registration completed, reports its quality."""
-    from starlette.testclient import TestClient
-
-    from oh_my_slam.service import prior_first as pf
-    from oh_my_slam.service.app import Service, create_app
-    from oh_my_slam.service.timings import Timings
-    from oh_my_slam.service.update import Updater
-    from tests.fakes.service import FakeBackend, FakeInference
+def test_a_cancel_after_the_fusion_ends_a_job_with_its_quality(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """api.md §4, map.md §4: a cancel that arrives as the job fuses ends it at the very next
+    checkpoint it reaches, which is its last, so the job, whose registration completed, reports
+    its quality."""
+    from oh_my_slam.service import update
     from tests.synth.room import base_pose
-    from tests.unit.test_service_api import Client
-    from tests.unit.test_service_prior_first import CAM, frames_for
 
-    store = Store(tmp_path / "data")
-    store.create()
-    backend = FakeBackend()
-    jobs = Jobs(store.jobs, Updater(store, backend, Timings()))
-    jobs.start()
-    fuse, check = pf.fuse_objects, Job.checkpoint
+    jobs = client.service.jobs
+    fuse, check = update.fuse_objects, Job.checkpoint
     pending: list[bool] = []
 
     def cancel_while_fusing(*a: Any, **k: Any) -> Any:
@@ -179,22 +168,41 @@ def test_a_cancel_after_the_fusion_ends_a_prior_first_job_with_its_quality(
             pending.append(commit)
         check(self, commit)
 
-    monkeypatch.setattr(pf, "fuse_objects", cancel_while_fusing)
+    monkeypatch.setattr(update, "fuse_objects", cancel_while_fusing)
     monkeypatch.setattr(Job, "checkpoint", counted)
-    service = Service(store, jobs, FakeInference(), backend.require_inference, version="test")
-    with TestClient(create_app(service)) as http:
-        c = Client(http, backend, service)
-        fr, files = frames_for(c, [base_pose(0), base_pose(20)], tag="a")
-        job = c.update("m", fr, files, cameras={"cam": CAM})
-    jobs.stop(10)
+    fr, files = frames_for(client, [base_pose(0), base_pose(20)], tag="a")
+    job = client.update("m", fr, files, cameras={"cam": CAM})
     assert job["state"] == "cancelled" and job["updated_at"] is None
     assert job["quality"] is not None and [i["status"] for i in job["inputs"]] == [
         "registered"] * 2
     assert pending == [True]  # one checkpoint after the cancel, the last: it ended the job
-    assert store.map_list() == []
+    assert client.service.store.map_list() == []
 
 
-# -- retention (api.md §4) -----------------------------------------------------------------------
+def test_a_cancel_as_the_objects_are_fused_leaves_the_rest_of_the_images_out(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """api.md §4: the job ends once the image in hand is done, not after them all."""
+    from oh_my_slam.mapping import map_objects
+    from tests.synth.room import base_pose
+
+    jobs, observe = client.service.jobs, map_objects.observe
+    seen: list[str] = []
+
+    def cancel_at_the_first(view: Any, *a: Any) -> Any:
+        seen.append(view.kid)
+        assert jobs.running is not None
+        jobs.cancel(jobs.running)
+        return observe(view, *a)
+
+    def never(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a cancelled job finishes no objects")
+
+    monkeypatch.setattr(map_objects, "observe", cancel_at_the_first)
+    monkeypatch.setattr(map_objects.ObjectMap, "finish", never)
+    fr, files = frames_for(client, [base_pose(0), base_pose(20), base_pose(40)], tag="a")
+    job = client.update("m", fr, files, cameras={"cam": CAM})
+    assert job["state"] == "cancelled" and job["quality"] is not None and len(seen) == 1
+    assert client.service.store.map_list() == []
 
 
 def test_jobs_are_kept_a_day(tmp_path: Path) -> None:

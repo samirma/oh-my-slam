@@ -1,4 +1,4 @@
-// ui.md §11 "Logic": number formats (§10), the fragment (§3), panel rows with unknown fields
+// ui.md §11: number formats (§10), the fragment (§3), panel rows with unknown fields
 // and enum values (§3 "Later minors", §7), and the texts file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +51,7 @@ test('a value is formatted by its field name', () => {
   assert.equal(fmt.byName('scale_sigma_rel', 0.1), '10.0 %');
   assert.equal(fmt.byName('coverage_share', 0.5), '50.0 %');
   assert.equal(fmt.byName('eta_s', 3), '3.00 s');
-  assert.equal(fmt.byName('inliers', 120), '120');
+  assert.equal(fmt.byName('frames', 120), '120');
   assert.equal(fmt.byName('centre_m', [1, 0.05, 2]), '[1.00, 0.050, 2.00] m');
   assert.equal(fmt.byName('angles_deg', [1, 2]), '[1.0, 2.0]°');
   assert.equal(fmt.byName('shape', [2, 3]), '[2,3]');
@@ -79,15 +79,8 @@ test("the last cameras' switch goes with the link while it is off; absent or of 
   }
 });
 
-test('a link of before, with a version of the map, still opens the map', () => {
-  for (const v of ['latest', '7']) {
-    assert.deepEqual(readFragment(`#map=m&version=${v}&view=3d&select=object:4`), { map: 'm', view: '3d', select: { kind: 'object', id: '4' }, job: null, lastCamera: true });
-  }
-  // a view the console no longer has: the map all the same, in the view that opens by default
-  assert.deepEqual(readFragment('#map=m&version=2&view=versions'), { map: 'm', view: null, select: null, job: null, lastCamera: true });
-});
-
 test('unknown keys and values a fragment cannot hold are ignored', () => {
+  assert.deepEqual(readFragment('#map=m&other=7&view=3d&select=object:4'), { map: 'm', view: '3d', select: { kind: 'object', id: '4' }, job: null, lastCamera: true });
   // a kind the console does not know, or a camera drawn, which is not part of a link (§13, §14)
   for (const kind of ['keyframe', 'image', 'last']) {
     assert.equal(readFragment(`#map=m&select=${kind}:f1`).select, null);
@@ -101,15 +94,16 @@ test('unknown keys and values a fragment cannot hold are ignored', () => {
 });
 
 test('an unknown field and an unknown enum value are shown, not dropped', () => {
-  const r = rows({ name: 'f', sigma_pos_m: 0.02, brand_new: { x: 1 }, schema: 'oms/2.99' }, ['name', 'sigma_pos_m', 'gone'], ['schema']);
+  const r = rows({ name: 'f', sigma_pos_m: 0.02, brand_new: { x: 1 }, schema: 'oms/4.9' }, ['name', 'sigma_pos_m', 'gone'], ['schema']);
   assert.deepEqual(r.map((x) => [x.key, x.text, x.known]), [['name', 'f', true], ['sigma_pos_m', '0.020 m', true], ['brand_new', '{"x":1}', false]]);
   assert.deepEqual(rows(null), []);
   assert.equal(words(texts, 'status', 'registered'), texts.status.registered);
   assert.equal(words(texts, 'status', 'teleported'), 'teleported');
   assert.equal(words(texts, 'no_such_field', 'x'), 'x');
   assert.equal(words(texts, 'status', null), '—');
-  const line = frameLine(texts, { status: 'kept_at_prior', reason: 'no_overlap', detail: 'no_image_pose' });
-  assert.ok(line.includes(texts.status.kept_at_prior) && line.includes(texts.reason.no_overlap) && line.includes(texts.detail.no_image_pose));
+  const line = frameLine(texts, { status: 'rejected', reason: 'no_overlap', detail: null });
+  assert.equal(line, `${texts.status.rejected} ${texts.reason.no_overlap} ${texts.contribution.rejected}`);
+  assert.ok(frameLine(texts, { status: 'registered', reason: null, detail: 'floor_not_judged' }).includes(texts.detail.floor_not_judged));
   assert.equal(frameLine(texts, { status: 'registered', reason: null, detail: null }), `${texts.status.registered} ${texts.contribution.registered}`);
   assert.equal(frameLine(texts, { status: 'teleported' }), 'teleported');
 });
@@ -119,7 +113,7 @@ test('an estimate is written with its uncertainty beside it, never alone', () =>
   const r = rows(o, ['id', 'centre_m', 'sigma_centre_m']);
   assert.equal(r.find((x) => x.key === 'centre_m').text, '[1.00, 2.00, 0.50] m ± 0.040 m');
   assert.equal(r.find((x) => x.key === 'sigma_centre_m').text, '0.040 m');
-  assert.equal(withSigma({ scale_source: 'metric_priors', scale_sigma_rel: 0.02 }, 'scale_source'), 'metric_priors ± 2.0 %');
+  assert.equal(withSigma({ scale_source: 'camera_height', scale_sigma_rel: 0.02 }, 'scale_source'), 'camera_height ± 2.0 %');
   assert.equal(withSigma({ floor_z_m: -0.5, floor_sigma_m: 0.02 }, 'floor_z_m'), '-0.50 m ± 0.020 m');
   assert.equal(withSigma({ height_above_floor_m: 1.2, height_sigma_m: null }, 'height_above_floor_m'), '1.20 m ± —');
   // no sigma in the body, or no estimate: the value alone, as it is
@@ -127,14 +121,13 @@ test('an estimate is written with its uncertainty beside it, never alone', () =>
   assert.equal(withSigma({ centre_m: null, sigma_centre_m: 0.1 }, 'centre_m'), '—');
   assert.equal(withSigma({ label: 'cup' }, 'label'), 'cup');
   assert.ok(Object.values(SIGMA_OF).every((k) => /sigma/.test(k)));
-  // oms/2.20: a surface's height and outline, a passage's width and jambs (ui.md §6)
+  // a surface's height and outline, a passage's width and jambs (ui.md §6)
   const sf = { id: 2, height_m: 0.75, sigma_height_m: 0.012, polygon_m: [[0, 0], [1, 0], [1, 1]], sigma_polygon_m: 0.03 };
   assert.equal(withSigma(sf, 'height_m'), '0.75 m ± 0.012 m');
   assert.ok(withSigma(sf, 'polygon_m').endsWith(' ± 0.030 m'));
   const ps = { width_m: 0.9, sigma_width_m: 0.02, jambs_m: [[4, 1.5], [4, 2.4]], sigma_jambs_m: 0.04 };
   assert.equal(withSigma(ps, 'width_m'), '0.90 m ± 0.020 m');
   assert.ok(withSigma(ps, 'jambs_m').endsWith(' ± 0.040 m'));
-  assert.equal(withSigma({ width_m: 0.9 }, 'width_m'), '0.90 m');  // an earlier minor's passage
 });
 
 test('nested lengths, angles and nulls keep their formats: a polygon, jambs, a passage\'s regions, a pose', () => {
@@ -157,33 +150,38 @@ test('nested lengths, angles and nulls keep their formats: a polygon, jambs, a p
   assert.equal(text.leaves, '(polygon_m [[0.000, 0.000], [0.50, 0.050]] m, intrudes false)');
 });
 
+test('every value the schema gives a status, reason, check or kind has its words, and no other', () => {
+  const defs = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url))).$defs;
+  const values = (p) => {
+    if (p.$ref) return values(defs[p.$ref.split('/').at(-1)]);
+    if (p.items) return values(p.items);
+    return [...(p.enum || []), ...('const' in p ? [p.const] : []), ...(p.oneOf || p.anyOf || []).flatMap(values)].filter((v) => v !== null);
+  };
+  for (const [key, def, field] of [['status', 'InputStatus', 'status'], ['reason', 'InputStatus', 'reason'], ['detail', 'InputStatus', 'detail'],
+    ['failed_checks', 'Quality', 'failed_checks'], ['predicted', 'DryRunFrame', 'predicted_status'], ['predicted_reason', 'DryRunFrame', 'predicted_reason'],
+    ['locate_reason', 'LocateResult', 'reason'], ['passage_kind', 'Passage', 'kind']]) {
+    assert.deepEqual(Object.keys(texts[key]).sort(), values(defs[def].properties[field]).sort(), key);
+  }
+});
+
 test('the plain words of an input say what happened to the frame and what it contributes', () => {
   const c = (status, reason = null, detail = null) => contribution({ status, reason, detail });
   assert.equal(c('registered'), 'registered');
   assert.equal(c('provisional'), 'provisional');
   assert.equal(c('registered', null, 'floor_not_judged'), 'content_withheld');
   assert.equal(c('provisional', null, 'floor_not_judged'), 'content_withheld');
-  assert.equal(c('kept_at_prior', 'no_overlap', 'no_image_pose'), 'kept_at_prior');
-  assert.equal(c('kept_at_prior', 'blur'), 'kept_at_prior');
-  assert.equal(c('kept_at_prior', 'too_close'), 'too_close'); // the too-close exception
-  assert.equal(c('kept_at_prior', 'too_close', 'loose_image_pose'), 'kept_at_prior');
-  assert.equal(c('kept_at_prior', 'too_close', 'conflict_unsupported'), 'conflict_unsupported');
-  assert.equal(c('kept_at_prior', 'no_overlap', 'conflict_unsupported'), 'conflict_unsupported');
   assert.equal(c('rejected', 'duplicate'), 'rejected');
   assert.equal(c('teleported'), null);
   assert.equal(contribution(null), null);
-  for (const k of ['registered', 'provisional', 'content_withheld', 'kept_at_prior', 'too_close', 'conflict_unsupported', 'rejected']) {
+  for (const k of ['registered', 'provisional', 'content_withheld', 'rejected']) {
     assert.ok(typeof texts.contribution[k] === 'string' && texts.contribution[k], k);
   }
-  // a conflicting prior: the line never says it counts for free cells
-  const line = frameLine(texts, { status: 'kept_at_prior', reason: 'too_close', detail: 'conflict_unsupported' });
-  assert.ok(line.endsWith(texts.contribution.conflict_unsupported));
-  assert.ok(!/counts only|only free-by-rule/.test(line.replace(texts.contribution.conflict_unsupported, '')));
-  assert.ok(texts.contribution.too_close.includes('metric'));
-  // an input's fields in a panel: a body link in plain words, the rest by their units
-  assert.equal(inputText(texts, 'stereo_scale', { scale: 1.02, sigma_rel: 0.031 }), 'scale 1.02, sigma_rel 3.1 %');
-  assert.ok(inputText(texts, 'body_link', { state: 'used', rotation_deg: 1.26 }).includes('rotation_deg 1.3°'));
-  assert.equal(inputText(texts, 'body_link', null), '—');
+  // an input's fields in a panel: by their units, a null with what it means
+  const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url))).$defs.InputStatus.properties;
+  const nullable = (p) => [p.type, p.enum, (p.oneOf || []).map((o) => o.type)].flat().some((v) => v === null || v === 'null');
+  assert.deepEqual(Object.keys(texts.input_null).sort(), Object.keys(schema).filter((k) => k !== 'T_map_cam' && nullable(schema[k])).sort());
+  for (const [k, means] of Object.entries(texts.input_null)) assert.equal(inputText(texts, k, null), `— (${means})`);
+  assert.equal(inputText(texts, 'a_later_field', null), '—');
   assert.equal(inputText(texts, 'sigma_pos_m', 0.012), '0.012 m');
 });
 

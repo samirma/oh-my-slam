@@ -61,8 +61,8 @@ def test_fit_obb_in_camera_frame_uses_up(rng: np.random.Generator) -> None:
     # camera looking along +y (map), pitched down 20 degrees; points in camera coordinates
     R_cam_map = rotation_between([0, 0, 1], [0, -np.sin(0.35), np.cos(0.35)])
     T_map_cam = Pose(R_cam_map.T @ np.diag([1, 1, 1]), np.array([0.0, 0.0, 1.5]))
-    cam = T_map_cam.inverse().apply(world)
-    up_cam = T_map_cam.inverse().R @ np.array([0, 0, 1.0])
+    cam = (world - T_map_cam.t) @ T_map_cam.R
+    up_cam = T_map_cam.R.T @ np.array([0, 0, 1.0])
     box_cam = fit_obb(cam, up_cam)
     np.testing.assert_allclose(box_cam.size, [1.0, 0.5, 0.8], atol=0.06)
     np.testing.assert_allclose(T_map_cam.R @ box_cam.R[:, 2], [0, 0, 1], atol=1e-6)

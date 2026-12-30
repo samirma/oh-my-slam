@@ -614,7 +614,7 @@ function lineList() {
 
 // The cameras' frustums (ui.md §15) as the vertices of triangles, {faces, lines}, CAMERA_FLOATS
 // numbers each, every place in map coordinates: nothing here is of a view. A last camera's is
-// filled; the edges are dashed when stale or `kept_at_prior`; a selected one has a second image
+// filled; the edges are dashed when stale; a selected one has a second image
 // rectangle beyond.
 export function cameraVertices(cameras, select = null) {
   const faces = [], lines = [];

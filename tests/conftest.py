@@ -52,6 +52,15 @@ def is_local(family: int, address: Any) -> bool:
     return ip.is_loopback or ip.is_unspecified
 
 
+@pytest.fixture
+def noise_pictures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests whose pictures are noise (``fakes.service.textured``), which show nothing of each
+    other wherever the fake model puts them: an image needs to show nothing of the map."""
+    from oh_my_slam.mapping import register
+
+    monkeypatch.setattr(register, "MEETING", 0)
+
+
 @pytest.fixture(autouse=True)
 def _offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse every connection of this process to another machine (``OfflineError``), and give
@@ -60,8 +69,8 @@ def _offline(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) ->
         return
     for key, value in OFFLINE_ENV.items():
         monkeypatch.setenv(key, value)
-    # whatever external multi-view engine this machine has: the tests have none but their own
-    monkeypatch.setenv("OH_MY_SLAM_MULTIVIEW_HOME", "/nonexistent")
+    # this machine's LoopMap: the tests have none but their own
+    monkeypatch.setenv("OH_MY_SLAM_LOOPMAP_HOME", "/nonexistent")
     # urlopen's opener keeps the proxies it read when built: one built under OFFLINE_ENV is this
     # test's only (a later browser test reaches its local server directly)
     monkeypatch.setattr(urllib.request, "_opener", None)

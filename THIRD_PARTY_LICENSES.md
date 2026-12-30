@@ -7,7 +7,8 @@ re-check every row below. These matter most:
 
 * the AGPL-3.0 components: Ultralytics and its CLIP fork
 * the Apple research-only MobileCLIP2 encoder
-* the GPL components: the codecs bundled in the OpenCV and pillow-heif wheels
+* the GPL components: the codecs bundled in the OpenCV wheel
+* LoopMap's noncommercial research licence, which covers the maps made with it
 
 **Redistributed in this repository:**
 
@@ -38,22 +39,22 @@ are not installed on this machine and say how theirs were read.
 
 | Component | Source | Used for | Licence |
 |---|---|---|---|
-| MoGe-2 ViT-L normal | HF `Ruicheng/moge-2-vitl-normal` | Metric depth, point map, intrinsics; its encoder's class token is the retrieval descriptor | MIT (model card) |
+| MoGe-2 ViT-L normal | HF `Ruicheng/moge-2-vitl-normal` | Metric depth, point map, intrinsics | MIT (model card) |
 | DINOv2 ViT-L backbone | Part of the MoGe-2 checkpoint; code in `moge/model/dinov2` | MoGe encoder | Apache-2.0 (Meta AI; MoGe README and `facebookresearch/dinov2`) |
 | GeoCalib pinhole weights | GitHub release `cvg/GeoCalib` v1.0 (`geocalib-pinhole.tar`, torch hub cache) | Gravity direction | CC-BY-4.0 (weights; GeoCalib README) |
 | YOLOE-26x-seg | `yoloe-26x-seg.pt`, downloaded by Ultralytics | Open-vocabulary instance segmentation | AGPL-3.0, or an Ultralytics Enterprise licence |
 | MobileCLIP2-B text encoder | `mobileclip2_b.ts`, the Ultralytics TorchScript export of Apple's MobileCLIP2-B | YOLOE text prompts | Apple Machine Learning Research Model License (`apple-amlr`, HF `apple/MobileCLIP2-B`): research purposes only, no commercial use |
-| MapAnything, Apache variant | HF `facebook/map-anything-apache` | Metric multi-view poses (mapping fallback) | Apache-2.0 (model card). The default `facebook/map-anything` checkpoint (CC-BY-NC-4.0) is not used. |
-| DINOv2 hub code | GitHub `facebookresearch/dinov2` (`main`), fetched by `torch.hub.load` into the torch hub cache when MapAnything builds its encoder; no DINOv2 weights are downloaded (`torch_hub_pretrained=False`: they are in the MapAnything checkpoint) | MapAnything's ViT-G encoder architecture | Apache-2.0 (`LICENSE` of the fetched repository) |
 
-### External multi-view engines (`OH_MY_SLAM_NONE_ENGINE`)
+### LoopMap
 
-Not distributed with this repository, not installed and not downloaded by it: the user's own
-checkout, environment and weights, pinned in `src/oh_my_slam/core/engines/`.
+Not part of this repository and not downloaded by it: its licence forbids redistribution here. Its
+checkout, environment and weights are installed by hand (README, *LoopMap*); the server verifies them
+against the pins in `src/oh_my_slam/server/models/multiview_loopmap.py`. The packages of its
+environment are listed in `src/oh_my_slam/server/models/loopmap.txt`.
 
 | Component | Source | Used for | Licence |
 |---|---|---|---|
-| LoopMap | GitHub checkout at `7f1723b`; HF `facebook/loopmap` | Poses and depth of the frames without a prior, in MapAnything's place: the default where it is installed, turned off by `OH_MY_SLAM_NONE_ENGINE=mapanything` | FAIR Noncommercial Research License v1, code and weights. Its "Research Materials" include any outputs or results: a map built with it is under the same terms (noncommercial research only) |
+| LoopMap | GitHub checkout at `7f1723b`; HF `facebook/loopmap` | Where images were taken, and the depth of a map's images | FAIR Noncommercial Research License v1, code and weights. Its "Research Materials" include any outputs or results: a map built with it is under the same terms (noncommercial research only) |
 
 ## Python runtime dependencies (`pyproject.toml`)
 
@@ -77,7 +78,6 @@ checkout, environment and weights, pinned in `src/oh_my_slam/core/engines/`.
 | utils3d (`EasternJournalist/utils3d` @ 3fab839) | 1.3 | MIT | MoGe dependency |
 | pipeline (`EasternJournalist/pipeline` @ 866f059) | 1.0.0 | MIT | MoGe dependency |
 | geocalib (`cvg/GeoCalib` @ 97b8968) | 1.0 | Apache-2.0 (code) | Weights: see above |
-| mapanything (`facebookresearch/map-anything` @ 3d10cf7) | 1.1.4 | Apache-2.0 (code) | Weights: see above |
 
 ### Notable transitive dependencies
 
@@ -86,20 +86,17 @@ with its licence, is in [All runtime packages](#all-runtime-packages-generated) 
 
 | Package | Version | Licence | Pulled in by |
 |---|---|---|---|
-| pillow-heif | 1.8.0 | BSD-3-Clause source; **binary wheel GPL-2.0** (it bundles libheif and libde265, LGPL-3.0, and x265, GPL-2.0, per its `LICENSES_bundled.txt`) | MapAnything (oh-my-slam itself reads no HEIC/HEIF) |
 | ultralytics-thop | 2.2.2 | AGPL-3.0 | ultralytics |
 | ultralytics-platform | 0.1.79 | AGPL-3.0-only | ultralytics |
 | certifi | 2026.7.22 | MPL-2.0 | httpx, requests |
-| tqdm | 4.70.1 | MPL-2.0 AND MIT | huggingface-hub, clip, MapAnything |
-| orjson | 3.12.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | MapAnything |
+| tqdm | 4.70.1 | MPL-2.0 AND MIT | huggingface-hub, clip |
 | pathspec | 1.1.1 | MPL-2.0 | mypy (dev; see [Development tools](#development-tools-dependency-groups-dev-and-build)) |
-| trimesh | 5.1.1 | MIT | MoGe, MapAnything (no longer a direct dependency) |
-| uniception | 0.1.7 | BSD-3-Clause | MapAnything |
+| trimesh | 5.1.1 | MIT | MoGe |
 
 ### All runtime packages (generated)
 
 Every package that `uv.lock` resolves for `[project] dependencies`, directly or transitively
-(87 packages; the dev group's are in [Development tools](#development-tools-dependency-groups-dev-and-build)).
+(74 packages; the dev group's are in [Development tools](#development-tools-dependency-groups-dev-and-build)).
 The licence is what the installed package's metadata states: its `License-Expression`, else its
 `License` field, else its licence classifiers, else the heading of its `LICENSE` file. "Required
 by" names the packages of this list that depend on it. Versions are those of `uv.lock`.
@@ -108,7 +105,6 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 |---|---|---|---|
 | annotated-doc | 0.0.5 | MIT | fastapi |
 | annotated-types | 0.8.0 | MIT | pydantic |
-| antlr4-python3-runtime | 4.9.3 | BSD | hydra-core, omegaconf |
 | anyio | 4.15.1 | MIT | httpx, starlette |
 | attrs | 26.1.0 | MIT | jsonschema, referencing |
 | certifi | 2026.7.22 | MPL-2.0 | httpcore, httpx, requests |
@@ -118,7 +114,6 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 | cloudpickle | 3.1.2 | BSD-3-Clause | ultralytics |
 | contourpy | 1.4.0 | BSD-3-Clause | matplotlib |
 | cycler | 0.12.1 | BSD License | matplotlib |
-| einops | 0.8.2 | MIT | uniception |
 | fastapi | 0.142.2 | MIT | oh-my-slam (direct) |
 | filelock | 4.0.10 | MIT | huggingface-hub, torch, ultralytics |
 | fonttools | 4.66.1 | MIT | matplotlib |
@@ -130,32 +125,26 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 | hf-xet | 1.6.0 | Apache-2.0 | huggingface-hub |
 | httpcore | 1.0.9 | BSD-3-Clause | httpx |
 | httpx | 0.28.1 | BSD-3-Clause | oh-my-slam (direct), huggingface-hub, ultralytics-platform |
-| huggingface-hub | 1.33.0 | Apache-2.0 | mapanything, moge, timm |
-| hydra-core | 1.3.7 | MIT | mapanything |
+| huggingface-hub | 1.33.0 | Apache-2.0 | moge |
 | idna | 3.20 | BSD-3-Clause | anyio, httpx, requests |
-| jaxtyping | 0.3.11 | MIT License | uniception |
 | jinja2 | 3.1.6 | BSD License | torch |
 | jsonschema | 4.26.0 | MIT | oh-my-slam (direct) |
 | jsonschema-specifications | 2025.9.1 | MIT | jsonschema |
 | kiwisolver | 1.5.1 | BSD License | matplotlib |
 | kornia | 0.8.3 | Apache-2.0 | geocalib |
 | kornia-rs | 0.2.0 | Apache Software License | kornia |
-| mapanything | 1.1.4 | Apache-2.0 (no licence metadata; its LICENSE file) | oh-my-slam (direct) |
 | markupsafe | 3.0.4 | BSD-3-Clause | jinja2 |
-| matplotlib | 3.11.2 | Python Software Foundation License | geocalib, moge, ultralytics, uniception, utils3d |
+| matplotlib | 3.11.2 | Python Software Foundation License | geocalib, moge, ultralytics, utils3d |
 | moderngl | 5.12.0 | MIT | utils3d |
 | moge | 2.0.0 | MIT | oh-my-slam (direct) |
 | mpmath | 1.3.0 | BSD | sympy |
 | networkx | 3.7 | BSD-3-Clause | torch |
-| numpy | 2.5.3 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | oh-my-slam (direct), contourpy, matplotlib, moge, opencv-python-headless, scipy, torchvision, trimesh, ultralytics, ultralytics-thop, uniception, utils3d |
+| numpy | 2.5.3 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | oh-my-slam (direct), contourpy, matplotlib, moge, opencv-python-headless, scipy, torchvision, trimesh, ultralytics, ultralytics-thop, utils3d |
 | nvidia-ml-py | 13.615.71 | BSD | ultralytics |
-| omegaconf | 2.3.1 | BSD License | hydra-core |
-| opencv-python-headless | 4.14.0.94 | Apache 2.0 | oh-my-slam (direct), mapanything |
+| opencv-python-headless | 4.14.0.94 | Apache 2.0 | oh-my-slam (direct) |
 | opentelemetry-api | 1.45.0 | Apache-2.0 | fastapi |
-| orjson | 3.12.0 | MPL-2.0 AND (Apache-2.0 OR MIT) | mapanything |
-| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | huggingface-hub, hydra-core, kornia, matplotlib |
-| pillow | 12.3.0 | MIT-CMU | oh-my-slam (direct), matplotlib, moge, pillow-heif, torchvision, ultralytics, uniception |
-| pillow-heif | 1.8.0 | BSD-3-Clause | mapanything |
+| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | huggingface-hub, kornia, matplotlib |
+| pillow | 12.3.0 | MIT-CMU | oh-my-slam (direct), matplotlib, moge, torchvision, ultralytics |
 | pipeline | 1.0.0 | MIT | oh-my-slam (direct), moge |
 | polars | 1.44.2 | MIT License | ultralytics |
 | polars-runtime-32 | 1.44.2 | MIT | polars |
@@ -165,33 +154,28 @@ by" names the packages of this list that depend on it. Versions are those of `uv
 | pygments | 2.21.0 | BSD-2-Clause | pytest, rich |
 | pyparsing | 3.3.3 | MIT | matplotlib |
 | python-dateutil | 2.9.0.post0 | Dual License (BSD License, Apache Software License) | matplotlib |
-| pyyaml | 6.0.3 | MIT | huggingface-hub, omegaconf, timm, ultralytics |
+| pyyaml | 6.0.3 | MIT | huggingface-hub, ultralytics |
 | referencing | 0.37.0 | MIT | jsonschema, jsonschema-specifications |
 | regex | 2026.9.29 | Apache-2.0 AND CNRI-Python | clip |
-| requests | 2.34.2 | Apache-2.0 | mapanything, ultralytics |
+| requests | 2.34.2 | Apache-2.0 | ultralytics |
 | rpds-py | 2026.9.1 | MIT | jsonschema, referencing |
-| safetensors | 0.8.0 | Apache Software License | mapanything, timm |
 | scipy | 1.18.1 | BSD License | oh-my-slam (direct), moge, utils3d |
 | setuptools | 84.0.0 | MIT | torch |
 | six | 1.17.0 | MIT | python-dateutil |
 | starlette | 1.7.0 | BSD-3-Clause | oh-my-slam (direct), fastapi |
 | sympy | 1.14.0 | BSD | torch |
-| termcolor | 3.3.0 | MIT | uniception |
-| timm | 1.0.30 | Apache-2.0 | uniception |
-| torch | 2.14.1 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT | oh-my-slam (direct), clip, geocalib, kornia, moge, timm, torchvision, ultralytics, ultralytics-thop, uniception |
-| torchvision | 0.29.1 | BSD | oh-my-slam (direct), clip, geocalib, moge, timm, ultralytics, uniception |
-| tqdm | 4.70.1 | MPL-2.0 AND MIT | clip, huggingface-hub, mapanything |
-| trimesh | 5.1.1 | MIT License | mapanything, moge |
+| torch | 2.14.1 | Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT | oh-my-slam (direct), clip, geocalib, kornia, moge, torchvision, ultralytics, ultralytics-thop |
+| torchvision | 0.29.1 | BSD | oh-my-slam (direct), clip, geocalib, moge, ultralytics |
+| tqdm | 4.70.1 | MPL-2.0 AND MIT | clip, huggingface-hub |
+| trimesh | 5.1.1 | MIT License | moge |
 | typing-extensions | 4.16.0 | PSF-2.0 | anyio, fastapi, huggingface-hub, opentelemetry-api, pydantic, pydantic-core, referencing, starlette, torch, typing-inspection |
 | typing-inspection | 0.4.4 | MIT | fastapi, pydantic |
 | ultralytics | 8.4.159 | AGPL-3.0 | oh-my-slam (direct) |
 | ultralytics-platform | 0.1.79 | AGPL-3.0-only | ultralytics |
 | ultralytics-thop | 2.2.2 | AGPL-3.0 | ultralytics |
-| uniception | 0.1.7 | BSD 3-Clause | mapanything |
 | urllib3 | 2.8.0 | MIT | requests |
 | utils3d | 1.3 | MIT | oh-my-slam (direct), moge |
 | uvicorn | 0.54.0 | BSD-3-Clause | oh-my-slam (direct) |
-| wadler-lindig | 0.1.7 | Apache Software License | jaxtyping |
 | wcwidth | 0.9.1 | MIT License | ftfy |
 
 ### CUDA hosts only (Linux x86_64)

@@ -4,13 +4,13 @@
 // run of an update sent in one or several requests, and the plain words of its outcome.
 
 import { cameraOf, typed } from './images.mjs';
-import { JOB_ACTIVE, has, levelWarning, listOf, words } from './fields.mjs';
+import { JOB_ACTIVE, has, listOf, words } from './fields.mjs';
 
-// The service's cap of one request's body (app.UPLOAD_CAP_BYTES), and what the form keeps free
+// The service's cap of one request's body (routes.UPLOAD_CAP_BYTES), and what the form keeps free
 // of it for the multipart headers.
 export const UPLOAD_CAP_BYTES = 512 * 1024 * 1024;
 const HEADERS_BYTES = 1024 * 1024;
-const FRAME_BYTES = 2048; // a frame's JSON with a prior, and its part's headers
+const FRAME_BYTES = 2048; // a frame's JSON, and its part's headers
 
 // The text `key` of the texts file's `write`, its {names} replaced by `vars`.
 export function say(texts, key, vars = {}) {
@@ -25,7 +25,7 @@ const NEEDS = {
   check: [['O10']],
   remove: [['O2']],
   cancel: [['O3', 'O3-jobs']],
-  locate: [['O5']], // it runs no model
+  locate: [['O5']],
 };
 
 // Why `write` cannot be sent now, as {key, vars} of `say`, or null: the service does not answer,
@@ -38,7 +38,7 @@ export function writeOff(write, { health, down }) {
     if (missing) return { key: 'off_group', vars: { group: missing.join(' or ') } };
   }
   const state = health.inference ? health.inference.state : null;
-  if ((write === 'update' || write === 'check') && !['ready', 'degraded'].includes(state)) {
+  if (!['remove', 'cancel'].includes(write) && !['ready', 'degraded'].includes(state)) {
     return { key: 'off_inference', vars: { state: state ?? 'unknown' } };
   }
   return null;
@@ -91,50 +91,6 @@ export function parseHeight(heightText, sigmaText) {
   return { height, sigma, problem: bad ? 'height_invalid' : null };
 }
 
-const PRIOR_SIGMAS = ['sigma_pos_m', 'sigma_rot_deg', 'sigma_tilt_deg'];
-const PRIOR_FIELDS = ['trust', 'T_map_cam', ...PRIOR_SIGMAS, 'odometry_epoch'];
-
-// What is wrong with a Prior (api.schema.json), in words, or null.
-export function priorProblem(p) {
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return 'is not an object';
-  const extra = Object.keys(p).find((k) => !PRIOR_FIELDS.includes(k));
-  if (extra !== undefined) return `has an unknown field ${extra}`;
-  if (!['metric', 'drifting', 'none'].includes(p.trust)) return 'needs trust: metric, drifting or none';
-  if (p.trust !== 'none' && !has(p, 'T_map_cam')) return `needs T_map_cam with trust ${p.trust}`;
-  if (has(p, 'T_map_cam') && !isRigid(p.T_map_cam)) return 'has a T_map_cam that is not a 4 x 4 rigid pose (rows, orthonormal rotation, last row 0 0 0 1)';
-  const sigma = PRIOR_SIGMAS.find((k) => has(p, k) && !(typeof p[k] === 'number' && p[k] >= 0));
-  if (sigma) return `needs ${sigma} to be a number, 0 or more`;
-  if (has(p, 'odometry_epoch') && !(Number.isInteger(p.odometry_epoch) && p.odometry_epoch >= 0)) return 'needs odometry_epoch to be a whole number, 0 or more';
-  return null;
-}
-
-// Whether T is a rigid 4 x 4 transform, within the service's tolerance (app.ROTATION_TOLERANCE).
-function isRigid(T) {
-  const near = (a, b) => Math.abs(a - b) <= 1e-3;
-  if (!Array.isArray(T) || T.length !== 4 || !T.every((r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite))) return false;
-  if (!T[3].every((x, i) => near(x, i === 3 ? 1 : 0))) return false;
-  const c = [0, 1, 2].map((j) => [T[0][j], T[1][j], T[2][j]]);
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  if (![0, 1, 2].every((i) => [0, 1, 2].every((j) => near(dot(c[i], c[j]), i === j ? 1 : 0)))) return false;
-  const [a, b, d] = c;
-  return dot(a, [b[1] * d[2] - b[2] * d[1], b[2] * d[0] - b[0] * d[2], b[0] * d[1] - b[1] * d[0]]) > 0;
-}
-
-// A priors file (a JSON object, image file name -> Prior): {priors: Map, problems: [text]}.
-export function parsePriors(text) {
-  let doc;
-  try {
-    doc = JSON.parse(text);
-  } catch (exc) {
-    return { priors: new Map(), problems: [`it is not JSON (${exc.message})`] };
-  }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { priors: new Map(), problems: ['it is not a JSON object of image names'] };
-  const entries = Object.entries(doc);
-  const problems = entries.map(([name, p]) => [name, priorProblem(p)]).filter(([, why]) => why).map(([name, why]) => `the prior of ${name} ${why}`);
-  if (!entries.length) problems.push('it names no image');
-  return { priors: new Map(entries), problems };
-}
-
 // -- the request ----------------------------------------------------------------------------------
 
 // The cameras of the groups by their choices: {ids: group key -> camera id, cameras: id -> Camera
@@ -153,8 +109,8 @@ export function chooseCameras(groups, choices) {
   return out;
 }
 
-// The UpdateRequest (api.md §3-§4) of `frames` {name, cameraId, prior}, in request order, frame i
-// with the image part `image<i>`. The camera height goes on each frame, never on the camera, so
+// The UpdateRequest (api.md §3-§4) of `frames` {name, cameraId}, in request order, frame i with
+// the image part `image<i>`. The camera height goes on each frame, never on the camera, so
 // it applies with a camera the map knows too and redefines none.
 export function updateRequest(frames, { cameras = {}, labels = [], height = null, sigma = null } = {}) {
   const used = new Set(frames.map((f) => f.cameraId));
@@ -163,7 +119,6 @@ export function updateRequest(frames, { cameras = {}, labels = [], height = null
     ...(Object.keys(sent).length ? { cameras: sent } : {}),
     frames: frames.map((f, i) => ({
       name: f.name, image: `image${i}`, camera_id: f.cameraId,
-      ...(f.prior ? { prior: f.prior } : {}),
       ...(height === null ? {} : { height_above_floor_m: height, ...(sigma === null ? {} : { height_sigma_m: sigma }) }),
     })),
     ...(labels.length ? { labels } : {}),
@@ -314,56 +269,47 @@ export function statusCounts(inputs) {
 }
 
 // What to try when frames were not used: keys of the texts file's `advice`, the most general
-// first. `inputs` are input statuses, `failed` the failed checks, `priors` whether any frame was
-// sent with a prior (null: not known, a job's body does not say); `gravity` the quality report's
-// prior_gravity.
-export function adviceKeys(inputs, failed = [], priors = null, gravity = null) {
+// first. `inputs` are input statuses.
+export function adviceKeys(inputs) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
-  const unplaced = reasons.has('no_overlap') || reasons.has('rotation_inconsistent') || failed.some((c) => ['hard_limit', 'rotation_inconsistent'].includes(c));
-  if (unplaced && priors !== true) out.push('turning');
-  if (reasons.has('no_overlap')) out.push('overlap');
-  for (const [reason, key] of [['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
-    ['prior_conflict', 'priors'], ['duplicate', 'duplicate'], ['unusable_image', 'unusable'], ['depth_inconsistent', 'depth']]) {
+  for (const [reason, key] of [['no_overlap', 'overlap'], ['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
+    ['duplicate', 'duplicate'], ['unusable_image', 'unusable']]) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
-  if (failed.some((c) => ['prior_frames_rejected', 'max_prior_disagreement_deg'].includes(c)) && !out.includes('priors')) out.push('priors');
-  if (failed.includes('priors_not_level')) out.push(gravity && gravity.tilt_of === 'camera' ? 'level_camera' : 'level_map');
-  if (reasons.has('rotation_inconsistent') || failed.includes('rotation_inconsistent')) out.push('camera');
   return out;
 }
 
 // What a job that ended without a commit left, or null for any other: `noMap` when no map of its
 // name exists, and the advice keys.
-export function jobOutcome(job, maps, priors = null) {
+export function jobOutcome(job, maps) {
   if (!job || !['rejected', 'cancelled', 'failed'].includes(job.state)) return null;
   const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map);
-  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), listOf(job.quality, 'failed_checks'), priors, job.quality && job.quality.prior_gravity) : [];
+  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs')) : [];
   return { noMap, advice };
 }
 
 // The lines a dry run's answer tells before its table: the counts, whether the update would be
-// accepted, and what would refuse it; then the advice keys. `uncertain` warns that the full pose
-// check may change that (null: no image's prediction is uncertain).
-export function checkSummary(texts, dry, { isNew, priors }) {
+// accepted, and what would refuse it; then the advice keys. `uncertain` warns that the update may
+// end otherwise (null: no image's prediction is uncertain).
+export function checkSummary(texts, dry, { isNew }) {
   const inputs = predictedInputs(dry);
   const failed = listOf(dry.quality, 'failed_checks');
-  const level = levelWarning(texts, dry.quality);
   const accepted = Boolean(dry.quality && dry.quality.accepted);
-  const placed = inputs.filter((i) => ['registered', 'provisional'].includes(i.status)).length;
+  const placed = inputs.filter((i) => i.status === 'registered').length;
   const count = inputs.filter((i) => i.prediction_uncertain).length;
   return {
     accepted,
     uncertain: count ? say(texts, 'check_uncertain', { count }) : null,
     lines: [say(texts, accepted ? 'check_accepted' : isNew ? 'check_refused_new' : 'check_refused', { placed, of: inputs.length }),
-      ...failed.map((c) => words(texts, 'failed_checks', c)), ...(level ? [level.text] : [])],
-    advice: adviceKeys(inputs, failed, priors, dry.quality && dry.quality.prior_gravity),
+      ...failed.map((c) => words(texts, 'failed_checks', c))],
+    advice: adviceKeys(inputs),
     rows: inputs.map((i) => ({ name: i.name, status: i.status, text: predictedLine(texts, i) })),
   };
 }
 
 // One line on where a run is: {tone: 'info' | 'good' | 'bad', text, advice (keys)}.
-export function runLine(texts, run, maps, priors) {
+export function runLine(texts, run, maps) {
   const part = run.parts.length > 1 ? ` ${say(texts, 'run_part', { at: run.at + 1, of: run.parts.length })}` : '';
   const vars = { map: run.map, part, percent: Math.round(run.sent * 100), left: run.parts.length - run.at - 1 };
   const line = (tone, key, more = {}, advice = []) => ({ tone, text: say(texts, key, { ...vars, ...more }).trim(), advice });
@@ -377,7 +323,7 @@ export function runLine(texts, run, maps, priors) {
     const { code, message } = run.error;
     return line('bad', run.lost ? 'run_lost' : code === 'unreachable' ? 'run_unanswered' : 'run_refused', { error: `${code ?? 'error'}: ${message}` });
   }
-  const { noMap, advice } = jobOutcome(run.job, maps, priors);
+  const { noMap, advice } = jobOutcome(run.job, maps);
   return line('bad', noMap ? 'run_ended_no_map' : 'run_ended', { state: words(texts, 'job_state', run.job.state),
     error: run.job.error ? `${run.job.error.code}: ${run.job.error.message}` : '' }, advice);
 }

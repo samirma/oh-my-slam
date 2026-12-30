@@ -1,15 +1,16 @@
 """The requests' cameras (``Camera``) and the pinhole the mapper sees.
 
 A camera has intrinsics ``fx, fy, cx, cy`` for its image size, optional OpenCV distortion, an
-optional ignore mask (non-zero: the robot's own body), the metres per unit of its depth PNGs and
-an optional height above the floor. The mapper models a pinhole with one focal length and the
-principal point at the centre. A frame whose camera is not already that pinhole is therefore
-resampled once to the camera's *canonical pinhole*: same size, focal length ``sqrt(fx fy)``,
-principal point at the image centre, no distortion, no rotation. The optical frame is unchanged,
-so the poses the mapper estimates are the camera's own. Its depth PNG and ignore mask are
-resampled with it (nearest neighbour). The image itself is left unaltered on its ignored pixels:
-every model gets it so, and their outputs drop those pixels afterwards; only the feature
-extractors fill them (``core.images.filled``; map.md §2 "Ignored pixels")."""
+optional ignore mask (non-zero: the robot's own body) and an optional height above the floor. The
+mapper models a pinhole with one focal length and the principal point at the centre. A frame whose
+camera is not already that pinhole is therefore resampled once to the camera's *canonical pinhole*:
+same size, focal length ``sqrt(fx fy)``, principal point at the image centre, no distortion, no
+rotation. The optical frame is unchanged, so the poses the mapper estimates are the camera's own.
+Its ignore mask, and in frame analysis its depth PNG, are resampled with it (nearest neighbour); the
+pixels its image does not reach are ignored too (``Camera.ignored``). The image itself is left
+unaltered on its ignored pixels: every model gets it so, and their outputs drop those pixels
+afterwards; only the feature extractors fill them (``core.images.filled``; map.md §2
+"Ignored pixels")."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import functools
 import io
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -24,10 +26,13 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
+from oh_my_slam.core.images import save_jpeg
 from oh_my_slam.core.types import Intrinsics
+from oh_my_slam.mapping.matching import features
+from oh_my_slam.mapping.register import Photo
 from oh_my_slam.service.errors import invalid
 
-DEFAULT_DEPTH_SCALE_M = 0.001
+JPEG_QUALITY = 95
 
 
 @dataclass(frozen=True)
@@ -39,7 +44,6 @@ class Camera:
     width: int
     height: int
     distortion: tuple[float, ...] = ()
-    depth_scale_m: float = DEFAULT_DEPTH_SCALE_M
     height_above_floor_m: float | None = None
     height_sigma_m: float | None = None
 
@@ -49,7 +53,6 @@ class Camera:
         return Camera(float(d["fx"]), float(d["fy"]), float(d["cx"]), float(d["cy"]),
                       int(d["width"]), int(d["height"]),
                       tuple(float(c) for c in dist.get("coefficients", ())),
-                      float(d.get("depth_scale_m", DEFAULT_DEPTH_SCALE_M)),
                       d.get("height_above_floor_m"), d.get("height_sigma_m"))
 
     @property
@@ -97,11 +100,13 @@ class Camera:
                                       borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         return out
 
-    def beyond(self) -> NDArray[np.bool_] | None:
-        """The pixels of the canonical pinhole that this camera's image does not reach (filled
-        from its border by ``rectify``); None when it reaches them all."""
-        seen = self.rectify(np.full((self.height, self.width), 255, np.uint8), nearest=True) > 0
-        return None if seen.all() else ~seen
+    def ignored(self, mask: NDArray[np.bool_] | None) -> NDArray[np.bool_] | None:
+        """The pixels of the canonical pinhole that show nothing of the scene: those of ``mask``
+        (this camera's size) and those its image does not reach, which ``rectify`` fills from its
+        border. None: none."""
+        shown = np.ones((self.height, self.width), bool) if mask is None else ~mask
+        off: NDArray[np.bool_] = self.rectify(shown.astype(np.uint8), nearest=True) == 0
+        return off if off.any() else None
 
 
 def cv_distortion(coefficients: tuple[float, ...]) -> NDArray[np.float64]:
@@ -131,7 +136,6 @@ def same_camera(a: dict[str, Any], b: dict[str, Any]) -> bool:
     differ: its content is compared by the caller)."""
     def norm(d: dict[str, Any]) -> dict[str, Any]:
         out = {k: v for k, v in d.items() if k != "ignore_mask" and v is not None}
-        out.setdefault("depth_scale_m", DEFAULT_DEPTH_SCALE_M)
         if not (out.get("distortion") or {}).get("coefficients") or not any(
                 out["distortion"]["coefficients"]):
             out.pop("distortion", None)
@@ -189,11 +193,33 @@ def decode_mask(data: bytes, field: str) -> NDArray[np.bool_]:
     return out
 
 
-def mapper_depth(depth: NDArray[np.uint16], cam: Camera, mask: NDArray[np.bool_] | None
-                 ) -> NDArray[np.float32]:
-    """A depth PNG in metres on the canonical pinhole (0: no value; ignored pixels have none)."""
-    d = cam.rectify(depth, nearest=True).astype(np.float32) * cam.depth_scale_m
-    if mask is not None:
-        d[cam.rectify(mask.astype(np.uint8), nearest=True) > 0] = 0.0
-    out: NDArray[np.float32] = d
+def metric_depth(depth: NDArray[np.uint16], scale_m: float, cam: Camera) -> NDArray[np.float32]:
+    """A depth PNG (``scale_m`` metres a unit) in metres on the canonical pinhole (0: no value)."""
+    out: NDArray[np.float32] = cam.rectify(depth, nearest=True).astype(np.float32) \
+        * np.float32(scale_m)
     return out
+
+
+def write_image(cam: Camera, image: bytes, rgb: NDArray[np.uint8], path: Path
+                ) -> NDArray[np.uint8]:
+    """The image of a request (its bytes and its pixels) as the models get it, written to
+    ``path``: on the camera's canonical pinhole, unaltered on its ignored pixels; as sent when it
+    already is that. Its pixels."""
+    seen = cam.rectify(rgb)
+    if cam.is_canonical and image[:3] == b"\xff\xd8\xff":
+        path.write_bytes(image)
+    else:
+        save_jpeg(seen, path, quality=JPEG_QUALITY)
+    return seen
+
+
+def photo(name: str, camera_id: str, cam: Camera, image: bytes, rgb: NDArray[np.uint8],
+          mask: NDArray[np.bool_] | None, height: tuple[float | None, float | None],
+          path: Path) -> Photo:
+    """A request's image as the map takes it (``mapping.register``); ``height``: the camera's
+    above the floor and its sigma, as sent (none, or no height above it: not known)."""
+    seen = write_image(cam, image, rgb, path)
+    ignore = cam.ignored(mask)
+    h, sigma = height
+    return Photo(name, camera_id, path, seen, cam.canonical(), features(seen, ignore), ignore,
+                 h if h is not None and h > 0 else None, sigma)

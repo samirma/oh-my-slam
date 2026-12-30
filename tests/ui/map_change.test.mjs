@@ -218,7 +218,7 @@ test('the job list of the previous map is dropped when only the selected map\'s 
 test('the input image, boxes and labels are hidden by their toggles, with their legend and picking; the point size is set', () => withDom(() => {
   const I = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
   const image = { name: 'f.jpg', camera: { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 }, pose: { T: I, at: AT(1) } };
-  const mark = { kind: 'image', id: 'f.jpg', ...image, lensKnown: true, stale: false, uncertain: false };
+  const mark = { kind: 'image', id: 'f.jpg', ...image, lensKnown: true, stale: false };
   const segs = (o) => lineArrays({}, [box(1)], o)[0].length / 6 - 3;
   assert.deepEqual([segs({}), segs({ boxes: false })], [12, 0]);
   const legend = (o) => legend3d(o).map(([, t]) => t).join(' | ');

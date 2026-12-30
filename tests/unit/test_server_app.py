@@ -14,6 +14,7 @@ from oh_my_slam.core import rle
 from oh_my_slam.server.app import ServerState, create_app
 from oh_my_slam.server.gpu_worker import CpuFinish, GpuWorker
 from oh_my_slam.server.models import Registry
+from oh_my_slam.version import PROTOCOL_VERSION
 from tests.fakes.stub_models import stub_registry
 
 
@@ -156,7 +157,7 @@ def test_failed_models_give_an_actionable_error(monkeypatch: pytest.MonkeyPatch)
     from oh_my_slam.core import paths
     from oh_my_slam.core.errors import ServerModelsFailedError
 
-    health = p.Health(status="error", models={
+    health = p.Health(status="error", protocol=PROTOCOL_VERSION, models={
         "geometry": p.ModelStatus(name="MoGe", error="OSError: no weights")})
     monkeypatch.setattr(InferenceClient, "health", lambda self, timeout=0: health)
     with pytest.raises(ServerModelsFailedError) as exc:

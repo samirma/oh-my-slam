@@ -7,6 +7,7 @@ definitions (``routes.ENDPOINTS``), the error table and the schema, as ``/api/op
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -17,6 +18,12 @@ from oh_my_slam.service.schema import SCHEMA_VERSION
 
 ROOT = Path(__file__).resolve().parents[3]
 FILE = ROOT / "SKILL.md"
+
+
+def _example(handler: str) -> str:
+    """The example body of an endpoint, as a curl line sends it."""
+    (e,) = (e for e in ENDPOINTS if e.handler == handler)
+    return json.dumps(e.example, separators=(",", ":"))
 
 
 def render() -> str:
@@ -39,7 +46,7 @@ def render() -> str:
         "name: oh-my-slam",
         f'description: "Short reference of the oh-my-slam HTTP API (schema {SCHEMA_VERSION}) for '
         "the robot-guide skill's client: update jobs (and dry runs) that build an anchored map "
-        "from camera frames with pose priors, per-frame status and the quality gate; the map "
+        "from camera images alone, per-frame status and pose and the quality gate; the map "
         "summary, objects and support surfaces, navigation grid, points near a place "
         "and bird's-eye image, each from the map's current state; locating frames with uncertainty and "
         "ambiguity, and adding them to the map when asked; analysing one frame without changing "
@@ -87,32 +94,35 @@ def render() -> str:
         "",
         "An update answers `202` with a job (`Location: /api/jobs/{id}`); poll it with "
         "`?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. "
-        "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the residuals and the gate, "
-        "and `scale_check`, the sent camera heights against the frames' own floor heights "
+        "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the "
+        "residuals and the gate, and `scale_check`, the sent camera heights against the frames' "
+        "own floor heights "
         "(ratio near 1: they agree). Every image sent has its own entry, in the order sent, and "
         "its camera's pose unless it is `rejected`. Send the images of one camera in the order they "
         "were taken: in the map a later one wins, and the operator's console draws each camera at "
         "the last of its placed images.",
         "",
-        "The latest images win. An object they show gone from its place (two of them, or one with "
-        "a depth image, in one update or several) is `struck` in "
+        "The latest images win. An object they show gone from its place (two of them at least, in "
+        "one update or several) is `struck` in "
         "`GET /api/maps/{name}/objects`: it is no longer in the map, its points and its obstacle "
         "are gone, `objects` in the map's summary does not count it, and the next update drops "
         "the record. Do not act on a `struck` object.",
         "",
-        "The priors of a map's first update must be level (z up, against gravity). When the photos "
-        "show otherwise the job is `rejected` with `priors_not_level` and no map is made: "
-        "`quality.prior_gravity` gives the angle, the limit and the measured up to correct the "
-        "poses with; a dry run tells it beforehand.",
+        "No request says where a camera or the robot is, nor how it moved: such a field is "
+        "`invalid_request`. The images alone place each frame in the map's own frame, which is not "
+        "your odometry's; `T_map_cam` in `inputs[]` and in a locate's answer tells where the "
+        "camera stood. An image that shares nothing with the map is `rejected` with `no_overlap` "
+        "and nothing of it is stored: go back to what the map holds, send images that overlap from "
+        "there on, then send it again. A map's first update keeps its first image in name order "
+        "and those tied to it: give the first name to the image that most others overlap. It also "
+        "fixes the map's scale for good: send a camera "
+        "with `height_above_floor_m` and the floor in view in it; a map that answers "
+        "`scale_source: monocular` has rough metres.",
         "",
         "```sh",
         "curl -s http://HOST:9091/api/maps/home/updates \\",
-        "  -F 'request={\"cameras\":{\"head\":{\"fx\":525,\"fy\":525,\"cx\":320,\"cy\":240,"
-        "\"width\":640,\"height\":480}},\"frames\":[{\"name\":\"f0\",\"image\":\"f0\","
-        "\"camera_id\":\"head\",\"prior\":{\"trust\":\"metric\",\"T_map_cam\":[[0,0,1,0],"
-        "[-1,0,0,0],[0,-1,0,0.5],[0,0,0,1]],\"sigma_pos_m\":0.02,\"sigma_rot_deg\":1}}]};"
-        "type=application/json' \\",
-        "  -F f0=@f0.jpg",
+        f"  -F 'request={_example('post_update')};type=application/json' \\",
+        "  -F f0=@f0.jpg -F f1=@f1.jpg",
         "curl -s 'http://HOST:9091/api/jobs/JOB_ID?wait_s=30'",
         "```",
         "",
@@ -127,8 +137,7 @@ def render() -> str:
         "```sh",
         "# where two images were taken, the map unchanged (cameras the map knows need not be sent)",
         "curl -s http://HOST:9091/api/maps/home/locate \\",
-        "  -F 'request={\"frames\":[{\"name\":\"q1\",\"image\":\"q1\",\"camera_id\":\"head\"},"
-        "{\"name\":\"q2\",\"image\":\"q2\",\"camera_id\":\"head\"}]};type=application/json' \\",
+        f"  -F 'request={_example('post_locate')};type=application/json' \\",
         "  -F q1=@q1.jpg -F q2=@q2.jpg",
         "```",
         "",
@@ -136,28 +145,21 @@ def render() -> str:
         "`objects`, `masks`, `points`, `range_scan`, `depth` and `depth_sigma`; `labels` are "
         "text prompts, and "
         "`matches` then names the best object of each (`object_id` null when none). Outputs are "
-        "in the map frame with `map` and `T_map_cam` (`frame: map`, detections of map objects "
-        "carry their ids), in the pose's own frame with `T_map_cam` alone (`client`), else in a "
-        "gravity-aligned camera frame (`gravity_camera`); every object also has `centre_cam_m`. "
-        "Outside the map frame, a camera with `height_above_floor_m` gets `scale_check`: that "
-        "height against the camera's height above the frame's own floor plane in its raw depth "
-        "(`floor_tilt_deg`: that floor's tilt from the up axis). With `T_map_cam` the pose's up "
-        "axis is the horizontal: a monocular floor tilted beyond 3 x `sigma_tilt_deg` (default "
-        "2) is turned onto it. Each range-scan beam has `support`, its pixels; one that no "
-        "supported pixel holds is `unseen`. `frames` (at most 4: other images of the same "
-        "camera, each with `T_ref_frame`, its pose in the reference's optical frame, and "
-        "`sigma_pos_m`, `sigma_rot_deg`) adds motion stereo: the poses are refined on the "
-        "images (never their length |t|), every output uses the depth fitted to the "
-        "triangulated points, `motion.frames[]` gives each frame's `status`, and a frame whose "
-        "|t| is known to 10 % gives `scale_source: baseline`; with a camera height, "
-        "`baseline_check` compares the two scales and falls back to the height's. "
+        "in the level camera frame: the camera at the origin, z up, +x its heading; "
+        "`T_level_cam` is the camera's pose in it. To bring an output into the map, locate the "
+        "same image and apply `T_map_cam` x inverse(`T_level_cam`). `map` gives the camera of a "
+        "`camera_id` and its labels, nothing else; the object ids (from 1 000 000) name no object "
+        "of a map. Every object also has `centre_cam_m`. A camera with `height_above_floor_m` "
+        "gets metres from it when the floor is in view, a floor for the range scan, and "
+        "`scale_check`: that height against the camera's height above the frame's own floor plane "
+        "in its raw depth (`floor_tilt_deg`: that floor's tilt from the image's gravity). Each "
+        "range-scan beam has `support`, its pixels; one that no supported pixel holds is "
+        "`unseen`, and so is every beam when the floor is neither seen nor known by the height. "
         "`depth_sigma` is sigma(ln z) per pixel (x 0.001).",
         "",
         "```sh",
         "curl -s http://HOST:9091/api/frames/analyse \\",
-        "  -F 'request={\"image\":\"f0\",\"camera_id\":\"head\",\"map\":\"home\","
-        "\"outputs\":[\"objects\",\"range_scan\"],\"labels\":[\"red mug\"]};"
-        "type=application/json' \\",
+        f"  -F 'request={_example('post_analyse')};type=application/json' \\",
         "  -F f0=@f0.jpg",
         "```",
         "",
@@ -166,16 +168,14 @@ def render() -> str:
         "robot stood (`stand`) and how it got there (`route_m`). Read it before you search for a "
         "thing. `PUT /api/maps/{name}/places/{id}` writes one, replacing the whole place of that "
         "id; `map_created_at` is the map's `created_at` your positions belong to, and "
-        "`map_replaced` tells that the map was made again since: they are void. The service moves "
-        "places with the map and judges none: whether a thing is still there is yours to check, and "
-        "yours to delete.",
+        "`map_replaced` tells that the map was made again since: they are void. The service keeps "
+        "a place as it was sent and judges none: whether a thing is still there is yours to check, "
+        "and yours to delete.",
         "",
         "```sh",
         "curl -s -X PUT http://HOST:9091/api/maps/home/places/freezer \\",
         "  -H 'content-type: application/json' \\",
-        "  -d '{\"map_created_at\":\"2026-12-28T10:00:00.000Z\",\"name\":\"freezer\","
-        "\"kind\":\"thing\",\"position_m\":[2.1,0.4,0.9],"
-        "\"stand\":{\"position_m\":[1.2,0.4],\"yaw_deg\":0}}'",
+        f"  -d '{_example('put_place')}'",
         "```",
         "",
         "## Errors",

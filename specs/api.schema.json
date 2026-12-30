@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/3.4. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major. Body frame (oms/2.15): the robot's own frame, z up (along gravity when the body stands level), x forward, y left; T_body_cam is the pose of the camera's optical frame in it.",
+  "description": "Schema version oms/4.0. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
-      "pattern": "^oms/3\\.[0-9]+$",
-      "description": "Schema version of the body, oms/3.<minor>; what a minor may change is in high_level_spec.md section 7."
+      "pattern": "^oms/4\\.[0-9]+$",
+      "description": "Schema version of the body, oms/4.<minor>; what a minor may change is in high_level_spec.md section 7."
     },
     "UpdatedAt": {
       "type": "string",
@@ -86,17 +86,14 @@
     "PartName": {
       "type": "string",
       "minLength": 1,
-      "description": "Name of a multipart file part of the same request."
+      "description": "Name of a multipart file part. In a request: a part of that same request. In an answer: the name an earlier request gave it, no part to send back."
     },
     "ScaleSource": {
       "enum": [
-        "priors",
-        "depth",
         "camera_height",
-        "monocular",
-        "baseline"
+        "monocular"
       ],
-      "description": "baseline: frame analysis motion stereo (oms/2.11), and since oms/2.15 a map whose scale comes from body-link baselines (map.md section 1, Scale)."
+      "description": "What gives a map its metric scale, the first available in this order: the cameras' heights above the floor, the service's own estimate from the images. The map's first update fixes it for good (map.md section 1, Scale)."
     },
     "Scale": {
       "type": "object",
@@ -111,7 +108,7 @@
         "scale_sigma_rel": {
           "type": "number",
           "minimum": 0,
-          "description": "One-sigma relative uncertainty of the map scale, from image-confirmed frames only; the relative error of any horizontal distance, in every direction, stays within 3 x scale_sigma_rel."
+          "description": "One-sigma relative uncertainty of the map scale, fixed by the map's first update; the relative error of any horizontal distance, in every direction, stays within 3 x scale_sigma_rel."
         }
       }
     },
@@ -176,81 +173,18 @@
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
-          "description": "8-bit PNG of the image size; non-zero pixels are ignored (e.g. the robot's own body). Pixels in it (or in a frame's own mask) contribute nothing anywhere, on every engine."
-        },
-        "depth_scale_m": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "default": 0.001,
-          "description": "Metres per unit of this camera's 16-bit depth PNGs."
+          "description": "8-bit PNG of the image size; non-zero pixels are ignored (e.g. the robot's own body). Pixels in it (or in a frame's own mask) contribute nothing anywhere (map.md section 2, Ignored pixels)."
         },
         "height_above_floor_m": {
           "type": "number",
-          "description": "Height of the optical centre above the floor, when known (scale anchor)."
+          "description": "Height of the optical centre above the floor, when known: the map's metres come from it (map.md section 1, Scale)."
         },
         "height_sigma_m": {
           "type": "number",
-          "minimum": 0
-        },
-        "body_mount": {
-          "$ref": "#/$defs/BodyMount",
-          "description": "oms/2.15. A fixed mount: the camera's pose in the body frame, for every frame of the camera that sends body without a mount of its own. Part of the camera's values (camera_conflict)."
+          "minimum": 0,
+          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         }
       }
-    },
-    "Prior": {
-      "type": "object",
-      "required": [
-        "trust"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "trust": {
-          "enum": [
-            "metric",
-            "drifting",
-            "none"
-          ]
-        },
-        "T_map_cam": {
-          "$ref": "#/$defs/Mat4"
-        },
-        "sigma_pos_m": {
-          "type": "number",
-          "minimum": 0
-        },
-        "sigma_rot_deg": {
-          "type": "number",
-          "minimum": 0
-        },
-        "sigma_tilt_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "oms/2.4. Optional 1-sigma uncertainty of the prior's pitch and roll, known from gravity, independent of sigma_rot_deg. When given, pitch and roll are weighted by it and yaw by sigma_rot_deg, on every engine, wherever the prior's rotation is used (conflict bound, refinement, drift estimate)."
-        },
-        "odometry_epoch": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "oms/2.18 (map.md section 1, Odometry epochs). The client's odometry epoch: it increments it whenever it re-anchors the odometry its drifting priors come from (a reset, a relocalisation that jumps the odometry frame). A drifting prior of a newer epoch restarts the drift estimate; baselines of the prior scale, odometry-scale evidence and keyframe-scale pairs never straddle two epochs; a metric prior is scaled only in the origin's epoch. Default 0."
-        }
-      },
-      "if": {
-        "properties": {
-          "trust": {
-            "enum": [
-              "metric",
-              "drifting"
-            ]
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "trust",
-          "T_map_cam"
-        ]
-      },
-      "description": "A prior without sigmas takes fixed defaults: metric 0.05 m / 2 deg, drifting 0.20 m / 5 deg. Clients should always send sigmas."
     },
     "FrameInput": {
       "type": "object",
@@ -264,35 +198,28 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "description": "Unique within the map; a name the map or request already holds is rejected duplicate, whatever the image."
+          "description": "Unique within the map; a name the map or request already holds is rejected duplicate, whatever the image. So a request sent again adds nothing twice: each frame the first one added comes back rejected, duplicate_of its own name."
         },
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is rejected with unusable_image."
         },
         "camera_id": {
           "type": "string",
           "minLength": 1
         },
-        "prior": {
-          "$ref": "#/$defs/Prior"
-        },
-        "depth": {
-          "$ref": "#/$defs/PartName"
-        },
         "height_above_floor_m": {
           "type": "number",
-          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's. Scale anchor for camera-only maps."
+          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's."
         },
         "height_sigma_m": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
-          "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask. Combined with the camera's mask; a pixel in the union contributes nothing anywhere (no keypoints, matches, depth, occupancy, free-space or floor evidence, detections, votes or cloud points), on every engine."
-        },
-        "body": {
-          "$ref": "#/$defs/FrameBody"
+          "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask: a pixel in the union contributes nothing anywhere (map.md section 2, Ignored pixels)."
         }
       }
     },
@@ -303,11 +230,12 @@
         "max_residual_m": {
           "type": "number",
           "minimum": 0,
-          "description": "Gates previous_residuals.max_m (stored keyframes) only; new-frame disagreement is gated by max_displacement_*; prior corrections never fail it."
+          "description": "Gates previous_residuals.max_m, the cameras the map held before the update; its new frames are gated by max_displacement_*."
         },
         "max_gauge_shift_m": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Gates the translation of quality.gauge_shift."
         },
         "max_displacement_m": {
           "type": "number",
@@ -317,12 +245,7 @@
         "max_displacement_deg": {
           "type": "number",
           "minimum": 0,
-          "description": "Gates quality.max_displacement_deg, including frames unconstrained in translation; a null value passes."
-        },
-        "max_prior_disagreement_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "Gates quality.prior_disagreement_deg, so a client can refuse an update that bends its priors. No gate when left out."
+          "description": "Gates quality.max_displacement_deg; a null value passes."
         },
         "max_rejected_share": {
           "type": "number",
@@ -342,7 +265,8 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Camera"
-          }
+          },
+          "description": "By camera id. Needed the first time an id is used on a map; afterwards leave it out or send the same values. Other values are camera_conflict: give them a new id."
         },
         "frames": {
           "type": "array",
@@ -362,7 +286,7 @@
             "pattern": "^\\s*\\S(.{0,62}\\S)?\\s*$",
             "description": "A text prompt, 1-64 characters after trimming."
           },
-          "description": "oms/2.3: text prompts added to the map's label vocabulary (the union over all its updates). Detection prompts with the default vocabulary merged with the map's, duplicates removed from the prompt list: labels are equal when their Unicode case-folded forms are equal after trimming, reading _ as a space and collapsing whitespace runs. A label equal to a default stays in the stored vocabulary. An invalid label refuses the request with invalid_request (details.field labels)."
+          "description": "Text prompts added to the map's label vocabulary (the union over all its updates). Objects are looked for by the default vocabulary and the map's. Labels are equal when their Unicode case-folded forms are equal after trimming, reading _ as a space and collapsing whitespace runs. A label equal to a default stays in the map's vocabulary. An invalid label refuses the request with invalid_request (details.field labels)."
         }
       }
     },
@@ -373,26 +297,21 @@
         "plain",
         "too_close",
         "blur",
-        "prior_conflict",
         "duplicate",
-        "unusable_image",
-        "depth_inconsistent",
-        "rotation_inconsistent"
+        "unusable_image"
       ],
-      "description": "Why a frame is rejected or kept_at_prior (api.md section 4, Choosing a status). unusable_image: the image does not decode or its size is not the camera's. duplicate: a name the map or request already holds, or a pose duplicate whose image also agrees; duplicate_of names that frame. prior_conflict: the images confirm a pose that conflicts with the prior. plain, blur, few_features, too_close: a failed check, the first in that order; a frame with a prior is then kept_at_prior, not rejected. no_overlap: the images give the frame no confirmed pose. depth_inconsistent (oms/2.16, rejected only): the frame's committed view contradicts the sensor depth of other frames, or its registration rested only on frames rejected so (map.md section 4, Depth consistency); depth_inconsistent_with names the frames. rotation_inconsistent (oms/2.22, rejected only): rotation repair in an update without priors dropped the frame for contradictory rotations or loss of a verified connection."
+      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map."
     },
     "InputStatus": {
       "type": "object",
       "required": [
         "name",
+        "camera_id",
         "status",
         "reason",
-        "inliers",
         "T_map_cam",
         "sigma_pos_m",
         "sigma_rot_deg",
-        "prior_residual_m",
-        "prior_residual_deg",
         "detail"
       ],
       "properties": {
@@ -402,16 +321,15 @@
         "camera_id": {
           "type": "string",
           "minLength": 1,
-          "description": "oms/3.2. The camera_id the request gave for the frame, whatever its status. For a frame with a committed pose, the camera is the one of that id in the map summary's cameras. Absent in a job stored before oms/3.2."
+          "description": "The camera_id the request gave for the frame, whatever its status. Once the job has committed, it is the camera of that id in the map summary's cameras."
         },
         "status": {
           "enum": [
             "registered",
             "provisional",
-            "kept_at_prior",
             "rejected"
           ],
-          "description": "provisional: registered, not yet fused (O3 two-phase). kept_at_prior: a frame with a prior its images did not confirm, or whose image failed a check; its pose is its prior as placed (or its linked pose), its prior residuals are 0, and locate never uses it as a reference (api.md section 4, Kept at prior). What it contributes to the map is defined in map.md section 2 (What a frame contributes)."
+          "description": "provisional: registered, its points, grid and objects not yet in the map (O3). rejected: no part of the map, reason says why."
         },
         "reason": {
           "oneOf": [
@@ -422,11 +340,7 @@
               "type": "null"
             }
           ],
-          "description": "Null for registered and provisional; set for rejected and kept_at_prior."
-        },
-        "inliers": {
-          "type": "integer",
-          "minimum": 0
+          "description": "Null for registered and provisional; set for rejected."
         },
         "T_map_cam": {
           "oneOf": [
@@ -437,76 +351,21 @@
               "type": "null"
             }
           ],
-          "description": "The committed pose. Null for a frame whose status is rejected. For the frames of a job the gate (accept_if) rejected, which keep their own statuses: the pose that would have been committed. sigma_pos_m and sigma_rot_deg follow the same rule."
+          "description": "The committed pose. Null for a frame whose status is rejected. In a job that ends rejected the frames keep their own statuses, and this is the pose that would have been committed. sigma_pos_m and sigma_rot_deg follow the same rule."
         },
         "sigma_pos_m": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Includes the image-registration noise, calibrated so that update.sigma_containment is met. 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
+          "description": "One-sigma uncertainty of the pose in the map frame (update.sigma_containment, evaluation.md). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
         },
         "sigma_rot_deg": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Includes the image-registration noise, calibrated so that update.sigma_containment is met. 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
-        },
-        "prior_residual_m": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Residual between the committed pose and the frame's prior as placed (a drifting prior through the drift estimate, map.md section 1); null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is quality.max_displacement_m / max_displacement_deg, frames without a prior aside (those are measured against their image-only pose)."
-        },
-        "prior_residual_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "Residual between the committed pose and the frame's prior as placed (a drifting prior through the drift estimate, map.md section 1); null without a prior. On a job the gate rejected, against the pose that would have been committed. Their maximum over the registered frames is quality.max_displacement_m / max_displacement_deg, frames without a prior aside (those are measured against their image-only pose)."
-        },
-        "prior_residual_sent_m": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "oms/2.13. Residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior as sent, before any drift estimate placed it; null without a prior or a pose."
-        },
-        "prior_residual_sent_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "oms/2.13. Residual between the committed pose (on a job the gate rejected, the pose that would have been committed) and the frame's prior as sent, before any drift estimate placed it; null without a prior or a pose."
-        },
-        "inlier_floor_share": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "oms/2.13. Share of the image pose's inliers that are floor points (within max(0.06 m, 3 x hypot(the floor's sigma, the point's height sigma)) of the map floor as the point's reference depth places it, map.md section 2, Texture-aliasing guards). Null without a points fit (no image pose, a rotation-only fit) or without a map floor."
-        },
-        "group_seed": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "oms/2.26. On a registered or provisional frame: the name of the frame at whose prior alone the frame's group stands in the map (map.md section 2, Match graph, step 2; the seed names itself); null when images tie the frame to the map's origin. As of this job."
-        },
-        "depth_scale": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "oms/2.4. Factor applied to raw monocular depth for content in place of the map's k: the floor-check scale k x H / h_f (map.md section 2, including stereo_scale.judged), else the confident stereo_scale.scale when applied under map.md section 1, Keyframe depth scale (judged stays false). Absent otherwise, including detail floor_not_judged."
-        },
-        "stereo_scale": {
-          "$ref": "#/$defs/StereoScale",
-          "description": "oms/2.14. Present when the frame's keyframe is monocular, image-confirmed, carries a metric or drifting prior or a body link (oms/2.15), and its own depth scale was measured by motion stereo at the end of this job (map.md section 1, Keyframe depth scale). Absent otherwise: no neighbour keyframe with a usable baseline (a turning look before the robot's first straight move), pairs that disagree, or a depth image."
+          "description": "One-sigma uncertainty of the pose in the map frame (update.sigma_containment, evaluation.md). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
         },
         "min_distance_m": {
           "type": "number",
@@ -520,34 +379,14 @@
         },
         "duplicate_of": {
           "type": "string",
-          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
-        },
-        "depth_inconsistent_with": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "oms/2.16. With reason depth_inconsistent only: the frames whose sensor depth this frame's committed view contradicts (failing depth pairs), or, for a frame whose registration references were all rejected depth_inconsistent, those frames; in canonical order."
+          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status)."
         },
         "detail": {
-          "oneOf": [
-            {
-              "enum": [
-                "no_image_pose",
-                "loose_image_pose",
-                "conflict_unsupported",
-                "floor_not_judged"
-              ]
-            },
-            {
-              "type": "null"
-            }
+          "enum": [
+            "floor_not_judged",
+            null
           ],
-          "description": "For a kept_at_prior frame kept for a failed check (reason plain, blur, few_features or too_close): loose_image_pose if it fails a looseness test (that detail wins whatever else it fails, while reason stays the check's), else conflict_unsupported if its image-only pose conflicts beyond the conflict bound, else null — including when the images give no pose. For another kept_at_prior frame: no_image_pose, loose_image_pose or conflict_unsupported as its images showed. conflict_unsupported contributes nothing, free-by-rule cells included. floor_not_judged (oms/2.5), only on a registered or provisional monocular frame: the floor check did not judge it; it has no depth_scale, keeps its pose, and its content is excluded (map.md section 2, Floor check). Null for every other frame. See api.md section 4, Kept at prior and Choosing a status."
-        },
-        "body_link": {
-          "$ref": "#/$defs/BodyLink",
-          "description": "oms/2.15. Present when the frame sent body.motion."
+          "description": "floor_not_judged, only on a registered or provisional frame: the floor it shows, in the map's metres, contradicts its sent height, so it adds nothing to the map but its place; on a camera_height map only (map.md section 2, Content withheld). Null for every other frame."
         }
       },
       "allOf": [
@@ -574,43 +413,23 @@
           "if": {
             "properties": {
               "status": {
-                "enum": [
-                  "rejected",
-                  "kept_at_prior"
-                ]
+                "const": "rejected"
               }
-            }
+            },
+            "required": [
+              "status"
+            ]
           },
           "then": {
             "properties": {
               "reason": {
                 "$ref": "#/$defs/RejectReason"
+              },
+              "detail": {
+                "type": "null"
               }
             }
           }
-        },
-        {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "kept_at_prior"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "T_map_cam": {
-                "$ref": "#/$defs/Mat4"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "required": ["reason"],
-            "properties": {"reason": {"const": "rotation_inconsistent"}}
-          },
-          "then": {"properties": {"status": {"const": "rejected"}}}
         },
         {
           "if": {
@@ -646,145 +465,6 @@
               "duplicate_of"
             ]
           }
-        },
-        {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "kept_at_prior"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "properties": {
-              "reason": {
-                "not": {
-                  "enum": [
-                    "duplicate",
-                    "depth_inconsistent"
-                  ]
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "rejected"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "properties": {
-              "detail": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "kept_at_prior"
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "properties": {
-              "detail": {
-                "not": {
-                  "const": "floor_not_judged"
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "status": {
-                "enum": [
-                  "registered",
-                  "provisional"
-                ]
-              }
-            },
-            "required": [
-              "status"
-            ]
-          },
-          "then": {
-            "properties": {
-              "detail": {
-                "enum": [
-                  "floor_not_judged",
-                  null
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "reason": {
-                "enum": [
-                  "plain",
-                  "blur",
-                  "few_features",
-                  "too_close"
-                ]
-              }
-            },
-            "required": [
-              "reason"
-            ]
-          },
-          "then": {
-            "properties": {
-              "detail": {
-                "enum": [
-                  "loose_image_pose",
-                  "conflict_unsupported",
-                  null
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "reason": {
-                "const": "depth_inconsistent"
-              }
-            },
-            "required": [
-              "reason"
-            ]
-          },
-          "then": {
-            "required": [
-              "depth_inconsistent_with"
-            ],
-            "properties": {
-              "status": {
-                "const": "rejected"
-              }
-            }
-          }
         }
       ]
     },
@@ -792,8 +472,7 @@
       "type": "object",
       "required": [
         "translation_m",
-        "rotation_deg",
-        "scale_ratio"
+        "rotation_deg"
       ],
       "properties": {
         "translation_m": {
@@ -801,57 +480,6 @@
         },
         "rotation_deg": {
           "type": "number"
-        },
-        "scale_ratio": {
-          "type": "number"
-        }
-      }
-    },
-    "DriftCorrection": {
-      "type": "object",
-      "required": [
-        "translation_m",
-        "rotation_deg",
-        "odo_scale"
-      ],
-      "properties": {
-        "translation_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "Largest translation, over the job's frames with a drifting prior, between the prior as sent and as placed."
-        },
-        "rotation_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "Largest rotation, over the same frames, between the prior as sent and as placed."
-        },
-        "odo_scale": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "The estimate's odometry scale: map metres per odometry metre; 1 without scale evidence."
-        },
-        "held": {
-          "type": "boolean",
-          "description": "oms/2.13. Whether the one-view rule (map.md section 1, No correction from one view) held at least one of the job's frames: its image-only pose moved its drifting prior's position by more than the prior's own position sigma without DRIFT_AGREE_MIN independent views agreeing, so it was treated as a prior conflict. Absent on a report written before oms/2.13."
-        },
-        "agreeing_frames": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "oms/2.13. The views (this job's frames and earlier jobs' held ones) that agreed on the largest correction the one-view rule tested, that frame included, sorted by name; empty when no frame's correction exceeded its prior's sigma."
-        },
-        "restarted": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "signalled",
-            "detected",
-            null
-          ],
-          "description": "oms/2.18 (map.md section 1, Odometry epochs): signalled when the job's drifting priors named a newer odometry_epoch and the drift estimate restarted for it; detected when the job's frames showed an unsignalled re-anchor (most of them near their priors as sent and beyond the conflict bound of their priors as placed) and the estimate restarted instead of fitting a change; null otherwise."
         }
       }
     },
@@ -885,33 +513,17 @@
     "Quality": {
       "type": "object",
       "required": [
-        "scale_ratio_vs_prev",
         "gauge_shift",
         "max_displacement_m",
         "max_displacement_deg",
-        "prior_residuals",
         "previous_residuals",
         "rejected_share",
         "low_confidence_share",
-        "rebuilt",
         "accepted",
         "failed_checks",
-        "prior_disagreement_deg",
-        "reregistered",
-        "height_inconsistent",
-        "floor_inconsistent",
-        "rotation_pairs",
-        "depth_pairs",
-        "drift_correction"
+        "height_inconsistent"
       ],
       "properties": {
-        "scale_ratio_vs_prev": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "New scale over the base state's; null on a map's first update."
-        },
         "gauge_shift": {
           "oneOf": [
             {
@@ -921,7 +533,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the map moved: the median translation and rotation of the base state's keyframes in the state that would be committed (scale_ratio 1), those of reregistered and replaced left out; about 0 when none moved."
+          "description": "How far the update moves the map: the median translation and rotation of the cameras the map held before it; about 0, since nothing the map holds moves. Null on a map's first update."
         },
         "max_displacement_m": {
           "type": [
@@ -929,7 +541,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Largest translation, over the update's new frames, between the committed pose and the prior as placed (frames with a prior) or the image-only pose (frames without a prior; those unconstrained in translation, two-view parallax below 1 px against every reference, are left out); kept_at_prior and rejected frames excluded; null when there is none (map.md section 1, New-frame displacement)."
+          "description": "Largest distance, over the update's registered frames, between the committed pose and the one the frame's images alone give; frames whose images do not fix their distance are left out; null when there is none."
         },
         "max_displacement_deg": {
           "type": [
@@ -937,18 +549,7 @@
             "null"
           ],
           "minimum": 0,
-          "description": "Largest rotation, over the same frames (frames without a prior unconstrained in translation included), between the committed pose and the prior as placed or the image-only pose; null when there is none."
-        },
-        "prior_residuals": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/Residuals"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Against metric priors."
+          "description": "Largest angle, over the update's registered frames, between the committed pose and the one the frame's images alone give; null when there is none."
         },
         "previous_residuals": {
           "oneOf": [
@@ -959,7 +560,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the base state's keyframes moved (count <= their number), those of reregistered and replaced left out; a stored keyframe moving beyond tolerance shows in max_m / max_deg and is gated by max_residual_m."
+          "description": "How far each camera the map held before the update moves: median, largest and the number of cameras. max_m is gated by max_residual_m."
         },
         "rejected_share": {
           "type": "number",
@@ -969,33 +570,8 @@
         "low_confidence_share": {
           "type": "number",
           "minimum": 0,
-          "maximum": 1
-        },
-        "rebuilt": {
-          "type": "boolean"
-        },
-        "prior_gravity_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "description": "On a map's first update with priors: prior_gravity.angle_deg. Null otherwise, or without an estimate."
-        },
-        "prior_gravity": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/PriorGravity"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "oms/2.24. Whether the priors of a map's first update are level (map.md section 1). Null where prior_gravity_deg is."
-        },
-        "prior_disagreement_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "Largest disagreement, over pairs of the update's frames overlapping by at least 50 % (overlap: 8x8 inlier-cell coverage, map.md §1), between the images' relative rotation and the priors' relative rotation; 0 when none. Beyond 3 x hypot of the two frames' prior rotation sigmas the rotation is corrected from the images."
+          "maximum": 1,
+          "description": "Share of the registered inputs whose pose sigma exceeds the threshold in README.md."
         },
         "accepted": {
           "type": "boolean"
@@ -1008,234 +584,18 @@
               "max_gauge_shift_m",
               "max_displacement_m",
               "max_displacement_deg",
-              "max_prior_disagreement_deg",
               "max_rejected_share",
-              "hard_limit",
-              "prior_frames_rejected",
-              "priors_not_level",
-              "rotation_inconsistent",
-              "depth_inconsistent"
+              "hard_limit"
             ]
           },
-          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing and keeps nothing. prior_frames_rejected: every prior-carrying frame of a map's first update was rejected (map.md section 1). priors_not_level (oms/2.24): the priors of a map's first update are not gravity-aligned; quality.prior_gravity gives the measured angle, the limit and the correction (map.md section 1). rotation_inconsistent: updates without priors only (map.md section 4, Rotation consistency). depth_inconsistent (oms/2.6): committed views contradict each other's sensor depth and no consistent part of the update remains (map.md section 4, Depth consistency)."
-        },
-        "reregistered": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "displacement_m",
-              "displacement_deg"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "displacement_m": {
-                "type": "number",
-                "minimum": 0
-              },
-              "displacement_deg": {
-                "type": "number",
-                "minimum": 0
-              }
-            }
-          },
-          "description": "One entry per stored kept_at_prior frame this job's images confirmed (map.md section 2, Re-registration): how far its confirmation moved it in the map, as a distance and an angle. This movement is excluded from previous_residuals and gauge_shift. Empty when none, and on an engine that cannot re-register; a dry run predicts it, approximately."
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing."
         },
         "height_inconsistent": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Names of frames whose committed camera height disagrees with their height_above_floor_m by more than 3 x sqrt(height_sigma^2 + sigma_z^2), sigma_z = sigma_pos_m / sqrt(3); they contribute nothing to occupancy, heights or objects, and their status is unchanged. Empty when none. The gate is evaluated on the image-only pose where the sent height is also a registration measurement."
-        },
-        "floor_inconsistent": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "oms/2.4. Names of the sensor-depth frames the floor check excluded from content (map.md section 2, Floor check); their status, pose and sigmas are unchanged. A monocular frame is never listed: its input status has depth_scale, or detail floor_not_judged. Empty when none."
-        },
-        "drift_correction": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/DriftCorrection"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "oms/2.5. The drift estimate's correction at the job's frames, from the prior as sent to the prior as placed (map.md section 1, Drift estimate), over the job's frames with a drifting prior: the estimate the frames were placed with (on a dry run, the one it would place them with). Null when no frame of the job has a drifting prior. The identity estimate gives translation_m 0, rotation_deg 0, odo_scale 1."
-        },
-        "rotation_pairs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "a",
-              "b",
-              "inliers",
-              "overlap",
-              "measured_deg",
-              "committed_deg",
-              "difference_deg"
-            ],
-            "properties": {
-              "a": {
-                "type": "string",
-                "description": "Frame name, first in canonical order."
-              },
-              "b": {
-                "type": "string",
-                "description": "Frame name, second in canonical order."
-              },
-              "inliers": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "The pair's epipolar inliers."
-              },
-              "overlap": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1,
-                "description": "8x8 inlier-cell coverage."
-              },
-              "measured_deg": {
-                "type": "number",
-                "minimum": 0,
-                "description": "Image-measured relative rotation angle."
-              },
-              "committed_deg": {
-                "type": "number",
-                "minimum": 0,
-                "description": "Committed relative rotation angle."
-              },
-              "difference_deg": {
-                "type": "number",
-                "minimum": 0,
-                "description": "Angle between the measured and the committed relative rotations."
-              }
-            }
-          },
-          "description": "Every measurable pair the final rotation check evaluated (jobs and dry runs); empty unless it ran on at least one measurable pair. Shows which pairs drove rotation_inconsistent."
-        },
-        "depth_pairs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "a",
-              "b",
-              "agree_ratio_ab",
-              "agree_ratio_ba",
-              "fails"
-            ],
-            "properties": {
-              "a": {
-                "type": "string",
-                "description": "Frame name, first in canonical order."
-              },
-              "b": {
-                "type": "string",
-                "description": "Frame name, second in canonical order."
-              },
-              "agree_ratio_ab": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "minimum": 0,
-                "maximum": 1,
-                "description": "agree / (agree + see-through) for a's depth points mapped into b under the committed relative pose; null when fewer than the depth confirmation's minimum count of points agreed or contradicted in that direction."
-              },
-              "agree_ratio_ba": {
-                "type": [
-                  "number",
-                  "null"
-                ],
-                "minimum": 0,
-                "maximum": 1,
-                "description": "The same for b's depth points mapped into a."
-              },
-              "fails": {
-                "type": "boolean",
-                "description": "Whether the pair failed the depth-consistency limit: in some direction, at least the minimum count of points agreed or contradicted and fewer than the agreement threshold of them agreed, the contradiction supported (oms/2.19: fewer than the clear share of them agreed, or at least the minimum number of points contradicted; map.md section 4)."
-              },
-              "outcome": {
-                "enum": [
-                  "frame_rejected",
-                  "keyframe_suspect",
-                  "update_rejected",
-                  null
-                ],
-                "description": "oms/2.16. What the pair did: null when it passes; for a failing pair, frame_rejected (a frame of it was rejected depth_inconsistent, or no longer registered after a re-run), keyframe_suspect (it involves a keyframe this job marked suspect: it rejects nothing) or update_rejected (the hard limit rejected the update)."
-              },
-              "applied": {
-                "const": false,
-                "description": "oms/2.16. Present (false) only on a row of a round that was not applied: its decision would have left no consistent part (more than half of the depth frames contradicting, or the run limit reached), so the update was rejected whole and the outcome shows what that round decided."
-              }
-            }
-          },
-          "description": "oms/2.6. Every pair the depth-consistency limit evaluated (map.md section 4), jobs and dry runs; empty when it evaluated no pair (no sensor depth). On a depth_inconsistent rejection it shows which frames contradict each other, so a client can drop or retake them. Since oms/2.16 it lists every round of the resolution (a pair as last evaluated), the pairs of frames rejected depth_inconsistent included."
-        },
-        "suspect_keyframes": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "contradicted_by"
-            ],
-            "properties": {
-              "name": {
-                "type": "string",
-                "description": "The stored keyframe's frame name."
-              },
-              "contradicted_by": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": [
-                    "name",
-                    "agree_ratio_keyframe",
-                    "agree_ratio_frame"
-                  ],
-                  "properties": {
-                    "name": {
-                      "type": "string",
-                      "description": "A new frame of the job."
-                    },
-                    "agree_ratio_keyframe": {
-                      "type": [
-                        "number",
-                        "null"
-                      ],
-                      "minimum": 0,
-                      "maximum": 1,
-                      "description": "Agreeing share of the keyframe's depth points seen by the frame; null below the minimum count."
-                    },
-                    "agree_ratio_frame": {
-                      "type": [
-                        "number",
-                        "null"
-                      ],
-                      "minimum": 0,
-                      "maximum": 1,
-                      "description": "Agreeing share of the frame's depth points seen by the keyframe; null below the minimum count."
-                    }
-                  }
-                },
-                "description": "The frames that supported the mark, in canonical order."
-              },
-              "applied": {
-                "const": false,
-                "description": "oms/2.16. Present (false) only for a mark decided by a round that was not applied (the update was rejected whole)."
-              }
-            }
-          },
-          "description": "oms/2.16. The stored keyframes this job marked suspect (map.md section 4, Depth consistency, Suspect stored keyframes). A suspect keyframe keeps its pose and content but is no longer paired by the limit nor a registration or locate reference; the mark is part of the job's commit. Empty when none; dry runs predict it."
+          "description": "Names of the frames whose camera, where the images alone place it, stands at a height above the map's floor that differs from the one sent with its sigma by more than three times the combined sigma of the two; on a camera_height map only. They add nothing to the map but their place (map.md section 2, Content withheld), and their status is unchanged. Empty when none."
         },
         "scale_check": {
           "type": [
@@ -1248,78 +608,23 @@
             "frames"
           ],
           "additionalProperties": false,
-          "description": "oms/2.8: sent camera heights against the frames' own floor heights in their raw depth (sensor metres or the monocular model's own metres): ratio H / h_f per frame with a sent height and a measurable own floor plane, judged or not. Null when no frame qualifies.",
+          "description": "Sent camera heights against the heights the images show in the service's own estimate of metres: the ratio sent / shown per frame that has a sent height and shows the floor (api.md section 4, Scale check). Null when there is no such frame.",
           "properties": {
             "median_ratio": {
               "type": "number",
-              "exclusiveMinimum": 0
+              "exclusiveMinimum": 0,
+              "description": "1 when they agree."
             },
             "spread": {
               "type": "number",
               "minimum": 0,
-              "description": "1.4826 x median absolute deviation of the ratios, over median_ratio."
+              "description": "Robust relative standard deviation of the ratios."
             },
             "frames": {
               "type": "integer",
               "minimum": 1
             }
           }
-        },
-        "prior_scale": {
-          "type": "object",
-          "required": [
-            "value",
-            "sigma",
-            "applied",
-            "evidence_count"
-          ],
-          "additionalProperties": false,
-          "description": "oms/2.18. The map's one prior scale after the job (map.md section 1, Prior scale): map metres per metre of the priors' travel, shared by metric and drifting priors. On a dry run, what the job would leave; value 1, sigma null, applied false, evidence_count 0 when no frame reached the engine.",
-          "properties": {
-            "value": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "description": "The scale in force when applied, else the latest estimate; 1 without an estimate."
-            },
-            "sigma": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "minimum": 0,
-              "description": "Its relative sigma (ln scale); null without an estimate."
-            },
-            "applied": {
-              "type": "boolean",
-              "description": "Whether the priors are placed with it."
-            },
-            "evidence_count": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "The baselines recorded (prior distance at least the README minimum)."
-            }
-          }
-        },
-        "replaced": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "displacement_m"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "displacement_m": {
-                "type": "number",
-                "minimum": 0
-              }
-            }
-          },
-          "description": "oms/2.18. One entry per keyframe the job re-placed under a changed prior scale (map.md section 1, Prior scale, Re-placement), stored or the job's own, in canonical order: how far it moved in the map. A stored keyframe's movement here is excluded from previous_residuals and gauge_shift. Empty when none; a dry run predicts it."
         }
       }
     },
@@ -1336,6 +641,9 @@
         "updated_at",
         "inputs",
         "quality",
+        "scale_source",
+        "scale_sigma_rel",
+        "timings_s",
         "error",
         "ended_at"
       ],
@@ -1358,7 +666,8 @@
             "rejected",
             "cancelled",
             "failed"
-          ]
+          ],
+          "description": "queued, registering and fusing: still at work. The others are final. committed: the frames that inputs does not reject are in the map. rejected: the gate or a hard limit refused the update; cancelled: a client stopped it; failed: see error. An ended job is kept for 24 hours, then it is job_not_found."
         },
         "progress": {
           "type": "number",
@@ -1386,7 +695,7 @@
               "type": "null"
             }
           ],
-          "description": "The map's updated_at that the job's last commit made; null while it has committed nothing, so also when it ended without a commit."
+          "description": "The map's updated_at that the job's last commit made; null while it has committed nothing, so also when it ended without a commit. A failed job that has one did commit: do not send its update again."
         },
         "inputs": {
           "type": [
@@ -1395,7 +704,8 @@
           ],
           "items": {
             "$ref": "#/$defs/InputStatus"
-          }
+          },
+          "description": "One entry per frame sent, in request order; null until registration has run. They are in the map only when state is committed."
         },
         "quality": {
           "oneOf": [
@@ -1424,30 +734,42 @@
           ]
         },
         "focal_warnings": {
-          "description": "oms/2.23. Possible calibration mismatches, one per affected camera (api.md section 4). Horizontal focal lengths in rectified input pixels; estimates are advisory.",
+          "description": "Cameras whose images show another focal length than the one sent, one entry per camera (api.md section 4); none where the estimate is not reliable. Horizontal focal lengths in pixels, as the camera's fx. Advice only.",
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["camera_id", "stated_fx_px", "estimated_fx_px", "views"],
+            "required": [
+              "camera_id",
+              "stated_fx_px",
+              "estimated_fx_px",
+              "views"
+            ],
             "properties": {
-              "camera_id": {"type": "string", "minLength": 1},
-              "stated_fx_px": {"type": "number", "exclusiveMinimum": 0},
-              "estimated_fx_px": {"type": "number", "exclusiveMinimum": 0},
-              "views": {"type": "integer", "minimum": 8}
+              "camera_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "stated_fx_px": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "estimated_fx_px": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "views": {
+                "type": "integer",
+                "minimum": 8,
+                "description": "Images behind the estimate."
+              }
             }
           }
         },
         "timings_s": {
           "type": "object",
-          "description": "Seconds spent per stage. Stage names are additive; ignore unknown ones.",
-          "properties": {
-            "stored_pairs": {
-              "type": "number",
-              "description": "oms/2.4. Seconds spent measuring stored-to-stored pairs for the cycle rule; 0 when none was measured."
-            }
-          },
+          "description": "Seconds the job spent, by stage name: fusion once it has run, and others; ignore unknown names.",
           "additionalProperties": {
             "type": "number"
           }
@@ -1475,9 +797,6 @@
       "type": "object",
       "required": [
         "name",
-        "features",
-        "map_inliers",
-        "neighbour_inliers",
         "plain",
         "too_close",
         "predicted_status",
@@ -1487,35 +806,6 @@
         "name": {
           "type": "string"
         },
-        "features": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "map_inliers": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "description": "Null for a new map."
-        },
-        "neighbour_inliers": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": [
-              "name",
-              "inliers"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "inliers": {
-                "type": "integer"
-              }
-            }
-          }
-        },
         "plain": {
           "type": "boolean"
         },
@@ -1524,12 +814,11 @@
         },
         "prediction_uncertain": {
           "const": true,
-          "description": "oms/2.22. Present when the job may use the multi-view engine for this frame but the dry run uses geometry alone. The frame status and update acceptance may change."
+          "description": "Present when the update may answer something else for this frame, and so for the whole update. Without it the frame gets the predicted status from the same request, as long as the map does not change."
         },
         "predicted_status": {
           "enum": [
             "registered",
-            "kept_at_prior",
             "rejected"
           ]
         },
@@ -1555,30 +844,47 @@
         },
         "duplicate_of": {
           "type": "string",
-          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status). A rejected duplicate keeps its first duplicate_of, even if its partner ends differently when the registration is run again."
-        },
-        "depth_inconsistent_with": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "oms/2.16. With predicted_reason depth_inconsistent: as in inputs[]."
-        },
-        "stereo_scale": {
-          "$ref": "#/$defs/StereoScale",
-          "description": "oms/2.14. The keyframe depth scale the update would measure for this frame (as in inputs[]); absent when it would measure none."
-        },
-        "body_link": {
-          "$ref": "#/$defs/BodyLink",
-          "description": "oms/2.15. The link the update would use, as in inputs[]: its baseline_m and sigma_m tell before sending whether a turn gives a usable scale baseline."
+          "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status)."
         }
       },
       "allOf": [
         {
           "if": {
-            "properties": {"predicted_reason": {"const": "rotation_inconsistent"}}
+            "properties": {
+              "predicted_status": {
+                "const": "registered"
+              }
+            },
+            "required": [
+              "predicted_status"
+            ]
           },
-          "then": {"properties": {"predicted_status": {"const": "rejected"}}}
+          "then": {
+            "properties": {
+              "predicted_reason": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "predicted_status": {
+                "const": "rejected"
+              }
+            },
+            "required": [
+              "predicted_status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "predicted_reason": {
+                "$ref": "#/$defs/RejectReason"
+              }
+            }
+          }
         },
         {
           "if": {
@@ -1612,23 +918,6 @@
           "then": {
             "required": [
               "duplicate_of"
-            ]
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "predicted_reason": {
-                "const": "depth_inconsistent"
-              }
-            },
-            "required": [
-              "predicted_reason"
-            ]
-          },
-          "then": {
-            "required": [
-              "depth_inconsistent_with"
             ]
           }
         }
@@ -1697,59 +986,7 @@
           "items": {
             "type": "string"
           },
-          "description": "oms/2.3: the vocabulary detection would use: the defaults merged with the map's vocabulary and the request's labels, duplicates removed (equal after Unicode case-folding, trimming, _ read as a space and whitespace runs collapsed)."
-        }
-      }
-    },
-    "PriorGravity": {
-      "type": "object",
-      "description": "oms/2.24. The up direction the photos of a map's first update show, against the priors' +z (map.md section 1, Level priors).",
-      "required": [
-        "angle_deg",
-        "limit_deg",
-        "state"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "angle_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "The angle between the measured up and +z."
-        },
-        "limit_deg": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "The largest angle_deg accepted."
-        },
-        "state": {
-          "enum": [
-            "level",
-            "tilted",
-            "weak",
-            "unchecked"
-          ],
-          "description": "level: within the limit. tilted: beyond it, the update is refused (priors_not_level). weak: too few photos agree, so the angle refuses nothing. unchecked: no longer answered (it was the angle one photo gave of a map made before oms/2.24)."
-        },
-        "tilt_of": {
-          "enum": [
-            "map",
-            "camera"
-          ],
-          "description": "What the measured up is the same for. map: the priors' frame. camera: each camera's own heading, so the cameras point higher or lower than their priors say."
-        },
-        "up": {
-          "$ref": "#/$defs/Vec3",
-          "description": "The measured up, a unit vector: with tilt_of map in the priors' frame, with camera in each prior's heading frame (x its viewing direction on the horizontal plane, z the priors' +z). Let A be the smallest rotation that takes it to +z. Priors are corrected with map by A times T_map_cam, with camera by turning each camera about its own centre by A in its heading frame."
-        },
-        "frames": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Photos that gave an estimate."
-        },
-        "agreeing": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Those whose estimates agree on up."
+          "description": "The vocabulary objects would be looked for by: the defaults, the map's and the request's labels, equal ones once (map.md section 5, Label vocabulary)."
         }
       }
     },
@@ -1807,7 +1044,7 @@
         },
         "bounds_m": {
           "type": "object",
-          "description": "The box of the map's cloud, in the map frame; both corners at the origin when the map has no points.",
+          "description": "The box of the map's points, in the map frame; both corners at the origin when the map has no points.",
           "required": [
             "min",
             "max"
@@ -1821,14 +1058,12 @@
             }
           }
         },
-        "prior_gravity": {
-          "$ref": "#/$defs/PriorGravity"
-        },
         "floor_z_m": {
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "As the grid's; null when the images show no surface below the cameras (map.md section 6, Floor)."
         },
         "running_job": {
           "type": [
@@ -1841,7 +1076,7 @@
           "items": {
             "type": "string"
           },
-          "description": "oms/2.3: the map's label vocabulary (read-only): the union of its updates' labels, without the defaults. A label equal to a default stays here."
+          "description": "The map's label vocabulary (read-only): the union of its updates' labels, without the defaults. A label equal to a default stays here."
         }
       }
     },
@@ -1870,7 +1105,7 @@
         "id": {
           "type": "integer",
           "minimum": 1,
-          "description": "Map object id. In an AnalysisObject: the map's persistent id (unique over the map's life, never reused) when the detection matched a map object (map and T_map_cam given), else a local id >= 1000000."
+          "description": "In a MapObject: the object's persistent id, unique over the map's life and never reused. In an AnalysisObject: an id of that answer alone, 1000000 or more."
         },
         "label": {
           "type": "string"
@@ -1896,12 +1131,13 @@
         "yaw_deg": {
           "type": "number",
           "exclusiveMinimum": -90,
-          "maximum": 90
+          "maximum": 90,
+          "description": "Direction of the box's x side, counter-clockwise from +x."
         },
         "sigma_centre_m": {
           "type": "number",
           "minimum": 0,
-          "description": "One-sigma uncertainty of the centre; when the bounding views were never recorded, from the formula documented in README.md."
+          "description": "One-sigma uncertainty of the centre."
         },
         "extent_seen": {
           "type": "object",
@@ -1921,7 +1157,7 @@
               "$ref": "#/$defs/Extent"
             }
           },
-          "description": "full or partial per box axis, from the views that bound it; a view of the top seen uncut with a support plane measured under the footprint makes z full; partial on every axis when the map's builder never recorded those views."
+          "description": "full or partial per box axis, from the views that bound it; a view of the top seen uncut makes z full when the surface under the object was measured."
         },
         "mean_rgb": {
           "type": "array",
@@ -1969,7 +1205,8 @@
             "confirmed",
             "moved",
             "struck"
-          ]
+          ],
+          "description": "confirmed: seen where it is. moved: seen elsewhere than before; moved_from_m is where it was. struck: seen gone, so no longer in the map: do not act on it; the next commit drops the record."
         },
         "moved_from_m": {
           "oneOf": [
@@ -1979,13 +1216,15 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Its earlier centre, for a moved object; else null."
         },
         "region": {
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "description": "Id of the grid region it is in or borders; null when it touches none."
         },
         "supported_by": {
           "oneOf": [
@@ -2010,7 +1249,8 @@
                 }
               }
             }
-          ]
+          ],
+          "description": "The surface or object it rests on, or null."
         },
         "inside_of": {
           "oneOf": [
@@ -2028,7 +1268,8 @@
                 }
               }
             }
-          ]
+          ],
+          "description": "The object whose concave interior holds its centre (a bowl, a drawer, a box), or null."
         },
         "detection_votes": {
           "type": "array",
@@ -2046,11 +1287,11 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Frames that gave this label over image-confirmed frames whose view frustum contains the box centre, detected or not, plus every confirmed frame that detected the object (kept_at_prior excluded, except frames kept only for too_close with a metric prior and detail null, with neither looseness nor conflict)."
+                "description": "Frames that gave this label over the map's frames that had the object in view, detected or not."
               }
             }
           },
-          "description": "Highest share first; shares sum to at most 1, and may sum to less. detected_as is unchanged."
+          "description": "The labels' shares, highest first; they sum to at most 1."
         },
         "label_scores": {
           "type": "array",
@@ -2073,7 +1314,7 @@
               }
             }
           },
-          "description": "oms/2.4: up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A client label beats a default label whose score exceeds its own by no more than CLIENT_LABEL_MARGIN (README.md). Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
+          "description": "Up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A default label is not chosen while a client label's share is within a margin (README.md) of the highest. Empty when label has no share. Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
         }
       },
       "description": "An object record of an objects read (map.md §5)."
@@ -2101,7 +1342,7 @@
         },
         "centre_cam_m": {
           "$ref": "#/$defs/Vec3",
-          "description": "oms/2.7: box centre in the camera's optical frame (x right, y down, z forward), metres at the output's scale."
+          "description": "Box centre in the camera's optical frame (x right, y down, z forward), metres at the output's scale."
         },
         "mask": {
           "type": "object",
@@ -2110,7 +1351,7 @@
             "counts"
           ],
           "additionalProperties": false,
-          "description": "oms/2.7, with the masks output: the detection's pixels, ignored pixels removed; COCO run-length encoding (column-major, compressed string form).",
+          "description": "With the masks output: the detection's pixels, ignored pixels removed; COCO run-length encoding (column-major, compressed string form).",
           "properties": {
             "size": {
               "type": "array",
@@ -2136,7 +1377,8 @@
         "schema",
         "map",
         "updated_at",
-        "objects"
+        "objects",
+        "surfaces"
       ],
       "allOf": [
         {
@@ -2205,7 +1447,10 @@
         "leaf",
         "leaves",
         "narrow",
-        "frontier"
+        "frontier",
+        "sigma_centre_m",
+        "sigma_width_m",
+        "sigma_jambs_m"
       ],
       "properties": {
         "id": {
@@ -2243,10 +1488,9 @@
         "kind": {
           "enum": [
             "door",
-            "opening",
-            "narrow"
+            "opening"
           ],
-          "description": "door when a leaf (door object) is found, so leaves is not empty; else opening. narrow: deprecated, not produced since oms/2.2; see the narrow field."
+          "description": "door when leaves is not empty; else opening."
         },
         "jambs_m": {
           "type": "array",
@@ -2260,17 +1504,17 @@
         "sigma_centre_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. One-sigma uncertainty of centre_m as a horizontal 2-D RMS (sqrt of trace of xy covariance), metres. Present on every passage."
+          "description": "One-sigma uncertainty of centre_m, a horizontal 2-D RMS (sqrt of trace of xy covariance), metres."
         },
         "sigma_width_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. One-sigma standard deviation of width_m in metres (along-gap jamb position uncertainty, with common-mode terms and map scale uncertainty). Present on every passage."
+          "description": "One-sigma uncertainty of width_m, metres."
         },
         "sigma_jambs_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. The larger of the two jamb points' horizontal 2-D RMS position sigmas, metres, so it bounds either jamb point. Present on every passage."
+          "description": "One-sigma uncertainty of the less certain of the two jambs, a horizontal 2-D RMS, metres."
         },
         "leaf": {
           "oneOf": [
@@ -2281,7 +1525,8 @@
               "type": "object",
               "required": [
                 "polygon_m",
-                "intrudes"
+                "intrudes",
+                "object_id"
               ],
               "properties": {
                 "polygon_m": {
@@ -2297,7 +1542,7 @@
               }
             }
           ],
-          "description": "Deprecated: leaves[0], or null when leaves is empty."
+          "description": "leaves[0], or null when leaves is empty."
         },
         "leaves": {
           "type": "array",
@@ -2318,11 +1563,11 @@
               "object_id": {
                 "type": "integer",
                 "minimum": 1,
-                "description": "The leaf's object id (label door) in the objects read."
+                "description": "The leaf's object id in the objects read."
               }
             }
           },
-          "description": "Door leaves found at the passage; empty when none."
+          "description": "The door leaves of the passage: the objects labelled door whose centre_m is, seen from above, within 0.6 m of the segment between the jambs; empty when none."
         },
         "narrow": {
           "type": [
@@ -2382,7 +1627,8 @@
         "layers",
         "regions",
         "passages",
-        "frontiers"
+        "frontiers",
+        "blind_disc"
       ],
       "allOf": [
         {
@@ -2422,12 +1668,12 @@
         },
         "floor_z_m": {
           "type": "number",
-          "description": "Absolute map-frame z of the floor estimate: with priors, the large plane nearest the priors' origin height; without priors but with a camera height, the floor plane the height defines (about 0), refined by an observed plane within 3 sigma; otherwise the lowest large plane below the cameras that is at most the furniture step (map.md section 6) below the nearest one."
+          "description": "Absolute map-frame z of the floor, the surface the robot stands on; an assumed one when the images show no surface below the cameras (map.md section 6, Floor)."
         },
         "floor_sigma_m": {
           "type": "number",
           "minimum": 0,
-          "description": "Robust standard deviation (for example 1.4826 x MAD) of the floor points' heights, after the per-frame floor check, not a half-width and not the uncertainty of their mean; the floor band classifies by surface height, not voxel centre; the floor band is max(0.06, 3 x floor_sigma_m) on either side of floor_z_m. With a camera height and no priors: the plane nearest the height-defined floor, accepted within 3 x that spread."
+          "description": "Robust standard deviation of the heights of the floor's points, not the uncertainty of their mean. The floor band is max(0.06, 3 x floor_sigma_m) on either side of floor_z_m."
         },
         "height_cap_m": {
           "type": "number",
@@ -2445,19 +1691,19 @@
           "properties": {
             "state": {
               "$ref": "#/$defs/Binary",
-              "description": "uint8: 0 unknown, 1 free, 2 occupied (also a drop, floor_observed 3, oms/2.9)."
+              "description": "uint8: 0 unknown, 1 free, 2 occupied (also a drop, floor_observed 3)."
             },
             "observations": {
               "$ref": "#/$defs/Binary",
-              "description": "uint16 frame count."
+              "description": "uint16: the number of distinct frames that observed the place (map.md section 6, Layers)."
             },
             "height_m": {
               "$ref": "#/$defs/Binary",
-              "description": "float32 highest surface in the cell at or below height_cap_m, relative to floor_z_m; NaN if none; in a drop cell the drop's surface, negative (oms/2.9)."
+              "description": "float32 highest surface in the cell at or below height_cap_m, relative to floor_z_m; NaN if none; in a drop cell the drop's surface, negative."
             },
             "floor_observed": {
               "$ref": "#/$defs/Binary",
-              "description": "uint8: 1 floor observed at floor height; 2 not observed but free by rule (the robot stood here, or in the near blind disc around such a cell; none from a frame kept_at_prior with detail conflict_unsupported, whatever its reason); 3 a drop (oms/2.9): no floor observed and a surface below the floor band, state occupied; 0 not observed. A drop cell, or a cell past one from where the robot stood, is never free by rule."
+              "description": "uint8: 1 floor observed at floor height; 2 not observed but free by rule (the robot stood here, or in the near blind disc around such a cell); 3 a drop: no floor observed and a surface below the floor band, state occupied; 0 not observed. A drop cell, or a cell past one from where the robot stood, is never free by rule."
             }
           }
         },
@@ -2485,7 +1731,7 @@
             "footprint",
             "none"
           ],
-          "description": "oms/2.9: the near blind disc as requested: full (default), footprint (limited to footprint_radius_m), none (only the cells where the robot stood); never over or past a drop cell."
+          "description": "The near blind disc as requested: full (default), footprint (limited to footprint_radius_m), none (only the cells where the robot stood); never over or past a drop cell."
         }
       }
     },
@@ -2546,32 +1792,30 @@
       "additionalProperties": false,
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique in the request; a repeated name is invalid_request."
         },
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is invalid_request."
         },
         "camera_id": {
-          "type": "string"
-        },
-        "prior": {
-          "$ref": "#/$defs/Prior"
+          "type": "string",
+          "minLength": 1
         },
         "height_above_floor_m": {
           "type": "number",
-          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's. Scale anchor for camera-only maps."
+          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's."
         },
         "height_sigma_m": {
           "type": "number",
-          "minimum": 0
+          "minimum": 0,
+          "description": "One sigma of height_above_floor_m, metres. Without it: api.md section 6, Camera height."
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
           "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask."
-        },
-        "depth": {
-          "$ref": "#/$defs/PartName",
-          "description": "oms/2.17. The frame's own depth image, as an update frame's: 16-bit single-channel PNG of the colour image's size, pixel-aligned with it (registered depth); value x the camera's depth_scale_m (default 0.001) = metres along the optical axis, 0 = no value. Pixels in the camera's or the frame's ignore mask carry none. Each pose hypothesis is tested against the sensor depth of its references (api.md section 6, Query depth): one the depths contradict is no hypothesis, neither reported nor a rival. Another size, or a part that is not a 16-bit PNG, is invalid_request (details.field frames[i].depth)."
         }
       }
     },
@@ -2586,7 +1830,8 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Camera"
-          }
+          },
+          "description": "By camera id. A camera the map holds may be left out; other values than the map's are camera_conflict."
         },
         "frames": {
           "type": "array",
@@ -2598,7 +1843,7 @@
         "update_map": {
           "type": "boolean",
           "default": false,
-          "description": "oms/2.25. Also start an ordinary update of the map with the same frames and cameras; the answer then carries job (api.md section 6, Adding the frames to the map)."
+          "description": "Also start an ordinary update of the map with the same frames and cameras; the answer then carries job (api.md section 6, Adding the frames to the map)."
         }
       }
     },
@@ -2611,10 +1856,8 @@
         "T_map_cam",
         "sigma_pos_m",
         "sigma_rot_deg",
-        "inlier_ratio",
         "ambiguity",
         "rivals",
-        "consistent_with_prior",
         "height_consistent"
       ],
       "properties": {
@@ -2634,16 +1877,14 @@
                 "no_overlap",
                 "few_features",
                 "plain",
-                "blur",
-                "prior_conflict",
-                "depth_inconsistent"
+                "blur"
               ]
             },
             {
               "type": "null"
             }
           ],
-          "description": "depth_inconsistent (oms/2.17, only for a frame that sent depth): the frame's depth refused every pose hypothesis its images gave. few_features: fewer keypoints than a pose needs inliers. no_overlap: enough keypoints but no pose (with a map floor, also when only a fit on floor points exists). prior_conflict: with a prior, no supported hypothesis lies within the conflict bound of the prior. See api.md section 6."
+          "description": "few_features: the image has too little detail to be placed by. no_overlap: it has enough, but no place in the map fits. See api.md section 6."
         },
         "T_map_cam": {
           "oneOf": [
@@ -2654,27 +1895,21 @@
               "type": "null"
             }
           ],
-          "description": "With a prior: among hypotheses with support >= 0.25 within 3 x sqrt(sigma_prior^2 + sigma_hypothesis^2) of the prior (position and rotation separately), the nearest the prior by hypot(dp / sqrt(sigma_pos_prior^2 + sigma_pos_hyp^2), dr / sqrt(sigma_rot_prior^2 + sigma_rot_hyp^2))."
+          "description": "The place an update would give the image, one that disagrees with the expected camera height ranking below every one that agrees (api.md section 6, The reported pose). Null for a rejected frame."
         },
         "sigma_pos_m": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Image term from the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Reference keyframe map sigmas are composed in quadrature only when the deployment switch OH_MY_SLAM_LOCATE_MAP_SIGMA is on (default off), set by the operator after replay passes locate.sigma_containment and locate.sigma_tightness_bound under targets.json; never switched per frame from reports or online errors (api.md section 6). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
+          "description": "One-sigma uncertainty of the reported pose, from the images, the map and, on a camera_height map, the camera height, never from an estimate of where the camera is (api.md section 6, Locate sigmas). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
         },
         "sigma_rot_deg": {
           "type": [
             "number",
             "null"
           ],
-          "description": "Image term from the images alone (trust class none): hypot(scale x covariance sigma, noise floor); the prior never changes it. Reference keyframe map sigmas are composed in quadrature only when the deployment switch OH_MY_SLAM_LOCATE_MAP_SIGMA is on (default off), set by the operator after replay passes locate.sigma_containment and locate.sigma_tightness_bound under targets.json; never switched per frame from reports or online errors (api.md section 6). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance; the same meaning for every engine."
-        },
-        "inlier_ratio": {
-          "type": [
-            "number",
-            "null"
-          ]
+          "description": "One-sigma uncertainty of the reported pose, from the images and the map, never from an estimate of where the camera is (api.md section 6, Locate sigmas). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
         },
         "ambiguity": {
           "oneOf": [
@@ -2690,10 +1925,6 @@
                 },
                 "rot_deg": {
                   "type": "number"
-                },
-                "outside_prior": {
-                  "type": "boolean",
-                  "description": "oms/2.17. As rivals[0].outside_prior; absent without a prior."
                 }
               }
             },
@@ -2701,7 +1932,7 @@
               "type": "null"
             }
           ],
-          "description": "The strongest supported rival (rivals[0]), or null: non-null whenever a rival hypothesis farther than 0.10 m or 5 deg from the reported pose has support >= 0.25 (its inlier count over the best hypothesis's, <= 1), whatever else its inliers explain."
+          "description": "The strongest rival (rivals[0]), or null: non-null whenever another place, farther than 0.10 m or 5 deg from the reported pose, fits the image with support >= 0.25."
         },
         "rivals": {
           "type": "array",
@@ -2725,94 +1956,18 @@
                 "type": "number",
                 "minimum": 0.25,
                 "maximum": 1,
-                "description": "Rival's inlier count over the best hypothesis's inlier count."
-              },
-              "outside_prior": {
-                "type": "boolean",
-                "description": "oms/2.17. Present only for a frame sent with a prior: whether this rival lies outside the prior's conflict bound, 3 x sqrt(sigma_prior^2 + sigma_rival^2) tested separately for position and rotation with the prior's sigmas (its trust's defaults when it sent none; its sigma_tilt_deg for pitch and roll) and the rival's own calibrated sigmas: the bound of a prior conflict in updates (api.md section 4, Choosing a status) and of the reported pose. Absent without a prior."
+                "description": "How strongly the image confirms this place, over the best-confirmed one."
               }
             }
           },
-          "description": "Every supported rival (support >= 0.25, farther than 0.10 m or 5 deg), strongest first; empty when none. Rivals within 0.10 m and 5 deg of each other are de-duplicated: only the strongest is listed. oms/2.17: each carries outside_prior when the frame was sent with a prior."
-        },
-        "consistent_with_prior": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Null without a prior; always true for a located frame with a prior, since a frame that no supported hypothesis matches within 3 x sqrt(sigma_prior^2 + sigma_hypothesis^2) (position and rotation separately) is rejected with prior_conflict."
+          "description": "Every other place that fits the image (support >= 0.25, farther than 0.10 m or 5 deg from the reported pose), strongest first; empty when none. Of rivals within 0.10 m and 5 deg of each other only the strongest is listed."
         },
         "height_consistent": {
           "type": [
             "boolean",
             "null"
           ],
-          "description": "When the map's scale_source is camera_height: whether the located camera height agrees with the expected one within 3 sigma (api.md section 6, Camera-height scale). A hypothesis that does not ranks below any height-consistent rival. Null without any height, or with another scale source."
-        },
-        "prior_residual_m": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "oms/2.13. The located pose against the frame's prior as sent; null without a prior or a pose."
-        },
-        "prior_residual_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "oms/2.13. The located pose against the frame's prior as sent; null without a prior or a pose."
-        },
-        "inlier_floor_share": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 1,
-          "description": "oms/2.13. Share of the located pose's inliers that are floor points (api.md section 6, Floor points); null for a turn fit, without a pose or without a map floor."
-        },
-        "depth_check": {
-          "type": "object",
-          "required": [
-            "pose",
-            "refused"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "pose": {
-              "oneOf": [
-                {
-                  "enum": [
-                    "confirmed",
-                    "untested"
-                  ]
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The reported pose against its references' sensor depth: confirmed (the depth agreement passed), untested (no reference with a depth image held enough of its inliers and measured enough points, all references monocular, or a turn fit); null without a pose."
-            },
-            "refused": {
-              "type": "integer",
-              "minimum": 0,
-              "description": "How many distinct pose hypotheses (those within 0.10 m and 5 deg of each other counted once) the frame's depth refused: they are neither the reported pose nor rivals, nor the base of support."
-            }
-          },
-          "description": "oms/2.17. Present only when the frame sent depth: what its depth did (api.md section 6, Query depth). Absent for a frame without depth, whose answer is as before."
-        },
-        "prior_residual_placed_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "oms/2.18. Present only for a located frame sent with a prior: the located pose against that prior as placed in the map, as an update places it (through the map's prior scale, a drifting prior through its drift estimate; api.md section 6, Prior). Equals prior_residual_* when nothing places the prior otherwise."
-        },
-        "prior_residual_placed_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "oms/2.18. Present only for a located frame sent with a prior: the located pose against that prior as placed in the map, as an update places it (through the map's prior scale, a drifting prior through its drift estimate; api.md section 6, Prior). Equals prior_residual_* when nothing places the prior otherwise."
+          "description": "When the map's scale_source is camera_height: whether the located camera height agrees with the expected one within three times the combined sigma of the expected height and of the height that the images alone give, not of sigma_pos_m as reported, which is widened by their difference (api.md section 6, Camera height). Null without any height, or with another scale source."
         }
       }
     },
@@ -2847,7 +2002,7 @@
         },
         "job": {
           "$ref": "#/$defs/Job",
-          "description": "oms/2.25. Present only with update_map true: the queued update of the map with the same frames. Each frame's committed pose, which may differ from the located one, is in its inputs."
+          "description": "Present only with update_map true: the queued update of the map with the same frames. Each frame's committed pose, which may differ from the located one, is in its inputs."
         }
       }
     },
@@ -2860,7 +2015,8 @@
       "additionalProperties": false,
       "properties": {
         "image": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "An 8-bit RGB JPEG or PNG of the camera's size; its EXIF orientation is ignored. Another image is invalid_request."
         },
         "camera": {
           "$ref": "#/$defs/Camera"
@@ -2870,14 +2026,18 @@
         },
         "map": {
           "type": "string",
-          "description": "With camera_id: take the camera from this map; with T_map_cam also the map frame, its scale and its object ids."
-        },
-        "T_map_cam": {
-          "$ref": "#/$defs/Mat4",
-          "description": "Pose of the camera's optical frame. With map: in the map frame, outputs in the map frame (frame map). Without map (oms/2.7): in the client's own gravity-aligned z-up frame, outputs in that frame at the frame's depth scale (frame client)."
+          "description": "With camera_id: take the camera from this map, with the height stored there. With an inline camera: optional, for its labels alone. Its label vocabulary joins the labels looked for. The outputs neither are in the map's frame nor use its scale or objects.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
         },
         "depth": {
-          "$ref": "#/$defs/PartName"
+          "$ref": "#/$defs/PartName",
+          "description": "The frame's depth image: 16-bit single-channel PNG of the colour image's size, pixel-aligned with it (registered depth); value x depth_scale_m = metres along the optical axis, 0 = no value. Pixels in either ignore mask carry none."
+        },
+        "depth_scale_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.001,
+          "description": "Metres per unit of depth."
         },
         "outputs": {
           "type": "array",
@@ -2899,7 +2059,8 @@
           "default": [
             0.05,
             1.8
-          ]
+          ],
+          "description": "The range scan's height band, [bottom, top] above the floor under the camera (api.md section 7, range_scan). The top must be above the bottom."
         },
         "bearing_step_deg": {
           "type": "number",
@@ -2930,54 +2091,12 @@
             "pattern": "^\\s*\\S(.{0,62}\\S)?\\s*$",
             "description": "A text prompt, 1-64 characters after trimming."
           },
-          "description": "oms/2.7: text prompts for this analysis, with an update's label rules (1-64 characters after trimming, at most 64, compared case-folded with _ as a space). Detection prompts with the default vocabulary, the map's vocabulary when map is given, and these labels, duplicates removed. Implies the objects output and the matches field. An invalid label refuses the request with invalid_request (details.field labels)."
+          "description": "Text prompts for this analysis, with an update's label rules (1-64 characters after trimming, at most 64, compared case-folded with _ as a space). Objects are looked for by the default vocabulary, the map's when map is given, and these labels. Implies the objects output and the matches field. An invalid label refuses the request with invalid_request (details.field labels)."
         },
         "labels_only": {
           "type": "boolean",
           "default": false,
-          "description": "oms/2.7: with labels, prompt with labels alone (no default or map vocabulary). Without labels it is invalid_request."
-        },
-        "sigma_tilt_deg": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "default": 2.0,
-          "description": "oms/2.10: 1-sigma tilt (pitch/roll) uncertainty of T_map_cam; the depth's floor is rotated onto the pose's up axis when it lies beyond 3 sigma of it (monocular depth only)."
-        },
-        "frames": {
-          "type": "array",
-          "maxItems": 4,
-          "description": "oms/2.11: other images of the same camera for motion stereo.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "image",
-              "T_ref_frame",
-              "sigma_pos_m",
-              "sigma_rot_deg"
-            ],
-            "properties": {
-              "image": {
-                "$ref": "#/$defs/PartName"
-              },
-              "T_ref_frame": {
-                "$ref": "#/$defs/Mat4",
-                "description": "Pose of this frame's optical frame in the reference frame's, metres."
-              },
-              "sigma_pos_m": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "sigma_rot_deg": {
-                "type": "number",
-                "exclusiveMinimum": 0
-              },
-              "ignore_mask": {
-                "$ref": "#/$defs/PartName",
-                "description": "oms/2.11: this frame's own 8-bit PNG mask, non-zero = ignore; combined with the camera's."
-              }
-            }
-          }
+          "description": "With labels, look for these labels alone (no default or map vocabulary). Without labels it is invalid_request."
         }
       },
       "oneOf": [
@@ -3004,25 +2123,27 @@
       "properties": {
         "bearing_deg": {
           "type": "number",
-          "description": "With T_map_cam: direction in the map frame, CCW from map +x, range from the camera position projected on the floor. Without: CCW from the camera's viewing direction (gravity_camera frame)."
+          "description": "Direction in the level camera frame (api.md section 7), counter-clockwise from its +x, the camera's heading."
         },
         "range_m": {
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "Horizontal distance from the camera, metres; null when unseen, which does not mean free."
         },
         "kind": {
           "enum": [
             "obstacle",
             "floor_end",
             "unseen"
-          ]
+          ],
+          "description": "obstacle: the nearest surface within z_band_m. floor_end: the farthest floor seen, when no obstacle is. unseen: neither; every beam is unseen when the frame's floor is unknown (api.md section 7, range_scan)."
         },
         "support": {
           "type": "integer",
           "minimum": 0,
-          "description": "oms/2.10: pixels holding the beam's return; 0 when unseen."
+          "description": "Pixels holding the beam's return; 0 when unseen."
         }
       }
     },
@@ -3030,7 +2151,7 @@
       "type": "object",
       "required": [
         "schema",
-        "frame",
+        "T_level_cam",
         "scale_source",
         "scale_sigma_rel"
       ],
@@ -3038,16 +2159,17 @@
         "schema": {
           "$ref": "#/$defs/SchemaVersion"
         },
-        "frame": {
-          "enum": [
-            "map",
-            "client",
-            "gravity_camera"
-          ],
-          "description": "map: map and T_map_cam given; client (oms/2.7): T_map_cam without map, outputs in its frame; gravity_camera: no T_map_cam."
+        "T_level_cam": {
+          "$ref": "#/$defs/Mat4",
+          "description": "The pose of the camera's optical frame in the level camera frame, the frame of the outputs: its translation is 0. With the pose T_map_cam that locate gives for the image, T_map_cam x inverse(T_level_cam) takes an output into the map frame. The error of its up axis is in no sigma of the answer (api.md section 7, Frame of the outputs)."
         },
         "scale_source": {
-          "$ref": "#/$defs/ScaleSource"
+          "enum": [
+            "depth",
+            "camera_height",
+            "monocular"
+          ],
+          "description": "What gives the analysis its metric scale, the first available in this order: the frame's depth image, the camera's height above the floor, the service's own estimate from the image (api.md section 7, Scale)."
         },
         "scale_sigma_rel": {
           "type": "number"
@@ -3067,13 +2189,16 @@
           ],
           "properties": {
             "xyz": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "float32 [N, 3], metres, level camera frame."
             },
             "object_id": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "uint32 [N]: the object each point belongs to, 0 = none; always 0 when objects are not looked for."
             },
             "rgb": {
-              "$ref": "#/$defs/Binary"
+              "$ref": "#/$defs/Binary",
+              "description": "uint8 [N, 3], sRGB."
             }
           }
         },
@@ -3089,7 +2214,7 @@
         },
         "matches": {
           "type": "array",
-          "description": "oms/2.7, present when the request has labels: one entry per client label, in request order.",
+          "description": "Present when the request has labels: one entry per client label, in request order.",
           "items": {
             "type": "object",
             "required": [
@@ -3129,10 +2254,11 @@
             "model_height_m",
             "ratio",
             "floor_inlier_share",
-            "depth_source"
+            "depth_source",
+            "floor_tilt_deg"
           ],
           "additionalProperties": false,
-          "description": "oms/2.8, outside the map frame when the camera gives height_above_floor_m: the sent height against the frame's own floor height in its raw depth.",
+          "description": "Present when the camera gives height_above_floor_m: the sent height against the one the frame shows, before the sent height rescales it.",
           "properties": {
             "sent_height_m": {
               "type": "number"
@@ -3142,7 +2268,7 @@
                 "number",
                 "null"
               ],
-              "description": "Camera height above the frame's own floor plane in the raw depth; null without a measurable floor plane."
+              "description": "Camera height above the floor in the frame's own depth; null when the frame shows no floor."
             },
             "ratio": {
               "type": [
@@ -3154,13 +2280,15 @@
             "floor_inlier_share": {
               "type": "number",
               "minimum": 0,
-              "maximum": 1
+              "maximum": 1,
+              "description": "Share of the frame's valid depth pixels that lie on the floor."
             },
             "depth_source": {
               "enum": [
                 "sensor",
                 "monocular"
-              ]
+              ],
+              "description": "sensor: the depth image. monocular: the service's own estimate."
             },
             "floor_tilt_deg": {
               "type": [
@@ -3168,108 +2296,13 @@
                 "null"
               ],
               "minimum": 0,
-              "description": "oms/2.10: angle between the raw depth's floor normal and the up axis used; null without a floor plane."
+              "description": "Angle between that floor and level as the image alone shows it. Null when the frame shows no floor."
             }
           }
         },
         "depth_sigma": {
           "$ref": "#/$defs/Binary",
-          "description": "oms/2.11: uint16 sigma of ln depth per pixel, value x 0.001; 0 where depth is 0."
-        },
-        "motion": {
-          "type": "object",
-          "required": [
-            "frames"
-          ],
-          "description": "oms/2.11, with frames.",
-          "properties": {
-            "frames": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "required": [
-                  "index",
-                  "status",
-                  "T_ref_frame_refined",
-                  "sigma_rot_deg_post",
-                  "rotation_change_deg",
-                  "points"
-                ],
-                "properties": {
-                  "index": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "status": {
-                    "enum": [
-                      "used",
-                      "baseline_short",
-                      "too_few_points",
-                      "pose_inconsistent",
-                      "no_overlap"
-                    ]
-                  },
-                  "T_ref_frame_refined": {
-                    "oneOf": [
-                      {
-                        "$ref": "#/$defs/Mat4"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "sigma_rot_deg_post": {
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  },
-                  "rotation_change_deg": {
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  },
-                  "points": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                }
-              }
-            }
-          }
-        },
-        "baseline_check": {
-          "type": "object",
-          "required": [
-            "baseline_scale_ratio",
-            "sigma",
-            "used"
-          ],
-          "additionalProperties": false,
-          "description": "oms/2.11, with frames and a sent camera height.",
-          "properties": {
-            "baseline_scale_ratio": {
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "sigma": {
-              "type": [
-                "number",
-                "null"
-              ]
-            },
-            "used": {
-              "enum": [
-                "baseline",
-                "camera_height",
-                "monocular"
-              ]
-            }
-          }
+          "description": "uint16 sigma of ln depth per pixel, value x 0.001; 0 where depth is 0."
         }
       }
     },
@@ -3360,7 +2393,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "description": "What is wrong with the inference server, or null. After a crash it says that the server crashed (inference.md, Crash)."
             }
           }
         },
@@ -3411,7 +2445,7 @@
               }
             }
           ],
-          "description": "With lanes: interactive and bulk. Without lanes, one lane, worker: the service's single job worker, its state and queue length."
+          "description": "The waiting work (inference.md, Health). Once O3 is claimed: interactive and bulk. Before: one lane, worker."
         },
         "capabilities": {
           "type": "array",
@@ -3432,7 +2466,7 @@
               "O3-jobs"
             ]
           },
-          "description": "Groups the running service implements. \"O3-jobs\": asynchronous jobs (202 + GET/poll) and cancellation, with one commit after fusion. Only O3 requires two phases, provisional frames and commits during fusion, and interactive and bulk lanes. O10 may be claimed without lanes, provided a dry run never waits behind fusion. O11 (oms/2.20): the operator console at /ui/ and its reads (the map list, the job list). O12 (oms/3.3): places (api.md section 12)."
+          "description": "Groups the running service implements (high_level_spec.md section 12)."
         },
         "timings": {
           "type": "object",
@@ -3493,13 +2527,14 @@
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads. oms/3.3, only on places (api.md section 12): place_not_found, the map holds no place of that id; map_replaced, the place is meant for another map than the one that has the name now."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads: delete it and send its images again. Only on places (api.md section 12): place_not_found, the map holds no place of that id; map_replaced, the place is meant for another map than the one that has the name now."
         },
         "message": {
           "type": "string"
         },
         "retryable": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Whether the same request can succeed later."
         },
         "details": {
           "type": "object",
@@ -3512,6 +2547,22 @@
               "type": "string",
               "format": "date-time",
               "description": "For map_replaced: the created_at of the map that has the name now."
+            },
+            "camera_id": {
+              "type": "string",
+              "description": "For camera_conflict: the camera."
+            },
+            "known": {
+              "$ref": "#/$defs/Camera",
+              "description": "For camera_conflict: the values the map holds."
+            },
+            "cap_bytes": {
+              "type": "integer",
+              "description": "For payload_too_large: the most a body may hold."
+            },
+            "free_bytes": {
+              "type": "integer",
+              "description": "For payload_too_large when the data disk is short of room: what is free."
             }
           },
           "description": "Machine-readable context; internal names the failing stage."
@@ -3573,16 +2624,19 @@
         },
         "truncated": {
           "type": "boolean",
-          "description": "True when max_points cut the result; the kept points are an even voxel thinning."
+          "description": "True when max_points cut the result; the kept points are spread evenly over the box."
         },
         "xyz": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "float32 [N, 3], metres, map frame."
         },
         "object_id": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "uint32 [N]: the object each point belongs to, 0 = none."
         },
         "rgb": {
-          "$ref": "#/$defs/Binary"
+          "$ref": "#/$defs/Binary",
+          "description": "uint8 [N, 3], sRGB."
         }
       }
     },
@@ -3592,7 +2646,9 @@
         "id",
         "height_m",
         "polygon_m",
-        "area_m2"
+        "area_m2",
+        "sigma_height_m",
+        "sigma_polygon_m"
       ],
       "properties": {
         "id": {
@@ -3600,7 +2656,8 @@
           "description": "Surface id: unique over the map's life, never reused."
         },
         "height_m": {
-          "type": "number"
+          "type": "number",
+          "description": "z in the map frame, not a height above floor_z_m."
         },
         "polygon_m": {
           "$ref": "#/$defs/Polygon"
@@ -3611,12 +2668,12 @@
         "sigma_height_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. One-sigma standard deviation of height_m in map metres (plane median uncertainty including point spread, observing pose/depth and scale systematic terms; model in README.md). Required on surfaces estimated from oms/2.20 onward; older stored estimates may lack it."
+          "description": "One-sigma uncertainty of height_m in map metres, the errors common to all its points included."
         },
         "sigma_polygon_m": {
           "type": "number",
           "minimum": 0,
-          "description": "oms/2.20. Largest horizontal 2-D RMS position sigma (sqrt of trace of xy covariance, metres) among polygon_m vertices, including point/pose/scale terms and contour cell discretisation floor; bounds each vertex. Required on surfaces estimated from oms/2.20 onward; older stored estimates may lack it."
+          "description": "One-sigma horizontal position uncertainty of the vertices of polygon_m, a 2-D RMS (sqrt of trace of xy covariance), metres, the largest over them."
         }
       }
     },
@@ -3651,252 +2708,6 @@
           ]
         }
       }
-    },
-    "StereoScale": {
-      "type": "object",
-      "required": [
-        "scale",
-        "sigma_rel",
-        "neighbours",
-        "judged"
-      ],
-      "properties": {
-        "scale": {
-          "type": "number",
-          "exclusiveMinimum": 0,
-          "description": "The keyframe's own monocular depth scale measured by motion stereo against its neighbour keyframes (map.md section 1, Keyframe depth scale): the factor from its raw depth to map metres, comparable to depth_scale."
-        },
-        "sigma_rel": {
-          "type": "number",
-          "minimum": 0,
-          "description": "One relative sigma of scale: the larger of the smallest pair sigma among the agreeing pairs (each hypot(sigma_t / |t|, the fit's standard error, its spread)) and the agreeing pairs' weighted spread in ln scale."
-        },
-        "neighbours": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Names of the neighbour keyframes whose pairs gave the scale (relative translation from the two priors as sent)."
-        },
-        "judged": {
-          "type": "boolean",
-          "description": "Whether the floor check judged the frame only about this scale: its own floor-check scale lay beyond the monocular scale bound about the map's k but within it about this measured scale, confidently measured (sigma_rel below the bound), so its content is given at its floor-check scale (depth_scale) instead of being withheld as floor_not_judged."
-        },
-        "link_neighbours": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "oms/2.15. The neighbours (a subset of neighbours) whose pair baseline came from a body link path instead of the two priors."
-        }
-      },
-      "description": "oms/2.14. A monocular keyframe's own depth scale by motion stereo (map.md section 1, Keyframe depth scale). It decides the floor check of a frame the check did not judge about the map's k; it never changes registration (the keyframe's depth lifts later frames at the map's k as before). Since oms/2.15 a pair joined by a body link path takes its baseline from the link (link_neighbours), and a keyframe measured on link pairs only needs no prior."
-    },
-    "MountSource": {
-      "enum": [
-        "measured",
-        "commanded"
-      ],
-      "description": "oms/2.15. Where a camera mount pose T_body_cam comes from: measured (calibration, or the joint positions read back from the mount's encoders or servos) or commanded (the joint positions commanded, with no readback). A commanded mount's sigmas are never below the commanded floor (README.md), larger than the measured floor."
-    },
-    "MotionSource": {
-      "enum": [
-        "imu",
-        "odometry",
-        "lidar_match",
-        "dead_reckoning",
-        "none"
-      ],
-      "description": "oms/2.15. The sensor a body motion component comes from: imu (gyro or absolute IMU heading), odometry (wheel or leg encoders), lidar_match (scan matching), dead_reckoning (a gait or command model), none (the body did not move: a head pan or tilt with the body still). Each source has its own sigma floor, and a sent sigma is raised to it (api.md section 4, Body links, Units, sigmas and sources)."
-    },
-    "BodyMount": {
-      "type": "object",
-      "required": [
-        "T_body_cam",
-        "source"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "T_body_cam": {
-          "$ref": "#/$defs/Mat4",
-          "description": "The pose of the camera's optical frame (x right, y down, z forward) in the body frame (z up, x forward, y left), from the robot's model and its mount joints. Its translation is the camera's lever arm about the body frame's origin. A rigid transform (orthonormal rotation, last row 0 0 0 1), else invalid_request."
-        },
-        "source": {
-          "$ref": "#/$defs/MountSource"
-        },
-        "sigma_pos_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "3-D RMS 1-sigma of T_body_cam's translation. Default measured 0.002 m, commanded 0.010 m; never below the source's floor (README.md)."
-        },
-        "sigma_rot_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "3-D RMS 1-sigma of T_body_cam's rotation. Default measured 0.5 deg, commanded 3 deg; never below the source's floor (README.md)."
-        }
-      },
-      "description": "oms/2.15. A camera's mount on the robot's body (api.md section 4, Body links)."
-    },
-    "BodyMotion": {
-      "type": "object",
-      "required": [
-        "from",
-        "T_from_body",
-        "yaw_source",
-        "sigma_yaw_deg",
-        "translation_source",
-        "sigma_pos_m"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The name of an earlier frame of the same camera and body: a frame of this request, a frame stored in the map, or a frame of a queued or running job of the map. Not this frame's own name; the links of one request form no cycle."
-        },
-        "T_from_body": {
-          "$ref": "#/$defs/Mat4",
-          "description": "The pose of the body at this frame's image stamp in the body frame at the from frame's image stamp: the body's motion between the two exposures. Its rotation is mostly the yaw about body z; its translation is the motion of the body frame's origin, whatever axis the body physically turned about. A rigid transform, else invalid_request."
-        },
-        "yaw_source": {
-          "$ref": "#/$defs/MotionSource"
-        },
-        "sigma_yaw_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "1-sigma of the relative yaw about body z over this motion (not accumulated since any start). Raised to the yaw source's floor."
-        },
-        "sigma_tilt_deg": {
-          "type": "number",
-          "minimum": 0,
-          "description": "1-sigma of the relative pitch and roll over this motion (each axis). Optional: default 1 deg, or 0.1 deg for a none motion (both sources none), which is also raised to a 0.1 deg floor."
-        },
-        "translation_source": {
-          "$ref": "#/$defs/MotionSource"
-        },
-        "sigma_pos_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "3-D RMS 1-sigma of the translation over this motion (for a turn in place the body origin's slip, not zero). Raised to the translation source's floor."
-        }
-      },
-      "description": "oms/2.15. The body's relative motion from an earlier frame to this one, with its own sigmas: a metric relative camera prior once composed with the two frames' mounts (map.md section 1, Body links). It never replaces the frame's absolute prior."
-    },
-    "FrameBody": {
-      "type": "object",
-      "required": [
-        "image_stamp_s",
-        "standing"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "image_stamp_s": {
-          "type": "number",
-          "description": "The image's exposure time in seconds, on the client clock that also stamps mount_stamp_s."
-        },
-        "mount": {
-          "$ref": "#/$defs/BodyMount",
-          "description": "This frame's mount, computed from its joint reading; overrides the camera's body_mount. Required when the camera has no body_mount."
-        },
-        "mount_stamp_s": {
-          "type": "number",
-          "description": "The time of the joint reading mount was computed from, on the same clock as image_stamp_s. Required with mount. Fresh when |mount_stamp_s - image_stamp_s| is at most MOUNT_STAMP_TOL_S (0.03 s), or at most MOUNT_STAMP_STANDING_MAX_S (0.5 s) when standing; otherwise the mount is stale: no link ending at this frame is used (body_link reason stale_mount), never an error."
-        },
-        "standing": {
-          "type": "boolean",
-          "description": "The body stood still at the image stamp and the mount joints did not move between mount_stamp_s and image_stamp_s (a turn-in-place view taken once the step settled). It decides the stamp tolerance only. A standing frame may carry motion (a stop-and-shoot turn in place)."
-        },
-        "motion": {
-          "$ref": "#/$defs/BodyMotion"
-        }
-      },
-      "dependentRequired": {
-        "mount": [
-          "mount_stamp_s"
-        ],
-        "mount_stamp_s": [
-          "mount"
-        ]
-      },
-      "description": "oms/2.15. The frame's body record (api.md section 4, Body links): the camera mount at the exposure and, optionally, the body's motion since an earlier frame. Kept with the frame in the mapper's store."
-    },
-    "BodyLink": {
-      "type": "object",
-      "required": [
-        "from",
-        "state",
-        "reason",
-        "baseline_m",
-        "sigma_m",
-        "rotation_deg",
-        "rotation_residual_deg"
-      ],
-      "properties": {
-        "from": {
-          "type": "string"
-        },
-        "state": {
-          "enum": [
-            "used",
-            "unused"
-          ],
-          "description": "used: the link joined this frame to its from frame in registration (a linked edge, map.md section 2), or gave a kept frame its pose (the linked pose with its composed sigmas, from a confirmed from frame)."
-        },
-        "reason": {
-          "oneOf": [
-            {
-              "enum": [
-                "from_unknown",
-                "from_unconfirmed",
-                "from_no_mount",
-                "stale_mount",
-                "from_stale_mount",
-                "from_moving",
-                "no_match",
-                "inconsistent",
-                "engine"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Null when used. from_unknown: the from frame is neither in the request nor stored in the map (rejected, or its job did not commit). from_unconfirmed: the from frame is not image-confirmed (a stored kept_at_prior frame, or a job frame that ends unregistered; since oms/2.16 also a keyframe marked suspect). from_no_mount: the stored from frame has no mount. stale_mount / from_stale_mount: this frame's / the from frame's mount stamp lies beyond the tolerance. from_moving: a none motion from a stored frame that was not standing. no_match: fewer epipolar inliers between the two than the registration minimum. inconsistent: the images' relative rotation disagrees with the link's beyond its bound (rotation_residual_deg). engine: reserved (every engine now uses links)."
-        },
-        "baseline_m": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "The camera-to-camera translation length the link gives, in metres; null when a mount is missing or stale, or from is unknown."
-        },
-        "sigma_m": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "Its 1-sigma (map.md section 1, Body links). sigma_m / baseline_m at most KEYFRAME_BASELINE_REL_MAX (0.20) makes the pair a usable scale baseline."
-        },
-        "rotation_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "The camera relative rotation angle the link gives; null with baseline_m."
-        },
-        "rotation_residual_deg": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "description": "The angle between the images' relative rotation and the link's, when the pair was matched; null otherwise. A client calibrates its yaw sigma from it."
-        }
-      },
-      "description": "oms/2.15. The fate of a frame's body motion link (api.md section 4, Body links)."
     },
     "MapEntry": {
       "type": "object",
@@ -3944,7 +2755,7 @@
           "description": "The map's queued and running jobs."
         }
       },
-      "description": "oms/2.20 (O11). One map of the map list (api.md section 10). It carries no map-frame metres, so no scale: the map summary has it."
+      "description": "O11. One map of the map list (api.md section 10). It carries no map-frame metres, so no scale: the map summary has it."
     },
     "Maps": {
       "type": "object",
@@ -3964,7 +2775,7 @@
           "description": "Every map that has a commit, ascending by name; empty when there is none."
         }
       },
-      "description": "oms/2.20 (O11). GET /api/maps: the maps of the service's data folder, for the operator console; answered from the store's index, no map content read."
+      "description": "O11. GET /api/maps: the maps of the service's data folder, for the operator console."
     },
     "JobEntry": {
       "type": "object",
@@ -4049,7 +2860,6 @@
               "required": [
                 "registered",
                 "provisional",
-                "kept_at_prior",
                 "rejected"
               ],
               "additionalProperties": false,
@@ -4059,10 +2869,6 @@
                   "minimum": 0
                 },
                 "provisional": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "kept_at_prior": {
                   "type": "integer",
                   "minimum": 0
                 },
@@ -4097,7 +2903,7 @@
           "description": "The Job's error.code; null without an error."
         }
       },
-      "description": "oms/2.20 (O11). A job of the job list (api.md section 10): the Job without inputs, quality, focal_warnings, scale_source, scale_sigma_rel and timings_s, which GET /api/jobs/{id} gives."
+      "description": "O11. A job of the job list (api.md section 10): the Job without inputs, quality, focal_warnings, scale_source, scale_sigma_rel and timings_s, which GET /api/jobs/{id} gives."
     },
     "Jobs": {
       "type": "object",
@@ -4122,7 +2928,7 @@
           "description": "True when more kept jobs matched than limit."
         }
       },
-      "description": "oms/2.20 (O11). GET /api/jobs: the jobs the service still keeps, of every map or of the map named by ?map."
+      "description": "O11. GET /api/jobs: the jobs the service still keeps, of every map or of the map named by ?map."
     },
     "PlaceWrite": {
       "type": "object",
@@ -4137,7 +2943,7 @@
         "map_created_at": {
           "type": "string",
           "format": "date-time",
-          "description": "The created_at of the map the place is meant for, as the service gave it (map summary, map list or Places); another value than the present map's is refused with map_replaced."
+          "description": "The created_at of the map the place is meant for, character for character as the service gave it (map summary, map list or Places); another value than the present map's is refused with map_replaced."
         },
         "name": {
           "type": "string",
@@ -4244,7 +3050,7 @@
           }
         }
       },
-      "description": "oms/3.3 (O12). PUT /api/maps/{name}/places/{id}: the whole place of that id (api.md section 12). A field left out is empty afterwards."
+      "description": "O12. PUT /api/maps/{name}/places/{id}: the whole place of that id (api.md section 12). A field left out is empty afterwards."
     },
     "Place": {
       "type": "object",
@@ -4363,7 +3169,7 @@
           "description": "The place's last write, UTC to the millisecond. It is not the map's updated_at."
         }
       },
-      "description": "oms/3.3 (O12). A named spot a client wrote on the map for other clients (api.md section 12). The values are the client's own; position_m, stand.position_m and the points of route_m move with the keyframes that were near them at the write."
+      "description": "O12. A named spot a client wrote on the map for other clients (api.md section 12). The values are the client's own, as sent."
     },
     "Places": {
       "type": "object",
@@ -4402,7 +3208,7 @@
           "description": "Ascending by id; empty when the map has none."
         }
       },
-      "description": "oms/3.3 (O12). GET /api/maps/{name}/places. A write or delete of a place does not change updated_at, the map's own."
+      "description": "O12. GET /api/maps/{name}/places. A write or delete of a place does not change updated_at, the map's own."
     }
   }
 }

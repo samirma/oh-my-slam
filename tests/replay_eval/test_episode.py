@@ -51,8 +51,6 @@ def test_base_episode(tmp_path: Path) -> None:
     assert np.allclose(ep.start_poses["r2"], syn.start["r2"], atol=1e-9)  # yaw 180°
     assert ep.odom_scale == {"r1": pytest.approx(1 / synth.ODOM_SCALE),
                              "r2": pytest.approx(1 / synth.ODOM_SCALE)}
-    chain = ep.sets["r1/chain1"].frames
-    assert chain[1].travel_m - chain[0].travel_m == pytest.approx(0.4 * synth.ODOM_SCALE)
     assert ep.truth_objects(LAYOUT) == [] and ep.passed is True
 
 

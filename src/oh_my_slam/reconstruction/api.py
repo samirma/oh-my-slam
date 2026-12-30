@@ -1,4 +1,4 @@
-"""Single-image reconstruction: intrinsics, metric depth, descriptor and gravity.
+"""Single-image reconstruction: intrinsics, metric depth and gravity.
 
 Intrinsics priority: explicitly given > EXIF > model estimate; the chosen
 source is recorded. The depth grid has the long side <= ``max_side``; colours for points come from
@@ -36,8 +36,8 @@ class FrameReconstruction:
     valid: NDArray[np.bool_]  # model validity mask
     K_grid: Intrinsics  # intrinsics of the depth grid
     intrinsics: Intrinsics  # full-resolution intrinsics (with source)
-    descriptor: NDArray[np.float32] | None = None
-    gravity: GravityEstimate | None = None
+    gravity: GravityEstimate | None = None  # refined by the floor plane of ``depth``
+    image_gravity: GravityEstimate | None = None  # of the image alone
     meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -60,7 +60,6 @@ def reconstruct_image(
     max_side: int = MAX_GRID_SIDE,
     num_tokens: int = SINGLE_IMAGE_TOKENS,
     want_gravity: bool = True,
-    want_descriptor: bool = False,
     ignore: NDArray[np.bool_] | None = None,
     work_dir: Path | None = None,
     client: InferenceClient | None = None,
@@ -85,7 +84,6 @@ def reconstruct_image(
                 max_side=max_side,
                 fov_x_deg=fov_x,
                 num_tokens=num_tokens,
-                want_descriptor=want_descriptor,
             )
         )
         depth = np.load(g.depth_path).astype(np.float32)
@@ -106,28 +104,39 @@ def reconstruct_image(
         valid=valid,
         K_grid=K_grid,
         intrinsics=intr,
-        descriptor=None if g.descriptor is None else np.asarray(g.descriptor, np.float32),
         meta={"geometry_s": g.timings.compute_s, "model_fov_x_deg": g.fov_x_deg},
     )
     if want_gravity:
-        frame.gravity = estimate_gravity(frame, client, ignore)
+        frame.image_gravity = estimate_gravity(frame, client)
+        off = on_grid(ignore, frame.depth.shape)
+        frame.gravity = _on_floor(frame.depth, frame.K_grid, frame.image_gravity,
+                                  frame.valid if off is None else frame.valid & ~off)
     return frame
 
 
-def estimate_gravity(frame: FrameReconstruction, client: InferenceClient,
-                     ignore: NDArray[np.bool_] | None = None) -> GravityEstimate:
-    """GeoCalib's gravity for ``frame``, refined with the floor plane of its camera-frame points
-    (the default pixel selection but the ``ignore``d ones, as float32 like an emitted cloud's)."""
+def estimate_gravity(frame: FrameReconstruction, client: InferenceClient) -> GravityEstimate:
+    """GeoCalib's gravity for the image of ``frame``."""
     gr = client.gravity(p.GravityRequest(image_path=str(frame.image_path),
                                          focal_px=frame.intrinsics.fx))
-    prior = GravityEstimate(
+    frame.meta["geocalib_focal_px"] = gr.focal_px
+    return GravityEstimate(
         up_cam=np.asarray(gr.up_cam, dtype=np.float64),
         source="geocalib",
         roll_unc_deg=gr.roll_unc_deg,
         pitch_unc_deg=gr.pitch_unc_deg,
     )
-    frame.meta["geocalib_focal_px"] = gr.focal_px
-    off = on_grid(ignore, frame.depth.shape)
-    valid = frame.valid if off is None else frame.valid & ~off
-    pts, _ = pixel_points(frame.depth, frame.K_grid, pixel_mask(frame.depth, valid))
-    return refine_with_floor(pts.astype(np.float32), prior)
+
+
+def _on_floor(depth: NDArray[np.float32], K: Intrinsics, gravity: GravityEstimate,
+              valid: NDArray[np.bool_]) -> GravityEstimate:
+    """``gravity`` refined with the floor plane of the camera-frame points of ``depth`` (the
+    default pixel selection but the pixels not ``valid``, as float32 like an emitted cloud's)."""
+    pts, _ = pixel_points(depth, K, pixel_mask(depth, valid))
+    return refine_with_floor(pts.astype(np.float32), gravity)
+
+
+def level_up(depth: NDArray[np.float32], K: Intrinsics, up_cam: NDArray[np.float64]
+             ) -> NDArray[np.float64]:
+    """The camera's up direction ``up_cam`` that an image shows, refined with the floor plane of
+    the image's depth image (metres, 0: none; intrinsics ``K``)."""
+    return _on_floor(depth, K, GravityEstimate(up_cam), depth > 0).up_cam

@@ -45,7 +45,7 @@ LAYOUT: dict[str, Any] = {
         "log": "log.jsonl",
         # the episode's robot_control/<robot>/calibration.json (intrinsics fallback 3)
         "robot_control": "../../../robot_control",
-        "locate_prefixes": ["loc"],  # locate frames (their sidecar prior is what was sent)
+        "locate_prefixes": ["loc"],  # locate frames
         "locate_gap_s": 10.0,  # consecutive locate frames closer than this are one request
     },
     # a sweep is a run of consecutive frames with this name prefix from one stand position
@@ -108,10 +108,6 @@ LAYOUT: dict[str, Any] = {
                            "cx": 319.5, "cy": 239.5},
         },
     },
-    # the replays each robot kind gets with --priors both (evaluation.md: each episode twice,
-    # with its views.json poses as metric priors for the base and the arm, and with trust none
-    # as for camera-only robots; the humanoid, a camera-only robot, with trust none only)
-    "default_modes": {"base": ["metric", "none"], "humanoid": ["none"], "arm": ["metric", "none"]},
     # robots standing on the floor: height above floor = views pose[2][3] (start frame on the floor)
     "floor_robots": ["base", "humanoid"],
     # a meta.placement that puts the robot on a worktop: the floor reference is the worktop
@@ -135,12 +131,6 @@ LAYOUT: dict[str, Any] = {
     # views odometry against the truth base track at the frames' name times, not the base quat
     "odometry_fit": ["base"],
     "odometry_fit_min_spread_m": 0.3,
-    # the prior trust of the `metric` replay per robot kind (default metric, evaluation.md; the
-    # base's --base-priors drifting opts into drifting); the base's odometry over-counts by
-    # 5-10 %, so its sigma_pos_m is the larger of prior_sigma_pos_m and this share of the
-    # distance travelled since the run's start
-    "prior_trust": {},
-    "prior_sigma_travel_share": {"base": 0.10},
     # odometry matching of the base: cost = hypot(position error m, yaw_weight_m x yaw error rad)
     "odometry_yaw_weight_m": 0.5,
     # EXIF FocalPlaneResolutionUnit when the tag is absent: the conductor writes px per mm
@@ -150,9 +140,7 @@ LAYOUT: dict[str, Any] = {
     "verdict": {"file": "verdict.md", "meta_key": "verdict",
                 "pass_words": ["pass", "success", "succeeded"],
                 "fail_words": ["fail", "abort", "timeout", "timed out", "error"]},
-    "prior_sigma_pos_m": 0.02,
-    "prior_sigma_rot_deg": 1.0,
-    "height_sigma_m": 0.02,
+    "height_sigma_m": 0.02,  # sent with a height whose recording states no sigma
     # scenes without a floor plan (no room polygons): objects come from truth.jsonl
     "no_floorplan_scene_prefixes": ["ithor"],
     # how truth object names are compared with map labels (rpl_labels.py): synonym groups (the

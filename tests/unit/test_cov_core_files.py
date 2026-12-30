@@ -13,8 +13,6 @@ import pytest
 from PIL import Image
 
 from oh_my_slam.core import atomic, images, rle
-from oh_my_slam.core.geometry import rot_z
-from oh_my_slam.core.types import Pose
 
 # --- crash-safe writes -------------------------------------------------------------------------
 
@@ -86,15 +84,3 @@ def test_a_broken_exif_sub_directory_keeps_the_main_tags() -> None:
         exif.get_ifd(0x8769)
     tags = images._exif_dict(types.SimpleNamespace(getexif=lambda: exif))  # type: ignore[arg-type]
     assert tags["Model"] == "Camera" and tags["ExifOffset"] == 26
-
-
-# --- poses and similarities ----------------------------------------------------------------------
-
-
-def test_the_camera_centre_is_the_translation_a_copy() -> None:
-    pose = Pose(rot_z(0.4), np.array([1.0, 2.0, 3.0]))
-    c = pose.center
-    assert c.tolist() == [1.0, 2.0, 3.0]
-    c[0] = 9.0
-    assert pose.t[0] == 1.0
-    np.testing.assert_allclose(pose.apply(np.zeros((1, 3)))[0], pose.center)

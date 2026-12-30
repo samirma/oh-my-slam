@@ -158,6 +158,21 @@ test('with no map, or none chosen, a view of a map says so and offers New map', 
   assert.equal(app.nothingToShow('plan'), false);
 });
 
+test('the form says what the images must share, for a new map also which of them are kept', async () => {
+  const { app, body, key, click } = page();
+  const share = () => ['images_share', 'images_share_new'].map((k) => body.textContent.includes(texts.write[k]));
+  app.openForm(true);
+  assert.deepEqual(share(), [true, true]);
+  assert.match(texts.write.images_share, /must overlap the map, or another image that does.*rejected/);
+  assert.match(texts.write.images_share_new, /first usable image by name decides which images are kept.*first name to the image that most others overlap/);
+  click('form-close');
+  app.state.map = 'room';
+  app.openForm(false);
+  assert.deepEqual(share(), [true, false]);
+  assert.equal(body.walk().filter((e) => e.attrs.type === 'file').length, 1); // the images are the only file asked for
+  assert.ok(key('form-images'));
+});
+
 test('a refused update keeps the form, tells the code, and can be sent again', async () => {
   const { app, body, sent, key, type, click, jobs } = page();
   app.openForm(true);
@@ -267,15 +282,15 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
   assert.deepEqual([status.attrs.role, status.attrs['aria-live']], ['status', 'polite']);
   assert.match(status.textContent, /Sending the images/);
   sent[0].o.onProgress(10, 10);
-  assert.match(status.textContent, /matching the images/);
+  assert.match(status.textContent, /checking the images/);
   sent[0].resolve({ predicted_s: { registration: 1, fusion: 0 }, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: false, failed_checks: ['hard_limit'] },
     frames: [{ name: 'a.png', predicted_status: 'rejected', predicted_reason: 'no_overlap' }] });
   await flush();
   assert.match(body.textContent, /would be rejected and no map created/);
-  assert.match(body.textContent, /no baseline/);
+  assert.ok(result.textContent.includes(texts.advice.overlap));
   assert.match(status.textContent, /would be rejected and no map created/);
   assert.equal(document.revealed, result);
-  assert.match(app.form.el.list.textContent, /Will be rejected: it shares too little with the other images/);
+  assert.match(app.form.el.list.textContent, /Will be rejected: nothing in it ties it to the map/);
   assert.doesNotMatch(app.form.el.list.textContent, /_inconsistent/);
   click('form-send');
   await flush();
@@ -287,11 +302,11 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
   await flush();
   sent.at(-1).resolve({ predicted_s: {}, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: true, failed_checks: [] }, frames: [{ name: 'a.png', predicted_status: 'registered', predicted_reason: null, prediction_uncertain: true }] });
   await flush();
-  assert.match(status.textContent, /would be accepted.*full pose check may change/); // in the fixed footer
-  assert.match(result.textContent, /full pose check may change/);
+  assert.match(status.textContent, /would be accepted.*update may end otherwise/); // in the fixed footer
+  assert.match(result.textContent, /update may end otherwise/);
   assert.match(app.form.el.list.textContent, /Will be placed in the map \(uncertain\)/);
   await type('form-name', 'kitchen2');
-  assert.doesNotMatch(status.textContent, /full pose check/);
+  assert.doesNotMatch(status.textContent, /may end otherwise/);
   assert.match(body.textContent, /changed since the last check/);
 });
 
@@ -376,7 +391,7 @@ test('a rejected first job says in the jobs view that no map was created, and wh
   const side = new FakeElement('aside');
   renderJobs(app, new FakeElement('section'), side);
   assert.match(side.textContent, /No map was created/);
-  assert.match(side.textContent, /no baseline/);
+  assert.ok(side.textContent.includes(texts.advice.overlap));
 });
 
 // -- ui.md §13 -----------------------------------------------------------------------------------
@@ -629,20 +644,22 @@ test('an error or no answer draws nothing new, keeps the form and is told; with 
   assert.deepEqual([app.locateForm.items.length, app.locateForm.adding, app.modal !== null], [1, true, true]);
 });
 
-test('locating needs O5 alone; its option needs an update\'s groups, and is disabled with the reason', async () => {
+test('locating needs O5 and the inference server; its option needs an update\'s groups, and is disabled with the reason', async () => {
   const p = locatePage();
   const { app, key } = p;
   await choose(p, png('a.png'));
   app.health = { capabilities: ['O1', 'O5'], inference: { state: 'down' } };
   app.modal.refresh();
-  assert.equal(key('form-send').disabled, false); // no model is run
+  assert.equal(key('form-send').disabled, true);
+  assert.match(app.locateForm.el.status.textContent, /inference server is not ready/);
+  app.health.inference.state = 'ready';
+  app.modal.refresh();
+  assert.equal(key('form-send').disabled, false);
   assert.equal(key('form-adding').disabled, true);
   assert.match(app.locateForm.modal.body.textContent, /which this service does not serve/);
-  app.health = { capabilities: ['O1', 'O2', 'O3-jobs', 'O5'], inference: { state: 'down' } };
+  app.health = { capabilities: ['O1', 'O2', 'O3-jobs', 'O5'], inference: { state: 'ready' } };
   app.modal.refresh();
   assert.equal(key('form-adding').disabled, false);
-  await tick(p, true);
-  assert.match(app.locateForm.el.status.textContent, /inference server is not ready/);
   app.health = { capabilities: ['O1', 'O2'], inference: { state: 'ready' } };
   assert.match(app.whyOff()['locate-image'], /needs O5/);
 });

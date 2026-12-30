@@ -1,22 +1,23 @@
-"""An update job (O1 anchored frame and priors, O4 per-input status; map.md §1, api.md §4).
+"""Update jobs and dry runs (O1, O4, O9, O10; map.md §1-§4, api.md §4).
 
-1. **Checks.** A frame whose image does not decode or does not have its camera's size is
-   ``unusable_image``; a frame whose name the map or the request already holds is a
-   ``duplicate`` of that name (the pose duplicate is decided after registration). The others
-   are measured (``checks``): one that is ``plain``, ``blur`` or has ``few_features`` is
-   rejected before it is registered, or with a prior kept at it (``kept_at_prior``, api.md §4);
-   the median scene depth of a depth image is kept for the distance limit (``too_close``),
-   decided after registration.
-2. **Registration, fusion, quality and commit** (``prior_first.run_anchored``), on the other
-   frames rectified to their camera's canonical pinhole (``cameras``)."""
+1. **Checks** (``Updater._check``). A frame whose name the map or the request already holds is a
+   ``duplicate``, one whose image does not decode or does not have its camera's size is
+   ``unusable_image``. The others are measured (``mapping.checks``): one that is ``plain`` or
+   ``blur`` is not placed, one that has ``few_features`` only by what it matches.
+2. **Registration** (``Updater.place``): ``mapping.register`` places the other frames on the map,
+   on their cameras' canonical pinholes (``cameras``). A dry run ends here (``Updater.dry_run``).
+3. **Fusion** (``Updater._fuse``), on a clone of the map's mapper folder: the depth of the placed
+   frames into the cloud, and their detections into the objects, in request order.
+4. **Quality and commit**: the report, the gate, and the clone as the map's new state."""
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import shutil
 import time
+import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,24 +25,30 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from oh_my_slam.core.images import save_jpeg
-from oh_my_slam.mapping import checks
-from oh_my_slam.segmentation.detect import normalize_label
-from oh_my_slam.service.backend import Backend
-from oh_my_slam.service.cameras import (
-    Camera,
-    decode_mask,
-    decode_png16,
-    decode_rgb,
-    mapper_depth,
+from oh_my_slam.core.images import on_grid
+from oh_my_slam.mapping import checks, quality
+from oh_my_slam.mapping.fused_map import FusedMap, Keyframe
+from oh_my_slam.mapping.map_objects import ObjectMap, fuse_objects
+from oh_my_slam.mapping.register import (
+    Photo,
+    Placed,
+    Registration,
+    Single,
+    height_ratios,
+    register,
 )
+from oh_my_slam.reconstruction.multiview import Answer
+from oh_my_slam.segmentation.detect import Detection, normalize_label, vocabulary
+from oh_my_slam.service import focal_check
+from oh_my_slam.service.backend import Backend, detection_grid
+from oh_my_slam.service.cameras import Camera, decode_mask, decode_rgb, photo, same_camera
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
-from oh_my_slam.service.store import State, Store
+from oh_my_slam.service.store import State, Store, clone_tree, cloud_box
 from oh_my_slam.service.timings import Timings
 
-JPEG_QUALITY = 95
 CHECK_THREADS = 4  # frames measured at once (OpenCV releases the GIL)
+CANCEL_S = 0.1  # how often a job that fuses looks for a cancel
 
 
 @dataclass
@@ -52,20 +59,12 @@ class FrameWork:
     name: str
     camera_id: str
     image: bytes
-    depth: bytes | None = None
-    prior: dict[str, Any] | None = None
     height_m: float | None = None
     height_sigma_m: float | None = None
     mask: bytes | None = None  # the frame's own ignore mask (PNG), combined with the camera's
     # rejected before any check (api.md §4): ``duplicate`` (a name already in the request) or
     # ``unusable_image`` (an image that does not decode or is not its camera's size)
     reject: str | None = None
-    # its body record (oms/2.15, api.md §4 "Body links": ``mapping.body.Body``), None: none
-    body: Any = None
-
-    @property
-    def trust(self) -> str:
-        return "none" if self.prior is None else str(self.prior["trust"])
 
 
 @dataclass
@@ -77,7 +76,7 @@ class UpdateWork:
     # PNG bytes)``): recorded with the state the job commits, never before
     cameras: dict[str, dict[str, Any]] = field(default_factory=dict)
     masks: dict[str, tuple[str, bytes]] = field(default_factory=dict)
-    # the request's ``labels`` (oms/2.3), added to the map's label vocabulary (map.md §5)
+    # the request's ``labels``, added to the map's label vocabulary (map.md §5)
     labels: list[str] = field(default_factory=list)
     # ``created_at`` of the map the update must find when it starts (locate's ``update_map``,
     # api.md §6): it never makes a map, nor adds to another one of that name. None: any or none
@@ -85,10 +84,10 @@ class UpdateWork:
 
 
 def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
-    """A map's label vocabulary (map.md §5, oms/2.3): the base state's, then the
+    """A map's label vocabulary (map.md §5): the base state's, then the
     update's ``labels`` it does not hold yet, compared case-insensitively, each trimmed; never the
     defaults (``segmentation.detect.vocabulary`` merges them for detection)."""
-    out = list((prev or {}).get("labels") or [])
+    out = [] if prev is None else list(prev["labels"])
     seen = {normalize_label(lab) for lab in out}
     for lab in labels:
         key = normalize_label(lab)
@@ -98,26 +97,85 @@ def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
     return out
 
 
+class Models:
+    """The models as ``mapping.register`` asks them, on a backend. ``checkpoint`` is called
+    before each call and when one failed: it raises to end the job (its cancel)."""
+
+    def __init__(self, backend: Backend, workdir: Path,
+                 checkpoint: Callable[[], None] = lambda: None,
+                 stop: Callable[[], bool] = lambda: False) -> None:
+        self.backend, self.workdir = backend, workdir
+        self.checkpoint, self.stop = checkpoint, stop
+
+    def views(self, images: list[Path]) -> list[Answer]:
+        self.checkpoint()
+        out_dir = self.workdir / f"views-{uuid.uuid4().hex}"
+        try:
+            return self.backend.views(images, out_dir, self.stop)
+        except ApiError:
+            self.checkpoint()
+            raise
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+    def single(self, photo: Photo, up: bool = False) -> Single:
+        self.checkpoint()
+        got = self.backend.infer(photo.path, photo.K, up, photo.ignore)
+        ignored = on_grid(photo.ignore, got.depth.shape)
+        depth = got.depth if ignored is None else np.where(ignored, np.float32(0), got.depth)
+        return Single(depth, got.K_grid, got.up_cam)
+
+
 @dataclass
 class _Frame:
     """A frame's state through the job."""
 
     work: FrameWork
     cam: Camera
-    sha: str
-    measures: checks.Measures | None = None
-    depth_m: NDArray[np.float32] | None = None  # on the canonical pinhole
-    path: Path | None = None  # the image the models get
-    rgb: NDArray[np.uint8] | None = None  # the same image (canonical pinhole)
-    ignore: NDArray[np.bool_] | None = None  # its ignore mask on the canonical pinhole
-    deferred: bool = False  # suspicious, its median depth not measured yet (``_check``)
-    reason: str | None = None
-    scene_m: float | None = None  # its median scene depth (the distance limit), when measured
-    # its monocular depth (0: no surface, the sky) and its camera's estimated up direction (a new
-    # map's frames only), when another engine placed it (``prior_first._MaRun``)
-    second: tuple[NDArray[np.float32], NDArray[np.float64] | None] | None = None
-    unconfirmed: str | None = None  # the check a frame with a prior failed: kept at its prior
-    duplicate_of: str | None = None  # with reason duplicate: the frame it duplicates
+    result: Placed
+    photo: Photo | None = None  # None: rejected before it was decoded
+    plain: bool = False
+
+
+@dataclass
+class _Placing:
+    """The frames of an update, placed on the map it starts from (nothing is added to it)."""
+
+    frames: list[_Frame]
+    map: FusedMap
+    reg: Registration
+    base: State | None
+
+    @property
+    def kept(self) -> list[Keyframe]:
+        """The registered frames, in request order."""
+        return [fr.result.keyframe for fr in self.frames if fr.result.keyframe is not None]
+
+    def report(self, ratios: list[float], accept_if: dict[str, float] | None) -> dict[str, Any]:
+        return quality.report(self.kept, len(self.frames),
+                              None if self.base is None else len(self.base.record["frames"]),
+                              ratios, accept_if)
+
+
+def reason_fields(r: Placed) -> dict[str, Any]:
+    """What a rejected frame's reason adds to its ``InputStatus`` and its ``DryRunFrame``."""
+    if r.reason == "too_close":
+        return {"min_distance_m": checks.TOO_CLOSE_M, "scene_distance_m": round(r.scene_m or 0.0, 3)}
+    if r.reason == "duplicate":
+        return {"duplicate_of": r.duplicate_of}
+    return {}
+
+
+def _input(fr: _Frame) -> dict[str, Any]:
+    """The ``InputStatus`` of a frame (api.md §4)."""
+    k = fr.result.keyframe
+    return {"name": fr.work.name, "camera_id": fr.work.camera_id,
+            "status": "registered" if k is not None else "rejected", "reason": fr.result.reason,
+            "T_map_cam": None if k is None else k.T.round(6).tolist(),
+            "sigma_pos_m": None if k is None else k.sigma_pos_m,
+            "sigma_rot_deg": None if k is None else k.sigma_rot_deg,
+            "detail": "floor_not_judged" if k is not None and k.floor_unjudged else None,
+            **reason_fields(fr.result)}
 
 
 class Updater:
@@ -134,6 +192,7 @@ class Updater:
         job.state = "registering"
         workdir = self.store.work / job.id
         tm = job.timings_s
+        asking = ThreadPoolExecutor(1)  # the job's questions to the models beside its own work
         changed()
         try:
             # its base state, the current one as it starts, kept until it ends (map.md §2)
@@ -141,25 +200,168 @@ class Updater:
                 if w.map_created_at is not None:
                     self.store.require(w.map, w.map_created_at)
                 self.backend.require_inference()
-                self._run(job, w, base, workdir, changed)
+                state = self._run(job, w, base, workdir, changed, asking)
         except ApiError as exc:
-            job.state, job.error = "failed", exc.body()
+            state, job.error = "failed", exc.body()
         finally:
+            asking.shutdown(wait=False, cancel_futures=True)
             shutil.rmtree(workdir, ignore_errors=True)
             tm["total"] = round(time.perf_counter() - t0, 3)
-        if job.state != "failed" and w.frames:
-            # the phases a prediction adds up (``Timings.predict_phases``)
-            self.timings.add("checks_per_frame", tm.get("checks", 0.0) / len(w.frames),
-                             len(w.frames))
-            self.timings.add("job_overhead", max(tm["total"] - tm.get("checks", 0.0)
-                                                 - tm.get("register", 0.0)
-                                                 - tm.get("fusion", 0.0)
-                                                 - tm.get("commit", 0.0), 0.0))
-            if "commit" in tm:  # it grows with the map, the state's derivation included
-                n = (self.store.meta(w.map) or {}).get("frames", 0)
-                self.timings.add("commit_per_keyframe", tm["commit"] / max(n, 1))
+        job.state = state  # the last: the job is complete by then
+        if state != "failed":  # what a prediction adds up (``Timings.predict_phases``)
+            self.timings.add("job_overhead", max(tm["total"] - sum(
+                tm.get(k, 0.0) for k in ("checks", "register", "fusion", "commit")), 0.0))
 
     # -- the job -------------------------------------------------------------------------------
+
+    def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
+             changed: Callable[[], None], asking: ThreadPoolExecutor) -> str:
+        """The job's work; the state it ends in."""
+        tm = job.timings_s
+        mapper = workdir / "mapper"
+        mapper.mkdir(parents=True)
+        if base is not None:
+            mapper.rmdir()
+            clone_tree(base.mapper, mapper)
+        job.progress = 0.05
+        labels = map_labels(None if base is None else base.record, w.labels)
+        found: dict[str, Future[list[Detection]]] = {}
+
+        def look(p: Photo) -> None:  # the objects are looked for while the images are matched
+            found[p.name] = asking.submit(self.backend.detect, p.path, detection_grid(p.K), labels)
+
+        placing = self.place(w, base, mapper, workdir, self.backend, tm, changed, job.cancelling,
+                             look)
+        fm, reg, kept = placing.map, placing.reg, placing.kept
+        job.progress = 0.5
+        cameras = {**({} if base is None else base.cameras), **w.cameras}
+        for call in reg.focal:
+            job.focal_warnings = focal_check.merged(job.focal_warnings,
+                                                    focal_check.of_call(call, cameras))
+        if base is None:
+            fm.scale_source, fm.scale_sigma_rel = reg.scale_source, reg.scale_sigma_rel
+            fm.on_floor = reg.on_floor
+        job.inputs = [_input(fr) for fr in placing.frames]
+        om = None
+        heights = functools.partial(height_ratios, reg,
+                                    Models(self.backend, workdir, job.checkpoint))
+        if kept:
+            changed()  # the last checkpoint before a cancel ends the job with its report
+            t = time.perf_counter()
+            fm.stop = job.cancelling
+            om, ratios = self._fuse(fm, placing, labels, found, heights, job, asking)
+            if om is not None:
+                fm.save()
+                om.save()
+                tm["fusion"] = round(time.perf_counter() - t, 3)
+                self.timings.add("fusion_per_frame", tm["fusion"] / len(kept), len(kept))
+        else:
+            ratios = heights()
+        job.progress = 0.95
+        job.quality = placing.report(ratios, w.accept_if)
+        job.scale_source, job.scale_sigma_rel = fm.scale_source, fm.scale_sigma_rel
+        job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
+        if not job.quality["accepted"]:
+            job.progress = 1.0
+            return "rejected"
+        assert om is not None
+        t = time.perf_counter()
+        records = om.records()
+        rows = [] if base is None else list(base.record["frames"])
+        rows += [{"name": k.name, "camera_id": k.camera_id, "internal": k.id,
+                  "T_map_cam": k.T.tolist(), "sigma_pos_m": k.sigma_pos_m,
+                  "sigma_rot_deg": k.sigma_rot_deg, "pose_state": "fused",
+                  "contributes": k.contributes(), "height_above_floor_m": k.height_m}
+                 for k in kept]
+        record = {"job_id": job.id, "scale_source": fm.scale_source,
+                  "scale_sigma_rel": fm.scale_sigma_rel, "frames": rows,
+                  "objects": sum(o["state"] != "struck" for o in records["objects"]),
+                  # the places cleared of what is gone (map.md §5), for the grid (``derived``)
+                  "cleared": [c.to_json() for c in om.cleared],
+                  "floor_z_m": None if om.floor_z is None else round(om.floor_z, 4),
+                  "floor_sigma_m": round(om.floor_sigma, 4),
+                  "bounds_m": cloud_box(fm.cloud.points()),
+                  "points": len(fm.cloud.keys), "labels": labels}
+        job.updated_at = self.store.commit(w.map, record, mapper, records, w.cameras, w.masks)
+        job.progress = 1.0
+        tm["commit"] = round(time.perf_counter() - t, 3)  # it grows with the map
+        self.timings.add("commit_per_keyframe", tm["commit"] / len(rows))
+        return "committed"
+
+    def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
+              found: dict[str, Future[list[Detection]]], heights: Callable[[], list[float]],
+              job: Job, asking: ThreadPoolExecutor) -> tuple[ObjectMap | None, list[float]]:
+        """The placed frames into the map ``fm``: their points, then their objects, ``found`` in
+        each image by its name; with the answer of ``heights`` (``height_ratios``). A cancel ends
+        it at once, without objects when all that ``quality`` needs is known, else with the job:
+        what still runs is left to itself, on data nothing else reads."""
+        photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
+                  if fr.result.keyframe is not None and fr.photo is not None]
+        seen = [(k, p.path, found[p.name]) for k, p in photos if k.contributes()]
+        fusing = ThreadPoolExecutor(1)
+        ratios = asking.submit(heights)  # while the points are fused
+
+        def fuse() -> tuple[ObjectMap, float]:
+            for k, _ in photos:
+                if not fm.stop():
+                    fm.add(k)
+            t = time.perf_counter()
+            om = fuse_objects(fm, seen, functools.partial(self.backend.look_closer,
+                                                           labels=labels), asked=labels)
+            return om, round(time.perf_counter() - t, 3)
+
+        try:
+            fused = fusing.submit(fuse)
+            running: list[Future[Any]] = [fused, ratios]
+            while wait(running, CANCEL_S).not_done:
+                if job.cancelling():
+                    if not ratios.done() or ratios.exception() is not None:
+                        job.checkpoint()
+                    return None, ratios.result()
+            om, job.timings_s["objects"] = fused.result()
+            return om, ratios.result()
+        finally:
+            fusing.shutdown(wait=False, cancel_futures=True)
+
+    # -- where the frames are ------------------------------------------------------------------
+
+    def place(self, w: UpdateWork, base: State | None, mapper: Path, workdir: Path,
+              backend: Backend, tm: dict[str, float], changed: Callable[[], None] = lambda: None,
+              stop: Callable[[], bool] = lambda: False,
+              look: Callable[[Photo], None] = lambda p: None) -> _Placing:
+        """The request's frames, checked and placed on the map of the mapper folder ``mapper``
+        (without ``base``: a new one), of which nothing changes. ``look`` is told of each image
+        that passed the checks before they are placed."""
+        t = time.perf_counter()
+        frames, masks = self._frames(w, base)
+        (workdir / "in").mkdir(parents=True)
+        self._check(frames, masks, None if base is None else base.record, workdir / "in", stop)
+        tm["checks"] = round(time.perf_counter() - t, 3)
+        changed()
+        t = time.perf_counter()
+        fm = FusedMap(mapper) if base is None else FusedMap.load(mapper)
+        models = Models(backend, workdir, changed, stop)
+        good = [fr.photo for fr in frames
+                if fr.photo is not None and fr.result.reason in (None, "few_features")
+                and fr.photo.can_match]
+        for p in good:
+            look(p)
+        reg = register(fm, good, models)
+        changed()  # a cancel stops it at once, whatever it found by then
+        for fr in frames:
+            if fr.photo is not None and fr.work.name in reg.placed:
+                fr.result = reg.placed[fr.work.name]
+                if fr.photo.few and fr.result.reason == "no_overlap":
+                    fr.result.reason = "few_features"
+            elif fr.photo is not None:  # an image that fails a check may be too near the scene
+                scene = checks.median_depth(models.single(fr.photo).depth)
+                if scene is not None and scene < checks.TOO_CLOSE_M:
+                    fr.result = Placed(fr.work.name, "too_close", scene_m=scene)
+        tm["register"] = round(time.perf_counter() - t, 3)
+        self.timings.add("checks_per_frame", tm["checks"] / len(frames), len(frames))
+        if good:
+            self.timings.add("registration_per_frame", tm["register"] / len(good), len(good))
+        return _Placing(frames, fm, reg, base)
 
     @staticmethod
     def _frames(w: UpdateWork, base: State | None
@@ -169,8 +371,6 @@ class Updater:
         update committed since the request was accepted defines otherwise is ``camera_conflict``;
         a frame whose camera came from an earlier job of the map that did not commit is
         ``invalid_request``."""
-        from oh_my_slam.service.cameras import same_camera
-
         known = {} if base is None else base.cameras
         for cid, cam in w.cameras.items():
             digest = w.masks[cid][0] if cid in w.masks else None
@@ -193,99 +393,82 @@ class Updater:
             data = w.masks[cid][1] if cid in w.masks else None if base is None else base.mask(cid)
             masks[cid] = None if data is None else decode_mask(
                 data, f"cameras.{cid}.ignore_mask")
-        frames = [_Frame(f, Camera.from_json(cams[f.camera_id]),
-                         hashlib.sha256(f.image).hexdigest()) for f in w.frames]
-        return frames, masks
+        return [_Frame(f, Camera.from_json(cams[f.camera_id]), Placed(f.name))
+                for f in w.frames], masks
 
     def _check(self, frames: list[_Frame], masks: dict[str, NDArray[np.bool_] | None],
-               prev: dict[str, Any] | None, indir: Path) -> None:
-        """The per-frame checks: duplicates by name in request order (api.md §4: the frame holding
-        that name; the pose duplicate is the registration's), then the measurements of the
-        others, ``CHECK_THREADS`` frames at a time."""
+               prev: dict[str, Any] | None, indir: Path, stop: Callable[[], bool]) -> None:
+        """The per-frame checks: duplicates by name in request order, whatever the image (the pose
+        duplicate is the registration's), then the measurements of the others,
+        ``CHECK_THREADS`` frames at a time, none once ``stop`` says so."""
         names = {r["name"] for r in prev["frames"]} if prev else set()
         todo = []
         for fr in frames:
-            # a name the map or the request already holds is a duplicate whatever the image
-            # (api.md §3): before the request's own image check
             if fr.work.reject == "duplicate" or fr.work.name in names:
-                fr.reason, fr.duplicate_of = "duplicate", fr.work.name
-                continue
-            if fr.work.reject is not None:
-                fr.reason, fr.duplicate_of = fr.work.reject, None
+                fr.result = Placed(fr.work.name, "duplicate", duplicate_of=fr.work.name)
                 continue
             names.add(fr.work.name)
-            todo.append(fr)
-        if len(todo) < 2:
-            for fr in todo:
-                self._check_one(fr, masks, indir)
-            return
+            if fr.work.reject is not None:
+                fr.result.reason = fr.work.reject
+            else:
+                todo.append(fr)
         with ThreadPoolExecutor(CHECK_THREADS) as pool:
-            list(pool.map(lambda fr: self._check_one(fr, masks, indir), todo))
+            list(pool.map(lambda fr: stop() or self._check_one(
+                fr, masks[fr.work.camera_id], indir), todo))
 
     @staticmethod
-    def _check_one(fr: _Frame, masks: dict[str, NDArray[np.bool_] | None], indir: Path) -> None:
-        f, mask = fr.work, masks[fr.work.camera_id]
+    def _check_one(fr: _Frame, mask: NDArray[np.bool_] | None, indir: Path) -> None:
+        f = fr.work
         if f.mask is not None:
             own = decode_mask(f.mask, f"frames[{f.index}].ignore_mask")
             mask = own if mask is None else (mask | own)
         rgb = decode_rgb(f.image, f"frames[{f.index}].image")
-        fr.measures = checks.measure(rgb, mask)
-        med = None
-        if f.depth is not None:
-            fr.depth_m = mapper_depth(decode_png16(f.depth, f"frames[{f.index}].depth"),
-                                      fr.cam, mask)
-            med = checks.median_depth(fr.depth_m)
-        fr.path = indir / f"{f.index:04d}.jpg"
-        # the image as every model gets it, unaltered on its ignored pixels: their outputs drop
-        # them afterwards, and only the feature extractors fill them (map.md §2 "Ignored pixels")
-        if fr.cam.is_canonical and f.image[:3] == b"\xff\xd8\xff":
-            fr.path.write_bytes(f.image)
-            fr.rgb = rgb
-        else:
-            fr.rgb = fr.cam.rectify(rgb)
-            save_jpeg(fr.rgb, fr.path, quality=JPEG_QUALITY)
-        if mask is not None and mask.any():
-            fr.ignore = fr.cam.rectify(mask.astype(np.uint8), nearest=True) > 0
-        # the monocular depth the distance limit needs is measured with the frame's depth
-        fr.deferred = med is None and fr.measures.suspicious
-        fr.scene_m = med
-        Updater._verdict(fr)
+        fr.result.reason = checks.reason(checks.measure(rgb, mask))
+        fr.plain = fr.result.reason == "plain"
+        fr.photo = photo(f.name, f.camera_id, fr.cam, f.image, rgb, mask,
+                         sent_height(fr.cam, f.height_m, f.height_sigma_m),
+                         indir / f"{f.index:04d}.jpg")
+        if fr.result.reason is None and fr.photo.few:
+            fr.result.reason = "few_features"
 
-    @staticmethod
-    def _verdict(fr: _Frame) -> None:
-        """A measured frame's verdict before registration: a frame that fails a quality check
-        is kept at its prior when it has one, its reason the first failing check (api.md §4:
-        before ``too_close``); without one it is rejected with it, or ``too_close`` when it is
-        known to be too close (it cannot reach ``anchored.TOO_CLOSE_INLIERS``)."""
-        assert fr.measures is not None
-        r = checks.reason(fr.measures, None)
-        fr.reason = fr.unconfirmed = None
-        if r is not None and fr.work.trust in ("metric", "drifting"):
-            fr.unconfirmed = r
-        elif r is not None and fr.scene_m is not None and fr.scene_m < checks.TOO_CLOSE_M:
-            fr.reason = "too_close"
-        else:
-            fr.reason = r
-
-    def _run(self, job: Job, w: UpdateWork, base: State | None, workdir: Path,
-             changed: Callable[[], None]) -> None:
-        tm = job.timings_s
-        t = time.perf_counter()
-        indir = workdir / "in"
-        indir.mkdir(parents=True, exist_ok=True)
-        frames, masks = self._frames(w, base)
-        self._check(frames, masks, None if base is None else base.record, indir)
-        tm["checks"] = round(time.perf_counter() - t, 3)
-        tm["stored_pairs"] = 0.0  # api.md §4 (oms/2.4): the engine sets it when it measures any
-        job.progress = 0.1
-        changed()
-        from oh_my_slam.service.prior_first import run_anchored
-
-        run_anchored(self, job, w, frames, base, workdir, changed)
+    # -- a dry run -----------------------------------------------------------------------------
 
     def dry_run(self, w: UpdateWork, base: State | None) -> dict[str, Any]:
-        """The ``DryRun`` of an update request on the map's state ``base``
-        (``service.dry_run``): nothing is written."""
-        from oh_my_slam.service.dry_run import dry_run
+        """The ``DryRun`` body of an update request on the map's state ``base``, which its caller
+        holds (None: a new map): the update's own checks and registration, whose results are
+        discarded, so each status is the update's. Nothing is written; its inference requests go
+        ahead of fusion (inference.md, Health: the lanes)."""
+        workdir = self.store.work / f"dry-{uuid.uuid4().hex}"
+        mapper = workdir / "none" if base is None else base.mapper
+        try:
+            backend = self.backend.interactive()
+            got = self.place(w, base, mapper, workdir, backend, {})
+            fm, reg = got.map, got.reg
+            rows = [{"name": fr.work.name, "plain": fr.plain,
+                     "too_close": fr.result.reason == "too_close",
+                     "predicted_status": "rejected" if fr.result.keyframe is None
+                     else "registered", "predicted_reason": fr.result.reason,
+                     **reason_fields(fr.result)} for fr in got.frames]
+            ratios = height_ratios(reg, Models(backend, workdir))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        asked = sum(fr.photo is not None for fr in got.frames)
+        register_s, fusion_s = self.timings.predict_phases(len(rows), asked, len(got.kept),
+                                                           len(fm.keyframes))
+        return {"map": w.map, "updated_at": None if base is None else base.updated_at,
+                "frames": rows, "quality": got.report(ratios, w.accept_if),
+                "scale_source": reg.scale_source, "scale_sigma_rel": reg.scale_sigma_rel,
+                "predicted_s": {"registration": round(register_s, 3), "fusion": round(fusion_s, 3)},
+                # what detection would be asked for: the defaults, and the map's labels with the
+                # request's (map.md §5)
+                "labels": vocabulary(map_labels(None if base is None else base.record,
+                                                w.labels))}
 
-        return dry_run(self, w, base)
+
+def sent_height(cam: Camera, height_m: float | None, sigma_m: float | None
+                ) -> tuple[float | None, float | None]:
+    """The camera height sent with a frame and its sigma: its own, else its camera's (api.md
+    §3)."""
+    if sigma_m is None and height_m is None:
+        sigma_m = cam.height_sigma_m
+    return cam.height_above_floor_m if height_m is None else height_m, sigma_m

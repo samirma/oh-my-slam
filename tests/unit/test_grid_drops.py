@@ -1,4 +1,4 @@
-"""Drops and the blind disc's extent in the navigation grid (map.md §6, oms/2.9;
+"""Drops and the blind disc's extent in the navigation grid (map.md §6;
 ``mapping.navgrid``): a raised top over a room floor 1.1 m below, hand-made grids for the rules'
 edges, and a flat floor whose far sheets sag below the floor band (no drop)."""
 
@@ -61,7 +61,6 @@ def test_the_room_floor_past_a_raised_top_is_a_drop(top: tuple[ng.Volume, list[n
     over the room floor the cameras saw is occupied whatever the band, ``floor_observed`` 3,
     ``height_m`` the room floor's (negative); the top is seen floor, never a drop."""
     vol, _ = top
-    assert vol.estimate_floor(0.5, 0.0) == pytest.approx(0.0, abs=0.01)
     lay = ng.layers(vol, 0.0, 0.05, 1.8)
     past = _past_edge(lay)
     drop = lay.floor_observed == ng.FLOOR_DROP
@@ -175,11 +174,11 @@ def test_a_segment_that_clips_a_drop_cell_s_corner_crosses_it() -> None:
     # (35, 63): through the square's corner region from x 3.38 to 3.4 (y 3.1 to 3.103);
     # (34, 63): just below it (y 3.092 at x 3.4); (31, 37): through its corner (3.4, 3.1)
     # alone; (31, 33): the drop cell itself; (30, 30): the stand's own cell
-    got = ng._past_drop(lay, drop, xy, r, c, dist)
+    got = ng._past_drop(lay, drop, xy, r, c)
     assert got.tolist() == [True, False, False, True, False]
-    assert not ng._past_drop(lay, drop, xy, r[:0], c[:0], dist[:0]).size
+    assert not ng._past_drop(lay, drop, xy, r[:0], c[:0]).size
     far = np.array([5]), np.array([5])
-    assert not ng._past_drop(lay, drop, xy, *far, np.ones(1))[0]  # no drop in its box
+    assert not ng._past_drop(lay, drop, xy, *far)[0]  # no drop in its box
 
 
 def test_a_camera_over_a_drop_frees_nothing() -> None:
@@ -256,8 +255,8 @@ def test_stairs_down_and_a_kerb_are_drops(rise: float, treads: int) -> None:
 
 def test_an_obstacle_of_the_band_over_a_drop_reads_as_the_obstacle() -> None:
     """A cell with a surface below the floor band, no seen floor, and an obstacle of the band
-    above the floor (a wall that rises from below the floor): occupied by the obstacle as
-    before oms/2.9, ``floor_observed`` 0, ``height_m`` the obstacle's. A band that leaves the
+    above the floor (a wall that rises from below the floor): occupied by the obstacle,
+    ``floor_observed`` 0, ``height_m`` the obstacle's. A band that leaves the
     obstacle out makes it a drop like its neighbours."""
     v = ng.Volume()
     v.ensure(np.array([0.0, 0.0, -1.5]), np.array([1.0, 1.0, 1.5]))
@@ -324,8 +323,8 @@ def test_the_drop_rule_on_hand_made_columns() -> None:
 
 def _sagging_floor() -> tuple[ng.Volume, list[np.ndarray]]:
     """A flat floor (z 0) in a walled room, seen from a camera 0.37 m up turning at two spots;
-    half the frames' poses are tilted down by 4 deg about the camera, as a walking robot's
-    priors are, so their floor sheets sag below the true floor with the distance (0.28 m at
+    half the frames' poses are tilted down by 4 deg about the camera, as poses that are off in
+    pitch are, so their floor sheets sag below the true floor with the distance (0.28 m at
     4 m), and a patch of every image's depth is 30 % too long (flying pixels below the floor)."""
     s = rooms.Scene()
     s.add((-4.0, -4.0, -0.05), (4.0, 4.0, 0.0))
@@ -351,8 +350,7 @@ def test_a_flat_floor_with_sagging_sheets_and_flying_pixels_has_no_drop(
     without a step, flying pixels are too few together. Without that test of ``_drops`` the same
     volume gives hundreds of drop cells, as the floor of a real room did."""
     vol, cams = _sagging_floor()
-    floor = vol.estimate_floor(0.37, 0.0)
-    assert floor == pytest.approx(0.0, abs=0.03)
+    floor = 0.0  # the map's floor
     sigma = 0.03  # a floor band of 0.09 m
     lay = ng.layers(vol, floor, 0.05, 1.8, sigma)
     assert not (lay.floor_observed == ng.FLOOR_DROP).any()

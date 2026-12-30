@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.anchored_objects import Box, MapObject, Sighting
+from oh_my_slam.mapping.map_objects import Box, MapObject, Sighting
 from oh_my_slam.segmentation import api, detect, regions
 from oh_my_slam.segmentation.api import Detection
 
@@ -190,7 +190,7 @@ def _points(top: callable, n: int = 40) -> np.ndarray:  # type: ignore[valid-typ
 
 
 def test_relief_from_above() -> None:
-    from oh_my_slam.mapping.anchored_objects import relief
+    from oh_my_slam.mapping.map_objects import relief
 
     o = _object({"bowl": 1.0}, (0.2, 0.2, 0.08))
     o.box.centre = np.array([0.0, 0.0, 0.04])

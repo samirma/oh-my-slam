@@ -15,6 +15,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -85,8 +86,8 @@ class Sim:
 @dataclass
 class Config:
     truth: dict[str, np.ndarray] = field(default_factory=dict)
-    metric_sim: Sim = field(default_factory=Sim)  # map frame of a metric-prior map
-    none_sim: Sim = field(default_factory=lambda: Sim(1.05, 30.0, (0.5, 0.2, 0.0)))
+    sim: Sim = field(default_factory=lambda: Sim(1.05, 30.0, (0.5, 0.2, 0.0)))  # the map frame
+    scale_source: str = "camera_height"  # of every map
     capabilities: list[str] = field(default_factory=lambda: list(ALL_CAPS))
     reject: dict[str, str] = field(default_factory=dict)  # frame name -> reason
     locate_reject: set[str] = field(default_factory=set)  # rejected no_overlap
@@ -102,10 +103,6 @@ class Config:
     unready_once: bool = False  # the first map summary answers inference_unavailable (retryable)
     eta: float | None = 0.19
     floor_world_z: float = 0.0  # the world z of the plane the grid reports as floor_z_m
-    # analyse with labels: labels answered with no object, and labels whose object is placed
-    # this far off (world m, x) in centre_m (``"cam:<label>"``: in centre_cam_m only)
-    label_none: set[str] = field(default_factory=set)
-    label_offset: dict[str, float] = field(default_factory=dict)
     # DELETE of a running job answers it still running; it ends cancelled at the next read
     # (api.md §4: the client polls GET /api/jobs/{id} for the terminal state)
     cancel_lag: bool = False
@@ -126,7 +123,6 @@ class Job:
 
 @dataclass
 class MapState:
-    sim: Sim
     cameras: dict[str, Any] = field(default_factory=dict)
     frames: dict[str, dict[str, Any]] = field(default_factory=dict)
     updated_at: str = ""  # its last commit
@@ -137,7 +133,6 @@ class Fake:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.maps: dict[str, MapState] = {}
-        self.pending_sim: dict[str, Sim] = {}
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self.requests: list[tuple[str, str]] = []
@@ -145,10 +140,7 @@ class Fake:
         self.grids: dict[str, dict[str, Any]] = {}
         self.unready = cfg.unready_once
         self.accept_ifs: list[Any] = []
-        self.priors: list[Any] = []
-        self.locate_priors: list[Any] = []
-        self.analysed_labels: list[list[str]] = []  # the labels of each analyse request
-        self.depths: list[str] = []
+        self.analysed: list[dict[str, Any]] = []  # the analyse requests
         self.heights: list[float] = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
         self.server.daemon_threads = True
@@ -189,7 +181,7 @@ class Fake:
                 job.state = "rejected"
                 return
             if job.map not in self.maps:
-                self.maps[job.map] = MapState(self.pending_sim.pop(job.map))
+                self.maps[job.map] = MapState()
             m = self.maps[job.map]
             m.moved += self.cfg.move_on_update if m.updated_at else 0.0
             for i in job.inputs:
@@ -218,27 +210,22 @@ class Fake:
         rejected = sum(1 for i in job.inputs if i["status"] == "rejected")
         res = {"median_m": 0.01, "max_m": 0.02, "median_deg": 0.1, "max_deg": 0.2, "count": 3}
         gated = job.gated and any(n in self.cfg.gate_reject for n in job.names)
-        return {"scale_ratio_vs_prev": 1.0,
-                "gauge_shift": {"translation_m": self.cfg.gauge_shift, "rotation_deg": 0.0,
-                                "scale_ratio": 1.0},
-                "prior_residuals": res, "previous_residuals": None,
+        return {"gauge_shift": {"translation_m": self.cfg.gauge_shift, "rotation_deg": 0.0},
+                "previous_residuals": res,
                 "rejected_share": rejected / max(1, len(job.inputs)),
-                "low_confidence_share": 0.0, "rebuilt": False, "prior_gravity_deg": 0.5,
+                "low_confidence_share": 0.0,
                 "max_displacement_m": 0.01, "max_displacement_deg": 0.1,
-                "prior_disagreement_deg": 0.0, "reregistered": [], "height_inconsistent": [],
-                "floor_inconsistent": [],
-                "rotation_pairs": [], "depth_pairs": [], "drift_correction": None,
+                "height_inconsistent": [], "scale_check": None,
                 "accepted": not gated, "failed_checks": ["max_residual_m"] if gated else []}
 
     def job_body(self, job: Job) -> dict[str, Any]:
         registered = job.state not in ("queued",)
-        return {"schema": "oms/3.0", "job_id": job.id, "map": job.map, "state": job.state,
+        return {"schema": "oms/4.0", "job_id": job.id, "map": job.map, "state": job.state,
                 "progress": 1.0 if job.state == "committed" else 0.5,
                 "eta_s": self.cfg.eta, "created_at": NOW, "updated_at": job.updated_at,
-                "inputs": [{k: v for k, v in i.items() if k != "camera_id"}
-                           for i in job.inputs] if registered else None,
+                "inputs": job.inputs if registered else None,
                 "quality": self.quality(job) if registered else None,
-                "scale_source": "priors", "scale_sigma_rel": 0.01,
+                **self.scale(),
                 "timings_s": {"registration": 0.05}, "error": None,
                 "ended_at": NOW if job.state in ("committed", "rejected", "cancelled") else None}
 
@@ -247,7 +234,7 @@ class Fake:
         b = self.job_body(job)
         counts = None if b["inputs"] is None else {
             k: sum(i["status"] == k for i in b["inputs"])
-            for k in ("registered", "provisional", "kept_at_prior", "rejected")}
+            for k in ("registered", "provisional", "rejected")}
         return {**{k: b[k] for k in ("job_id", "map", "state", "progress", "eta_s",
                                      "created_at", "ended_at", "updated_at")},
                 "frames": len(job.names), "statuses": counts, "accepted": None,
@@ -255,7 +242,7 @@ class Fake:
 
     def map_list(self) -> dict[str, Any]:
         """The map list (O11)."""
-        return {"schema": "oms/3.0", "maps": [
+        return {"schema": "oms/4.0", "maps": [
             {"name": n, "created_at": NOW, "updated_at": m.updated_at,
              "frames": len(m.frames), "objects": 4, "running_job": None,
              "active_jobs": sum(j.map == n and j.state not in TERMINAL
@@ -268,18 +255,18 @@ class Fake:
         def empty(dtype: str, cols: int | None) -> dict[str, Any]:
             return {"dtype": dtype, "shape": [0] if cols is None else [0, cols], "data": ""}
 
-        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
+        return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
                 "box_min_m": [float(x) for x in q["min"][0].split(",")],
                 "box_max_m": [float(x) for x in q["max"][0].split(",")],
                 "voxel_m": float(q.get("voxel_m", ["0.01"])[0]), "truncated": False,
                 "xyz": empty("float32", 3), "object_id": empty("uint32", None),
-                "rgb": empty("uint8", 3), **self.scale(name)}
+                "rgb": empty("uint8", 3), **self.scale()}
 
     # ---- answers ----------------------------------------------------------------------------
     def health(self) -> dict[str, Any]:
         stat = {"median_s": 0.1, "p90_s": 0.2, "count": 0, "source": "default"}
         body: dict[str, Any] = {
-            "schema": "oms/3.0", "version": "fake-1", "service": "ready",
+            "schema": "oms/4.0", "version": "fake-1", "service": "ready",
             "inference": {"state": "ready", "device": "mps", "memory_used_gb": 1.0,
                           "memory_cap_gb": 10.0, "error": None},
             "lanes": {"worker": {"state": "idle", "queued": 0, "oldest_s": None}},
@@ -291,31 +278,28 @@ class Fake:
             del body["lanes"]
         return body
 
-    def scale(self, name: str) -> dict[str, Any]:
-        return {"scale_source": "priors", "scale_sigma_rel": 0.01}
+    def scale(self) -> dict[str, Any]:
+        return {"scale_source": self.cfg.scale_source, "scale_sigma_rel": 0.01}
 
     def summary(self, name: str) -> dict[str, Any]:
         m = self.maps[name]
-        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
+        return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
                 "created_at": NOW, "frames": len(m.frames), "provisional_frames": 0, "objects": 4,
                 "cameras": m.cameras, "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]},
-                "floor_z_m": 0.0, "running_job": None, "labels": [], **self.scale(name)}
-
-    def world_floor_map_z(self, m: MapState, x: float, y: float) -> float:
-        return float(m.sim.to_map([x, y, 0.0])[2])
+                "floor_z_m": 0.0, "running_job": None, "labels": [], **self.scale()}
 
     def grid(self, name: str, q: dict[str, list[str]]) -> dict[str, Any]:
-        """Its content depends on the map frame and the query alone: computed once for each."""
-        m = self.maps[name]
-        key = json.dumps([m.sim.s, m.sim.yaw_deg, m.sim.t, q])
+        """Its content depends on the query alone: computed once for each."""
+        key = json.dumps(q)
         if key not in self.grids:
-            self.grids[key] = self.grid_content(m, q)
-        return {**self.grids[key], "map": name, "updated_at": m.updated_at}
+            self.grids[key] = self.grid_content(q)
+        return {**self.grids[key], "map": name, "updated_at": self.maps[name].updated_at}
 
-    def grid_content(self, m: MapState, q: dict[str, list[str]]) -> dict[str, Any]:
+    def grid_content(self, q: dict[str, list[str]]) -> dict[str, Any]:
+        sim = self.cfg.sim
         cell = float(q.get("cell_m", ["0.05"])[0])
         band = [float(q.get("z_min", ["0.05"])[0]), float(q.get("z_max", ["1.8"])[0])]
-        corners = np.array([m.sim.to_map([x, y, 0]) for x in (-0.5, 7.5) for y in (-0.5, 3.5)])
+        corners = np.array([sim.to_map([x, y, 0]) for x in (-0.5, 7.5) for y in (-0.5, 3.5)])
         lo, hi = corners.min(axis=0)[:2], corners.max(axis=0)[:2]
         cols, rows = (np.ceil((hi - lo) / cell)).astype(int)
         state = np.zeros((rows, cols), np.uint8)
@@ -323,7 +307,7 @@ class Fake:
         floor = np.zeros((rows, cols), np.uint8)
         for r in range(rows):
             for c in range(cols):
-                wx, wy, _ = m.sim.to_world([lo[0] + (c + 0.5) * cell, lo[1] + (r + 0.5) * cell,
+                wx, wy, _ = sim.to_world([lo[0] + (c + 0.5) * cell, lo[1] + (r + 0.5) * cell,
                                             0.0])
                 if not (-0.05 <= wx <= 7.05 and -0.05 <= wy <= 3.05):
                     continue
@@ -332,12 +316,12 @@ class Fake:
                 inner = abs(wx - 4) <= 0.08 and not DOOR_Y[0] <= wy <= DOOR_Y[1]
                 state[r, c] = 2 if edge or inner else 1
                 floor[r, c] = 1 if state[r, c] == 1 else 0
-        door = m.sim.to_map([4.0, sum(DOOR_Y) / 2, 0.0])
-        ja = m.sim.to_map([4.0, DOOR_Y[0], 0.0])
-        jb = m.sim.to_map([4.0, DOOR_Y[1], 0.0])
+        door = sim.to_map([4.0, sum(DOOR_Y) / 2, 0.0])
+        ja = sim.to_map([4.0, DOOR_Y[0], 0.0])
+        jb = sim.to_map([4.0, DOOR_Y[1], 0.0])
         rooms = [[(0, 0), (4, 0), (4, 3), (0, 3)], [(4, 0), (7, 0), (7, 3), (4, 3)]]
         regions = [{"id": i + 1, "area_m2": 12.0, "coverage_share": 0.9,
-                    "polygon_m": [m.sim.to_map([x, y, 0])[:2].tolist() for x, y in poly]}
+                    "polygon_m": [sim.to_map([x, y, 0])[:2].tolist() for x, y in poly]}
                    for i, poly in enumerate(rooms)]
 
         def b64(a: np.ndarray) -> dict[str, Any]:
@@ -345,28 +329,31 @@ class Fake:
                     "data": base64.b64encode(a.astype(a.dtype.newbyteorder("<")).tobytes())
                     .decode()}
 
-        return {"schema": "oms/3.0", "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
-                "z_band_m": band, "floor_z_m": float(m.sim.to_map([0.0, 0.0, self.cfg.floor_world_z])[2]),
+        return {"schema": "oms/4.0", "origin_m": lo.tolist(), "cell_m": cell, "shape": [int(rows), int(cols)],
+                "z_band_m": band, "floor_z_m": float(sim.to_map([0.0, 0.0, self.cfg.floor_world_z])[2]),
                 "floor_sigma_m": 0.01, "height_cap_m": float(band[1]),
-                **({"blind_disc": q["blind_disc"][0]} if "blind_disc" in q else {}),
-                "scale_source": "priors", "scale_sigma_rel": 0.01,
+                "blind_disc": q.get("blind_disc", ["full"])[0],
+                **self.scale(),
                 "layers": {"state": b64(state), "observations": b64(observed),
                            "height_m": b64(np.full((rows, cols), np.nan, np.float32)),
                            "floor_observed": b64(floor)},
                 "regions": regions,
                 "passages": [{"id": 1, "centre_m": door[:2].tolist(),
-                              "width_m": (DOOR_Y[1] - DOOR_Y[0]) / m.sim.s,
+                              "width_m": (DOOR_Y[1] - DOOR_Y[0]) / sim.s,
                               "normal_deg": 0.0, "regions": [1, 2], "kind": "opening",
                               "jambs_m": [ja[:2].tolist(), jb[:2].tolist()], "leaf": None,
+                              "sigma_centre_m": 0.02, "sigma_width_m": 0.02,
+                              "sigma_jambs_m": 0.02,
                               "leaves": [], "narrow": None, "frontier": None}],
-                "frontiers": [{"id": 1, "centre_m": m.sim.to_map([1.0, 1.0, 0])[:2].tolist(),
+                "frontiers": [{"id": 1, "centre_m": sim.to_map([1.0, 1.0, 0])[:2].tolist(),
                                "length_m": 1.0, "region": 1},
                               {"id": 2, "centre_m": [1e3, 1e3], "length_m": 1.0,
                                "region": None}]}
 
     def objects(self, name: str) -> dict[str, Any]:
         m = self.maps[name]
-        floor_h = self.world_floor_map_z(m, 2.0, 2.5)
+        sim = self.cfg.sim
+        floor_h = float(sim.to_map([2.0, 2.5, 0.0])[2])
         truth = {"DiningTable": (1, [2.0, 2.5, 0.4]), "Mug": (2, [2.0, 2.5, 0.85]),
                  "Bowl": (3, [2.3, 2.5, 0.83]), "Apple": (4, [2.3, 2.5, 0.86]),
                  "Sofa": (5, [6.0, 2.5, 0.4]), "Chair": (6, [5.0, 0.5, 0.4])}
@@ -375,7 +362,7 @@ class Fake:
                    "Sofa": {"kind": "surface", "id": 1}, "Chair": None}
         out = []
         for label, (oid, w) in truth.items():
-            c = m.sim.to_map(w)
+            c = sim.to_map(w)
             sup = support[label]
             out.append({
                 "id": oid, "label": {"Mug": "cup", "DiningTable": "dining table"}.get(label, label),
@@ -389,55 +376,54 @@ class Fake:
                 "supported_by": None if sup is None else sup,
                 "inside_of": {"id": 3} if label == "Apple" else None})
         out.append({**out[0], "id": 9, "state": "struck"})
-        surfaces = [{"id": 1, "height_m": floor_h, "area_m2": 20.0,
-                     "polygon_m": [[0, 0], [1, 0], [1, 1]]},
-                    {"id": 2, "height_m": floor_h + 0.8 / m.sim.s, "area_m2": 1.0,
-                     "polygon_m": [[0, 0], [1, 0], [1, 1]]}]
-        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
-                **self.scale(name), "objects": out, "surfaces": surfaces}
+        surfaces = [{"id": i, "height_m": h, "area_m2": area, "sigma_height_m": 0.01,
+                     "polygon_m": [[0, 0], [1, 0], [1, 1]], "sigma_polygon_m": 0.02}
+                    for i, h, area in ((1, floor_h, 20.0), (2, floor_h + 0.8 / sim.s, 1.0))]
+        return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
+                **self.scale(), "objects": out, "surfaces": surfaces}
 
     def locate(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
         errors = VALIDATOR.errors("LocateRequest", req)
         if errors:
             raise FakeError(400, "invalid_request", errors[0])
-        self.locate_priors.extend(f.get("prior") for f in req["frames"])
-        m = self.maps[name]
+        m, sim = self.maps[name], self.cfg.sim
         out = []
         for f in req["frames"]:
             n = f["name"]
             T = self.cfg.truth[n]
             base = {"name": n, "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
-                    "inlier_ratio": None, "ambiguity": None, "rivals": [],
-                    "consistent_with_prior": None, "height_consistent": None}
+                    "ambiguity": None, "rivals": [],
+                    "height_consistent": None}
             if n in self.cfg.locate_reject:
                 out.append({**base, "status": "rejected", "reason": "no_overlap"})
                 continue
             Tw = T.copy()
             Tw[0, 3] += self.cfg.locate_offset.get(n, 0.0)
-            Tm = m.sim.pose_to_map(Tw)
+            Tm = sim.pose_to_map(Tw)
             Tm[0, 3] += m.moved
             amb = {"pos_m": 0.5, "rot_deg": 90.0} if n in self.cfg.ambiguous else None
             out.append({**base, "status": "located", "reason": None,
                         "rivals": [] if amb is None else [{**amb, "support": 0.5}],
                         "T_map_cam": Tm.tolist(), "sigma_pos_m": 0.01,
-                        "sigma_rot_deg": 0.5, "inlier_ratio": 0.8, "ambiguity": amb,
-                        "consistent_with_prior": True if "prior" in f else None,
-                        "height_consistent": None})
-        return {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
-                **self.scale(name), "frames": out}
+                        "sigma_rot_deg": 0.5, "ambiguity": amb})
+        return {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
+                **self.scale(), "frames": out}
 
-    def analyse(self, req: dict[str, Any]) -> dict[str, Any]:
-        body: dict[str, Any] = {"schema": "oms/3.0", "scale_source": "priors",
-                                "scale_sigma_rel": 0.01}
-        if "T_map_cam" not in req:
-            return {**body, "frame": "gravity_camera", "range_scan": []}
-        m = self.maps[req["map"]]
-        T = np.asarray(req["T_map_cam"])
-        p = m.sim.to_world(T[:3, 3])
-        beams = []
-        for k in range(-2, 3):
-            b_map = math.degrees(math.atan2(T[1, 2], T[0, 2])) + 10 * k
-            b = math.radians(b_map + m.sim.yaw_deg)
+    def analyse(self, req: dict[str, Any], files: dict[str, str]) -> dict[str, Any]:
+        """One frame analysed in its level camera frame (api.md §7), at the true scale: its truth
+        pose is that of the frame whose image file it sends."""
+        errors = VALIDATOR.errors("AnalyseRequest", req)
+        if errors:
+            raise FakeError(400, "invalid_request", errors[0])
+        self.analysed.append(req)
+        stem = Path(files[req["image"]]).stem
+        T = next(T for n, T in self.cfg.truth.items() if Path(n).stem == stem)
+        p, heading = T[:3, 3], math.atan2(T[1, 2], T[0, 2])
+        L = np.eye(4)
+        L[:3, :3] = Sim(yaw_deg=math.degrees(heading)).R.T @ T[:3, :3]
+        beams: list[dict[str, Any]] = []
+        for bearing in range(-20, 21, 10):
+            b = math.radians(bearing) + heading
             d = np.array([math.cos(b), math.sin(b)])
             hits = []
             for axis, edge in ((0, 0.0), (0, 7.0), (1, 0.0), (1, 3.0), (0, 4.0)):
@@ -447,34 +433,33 @@ class Fake:
                     door = axis == 0 and edge == 4.0 and DOOR_Y[0] <= y <= DOOR_Y[1]
                     if t > 1e-6 and not door:
                         hits.append(t)
-            beams.append({"bearing_deg": b_map, "range_m": min(hits) / m.sim.s,
-                          "kind": "obstacle"})
-        beams.append({"bearing_deg": 0.0, "range_m": None, "kind": "unseen"})
-        out = {**body, "frame": "map", "range_scan": beams}
+            beams.append({"bearing_deg": bearing, "range_m": min(hits), "kind": "obstacle"})
+        beams.append({"bearing_deg": 90.0, "range_m": None, "kind": "unseen"})
+        out = {"schema": "oms/4.0", "T_level_cam": L.tolist(), "scale_source": "monocular",
+               "scale_sigma_rel": 0.1, "range_scan": beams}
         if req.get("labels"):
-            self.analysed_labels.append(list(req["labels"]))
-            out.update(self.label_matches(m, T, req["labels"]))
+            out.update(self.label_matches(T, L, req["labels"]))
         return out
 
-    def label_matches(self, m: Any, T: np.ndarray, labels: list[str]) -> dict[str, Any]:
+    def label_matches(self, T: np.ndarray, L: np.ndarray, labels: list[str]) -> dict[str, Any]:
         """api.md §7 Matches: per client label, the detection of the truth object of that label
-        (its map centre, and its centre in the camera through T), or null."""
+        (its centre in the level camera frame, and in the camera's), or null."""
         rule = LabelRule()
         truth = {"DiningTable": [2.0, 2.5, 0.4], "Mug": [2.0, 2.5, 0.85], "Bowl": [2.3, 2.5, 0.83],
                  "Apple": [2.3, 2.5, 0.86], "Sofa": [6.0, 2.5, 0.4], "Chair": [5.0, 0.5, 0.4]}
-        objects, matches = [], []
+        objects: list[dict[str, Any]] = []
+        matches: list[dict[str, Any]] = []
         for k, label in enumerate(labels):
             w = next((np.array(c, dtype=float) for n, c in truth.items()
                       if rule.canon(n) == rule.canon(label)), None)
-            if w is None or label in self.cfg.label_none:
+            if w is None:
                 matches.append({"label": label, "object_id": None, "score": None})
                 continue
-            c = m.sim.to_map(w + [self.cfg.label_offset.get(label, 0.0), 0, 0])
-            cam_c = m.sim.to_map(w + [self.cfg.label_offset.get("cam:" + label, 0.0), 0, 0])
-            cam = (np.linalg.inv(T) @ np.append(cam_c, 1.0))[:3]
+            cam = T[:3, :3].T @ (w - T[:3, 3])
             objects.append({
                 "id": 1_000_000 + k, "label": label, "detected_as": [label], "score": 0.8,
-                "centre_m": c.tolist(), "size_m": [0.1, 0.1, 0.1], "yaw_deg": 0.0,
+                "centre_m": (L[:3, :3] @ cam).tolist(), "size_m": [0.1, 0.1, 0.1],
+                "yaw_deg": 0.0,
                 "sigma_centre_m": 0.02, "extent_seen": {"x": "full", "y": "full", "z": "full"},
                 "mean_rgb": [1, 2, 3], "color": [1, 2, 3], "bbox_px": [1, 2, 30, 40],
                 "centre_cam_m": cam.tolist()})
@@ -507,7 +492,8 @@ class Fake:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def body(self) -> tuple[dict[str, Any], dict[str, bytes]]:
+            def body(self) -> tuple[dict[str, Any], dict[str, str]]:
+                """The JSON body, and the file name of each part."""
                 n = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(n)
                 ctype = self.headers.get("Content-Type", "")
@@ -515,15 +501,14 @@ class Fake:
                     return (json.loads(raw) if raw else {}), {}
                 msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
                     b"Content-Type: " + ctype.encode() + b"\r\n\r\n" + raw)
-                parts: dict[str, bytes] = {}
+                parts: dict[str, str] = {}
                 req: dict[str, Any] = {}
                 for part in msg.iter_parts():
                     pname = part.get_param("name", header="content-disposition")
-                    data = part.get_payload(decode=True)
                     if pname == "request":
-                        req = json.loads(data)
+                        req = json.loads(part.get_content())
                     else:
-                        parts[str(pname)] = data
+                        parts[str(pname)] = str(part.get_filename())
                 return req, parts
 
             def handle_any(self, method: str) -> None:
@@ -539,7 +524,7 @@ class Fake:
                     status, body = fake.route(method, path, q, self)
                     self.send(status, body)
                 except FakeError as e:
-                    self.send(e.status, {"schema": "oms/3.0", "error": {
+                    self.send(e.status, {"schema": "oms/4.0", "error": {
                         "code": e.code, "message": e.message, "retryable": e.retryable,
                         "details": {}}})
 
@@ -568,15 +553,15 @@ class Fake:
             with self.lock:
                 jobs = sorted(self.jobs.values(), key=lambda j: -j.created)
                 limit = int(q.get("limit", ["50"])[0])
-                return 200, {"schema": "oms/3.0", "jobs": [self.job_entry(j)
+                return 200, {"schema": "oms/4.0", "jobs": [self.job_entry(j)
                                                              for j in jobs[:limit]],
                              "truncated": len(jobs) > limit}
         if path == "/api/frames/analyse":
-            req, _ = h.body()
+            req, files = h.body()
             with self.lock:
                 if req.get("map") not in self.maps:
                     raise FakeError(404, "map_not_found", "no map")
-                return 200, self.analyse(req)
+                return 200, self.analyse(req, files)
         if parts[:2] == ["api", "jobs"]:
             with self.lock:
                 job = self.jobs.get(parts[2])
@@ -619,49 +604,39 @@ class Fake:
             if tail == "objects":
                 return 200, self.objects(name)
             if tail == "birdseye":
-                        return 200, {"schema": "oms/3.0", "map": name, "updated_at": m.updated_at,
-                             **BIRDSEYE, **self.scale(name)}
+                        return 200, {"schema": "oms/4.0", "map": name, "updated_at": m.updated_at,
+                             **BIRDSEYE, **self.scale()}
         if tail == "locate":
             req, _ = h.body()
             with self.lock:
                 return 200, self.locate(name, req)
         raise FakeError(404, "invalid_request", f"no route {method} {path}")
 
-    def update(self, name: str, req: dict[str, Any], files: dict[str, bytes],
+    def update(self, name: str, req: dict[str, Any], files: dict[str, str],
                dry: bool) -> tuple[int, Any]:
-        for f in req["frames"]:
-            if f["image"] not in files:
-                raise FakeError(400, "invalid_request", f"no part {f['image']}")
-        metric = req["frames"][0].get("prior", {}).get("trust") in ("metric", "drifting")
+        errors = VALIDATOR.errors("UpdateRequest", req) + [
+            f"no part {f['image']}" for f in req["frames"] if f["image"] not in files]
+        if errors:
+            raise FakeError(400, "invalid_request", errors[0])
         with self.lock:
-            sim = self.maps[name].sim if name in self.maps else (
-                self.cfg.metric_sim if metric else self.cfg.none_sim)
-            if name not in self.maps:
-                self.pending_sim[name] = sim
             inputs = []
             for f in req["frames"]:
                 n = f["name"]
+                row = {"name": n, "camera_id": f["camera_id"], "detail": None}
                 if n in self.cfg.reject:
-                    inputs.append({"name": n, "status": "rejected", "reason": self.cfg.reject[n],
-                                   "inliers": 3, "T_map_cam": None, "sigma_pos_m": None,
-                                   "sigma_rot_deg": None, "prior_residual_m": None,
-                                   "prior_residual_deg": None, "detail": None,
-                                   "camera_id": f["camera_id"]})
+                    inputs.append({**row, "status": "rejected", "reason": self.cfg.reject[n],
+                                   "T_map_cam": None, "sigma_pos_m": None,
+                                   "sigma_rot_deg": None})
                     if self.cfg.reject[n] == "too_close":
                         inputs[-1].update(min_distance_m=0.3, scene_distance_m=0.2)
                     continue
-                inputs.append({"name": n, "status": "registered", "reason": None,
-                               "inliers": 200,
-                               "T_map_cam": sim.pose_to_map(self.cfg.truth[n]).tolist(),
-                               "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5,
-                               "prior_residual_m": 0.01 if metric else None,
-                               "prior_residual_deg": 0.1 if metric else None, "detail": None,
-                               "camera_id": f["camera_id"]})
+                inputs.append({**row, "status": "registered", "reason": None,
+                               "T_map_cam": self.cfg.sim.pose_to_map(self.cfg.truth[n]).tolist(),
+                               "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5})
             if dry:
                 job = Job("dry", name, [], inputs, 0.0, False)
-                return 200, {"schema": "oms/3.0", "map": name, "updated_at": self.maps[name].updated_at if name in self.maps else None,
-                             "frames": [{"name": i["name"], "features": 500,
-                                         "map_inliers": None, "neighbour_inliers": [],
+                return 200, {"schema": "oms/4.0", "map": name, "updated_at": self.maps[name].updated_at if name in self.maps else None,
+                             "frames": [{"name": i["name"],
                                          "plain": False, "too_close": False,
                                          "predicted_status": "registered" if i["status"] !=
                                          "rejected" else "rejected",
@@ -671,13 +646,10 @@ class Fake:
                                         for i in inputs],
                              "quality": self.quality(job),
                              "predicted_s": {"registration": 0.07, "fusion": 0.12}, "labels": [],
-                             "scale_source": "priors", "scale_sigma_rel": 0.01}
+                             **self.scale()}
             self.accept_ifs.append(req.get("accept_if"))
-            self.priors.extend(f.get("prior") for f in req["frames"])
             self.heights.extend(f["height_above_floor_m"] for f in req["frames"]
                                 if "height_above_floor_m" in f)
-            self.depths.extend(f["depth"] for f in req["frames"]
-                               if "depth" in f and f["depth"] in files)
             if name in self.maps:
                 self.maps[name].cameras.update(req.get("cameras", {}))
             job = Job(uuid.uuid4().hex[:8], name, [f["name"] for f in req["frames"]], inputs,

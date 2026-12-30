@@ -71,24 +71,23 @@ class Registry:
                 adapter.close()
 
     def status(self) -> str:
-        return "ready" if all(st.loaded for st in self.state.values()) else "error"
+        """``degraded``: an adapter that runs a process of its own has none that is loaded."""
+        if not all(st.loaded for st in self.state.values()):
+            return "error"
+        return "ready" if all(getattr(a, "running", True) for a in self.adapters.values()) \
+            else "degraded"
 
 
 def build_registry() -> Registry:
-    """The adapters, one per route; the multi-view one with the external engine of
-    ``OH_MY_SLAM_NONE_ENGINE`` or the default one (it answers with MapAnything when that is not
-    installed), else MapAnything alone; both load on demand."""
-    from oh_my_slam.core import multiview_engines
-
-    reg = Registry()
-    engine = multiview_engines.preferred()
+    """The adapters, one per route."""
     from oh_my_slam.server.models.geometry_moge import MoGeGeometry
     from oh_my_slam.server.models.gravity_geocalib import GeoCalibGravity
-    from oh_my_slam.server.models.multiview_external import ExternalMultiview
+    from oh_my_slam.server.models.multiview_loopmap import LoopMapMultiview
     from oh_my_slam.server.models.seg_yoloe import YoloeSegmenter
 
+    reg = Registry()
     reg.add(MoGeGeometry())
     reg.add(GeoCalibGravity())
     reg.add(YoloeSegmenter())
-    reg.add(ExternalMultiview(engine))
+    reg.add(LoopMapMultiview())
     return reg

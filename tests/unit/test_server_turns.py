@@ -1,5 +1,5 @@
-"""Interactive requests before an external engine's call (``server.turns``): when its process is
-suspended, the bounds of that, and that a suspended one ends with everything that ends a call."""
+"""Interactive requests before a LoopMap call (``server.turns``): when its process is suspended,
+the bounds of that, and that a suspended one ends with the server."""
 
 from __future__ import annotations
 
@@ -9,12 +9,10 @@ import subprocess
 import sys
 import textwrap
 import time
-from pathlib import Path
 
 import pytest
 
 from oh_my_slam.server import turns as tn
-from oh_my_slam.server.runners import launch
 
 
 class _Proc:
@@ -62,10 +60,14 @@ def test_a_request_suspends_the_process_until_shortly_after_its_answer(clock: _C
     assert proc.stopped  # a next request may follow
     clock.now += tn.LINGER_S
     assert t.step() == pytest.approx(1.0 + 1.5 * tn.LINGER_S)
-    assert proc.sent == [signal.SIGSTOP, signal.SIGCONT] and t.pauses == 1
+    assert proc.sent == [signal.SIGSTOP, signal.SIGCONT]
     t.end()
     with t.interactive():
-        assert t.step() == t.paused_s and len(proc.sent) == 2  # reaped: never signalled again
+        assert t.step() == t.paused_s and len(proc.sent) == 2  # no call: never signalled
+        t.start(proc, 60.0)  # type: ignore[arg-type]
+        assert proc.stopped
+        t.end()
+        assert not proc.stopped  # it runs again for the next call
 
 
 @pytest.mark.parametrize("gap", [0.0, 0.3])
@@ -93,7 +95,7 @@ def test_continuous_requests_leave_the_process_its_share(clock: _Clock, gap: flo
     assert longest <= tn.PAUSE_MAX_S + 2 * dt
     assert t.paused_s <= 30.0 + 2 * dt
     if gap == 0.0:
-        assert t.paused_s >= 24.0 and t.pauses > 1
+        assert t.paused_s >= 24.0 and proc.sent.count(signal.SIGSTOP) > 1
 
 
 def test_a_call_that_starts_beside_a_request_waits_for_it(clock: _Clock) -> None:
@@ -103,23 +105,17 @@ def test_a_call_that_starts_beside_a_request_waits_for_it(clock: _Clock) -> None
         assert proc.stopped
 
 
-def test_no_suspended_process_outlives_a_server_that_crashes(tmp_path: Path) -> None:
-    """The server's SIGKILL while the engine's process is suspended: its process group (its own)
-    is orphaned, so the system continues it, and it ends (also where SIGHUP is ignored, as under
-    nohup: ``launch.watch_parent``)."""
-    child = textwrap.dedent(f"""
-        import os, sys, threading, time
-        sys.path.insert(0, {str(Path(launch.__file__).parents[3])!r})
-        from oh_my_slam.server.runners import launch
-        threading.Thread(target=launch.watch_parent, args=(os.getppid(),), daemon=True).start()
-        print("up", flush=True)
-        time.sleep(60)""")
+def test_no_suspended_process_outlives_a_server_that_crashes() -> None:
+    """The server's SIGKILL while LoopMap's process is suspended: its process group (its own) is
+    orphaned, so the system continues it, and it ends with its input (also where SIGHUP is
+    ignored, as under nohup)."""
+    child = "import sys; print('up', flush=True); sys.stdin.read()"
     server = textwrap.dedent(f"""
         import signal, subprocess, sys, time
         from oh_my_slam.server.turns import Turns
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
-        p = subprocess.Popen([sys.executable, "-c", {child!r}], stdout=subprocess.PIPE,
-                             process_group=0)
+        p = subprocess.Popen([sys.executable, "-c", {child!r}], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, process_group=0)
         p.stdout.readline()
         t = Turns()
         t.start(p, 60.0)

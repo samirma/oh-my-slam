@@ -7,14 +7,15 @@ import json
 from typing import Any
 
 from oh_my_slam.service.errors import ERRORS
-from oh_my_slam.service.routes import ENDPOINTS, Param
-from oh_my_slam.service.schema import SCHEMA_VERSION, defs, document
+from oh_my_slam.service.routes import ENDPOINTS, GROUPS, UPLOAD_CAP_BYTES, Param
+from oh_my_slam.service.schema import defs, document
 
 UPLOAD_NOTE = ("multipart/form-data: the part named `request` holds the JSON body; every other "
                "part is a file, referenced from the JSON by its part name (an `image`, `depth` "
                "or `ignore_mask` field). A part no such field names is `invalid_request` with "
                "`details.field` its name (the first one in multipart order). Parts are keyed by "
-               "their multipart `name`; a `filename` is optional and need not equal it.")
+               "their multipart `name`; a `filename` is optional and need not equal it. A body is at "
+               f"most {UPLOAD_CAP_BYTES >> 20} MiB (`payload_too_large`).")
 
 
 def _ref(name: str) -> dict[str, str]:
@@ -54,16 +55,17 @@ def build(version: str) -> dict[str, Any]:
                               "parameters": [_param(p) for p in e.params], "responses": {}}
         if e.request and e.json_body:
             op["requestBody"] = {"required": True, "content": {
-                "application/json": {"schema": _ref(e.request)}}}
+                "application/json": {"schema": _ref(e.request), "example": e.example}}}
         elif e.request:  # a body that carries images: multipart
             op["description"] = UPLOAD_NOTE
             op["requestBody"] = {"required": True, "content": {"multipart/form-data": {
                 "schema": {"type": "object", "required": ["request"],
                            "properties": {"request": _ref(e.request)},
                            "additionalProperties": {"type": "string", "format": "binary"}},
+                "example": {"request": e.example},
                 "encoding": {"request": {"contentType": "application/json"}}}}}
         for status, body in e.responses.items():
-            resp: dict[str, Any] = {"description": e.summary}
+            resp: dict[str, Any] = {"description": e.answers.get(status, e.summary)}
             if body is not None:
                 resp["content"] = {"application/json": {"schema": _ref(body)}}
             elif e.media is not None:
@@ -77,16 +79,19 @@ def build(version: str) -> dict[str, Any]:
         for status in sorted({ERRORS[c][0] for c in (*e.errors, "internal")}):
             codes = [c for c in (*e.errors, "internal") if ERRORS[c][0] == status]
             op["responses"][str(status)] = {
-                "description": "Error: " + ", ".join(codes),
+                "description": "Error: " + ", ".join(
+                    c + (" (retryable)" if ERRORS[c][1] else "") for c in codes),
                 "content": {"application/json": {"schema": _ref("ErrorBody")}}}
         paths.setdefault(e.path, {})[e.method.lower()] = op
     return {
         "openapi": "3.1.0",
         "info": {"title": "oh-my-slam", "version": version,
-                 "description": f"Schema {SCHEMA_VERSION}. {document()['description']} Every "
+                 "description": f"{document()['description']} Every "
                  "response carries per-stage timings in a Server-Timing header. A GET endpoint also "
-                 "answers HEAD: the same status and headers, no body."},
+                 "answers HEAD: the same status and headers, no body. An operation is served when one "
+                 "of its tags is in Health.capabilities, or is base."},
         "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+        "tags": [{"name": k, "description": v} for k, v in GROUPS.items()],
         "paths": paths,
         "components": {"schemas": _components()},
     }

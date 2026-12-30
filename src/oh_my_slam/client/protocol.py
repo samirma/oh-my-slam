@@ -17,29 +17,26 @@ ROUTE_GEOMETRY = "/v1/geometry"
 ROUTE_GRAVITY = "/v1/gravity"
 ROUTE_SEGMENT = "/v1/segment"
 ROUTE_MULTIVIEW = "/v1/multiview"
-# a request's priority (inference.md, single worker): the device queue serves ``interactive``
+# a request's priority (inference.md, Health: the lanes): the device queue serves ``interactive``
 # requests (locate, dry runs, frame analysis) before the others (a job's fusion)
 PRIORITY_HEADER = "x-oms-priority"
 INTERACTIVE = "interactive"
 # ``ErrorBody.error`` (HTTP 500) of a request the device ran out of memory for: a smaller one may
 # fit
 OUT_OF_MEMORY = "out_of_memory"
-# ``ErrorBody.error`` (HTTP 500) of a multi-view request whose external engine is missing or gave
-# no answer (``core.multiview_engines``): MapAnything can answer it
-MULTIVIEW_ENGINE = "multiview_engine"
-MAPANYTHING = "mapanything"  # ``MultiviewRequest.engine`` of the built-in engine
-CANCEL_FILE = "cancel"  # in a multi-view request's ``out_dir``: ends its external engine's call
+CANCEL_FILE = "cancel"  # in a multi-view request's ``out_dir``: ends its call
+MULTIVIEW_MAX_IMAGES = 32  # of one multi-view request
 
-# ``degraded``: the models are loaded, but the last job ran out of device memory or the memory
-# still in use after it is near the cap (``Health.memory``); requests are accepted and may fail
-# until a restart frees the memory.
+# ``degraded``: the last job ran out of device memory, the memory still in use after it is near the
+# cap (``Health.memory``), or a model's own process loads again. Requests are accepted, and may
+# fail or wait.
 ServerStatus = Literal["loading", "ready", "degraded", "error", "stopping"]
 
 # Long side at which the server reads a request's image (``core.images.load_rgb``): the request's
-# ``max_side`` for geometry and detection, these for gravity and multi-view (the server's model
-# adapters). The client sends images already at that size (``client.images``).
+# ``max_side`` for geometry and detection, this for gravity (the server's model adapter).
+# The client sends images already at that size (``client.images``), but for multi-view: LoopMap's
+# process resizes the original itself.
 GRAVITY_SIDE = 640
-MULTIVIEW_SIDE = 1024
 
 
 class ModelStatus(BaseModel):
@@ -77,10 +74,11 @@ class Health(BaseModel):
         """The models that failed to load, as ``name: error`` joined by ``; `` (empty if none)."""
         return "; ".join(f"{m.name}: {m.error}" for m in self.models.values() if m.error)
 
-    def memory_note(self) -> str:
-        """Why the server is ``degraded``: the device memory in use against the cap, and the last
-        out-of-memory error ("no detail" if neither is known)."""
-        notes = [] if self.memory is None else [
+    def why_degraded(self) -> str:
+        """Why the server is ``degraded``: the models not loaded, the device memory in use
+        against the cap, and the last out-of-memory error ("no detail" if none is known)."""
+        notes = [f"{m.name} is not loaded" for m in self.models.values() if not m.loaded]
+        notes += [] if self.memory is None else [
             f"{self.memory.allocated_gib:.2f} of {self.memory.limit_gib:.2f} GiB in use"]
         notes += [] if self.last_oom is None else [f"last error: {self.last_oom}"]
         return "; ".join(notes) or "no detail"
@@ -100,7 +98,6 @@ class GeometryRequest(BaseModel):
     max_side: int = 1024
     fov_x_deg: float | None = None
     num_tokens: int = 2500
-    want_descriptor: bool = True
 
 
 class PixelIntrinsics(BaseModel):
@@ -119,7 +116,6 @@ class GeometryResponse(BaseModel):
     fov_x_deg: float
     depth_path: str  # float32 (H, W), metres, 0 where invalid
     mask_path: str  # uint8 (H, W), 1 = valid
-    descriptor: list[float] | None = None  # L2-normalised global image descriptor
     timings: Timings = Field(default_factory=Timings)
 
 
@@ -173,43 +169,34 @@ class SegmentResponse(BaseModel):
     timings: Timings = Field(default_factory=Timings)
 
 
-# --- multi-view (MapAnything, or an external engine: ``core.multiview_engines``) ------------------
+# --- multi-view (LoopMap) ------------------------------------------------------------------------
 
 
 class MultiviewRequest(BaseModel):
-    # an external engine uses no ``poses`` and no ``resolution``, needs every view's intrinsics
-    # (its depth's grid takes them) and gives poses and depth in one unknown unit of the call
-    engine: str = MAPANYTHING
-    image_paths: list[str]
-    out_dir: str
-    intrinsics: list[list[list[float]] | None] | None = None  # per view 3x3, full-res pixels
-    poses: list[list[list[float]] | None] | None = None  # per view 4x4 cam-to-world (OpenCV)
-    poses_metric: bool = True
-    resolution: int = 518
-    want_depth: bool = True
+    image_paths: list[str] = Field(min_length=1, max_length=MULTIVIEW_MAX_IMAGES)
+    out_dir: str  # one of its own for each call
 
 
 def cancel_requested(req: MultiviewRequest) -> bool:
-    """Whether the caller of an external engine wants no answer any more (``CANCEL_FILE``)."""
-    return req.engine != MAPANYTHING and (Path(req.out_dir) / CANCEL_FILE).exists()
+    """Whether the caller wants no answer any more (``CANCEL_FILE``)."""
+    return (Path(req.out_dir) / CANCEL_FILE).exists()
 
 
 class MultiviewView(BaseModel):
-    pose: list[list[float]]  # 4x4 cam-to-world (OpenCV axes), metres
-    intrinsics: list[list[float]]  # 3x3 on the processed grid
-    width: int
-    height: int
-    depth_path: str | None = None  # float32 (H, W) z-depth on the processed grid
-    conf_path: str | None = None
-    # the engine's own estimate of the horizontal focal length, in pixels of the image file sent
-    # (``InferenceClient.multiview``: of the original one); None when it estimates none
-    fx_px: float | None = None
+    pose_before: list[list[float]]  # ``pose`` as the pass before the last gave it
+    pose: list[list[float]]  # 4x4 cam-to-world (OpenCV axes)
+    fx_px: float  # the horizontal focal length LoopMap found, in pixels of the grid
+    depth_path: str  # float32 (height, width) z-depth, positive everywhere
 
 
 class MultiviewResponse(BaseModel):
+    """The images in the order asked. The poses of a pass are relative to the first image; its unit
+    is unknown and its own: that of ``pose_before`` is not that of ``pose`` and the depth. The
+    grid is one for all images: each is resized to it whole, whatever its own shape."""
+
+    width: int
+    height: int
     views: list[MultiviewView]
-    metric_scale: float = 1.0
-    engine: str = MAPANYTHING  # the one that answered
     timings: Timings = Field(default_factory=Timings)
 
 

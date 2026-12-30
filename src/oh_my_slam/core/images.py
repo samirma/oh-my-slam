@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -187,28 +188,34 @@ def filled(rgb: NDArray[np.uint8], ignore: NDArray[np.bool_] | None) -> NDArray[
     return np.asarray(out, np.uint8)
 
 
-def masked_view(corners_cam: NDArray[Any], K: Intrinsics, ignore: NDArray[np.bool_] | None
-                ) -> bool:
-    """Whether a view is no view of an object (map.md §2, §5 "Ignored pixels"; every engine):
-    the object's box, its corners in the camera frame (``corners_cam``, N x 3) projected with
-    ``K`` (the corners in front of the camera; their bounding rectangle clipped to the image),
-    lies on the view's ignored pixels (``ignore``, any grid of the image) by more than
+def masked_views(corners: NDArray[Any], views: Sequence[tuple[NDArray[Any], Intrinsics,
+                 NDArray[np.bool_] | None]]) -> NDArray[np.bool_]:
+    """Which ``views`` (each a camera's pose, ``K`` and ignored pixels, any grid of the image) are
+    no view of an object (map.md §2, §5 "Ignored pixels"): the object's box, its ``corners`` (map
+    frame, N x 3) projected there (the corners in front of the camera; their bounding rectangle
+    clipped to the image), lies on the view's ignored pixels by more than
     ``IGNORED_DETECTION_MAX_SHARE``, the share of the dropped-detection rule. Such a view enters
     no view count, vote denominator or extent evidence."""
     from oh_my_slam.core.constants import IGNORED_DETECTION_MAX_SHARE
 
-    if ignore is None or not ignore.any():
-        return False
-    c = np.asarray(corners_cam, np.float64).reshape(-1, 3)
-    c = c[c[:, 2] > 1e-6]
-    if not len(c):
-        return False
-    u, v = K.fx * c[:, 0] / c[:, 2] + K.cx, K.fy * c[:, 1] / c[:, 2] + K.cy
-    h, w = ignore.shape[:2]
-    sx, sy = w / K.width, h / K.height
-    x0, x1 = (int(np.clip(math.floor(float(u.min()) * sx), 0, w)),
-              int(np.clip(math.ceil(float(u.max()) * sx), 0, w)))
-    y0, y1 = (int(np.clip(math.floor(float(v.min()) * sy), 0, h)),
-              int(np.clip(math.ceil(float(v.max()) * sy), 0, h)))
-    area = ignore[y0:y1, x0:x1]
-    return bool(area.size) and float(area.mean()) > IGNORED_DETECTION_MAX_SHARE
+    out = np.zeros(len(views), bool)
+    some = [(i, T, K, ign) for i, (T, K, ign) in enumerate(views) if ign is not None]
+    if not some:
+        return out
+    T = np.array([x[1] for x in some])
+    c = (corners[None] - T[:, None, :3, 3]) @ T[:, :3, :3]
+    front = c[..., 2] > 1e-6
+    z = np.where(front, c[..., 2], 1.0)
+    lens = np.array([[[K.fx, K.fy], [K.cx, K.cy], [K.width, K.height]] for _, _, K, _ in some])
+    size = np.array([ign.shape[1::-1] for *_, ign in some])
+    uv = lens[:, None, 0] * c[..., :2] / z[..., None] + lens[:, None, 1]
+    scale = size / lens[:, 2]
+    lo = np.where(front[..., None], uv, np.inf).min(1) * scale
+    hi = np.where(front[..., None], uv, -np.inf).max(1) * scale
+    lo, hi = np.clip(np.floor(lo), 0, size), np.clip(np.ceil(hi), 0, size)
+    for k in np.flatnonzero((hi > lo).all(1)):  # the rectangle holds pixels of the image
+        (x0, y0), (x1, y1) = lo[k].astype(int), hi[k].astype(int)
+        i, *_, ign = some[k]
+        box = ign[y0:y1, x0:x1]
+        out[i] = np.count_nonzero(box) / box.size > IGNORED_DETECTION_MAX_SHARE
+    return out

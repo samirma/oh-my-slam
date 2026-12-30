@@ -30,10 +30,12 @@ from tests.fakes.service import (
     FakeBackend,
     FakeInference,
     multipart,
-    placed_at_priors,
+    placed_at_truth,
     pose,
     sparse,
 )
+
+pytestmark = pytest.mark.usefixtures("noise_pictures")
 
 ROOT = Path(__file__).resolve().parents[2]
 UI = ROOT / "src" / "oh_my_slam" / "service" / "ui"
@@ -71,8 +73,7 @@ class Console:
         for i in range(start, start + n):
             T = [pose(0, 0, 0), pose(20, 0.3, 0.1), pose(40, 0.6, 0.3), pose(60, 0.8, 0.6)][i % 4]
             files[f"img{i}"] = self.backend.add(sparse(i), T)
-            frames.append({"name": f"f{i}", "image": f"img{i}", "camera_id": "cam",
-                           "prior": {"trust": "metric", "T_map_cam": T.tolist()}})
+            frames.append({"name": f"f{i}", "image": f"img{i}", "camera_id": "cam"})
         data, ctype = multipart({"cameras": {"cam": CAMERA}, "frames": frames}, files)
         r = self.http.post(f"/api/maps/{name}/updates", content=data,
                            headers={"content-type": ctype})
@@ -91,10 +92,10 @@ class Console:
 
 @pytest.fixture
 def ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Console]:
-    placed_at_priors(monkeypatch)
     store = Store(tmp_path / "data")
     store.create()
     backend = FakeBackend()
+    placed_at_truth(monkeypatch, backend)
     timings = Timings()
     jobs = Jobs(store.jobs, Updater(store, backend, timings),
                 timings.predict_update)
@@ -102,7 +103,7 @@ def ui(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Console]:
     derived = Derived(store, backend.read)
     derived.start()
     service = Service(store, jobs, FakeInference(), backend.require_inference, timings=timings,
-                      version="test", derived=derived)
+                      version="test", backend=backend, derived=derived)
     with TestClient(create_app(service)) as http:
         yield Console(http, backend, service)
     jobs.stop(timeout=10)
@@ -403,7 +404,7 @@ def _enum(node: Any) -> list[str]:
     return [v for alt in node.get("oneOf", []) for v in _enum(alt)]
 
 
-def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
+def test_the_texts_have_an_entry_for_each_value_the_schema_lists_and_no_other() -> None:
     texts = json.loads(_text(UI / "texts.json"))
     d = schema.defs()
     want = {
@@ -412,9 +413,7 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
         "reason": _enum(d["RejectReason"]),
         "detail": _enum(d["InputStatus"]["properties"]["detail"]),
         "failed_checks": _enum(d["Quality"]["properties"]["failed_checks"]["items"]),
-        "prior_gravity_state": _enum(d["PriorGravity"]["properties"]["state"]),
-        "body_link_state": _enum(d["BodyLink"]["properties"]["state"]),
-        "body_link_reason": _enum(d["BodyLink"]["properties"]["reason"]),
+        "locate_reason": _enum(d["LocateResult"]["properties"]["reason"]),
         "object_state": _enum(d["MapObject"]["properties"]["state"]),
         "predicted": _enum(d["DryRunFrame"]["properties"]["predicted_status"]),
         "predicted_reason": _enum(d["RejectReason"]),
@@ -422,15 +421,8 @@ def test_the_texts_have_an_entry_for_every_value_the_schema_lists() -> None:
     }
     for field, values in want.items():
         assert values, field
-        missing = set(values) - set(texts[field])
-        assert not missing, f"texts.json {field} lacks {sorted(missing)}"
+        assert set(texts[field]) == set(values), field
         assert all(isinstance(v, str) and v for v in texts[field].values())
-
-
-def test_a_rotation_failure_speaks_of_the_committed_rotations() -> None:
-    """map.md §4 "Rotation consistency": the check runs on updates without priors only."""
-    said = json.loads(_text(UI / "texts.json"))["failed_checks"]["rotation_inconsistent"]
-    assert "committed rotations" in said and "prior" not in said
 
 
 def test_o11_is_claimed_and_the_operator_reads_are_described(ui: Console) -> None:
@@ -476,7 +468,7 @@ def test_the_console_logic_passes_node_s_test_runner() -> None:
 
 
 def test_the_limits_the_form_applies_are_the_service_s() -> None:
-    from oh_my_slam.service.app import ROTATION_TOLERANCE, UPLOAD_CAP_BYTES
+    from oh_my_slam.service.routes import UPLOAD_CAP_BYTES
     from oh_my_slam.service.store import NAME
 
     text = _text(UI / "js" / "compose.mjs")
@@ -484,8 +476,6 @@ def test_the_limits_the_form_applies_are_the_service_s() -> None:
     assert cap and np.prod([int(n) for n in cap.group(1).split("*")]) == UPLOAD_CAP_BYTES
     name = re.search(r"MAP_NAME = /(.+)/;", text)
     assert name and name.group(1).strip("^$") == NAME.pattern.strip("^$")
-    near = re.search(r"const near = .* <= ([\de.-]+);", text)
-    assert near and float(near.group(1)) == ROTATION_TOLERANCE
 
 
 def test_every_text_the_writes_use_exists_and_none_is_unused() -> None:
@@ -504,12 +494,9 @@ def test_every_text_the_writes_use_exists_and_none_is_unused() -> None:
 
 @pytest.mark.skipif(not NODE, reason=NO_NODE)
 def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
-    """The console's own multipart body, a new camera, a height, priors and labels, commits a map;
+    """The console's own multipart body, a new camera, a height and labels, commits a map;
     a second request naming that camera without its values adds to it."""
     src = (UI / "js").as_uri()
-    prior = {"trust": "drifting", "T_map_cam": pose(0, 0, 0).tolist(), "sigma_pos_m": 0.1,
-             "sigma_rot_deg": 2.0}
-    later = {"trust": "metric", "T_map_cam": pose(20, 0.8, 0).tolist()}
     script = f"""
       import {{ cameraGroups, proposeCamera }} from '{src}/images.mjs';
       import {{ chooseCameras, updateRequest }} from '{src}/compose.mjs';
@@ -520,14 +507,15 @@ def test_the_request_the_form_builds_is_valid_and_accepted(ui: Console) -> None:
       const id = first.ids.get(groups[0].key);
       const again = choose(first.cameras);
       console.log(JSON.stringify([
-        updateRequest([{{ name: 'a', cameraId: id, prior: {json.dumps(prior)} }},
-          {{ name: 'b', cameraId: id, prior: null }}],
+        updateRequest([{{ name: 'a', cameraId: id }}, {{ name: 'b', cameraId: id }}],
           {{ cameras: first.cameras, labels: ['mug'], height: 1, sigma: 0.05 }}),
-        updateRequest([{{ name: 'c', cameraId: again.ids.get(groups[0].key), prior: {json.dumps(later)} }}],
+        updateRequest([{{ name: 'c', cameraId: again.ids.get(groups[0].key) }}],
           {{ cameras: again.cameras }})]));"""
     r = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True,
                        text=True, timeout=60, check=True)
     first, second = json.loads(r.stdout)
+    (cam,) = first["cameras"].values()
+    ui.backend.focal = cam["fx"] / cam["width"]  # what the images are taken with
     n = 0
     for doc in (first, second):
         assert schema.problems("UpdateRequest", doc) == [], doc
@@ -581,8 +569,6 @@ def test_the_map_list_skips_what_is_not_a_map(ui: Console) -> None:
     (maps / ".scratch").mkdir()  # not a map name
     (maps / "file.txt").write_text("x")  # not a folder
     (maps / "empty").mkdir()  # no map.json
-    (maps / "pending").mkdir()
-    (maps / "pending" / "map.json").write_text("{}")  # nothing committed
     assert ui.get("/api/maps", "Maps") == listed
     assert [m["name"] for m in listed["maps"]] == ["m"]
 
@@ -599,7 +585,7 @@ def test_the_job_list_is_newest_first_without_inputs(ui: Console) -> None:
     e = doc["jobs"][1]
     assert "inputs" not in e and "quality" not in e and "timings_s" not in e
     assert e["frames"] == 2 and e["statuses"] == {"registered": 2, "provisional": 0,
-                                                   "kept_at_prior": 0, "rejected": 0}
+                                                   "rejected": 0}
     assert e["accepted"] is True and e["failed_checks"] == [] and e["error_code"] is None
     assert e["updated_at"] == first["updated_at"] and e["state"] == "committed"
     only = ui.get("/api/jobs?map=m", "Jobs")["jobs"]
@@ -635,7 +621,7 @@ def test_job_entries_of_every_state(tmp_path: Path) -> None:
                  inputs=[{"status": "rejected"}], quality=None,
                  error={"code": "internal", "message": "x", "retryable": False, "details": {}})
     rejected = Job("r", "m", now - 20, state="rejected", ended=now - 15, frames=2,
-                   inputs=[{"status": "kept_at_prior"}, {"status": "rejected"}],
+                   inputs=[{"status": "registered"}, {"status": "rejected"}],
                    quality={"accepted": False, "failed_checks": ["max_rejected_share"]})
     expired = Job("x", "m", now - 2 * JOB_KEEP_S, state="committed",
                   ended=now - 1.5 * JOB_KEEP_S)
@@ -650,6 +636,6 @@ def test_job_entries_of_every_state(tmp_path: Path) -> None:
     assert q["updated_at"] is None and q["failed_checks"] == [] and q["error_code"] is None and q["ended_at"] is None
     assert f["error_code"] == "internal" and f["statuses"]["rejected"] == 1
     assert r["accepted"] is False and r["failed_checks"] == ["max_rejected_share"]
-    assert r["statuses"] == {"registered": 0, "provisional": 0, "kept_at_prior": 1, "rejected": 1}
+    assert r["statuses"] == {"registered": 1, "provisional": 0, "rejected": 1}
     assert "x" in jobs._jobs  # reading deletes nothing
     assert jobs.entries("other", 50) == ([], False)

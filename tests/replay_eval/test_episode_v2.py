@@ -47,8 +47,8 @@ def test_reader_e051_shape(tmp_path: Path) -> None:
         assert f.depth_path is not None and f.depth_path.name == f"{stem}.depth.png"
         assert f.height_m == 0.5 and f.height_sigma_m is None
     close = next(f for f in ep.all_frames() if f.file.startswith("close"))
-    assert close.prior is None and not close.has_pose
-    assert ep.odom_scale["r1"] == pytest.approx(1 / synth.ODOM_SCALE)  # biased priors
+    assert not close.has_pose
+    assert ep.odom_scale["r1"] == pytest.approx(1 / synth.ODOM_SCALE)  # biased odometry
     d = epi.dump_layout(s.root, LAYOUT)
     r = d["runs_v2"][0]
     assert d["layout_version"] == 2 and r["skipped"] == ["_select.json"]
@@ -105,9 +105,9 @@ def test_sidecar_and_jobs_errors(tmp_path: Path) -> None:
     def write(d: Any) -> None:
         side.write_text(json.dumps(d))
 
-    write({**data, "depth": None, "prior": {**data["prior"], "sigma_rot_deg": None}})
+    write({**data, "depth": None, "prior": {**data["prior"], "trust": "none"}})
     f = next(f for f in epi.load_episode(s.root, LAYOUT).all_frames() if f.file == data["image"])
-    assert f.depth_path is None and f.prior["sigma_rot_deg"] is None  # type: ignore[index]
+    assert f.depth_path is None and not f.has_pose  # a recorded pose the robot did not trust
     write({**data, "depth": "gone.depth.png", "name": None})
     ep = epi.load_episode(s.root, LAYOUT)
     f = next(f for f in ep.all_frames() if f.file == data["image"])
@@ -161,7 +161,7 @@ def test_runs_cameras_truth_fallbacks(tmp_path: Path) -> None:
     assert ep.cameras["astra@r2"]["fx"] == 700.0 and ep.sets["r2/frames"].frames[0].camera_id \
         == "astra@r2"
     assert any("differs from an earlier run's" in w for w in ep.warnings)
-    # no truth link and a frame without a prior: identity, with a warning; one prior only:
+    # no truth link and a frame without a recorded pose: identity, with a warning; one only:
     # the start pose comes from the base quat; a start link wins when present
     lay = merge(LAYOUT, {"rotation_body": {"base": ""}})
     ep = epi.load_episode(s.root, lay)
@@ -177,20 +177,18 @@ def test_runs_cameras_truth_fallbacks(tmp_path: Path) -> None:
             d = json.loads(p.read_text())
             p.write_text(json.dumps({**d, "prior": {"trust": "none", "T_map_cam": None}}))
     ep = epi.load_episode(empty / "e052", LAYOUT)
-    assert "r1" not in ep.odom_scale  # no priors to fit: the base pose
-    assert v2.start_from_priors(ep, [], LAYOUT) is None
+    assert "r1" not in ep.odom_scale  # no recorded pose to fit: the base pose
+    assert v2.fit_start([], LAYOUT) is None
     arm_like = epi.load_episode(empty / "e052", merge(LAYOUT, {"mount_fit": ["base"]}))
     assert arm_like.mount_rot_spread_deg is None  # nothing believed to fit a mount from
     frames = list(ep.sets["r1/frames"].frames)
     look = [f for f in frames if f.file.startswith("look")]
     for f in look:  # the look sweep turns in place: too little spread to fit
-        f.prior = {"trust": "metric"}
         f.pose = synth.camera_body("rosmaster_x3_plus", 0, 0, 0)
-    assert v2.start_from_priors(ep, look, LAYOUT) is None
-    for f in frames:  # priors that never moved while the truth did
-        f.prior = {"trust": "metric"}
+    assert v2.fit_start(look, LAYOUT) is None
+    for f in frames:  # recorded poses that never moved while the truth did
         f.pose = np.eye(4)
-    assert v2.start_from_priors(ep, frames, LAYOUT) is None
+    assert v2.fit_start(frames, LAYOUT) is None
     meta = empty / "e052" / "truth.jsonl"
     lines = meta.read_text().splitlines()
     meta.write_text("\n".join([json.dumps({**json.loads(lines[0]), "robot": "x"})] + lines[1:]))
@@ -206,24 +204,31 @@ def test_runs_cameras_truth_fallbacks(tmp_path: Path) -> None:
 def test_v2_replay_end_to_end(tmp_path: Path) -> None:
     root = tmp_path / "eps"
     s = synth_v2.build_v2(root)
+    jobs = run_dir(s) / "oms" / "jobs.json"
+    recorded = json.loads(jobs.read_text())
+    recorded["jobs"][0]["accept_if"]["max_prior_disagreement_deg"] = 5  # no such threshold now
+    jobs.write_text(json.dumps(recorded))
     truth = {s.api[n]: T for n, T in s.truth.items()}
-    cfg = Config(truth=truth, metric_sim=Sim(1.0, 0.0, tuple(s.start[:3, 3])))
+    cfg = Config(truth=truth, sim=Sim(1.0, 0.0, tuple(s.start[:3, 3])))
     with Fake(cfg) as fake:
         out = tmp_path / "r.json"
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
-                                 str(out), "--probe-interval-s", "0.02", "--wait-s", "1",
-                                 "--priors", "metric"]) == 0
+                                 str(out), "--probe-interval-s", "0.02", "--wait-s", "1"]) == 0
         assert fake.accept_ifs == [{"max_gauge_shift_m": 0.05},
                                    {"max_gauge_shift_m": 0.05, "max_rejected_share": 0.5}]
-        assert len(fake.depths) == 8  # every update frame's depth part
-        assert {p["trust"] for p in fake.locate_priors} >= {"metric"}
-        sent = [p for p in fake.priors]
-        assert {p["sigma_pos_m"] for p in sent} == {0.0372}  # the sidecar's sigmas
+        assert fake.heights == [0.5] * 8  # every update frame's recorded camera height
+        # an analysis sends the frame's own depth and height
+        assert fake.analysed and all(
+            "depth" in a and a["camera"]["height_above_floor_m"] == 0.5 for a in fake.analysed)
     res = json.loads(out.read_text())
-    run = res["episodes"]["e051"]["runs"]["metric"]
+    run = res["episodes"]["e051"]["run"]
     assert [j["recorded_s"] for j in run["jobs"]] == [4.958, 6.1]
     assert run["jobs"][0]["recorded_job_id"] == "2dab2e4523d4486a"
     m = run["metrics"]
+    # the look sweep turns in place: the transform is fitted once the second job moved the camera
+    assert run["info"]["alignment"]["updated_at"] == run["jobs"][1]["updated_at"]
+    assert m["scale.error_camera_height"]["value"] == pytest.approx(0.0, abs=1e-9)
+    assert m["contract.schema_valid"]["value"] == 1.0
     assert m["diag.sweep_yaw_error_deg"]["value"] == pytest.approx(0.0, abs=1e-6)
     assert m["diag.sweep_yaw_span_ratio"]["value"] == pytest.approx(1.0)
     sw = run["info"]["sweeps"]
@@ -231,30 +236,35 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
         pytest.approx(75.0)
     with Fake(cfg) as fake:
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
-                                 str(out), "--priors", "none", "--no-depth", "--no-probes",
-                                 "--no-height",
-                                 "--camera", '{"fx": 1, "fy": 1, "cx": 1, "cy": 1, '
+                                 str(out), "--no-probes", "--no-height", "--camera",
+                                 '{"fx": 1, "fy": 1, "cx": 1, "cy": 1, '
                                  '"width": 640, "height": 480}']) == 0
-        assert fake.depths == [] and {p["trust"] for p in fake.priors} == {"none"}
         assert fake.heights == []
+        assert fake.analysed and not any(
+            "height_above_floor_m" in a["camera"] for a in fake.analysed)
 
 
-def test_v2_frame_entry_partial_prior(tmp_path: Path) -> None:
+def test_frame_entry(tmp_path: Path) -> None:
+    """A request states a frame's image, camera and camera height, no pose and no depth image
+    (api.md §3), though the recording has both."""
     from rpl_api import Log
     from rpl_replay import Options, Replayer
 
     s = synth_v2.build_v2(tmp_path)
     ep = epi.load_episode(s.root, LAYOUT)
     f = ep.sets["r1/frames"].frames[0]
-    f.prior = {"trust": "drifting", "sigma_pos_m": None}
+    assert f.has_pose and f.depth_path is not None
 
     class Stub:
         log = Log()
 
-    r = Replayer(Stub(), ep, "metric", ["O1"], "m", Options())  # type: ignore[arg-type]
-    e = r.frame_entry(f, "f0")
-    assert e["prior"] == {"trust": "drifting", "T_map_cam": f.pose.tolist()}
-    assert e["height_above_floor_m"] == 0.5 and e["height_sigma_m"] == 0.02
+    r = Replayer(Stub(), ep, ["O1"], "m", Options())  # type: ignore[arg-type]
+    e = {"name": f.name, "image": "f0", "camera_id": "astra", "height_above_floor_m": 0.5}
+    assert r.frame_entry(f, "f0") == {**e, "height_sigma_m": 0.02}  # none recorded
+    f.height_sigma_m = 0.01
+    body, parts = r.body_and_parts([f])
+    assert body["frames"] == [{**e, "height_sigma_m": 0.01}]
+    assert [(p[0], p[1]) for p in parts] == [("f0", f.file)]
 
 
 def test_robot_control_calibration(tmp_path: Path) -> None:

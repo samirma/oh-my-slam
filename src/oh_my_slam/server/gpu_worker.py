@@ -3,7 +3,7 @@
 PyTorch's MPS backend aborts the process when two threads touch the device (pytorch#197805), so
 every model operation — loading, ``.to()``, forward passes, read-back and cache clearing — runs on
 this one thread. Requests queue up to ``max_queue``; beyond that :class:`QueueFullError` (HTTP 503).
-The queue is a priority queue (inference.md, single worker): a job submitted with
+The queue is a priority queue (inference.md, Health: the lanes): a job submitted with
 ``INTERACTIVE`` priority (locate, dry runs, frame analysis) runs before every ``BULK`` one (a
 job's fusion) still waiting, and jobs of one priority run in submission order.
 A job that fails has its traceback's frames (and those of the exceptions chained to it) cleared
@@ -13,7 +13,7 @@ job with the job's exception (None on success), before its future is resolved: t
 and measures device memory there.
 
 A job whose remainder needs no device returns a :class:`CpuFinish`: the worker records its queue
-and device time in it, and the server runs ``finish`` on a CPU thread (``app.ServerState``), so
+and device time in it, and the server runs ``finish`` on another thread (``app.ServerState``), so
 the next job's device work does not wait for it.
 """
 
@@ -26,7 +26,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -56,10 +56,11 @@ def _clear_frames(exc: BaseException) -> None:
 @dataclass
 class CpuFinish:
     """What remains of a job once its device work is done: ``finish`` computes the response from
-    CPU data only (it must never touch the device: it runs on another thread). ``queue_s`` and
-    ``compute_s`` are the device part's, set by the worker."""
+    CPU data only (it must never touch the device: it runs on another thread, of ``pool`` or else
+    of the server's). ``queue_s`` and ``compute_s`` are the device part's, set by the worker."""
 
     finish: Callable[[], dict[str, Any]]
+    pool: Executor | None = None
     queue_s: float = 0.0
     compute_s: float = 0.0
 

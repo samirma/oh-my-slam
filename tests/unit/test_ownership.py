@@ -108,13 +108,13 @@ def test_mapping_delegates_depth_and_segmentation() -> None:
     colours from ``segmentation.api``; it never fits, lifts, detects or colours by itself."""
     files = _py_files("mapping")
     assert not _grep(r"reconstruct_image\(", files)  # the service's backend asks for the depth
-    assert _grep(r"fit_object_obb\(", files) == {"mapping/anchored_objects.py"}
+    assert _grep(r"fit_object_obb\(", files) == {"mapping/map_objects.py"}
     # (an OpenCV keypoint detector's ``.detect(`` is not an object detection)
     assert not _grep(r"\bfit_obb\(|\blift_mask\(|(?<![.\w])detect\(|color_for_id\(|"
                      r"segmentation\.(detect|lift|obb|colors)\b", files)
     # segmentation owns lifting and colours; it does not know the mapper's keyframe settings
     seg = _py_files("segmentation")
-    assert not _grep(r"KEYFRAME_GRID_SIDE|want_descriptor", seg)
+    assert not _grep(r"KEYFRAME_GRID_SIDE", seg)
 
 
 # Mapping re-implements none of the shared geometry ("Neither reconstruction, mapping nor

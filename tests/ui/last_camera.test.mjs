@@ -1,5 +1,5 @@
 // ui.md §14, the last cameras: the job chosen, the image drawn of each camera, each reason there is
-// none, when they are stale and one uncertain, the lens of each, the names written, their panel, their frustums
+// none, when they are stale, the lens of each, the names written, their panel, their frustums
 // beside the input image's in both views, their switch, and the requests they take (§9).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,15 +16,15 @@ import { MapReads } from '../../src/oh_my_slam/service/ui/js/reads.mjs';
 import { legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url), 'utf8'));
-const schema = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/api.schema.json', import.meta.url), 'utf8'));
+const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url), 'utf8'));
 const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
 const MADE = AT(0);
 const pose = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]]; // looks along +y, level
 const lens = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
 const entry = (id, n, more = {}) => ({ job_id: id, map: 'm', state: 'committed', updated_at: n === null ? null : AT(n), statuses: { registered: 2, rejected: 1 }, ...more });
-const input = (name, status, x = 1, more = {}) => ({ name, status, reason: null, detail: null, T_map_cam: status === 'rejected' ? null : pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ...more });
-const by = (camera_id, more = {}) => ({ camera_id, ...more }); // the camera that took it
+const input = (name, status, x = 1, more = {}) => ({ name, camera_id: 'head', status, reason: null, detail: null, T_map_cam: status === 'rejected' ? null : pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ...more });
+const by = (camera_id, more = {}) => ({ camera_id, ...more }); // another camera took it
 const jobOf = (id, n, inputs) => ({ job_id: id, map: 'm', state: 'committed', updated_at: AT(n), inputs });
 const list = (jobs, truncated = false) => ({ jobs, truncated });
 function reads(n) {
@@ -50,7 +50,7 @@ test('the update: the latest committed job that placed an image, of this map and
   }
   // the newest one placed nothing: the one before
   assert.equal(id([entry('none', 5, { statuses: { rejected: 3 } }), entry('zero', 4, { statuses: { registered: 0, rejected: 1 } }), entry('nul', 3, { statuses: null }), entry('a', 1)]), 'a');
-  for (const status of ['registered', 'provisional', 'kept_at_prior']) assert.equal(id([entry('a', 1, { statuses: { [status]: 1 } })]), 'a', status);
+  for (const status of ['registered', 'provisional']) assert.equal(id([entry('a', 1, { statuses: { [status]: 1 } })]), 'a', status);
   // of a deleted map of the name: before the map's created_at; its first commit is at it
   assert.equal(id([entry('old', 1)], AT(2)), null);
   assert.equal(id([entry('old', 1), entry('first', 2)], AT(2)), 'first');
@@ -74,10 +74,8 @@ test('one camera for each camera of the update, at the last of its images that i
   assert.deepEqual(names(...bad('head', 'x', 'y'), l[0]), ['l0']);
   assert.deepEqual(names(...bad('head', 'x')), []);
   // `rejected` alone is not placed; a body without the pose is not drawn
-  for (const status of ['provisional', 'kept_at_prior']) assert.deepEqual(names(h[0], ...of('head', ['p'], status)), ['p'], status);
+  assert.deepEqual(names(h[0], ...of('head', ['p'], 'provisional')), ['p']);
   assert.deepEqual(names(h[0], input('b', 'registered', 1, by('head', { T_map_cam: null }))), ['h0']);
-  // a job before oms/3.2 names no camera: one for all its images
-  assert.deepEqual(names(input('a', 'registered'), input('b', 'registered'), input('c', 'rejected')), ['b']);
   assert.deepEqual(chosen(null).marks(reads(2)), []);
   // a rejected image may have the name of another (`duplicate`): each has an id of its own
   const last = chosen([input('a', 'registered', 1, by('head')), input('a', 'rejected', 0, by('head', { reason: 'duplicate' })), input('b', 'registered', 2, by('arm'))]);
@@ -85,27 +83,25 @@ test('one camera for each camera of the update, at the last of its images that i
   assert.deepEqual(last.marks(reads(2)).map((m) => [m.id, m.pose.T[0][3]]), [[last.items[0].id, 1], [last.items[2].id, 2]]);
   assert.equal(last.item(last.items[1].id).input.status, 'rejected');
   // the statuses are those of the schema, `rejected` the only one without a pose
-  assert.deepEqual([...schema.$defs.InputStatus.properties.status.enum].sort(), ['kept_at_prior', 'provisional', 'registered', 'rejected']);
+  assert.deepEqual([...schema.$defs.InputStatus.properties.status.enum].sort(), ['provisional', 'registered', 'rejected']);
 });
 
 test('the pose drawn is that of the job, as of its updated_at, with its sigmas', () => {
   const [mark, ...more] = chosen([input('a.jpg', 'registered', 3), input('b.jpg', 'rejected')]).marks(reads(2));
   assert.deepEqual([mark.kind, mark.name, mark.alone, more], [LAST, 'a.jpg', true, []]);
   assert.deepEqual(mark.pose, { T: pose(3), sigmaPos: 0.02, sigmaRot: 0.5, at: AT(2) });
-  assert.deepEqual([mark.stale, mark.uncertain], [false, false]);
-  const of = (...statuses) => chosen(statuses.map((s, i) => input(`${i}`, s, 1, by(`${i}`)))).marks(reads(2)).map((m) => [m.uncertain, m.alone]);
-  assert.deepEqual(of('provisional', 'kept_at_prior'), [[false, false], [true, false]]);
+  assert.deepEqual(mark.stale, false);
+  const of = (...statuses) => chosen(statuses.map((s, i) => input(`${i}`, s, 1, by(`${i}`)))).marks(reads(2)).map((m) => m.alone);
+  assert.deepEqual([of('provisional'), of('registered', 'provisional')], [[true], [false, false]]);
 });
 
-test('the lens: the camera the input names, else the only one of the map, else a nominal one, told (§15)', () => {
+test('the lens: that of the camera the input names, else a nominal one, told (§15)', () => {
   const arm = { ...lens, fx: 250 };
   assert.equal(lensOf({ camera_id: 'arm' }, { head: lens, arm }), arm);
   assert.equal(lensOf({ camera_id: 'arm' }, { arm }), arm);
-  assert.equal(lensOf({}, { arm }), arm); // a job before oms/3.2, a map of one camera
-  assert.equal(lensOf({}, { head: lens, arm }), null); // of several: not known
   assert.equal(lensOf({ camera_id: 'gone' }, { head: lens }), null); // named, not the only one instead
   assert.equal(lensOf({ camera_id: 'toString' }, { head: lens }), null);
-  for (const none of [null, undefined, {}]) assert.equal(lensOf({}, none), null);
+  for (const none of [null, undefined, {}]) assert.equal(lensOf({ camera_id: 'arm' }, none), null);
   assert.equal(lensOf({ camera_id: 'arm' }, { arm: { fx: 1 } }), null); // fields a later minor removed
   const three = chosen([input('a', 'registered', 1, by('head')), input('b', 'registered', 1, by('arm')), input('c0', 'registered', 1, by('gone')), input('c', 'registered', 1, by('gone'))]);
   const marks = (cameras) => three.marks(reads(2), cameras);
@@ -166,7 +162,7 @@ test('each reason there is none, the first that holds, and the line beside the s
   // how many cameras, how many images when they are more, and the update's age
   const told = (...inputs) => { const l = chosen(inputs, 1); return lastLine(texts, l, l.marks(reads(1)), Date.parse(AT(1)) + 180000); };
   assert.equal(told(input('a.jpg', 'registered')), '1 camera, 3 min ago');
-  assert.equal(told(input('a', 'registered', 1, by('head')), input('b', 'kept_at_prior', 1, by('arm'))), '2 cameras, 3 min ago');
+  assert.equal(told(input('a', 'registered', 1, by('head')), input('b', 'provisional', 1, by('arm'))), '2 cameras, 3 min ago');
   assert.equal(told(...'abcdefghijkl'.split('').map((n, i) => input(n, 'registered', i, by(i % 2 ? 'arm' : 'head')))), '2 cameras, 12 images, 3 min ago');
   assert.equal(told(...'abcdef'.split('').map((n) => input(n, 'registered'))), '1 camera, 6 images, 3 min ago');
   assert.equal(told(input('a', 'registered', 1, by('head')), input('b', 'rejected', 1, by('arm'))), '1 camera, 2 images, 3 min ago');
@@ -207,8 +203,8 @@ test('the panel tells the age, what is stale, and what became of an image', () =
   const parts = (...inputs) => { const l = chosen(inputs); return l.items.map((i) => lastPartLines(texts, l, i, l.marks(reads(2), { head: lens, arm: lens })).map((x) => x.text).join(' | ')); };
   const part = (...of) => parts(input('a', ...of))[0];
   assert.match(part('registered'), /^Registered: /);
-  const kept = part('kept_at_prior', 1, { reason: 'no_overlap' });
-  assert.ok(kept.startsWith("Kept at its prior: the images did not confirm the pose sent, because it shares too little with the map's images."), kept);
+  assert.equal(part('registered', 1, by('head', { detail: 'floor_not_judged' })), `${texts.status.registered} ${texts.detail.floor_not_judged}`);
+  assert.equal(part('rejected', 1, { reason: 'no_overlap' }), "Rejected: the frame is not in the map and its image is not kept, because nothing in its image ties it to the map.");
   // the image its camera is drawn at, when it is not the last one sent of that camera
   const newer = (name) => new RegExp(`This image is not drawn: ${name}, a newer image of its camera, is\\.`);
   const rejected = /Newer images of this camera were rejected: it is drawn at this one/;
@@ -278,18 +274,18 @@ const panelOf = (app) => { const side = new FakeElement('aside'); renderSide(app
 test('the panel: every image in request order with its status, the drawn ones told; the part of the one chosen, one that is not drawn with its pose and no frustum, a rejected one without a pose; every pose of the update in the raw body', () => withDom(() => {
   const app = page();
   app.summary.cameras.arm = lens;
-  shown(app, [input('other.jpg', 'registered', 7.125, by('head')), input('bad.jpg', 'rejected', 0, by('head', { reason: 'blur' })), input('a.jpg', 'kept_at_prior', 8.375, by('head', { reason: 'no_overlap' })), input('arm.jpg', 'registered', 2, by('arm'))]);
+  shown(app, [input('other.jpg', 'registered', 7.125, by('head')), input('bad.jpg', 'rejected', 0, by('head', { reason: 'blur' })), input('a.jpg', 'provisional', 8.375, by('head')), input('arm.jpg', 'registered', 2, by('arm'))]);
   app.openLast(); // the line beside the switch
   assert.deepEqual(app.state.select, { kind: LAST, id: NONE_CHOSEN });
   let side = panelOf(app);
   const rows = () => side.walk().filter((e) => String(e.attrs['data-key']).startsWith('item-last-'));
-  assert.deepEqual(rows().map((e) => e.textContent), ['other.jpg · registered', 'bad.jpg · rejected, because the image is blurred.', 'a.jpg · kept_at_prior · drawn', 'arm.jpg · registered · drawn']);
+  assert.deepEqual(rows().map((e) => e.textContent), ['other.jpg · registered', 'bad.jpg · rejected, because the image is blurred.', 'a.jpg · provisional · drawn', 'arm.jpg · registered · drawn']);
   for (const want of [texts.write.last_title, 'updated_at 2026-12-', 'job j']) assert.ok(side.textContent.includes(want), want);
   assert.doesNotMatch(side.textContent, /position x, y, z/); // no part before one is chosen
   rows()[2].on.click({});
   side = panelOf(app);
   assert.equal(app.state.select.id, app.lastCameras[0].id); // its frustum is the one selected
-  for (const want of ['Kept at its prior', '8.38 m', '± 0.020 m', '1.00 m ± 0.020 m', '90.0° ± 0.5°']) assert.ok(side.textContent.includes(want), want);
+  for (const want of ['Provisional: ', '8.38 m', '± 0.020 m', '1.00 m ± 0.020 m', '90.0° ± 0.5°']) assert.ok(side.textContent.includes(want), want);
   assert.equal(rows()[2].attrs['aria-pressed'], 'true');
   const raw = side.walk().find((e) => e.tag === 'details' && e.children[0].attrs['data-key'] === 'raw-last-job');
   raw.open = true;
@@ -467,24 +463,25 @@ test('a frustum in the plan: the map points of its edges, whatever the pan and t
   assert.ok(lengths.every((l) => Math.abs(l - lengths[0]) < 1e-9 && l > 0.05), String(lengths)); // no least size
 }));
 
-test('stale, kept at its prior and both are three dashes, in the plan, in 3-D and in words, for both kinds of camera', () => withDom(() => {
-  const marks = [{ stale: false, uncertain: false }, { stale: true, uncertain: false }, { stale: false, uncertain: true }, { stale: true, uncertain: true }]
-    .map((m) => ({ kind: LAST, id: LAST, name: 'a', lensKnown: true, pose: { T: pose(0) }, ...m }));
-  for (const table of [g.CAMERA_DASH, g.CAMERA_DASH_3D]) assert.equal(new Set(marks.map((m) => JSON.stringify(g.cameraDash(m, table)))).size, 4);
-  assert.deepEqual(marks.map(cameraLabel), ['a', 'a (stale)', 'a (not confirmed)', 'a (not confirmed, stale)']);
-  assert.deepEqual(marks.map((m) => (/(dash-dotted|dashed|dotted):/.exec(cameraWords(m)) || [null, null])[1]), [null, 'dashed', 'dotted', 'dash-dotted']);
+test('a stale camera has a dash of its own, in the plan, in 3-D and in words, for both kinds of camera', () => withDom(() => {
+  const marks = [false, true].map((stale) => ({ kind: LAST, id: LAST, name: 'a', lensKnown: true, pose: { T: pose(0) }, stale }));
+  assert.deepEqual(marks.map((m) => g.cameraDash(m)), [[], [6, 3]]);
+  assert.deepEqual(marks.map((m) => g.cameraDash(m, g.CAMERA_DASH_3D)), [null, [0.03, 0.02]]);
+  assert.deepEqual(marks.map(cameraLabel), ['a', 'a (stale)']);
+  assert.deepEqual(marks.map((m) => /; dashed: stale: /.test(cameraWords(m))), [false, true]);
   const app = page();
-  shown(app, [input('a.jpg', 'kept_at_prior')]);
+  shown(app, [input('a.jpg', 'registered')]);
   const plan = (app.plan = new PlanView(app));
   plan.update();
   const strokes = () => plan.canvas.drawn.filter(([k, colour]) => k === 'stroke' && colour === PALETTE.last).map(([, , dash]) => dash);
-  assert.deepEqual(strokes(), ['2 2']);
-  assert.match(plan.legend.textContent, /filled; dotted: its pose not confirmed by the images/);
+  assert.deepEqual(strokes(), ['']);
+  assert.doesNotMatch(plan.legend.textContent, /filled; dashed/);
   app.reads.saw('m', AT(3));
   plan.update();
-  assert.deepEqual(strokes(), ['6 2 2 2']);
-  const legend = legend3d({ cameras: [marks[2], { ...marks[1], kind: 'image' }] }).map(([, t]) => t).join(' | ');
-  assert.match(legend, /last camera, .*filled; dotted: .* \| input image: .*edges only; dashed: stale: .* \| camera frustum: 0\.25 m deep; fainter where something hides it/);
+  assert.deepEqual(strokes(), ['6 3']);
+  assert.match(plan.legend.textContent, /filled; dashed: stale: the map has changed since/);
+  const legend = legend3d({ cameras: [marks[0], { ...marks[1], kind: 'image' }] }).map(([, t]) => t).join(' | ');
+  assert.match(legend, /last camera, .*filled \| input image: .*edges only; dashed: stale: .* \| camera frustum: 0\.25 m deep; fainter where something hides it/);
   assert.match(legend, /a camera name that would overlap another is left out/);
 }));
 
