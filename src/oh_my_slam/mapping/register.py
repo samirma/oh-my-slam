@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import combinations
 from pathlib import Path
 from typing import Protocol
 
@@ -177,7 +178,7 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         for j in np.flatnonzero(near[i]):
             if few[i] or few[j] or not tied[i, j]:
                 tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
-    _stretch(tied, views, seen, models.stop)
+    _stretch(tied, len(old), views, seen, models.stop)
     _doubt(tied, len(old), views, seen, models.stop)
     return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
@@ -200,16 +201,17 @@ def _shared(seen: Sequence[tuple[Features, Intrinsics]], i: int, j: int) -> tupl
     return K.rays(f.at[a]), L.rays(g.at[b])
 
 
-def _stretch(tied: NDArray[np.bool_], views: Sequence[at.View],
+def _stretch(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
              seen: Sequence[tuple[Features, Intrinsics]], stop: Callable[[], bool]) -> None:
     """Scale the positions of an answer to go with its depths, where the details that its images
-    share say that the cameras are much farther apart, or nearer, than it does."""
+    share say that the cameras are much farther apart, or nearer, than it does. Asked are the
+    images that hold together, and the first ``n``, old ones, whether they do or not."""
     least = at.TRAVEL_FAR / 2 * at.scene_depth(views)
-    far = [(i, j) for i, j in np.argwhere(np.triu(tied))
-           if at.apart(views[i].T, views[j].T)[0] >= least]
-    said = [at.travel(views[i], views[j], *_shared(seen, i, j), MIN_MATCHES)
-            for i, j in far if not stop()]
-    by = at.stretch([s for s in said if s is not None])
+    far = [(i, j) for i, j in combinations(range(len(views)), 2) if (tied[i, j] or j < n)
+           and at.apart(views[i].T, views[j].T)[0] >= least]
+    said = {(i, j): at.travel(views[i], views[j], *_shared(seen, i, j), MIN_MATCHES)
+            for i, j in far if not stop()}
+    by = at.stretch({pair: s for pair, s in said.items() if s is not None})
     for v in views:
         v.T = v.T.copy()
         v.T[:3, 3] *= by

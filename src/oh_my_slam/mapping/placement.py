@@ -41,8 +41,7 @@ OWN_DEG, OWN_SHIFT = 6.0, 0.3  # the pose that two images' matches give is near 
 OWN_MEET = 0.02  # ... position (share of the depth); a match lies this near where that puts it
 TRAVEL_FAR = 0.4  # cameras this far apart (of the depth) tell whether the answer's travel is right
 TRAVEL_PAIRS = 3  # ... with this many pairs of images
-TRAVEL_AGREE = 0.12, 0.8  # ... of which this share lies this near their median (ln)
-TRAVEL_OFF = 0.15  # ... and by more than this (ln); right answers are within 0.08
+TRAVEL_OFF = 0.15  # ... that all say more than this (ln); those of right answers say up to 0.08
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -229,15 +228,15 @@ def travel(a: View, b: View, rays_a: Array, rays_b: Array, least: int) -> float 
     return sum(said) / 2
 
 
-def stretch(said: Sequence[float]) -> float:
+def stretch(said: dict[tuple[int, int], float]) -> float:
     """By how much an answer's camera positions are to be scaled to go with its depths, from what
-    its pairs of images say (``travel``): 1 unless nearly all agree on much more or less, as the
-    pairs of one image that lies wrong do not."""
-    if len(said) < TRAVEL_PAIRS:
+    its pairs of images say (``travel``): their median, where every pair says much more, or every
+    pair much less. 1 where one image is in all of them: it alone may lie wrong."""
+    if len(said) < TRAVEL_PAIRS or set.intersection(*map(set, said)):
         return 1.0
-    by = float(np.median(said))
-    agreed = np.mean(np.abs(np.array(said) - by) <= TRAVEL_AGREE[0]) >= TRAVEL_AGREE[1]
-    return math.exp(by) if agreed and abs(by) > TRAVEL_OFF else 1.0
+    each = list(said.values())
+    right = min(each) <= TRAVEL_OFF and max(each) >= -TRAVEL_OFF
+    return 1.0 if right else math.exp(float(np.median(each)))
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:

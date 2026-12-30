@@ -190,11 +190,17 @@ def test_pairs_say_how_much_farther_apart_the_cameras_are() -> None:
     assert at.travel(a, b, seen[ok], there[ok], 15) is None
 
 
-def test_an_answer_is_stretched_only_when_nearly_all_its_pairs_say_so() -> None:
-    assert at.stretch([0.5, 0.45, 0.55, 0.5, 0.0]) == pytest.approx(math.exp(0.5))
-    assert at.stretch([0.5, 0.5]) == 1.0  # too few
-    assert at.stretch([0.5, 0.5, 0.0]) == 1.0  # one image that lies wrong
-    assert at.stretch([0.1, 0.1, 0.12]) == 1.0  # as near as right answers are
+def test_an_answer_is_stretched_only_when_every_pair_says_so() -> None:
+    pairs = [(0, 1), (1, 2), (2, 3), (0, 3)]
+
+    def by(*said: float) -> float:
+        return at.stretch(dict(zip(pairs, said, strict=False)))
+
+    assert by(0.5, 0.4, 0.8, 0.5) == pytest.approx(math.exp(0.5))
+    assert by(-0.5, -0.4, -0.8) == pytest.approx(math.exp(-0.5))
+    assert by(0.5, 0.5) == 1.0  # too few
+    assert by(0.5, 0.5, 0.5, 0.1) == by(-0.5, -0.5, -0.5, 0.0) == 1.0  # one bears the answer out
+    assert at.stretch({(0, 1): 0.5, (0, 2): 0.5, (0, 3): 0.5}) == 1.0  # image 0 alone may lie wrong
 
 
 def test_two_places_that_fit_are_two_fits() -> None:
