@@ -183,24 +183,26 @@ def test_pairs_say_how_much_farther_apart_the_cameras_are() -> None:
     cols, rows = (there * a.K[[0, 1], [0, 1]] + a.K[:2, 2]).astype(int).T
     ok = (cols >= 0) & (cols < 64) & (rows >= 0) & (rows < 48)
     b.depth[rows[ok], cols[ok]] = moved[ok, 2]
-    said = at.travel(a, b, seen[ok], there[ok], 15)
-    assert said == pytest.approx(math.log(1 / 0.6), abs=0.05)
+    assert at.travel(a, b, seen[ok], there[ok], 15) == pytest.approx((math.log(1 / 0.6), 0.6),
+                                                                     abs=0.05)
     assert at.travel(a, b, seen[ok], there[ok], 1000) is None  # too few say so
-    b.T[:3, 3] = 0.0
+    b.T[0, 3] = -0.6  # the other way, as on a repeated pattern
     assert at.travel(a, b, seen[ok], there[ok], 15) is None
 
 
 def test_an_answer_is_stretched_only_when_every_pair_says_so() -> None:
     pairs = [(0, 1), (1, 2), (2, 3), (0, 3)]
 
-    def by(*said: float) -> float:
-        return at.stretch(dict(zip(pairs, said, strict=False)))
+    def by(*said: float, last: float = 1.0) -> float:
+        far = [1.0] * (len(said) - 1) + [last]
+        return at.stretch(dict(zip(pairs, zip(said, far, strict=True), strict=False)))
 
     assert by(0.5, 0.4, 0.8, 0.5) == pytest.approx(math.exp(0.5))
-    assert by(-0.5, -0.4, -0.8) == pytest.approx(math.exp(-0.5))
-    assert by(0.5, 0.5) == 1.0  # too few
-    assert by(0.5, 0.5, 0.5, 0.1) == by(-0.5, -0.5, -0.5, 0.0) == 1.0  # one bears the answer out
-    assert at.stretch({(0, 1): 0.5, (0, 2): 0.5, (0, 3): 0.5}) == 1.0  # image 0 alone may lie wrong
+    assert by(-0.5, -0.4, -0.8) == 1.0  # nearer: a repeated pattern
+    assert by(0.5, 0.5) == by(0.5, 0.5, 0.5, last=0.2) == 1.0  # too few far apart
+    assert by(0.5, 0.5, 0.5, 0.1) == 1.0  # one bears the answer out
+    assert by(0.5, 0.5, 0.5, 0.1, last=0.2) == 1.0  # ... also one of cameras near each other
+    assert at.stretch({(0, i): (0.5, 1.0) for i in (1, 2, 3)}) == 1.0  # image 0 alone may lie wrong
 
 
 def test_two_places_that_fit_are_two_fits() -> None:

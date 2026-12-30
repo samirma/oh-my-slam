@@ -627,6 +627,19 @@ def test_cameras_that_the_answer_puts_too_near_each_other(model: Model, tmp_path
         assert off(got, p.name, model, tmp_path) < 0.05
 
 
+def test_two_images_that_lie_wrong_do_not_move_the_right_ones(model: Model, tmp_path: Path) -> None:
+    """The answer puts two photos of one place too near the four others, which it puts right."""
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.3 * i, height=0.5), 0.5, 0.01)
+              for i in range(4)]
+    far = [photo(model, tmp_path, f"b{i}", base_pose(0.0, 0.1 * i, 2.0, height=0.5), 0.5, 0.01)
+           for i in range(2)]
+    for p in far:
+        model.seen[p.path] = model.poses[p.path].copy()
+        model.seen[p.path][:3, 3] *= 0.6
+    got = reg.register(FusedMap(tmp_path), [*photos, *far], model)
+    assert max(off(got, p.name, model, tmp_path) for p in photos) < 0.02
+
+
 def test_a_repeated_floor_alone_places_no_image(model: Model, tmp_path: Path,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §1: the images look away from the map's and match them by the tiles only."""

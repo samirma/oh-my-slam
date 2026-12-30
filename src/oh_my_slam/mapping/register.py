@@ -204,13 +204,13 @@ def _shared(seen: Sequence[tuple[Features, Intrinsics]], i: int, j: int) -> tupl
 def _stretch(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
              seen: Sequence[tuple[Features, Intrinsics]], stop: Callable[[], bool]) -> None:
     """Scale the positions of an answer to go with its depths, where the details that its images
-    share say that the cameras are much farther apart, or nearer, than it does. Asked are the
-    images that hold together, and the first ``n``, old ones, whether they do or not."""
-    least = at.TRAVEL_FAR / 2 * at.scene_depth(views)
-    far = [(i, j) for i, j in combinations(range(len(views)), 2) if (tied[i, j] or j < n)
+    share say that the cameras are much farther apart than it does. Asked are the images that
+    hold together, and the first ``n``, old ones, whether they do or not."""
+    least = at.TRAVEL_NEAR * at.scene_depth(views)
+    moved = [(i, j) for i, j in combinations(range(len(views)), 2) if (tied[i, j] or j < n)
            and at.apart(views[i].T, views[j].T)[0] >= least]
     said = {(i, j): at.travel(views[i], views[j], *_shared(seen, i, j), MIN_MATCHES)
-            for i, j in far if not stop()}
+            for i, j in moved if not stop()}
     by = at.stretch({pair: s for pair, s in said.items() if s is not None})
     for v in views:
         v.T = v.T.copy()

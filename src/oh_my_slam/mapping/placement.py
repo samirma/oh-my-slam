@@ -39,9 +39,11 @@ AGREE_SIZE = 0.1  # ... size (ln)
 MEET = 0.05  # a match lies where the answer puts it: rays apart, about ``AGREE_DEG``
 OWN_DEG, OWN_SHIFT = 6.0, 0.3  # the pose that two images' matches give is near the answer's: turn,
 OWN_MEET = 0.02  # ... position (share of the depth); a match lies this near where that puts it
-TRAVEL_FAR = 0.4  # cameras this far apart (of the depth) tell whether the answer's travel is right
-TRAVEL_PAIRS = 3  # ... with this many pairs of images
-TRAVEL_OFF = 0.15  # ... that all say more than this (ln); those of right answers say up to 0.08
+TRAVEL_FAR = 0.4  # cameras this far apart (of the depth) tell by how much an answer's travel is off
+TRAVEL_NEAR = 0.1  # ... and this far apart, that it is right
+TRAVEL_PAIRS = 3  # so many pairs of images far apart tell it
+TRAVEL_OFF = 0.15  # ... when all pairs say more than this (ln); those of right answers say 0.08
+TRAVEL_COS = 0.87  # the matches of a pair put the other camera where the answer does, within 30 deg
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -214,29 +216,34 @@ def bearing_out(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
     return on if deg < OWN_DEG and off < OWN_SHIFT * depth else 0
 
 
-def travel(a: View, b: View, rays_a: Array, rays_b: Array, least: int) -> float | None:
+def travel(a: View, b: View, rays_a: Array, rays_b: Array, least: int
+           ) -> tuple[float, float] | None:
     """How much farther apart the matches of two images put the cameras, with the depths of
-    either, than the answer does (ln); None where fewer than ``least`` say so or it is too little
-    against the depth to tell (``TRAVEL_FAR``)."""
+    either, than the answer does (ln), and how far apart that is (share of the depth). None where
+    fewer than ``least`` say so, or they put the other camera in another direction, as those of a
+    repeated pattern do."""
     said = []
     for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
         own, on, depth = _own_pose(v, w, seen, there)
-        far, was = float(np.linalg.norm(own[:3, 3])), apart(v.T, w.T)[0]
-        if on < least or was <= 0 or far < TRAVEL_FAR * depth:
+        x, was = own[:3, 3], (np.linalg.inv(v.T) @ w.T)[:3, 3]
+        far, near = float(np.linalg.norm(x)), float(np.linalg.norm(was))
+        if on < least or x @ was <= TRAVEL_COS * far * near:
             return None
-        said.append(math.log(far / was))
-    return sum(said) / 2
+        said.append((math.log(far / near), far / depth))
+    return sum(s for s, _ in said) / 2, min(f for _, f in said)
 
 
-def stretch(said: dict[tuple[int, int], float]) -> float:
+def stretch(said: dict[tuple[int, int], tuple[float, float]]) -> float:
     """By how much an answer's camera positions are to be scaled to go with its depths, from what
-    its pairs of images say (``travel``): their median, where every pair says much more, or every
-    pair much less. 1 where one image is in all of them: it alone may lie wrong."""
-    if len(said) < TRAVEL_PAIRS or set.intersection(*map(set, said)):
+    its pairs of images say (``travel``): the median of those far apart, where every pair says much
+    more. 1 where one image is in all of them: it alone may lie wrong. An answer puts cameras too
+    near each other, not too far; it is a repeated pattern that says less."""
+    far = {pair: by for pair, (by, apart) in said.items() if apart >= TRAVEL_FAR}
+    if len(far) < TRAVEL_PAIRS or set.intersection(*map(set, far)):
         return 1.0
-    each = list(said.values())
-    right = min(each) <= TRAVEL_OFF and max(each) >= -TRAVEL_OFF
-    return 1.0 if right else math.exp(float(np.median(each)))
+    if min(by for by, _ in said.values()) <= TRAVEL_OFF:
+        return 1.0
+    return math.exp(float(np.median(list(far.values()))))
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:
@@ -369,8 +376,8 @@ def level(views: Sequence[View], ups: Sequence[Array], heights: Sequence[float |
     floor, without those farther than ``AGREE_SIZE`` from what all the heights say together."""
     each = np.array([v.T[:3, :3] @ u for v, u in zip(views, ups, strict=True)])
     seen = up = mean_up(list(each))
-    apart = math.degrees(math.acos(min(1.0, max(-1.0, float(np.median(each @ seen))))))
-    near = math.cos(math.radians(min(max(apart, LEVEL_TILT_DEG[0]), LEVEL_TILT_DEG[1])))
+    spread = math.degrees(math.acos(min(1.0, max(-1.0, float(np.median(each @ seen))))))
+    near = math.cos(math.radians(min(max(spread, LEVEL_TILT_DEG[0]), LEVEL_TILT_DEG[1])))
     points, facing, image = _facing_up(views)
     for least in (min(LEVEL_COS[0], near), *LEVEL_COS[1:]):
         flat = facing @ up > least
