@@ -166,6 +166,37 @@ def test_matches_bear_the_answer_out_when_their_own_pose_is_near_it() -> None:
     assert at.bearing_out(a, answer(0.0, 0.0), seen[:5], there[:5]) == 0
 
 
+def test_pairs_say_how_much_farther_apart_the_cameras_are() -> None:
+    """The matches lie where a camera 1 m to the right sees them; the answer puts it at 0.6 m."""
+    r = np.random.default_rng(0)
+    a = at.View(np.eye(4), np.eye(4), r.uniform(1.0, 2.0, (48, 64)).astype(np.float32),
+                view(np.eye(4)).K)
+    b = at.View(np.eye(4), np.eye(4), np.zeros((48, 64), np.float32), a.K)
+    b.T = np.eye(4)
+    b.T[0, 3] = 0.6
+    points = np.column_stack([r.uniform(-0.1, 0.4, 60), r.uniform(-0.3, 0.3, 60), np.ones(60)])
+    cols, rows = (points[:, :2] * a.K[[0, 1], [0, 1]] + a.K[:2, 2]).astype(int).T
+    seen = (np.column_stack([cols, rows]) + 0.5 - a.K[:2, 2]) / a.K[[0, 1], [0, 1]]
+    points = np.column_stack([seen, np.ones(60)]) * a.depth[rows, cols][:, None]
+    moved = points - [1.0, 0.0, 0.0]
+    there = moved[:, :2] / moved[:, 2:]
+    cols, rows = (there * a.K[[0, 1], [0, 1]] + a.K[:2, 2]).astype(int).T
+    ok = (cols >= 0) & (cols < 64) & (rows >= 0) & (rows < 48)
+    b.depth[rows[ok], cols[ok]] = moved[ok, 2]
+    said = at.travel(a, b, seen[ok], there[ok], 15)
+    assert said == pytest.approx(math.log(1 / 0.6), abs=0.05)
+    assert at.travel(a, b, seen[ok], there[ok], 1000) is None  # too few say so
+    b.T[:3, 3] = 0.0
+    assert at.travel(a, b, seen[ok], there[ok], 15) is None
+
+
+def test_an_answer_is_stretched_only_when_nearly_all_its_pairs_say_so() -> None:
+    assert at.stretch([0.5, 0.45, 0.55, 0.5, 0.0]) == pytest.approx(math.exp(0.5))
+    assert at.stretch([0.5, 0.5]) == 1.0  # too few
+    assert at.stretch([0.5, 0.5, 0.0]) == 1.0  # one image that lies wrong
+    assert at.stretch([0.1, 0.1, 0.12]) == 1.0  # as near as right answers are
+
+
 def test_two_places_that_fit_are_two_fits() -> None:
     there = {i: POSES[i] + np.array([[0, 0, 0, 5.0]] + [[0] * 4] * 3) for i in (3, 4)}
     views = [view(T) for T in POSES[:6]]

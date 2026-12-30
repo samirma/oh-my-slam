@@ -39,6 +39,10 @@ AGREE_SIZE = 0.1  # ... size (ln)
 MEET = 0.05  # a match lies where the answer puts it: rays apart, about ``AGREE_DEG``
 OWN_DEG, OWN_SHIFT = 6.0, 0.3  # the pose that two images' matches give is near the answer's: turn,
 OWN_MEET = 0.02  # ... position (share of the depth); a match lies this near where that puts it
+TRAVEL_FAR = 0.4  # cameras this far apart (of the depth) tell whether the answer's travel is right
+TRAVEL_PAIRS = 3  # ... with this many pairs of images
+TRAVEL_AGREE = 0.12, 0.8  # ... of which this share lies this near their median (ln)
+TRAVEL_OFF = 0.15  # ... and by more than this (ln); right answers are within 0.08
 SIGMA_SHIFT = 0.03  # one sigma (3-D RMS) of a placed image: share of the scene's depth, ...
 SIGMA_DEG = 1.2  # ... and its turn, as measured (README "Pose sigmas")
 HEADING_MIN = 0.1  # a camera within about 6 deg of straight down or up has no heading of its own
@@ -187,21 +191,53 @@ def meeting(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
     return len(np.unique(rays_a[ok].round(3), axis=0))
 
 
-def bearing_out(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
-    """How many matches of two images give, with the depths of ``a``, about the pose of ``b`` that
-    the answer gives (``OWN_DEG``, ``OWN_SHIFT``); none when most of them do not."""
+def _own_pose(a: View, b: View, rays_a: Array, rays_b: Array) -> tuple[Array, int, float]:
+    """The pose of ``b`` in ``a`` that the matches of the two images give with the depths of ``a``,
+    how many of them give it (0 when most do not), and their median depth."""
     points, has = _points(a, rays_a)
     if has.sum() < 6:
-        return 0
+        return np.eye(4), 0, 0.0
     points, there = points[has], rays_b[has].astype(float)
     found, turn, shift, on = cv2.solvePnPRansac(points, there, np.eye(3), None, None, None, False,
                                                 300, OWN_MEET, 0.999)
     if not found or 2 * len(on) < len(rays_a):
-        return 0
+        return np.eye(4), 0, 0.0
     own = np.eye(4)
     own[:3, :3], own[:3, 3] = cv2.Rodrigues(turn)[0], shift[:, 0]
-    off, deg = apart(np.linalg.inv(own), np.linalg.inv(a.T) @ b.T)
-    return len(on) if deg < OWN_DEG and off < OWN_SHIFT * np.median(points[:, 2]) else 0
+    return np.linalg.inv(own), len(on), float(np.median(points[:, 2]))
+
+
+def bearing_out(a: View, b: View, rays_a: Array, rays_b: Array) -> int:
+    """How many matches of two images give, with the depths of ``a``, about the pose of ``b`` that
+    the answer gives (``OWN_DEG``, ``OWN_SHIFT``); none when most of them do not."""
+    own, on, depth = _own_pose(a, b, rays_a, rays_b)
+    off, deg = apart(own, np.linalg.inv(a.T) @ b.T)
+    return on if deg < OWN_DEG and off < OWN_SHIFT * depth else 0
+
+
+def travel(a: View, b: View, rays_a: Array, rays_b: Array, least: int) -> float | None:
+    """How much farther apart the matches of two images put the cameras, with the depths of
+    either, than the answer does (ln); None where fewer than ``least`` say so or it is too little
+    against the depth to tell (``TRAVEL_FAR``)."""
+    said = []
+    for v, w, seen, there in ((a, b, rays_a, rays_b), (b, a, rays_b, rays_a)):
+        own, on, depth = _own_pose(v, w, seen, there)
+        far, was = float(np.linalg.norm(own[:3, 3])), apart(v.T, w.T)[0]
+        if on < least or was <= 0 or far < TRAVEL_FAR * depth:
+            return None
+        said.append(math.log(far / was))
+    return sum(said) / 2
+
+
+def stretch(said: Sequence[float]) -> float:
+    """By how much an answer's camera positions are to be scaled to go with its depths, from what
+    its pairs of images say (``travel``): 1 unless nearly all agree on much more or less, as the
+    pairs of one image that lies wrong do not."""
+    if len(said) < TRAVEL_PAIRS:
+        return 1.0
+    by = float(np.median(said))
+    agreed = np.mean(np.abs(np.array(said) - by) <= TRAVEL_AGREE[0]) >= TRAVEL_AGREE[1]
+    return math.exp(by) if agreed and abs(by) > TRAVEL_OFF else 1.0
 
 
 def joined(tied: NDArray[np.bool_], start: Iterable[int], among: Iterable[int]) -> set[int]:

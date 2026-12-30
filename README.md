@@ -356,8 +356,11 @@ depth sensor saw. LoopMap's depth is the main cause, not the poses: the depths o
 at the true poses, give 21 %, at the map's 16 %. Some of these walls the sensor never saw.
 
 **Scale** (`placement.level`, `register._fix`), from all the images that a first update registers,
-once every call has answered. The up direction is that of the level surfaces near
-the up that GeoCalib sees in the images (within 10°). The floor is the level below every camera
+once every call has answered. The up direction is that of the level surfaces near the mean up that
+GeoCalib sees in the images: within 10°, or as far as the images' own ups lie from their mean
+(median), up to 45° (`LEVEL_TILT_DEG`). GeoCalib is right to a few degrees in rooms, but 44 to 90°
+off, each time another way, in images that look straight down at a table. One such image alone keeps
+that wrong up. The floor is the level below every camera
 above which all cameras stand at the height sent for them, with one size for all, that holds the most
 points. When all have one height, each level fits with a size of its own (a table top, and the
 room's floor below it), so the points count the less the farther that size is from the monocular

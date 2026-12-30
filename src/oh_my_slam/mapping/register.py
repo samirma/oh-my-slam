@@ -177,6 +177,7 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         for j in np.flatnonzero(near[i]):
             if few[i] or few[j] or not tied[i, j]:
                 tied[i, j] = tied[j, i] = verified(*seen[i], *seen[j]) > 0
+    _stretch(tied, views, seen, models.stop)
     _doubt(tied, len(old), views, seen, models.stop)
     return _Call(old, new, views, grids, tied,
                  [(cid, K, a.fx * K.width / G.width)
@@ -192,6 +193,28 @@ def _fits(fm: FusedMap, call: _Call, photos: Sequence[Photo]) -> list[at.Fit]:
     return at.fits(call.views, old, call.tied)
 
 
+def _shared(seen: Sequence[tuple[Features, Intrinsics]], i: int, j: int) -> tuple[Array, Array]:
+    """The rays of the details that two images share, in the one and in the other."""
+    (f, K), (g, L) = seen[i], seen[j]
+    a, b = matches(f, g)
+    return K.rays(f.at[a]), L.rays(g.at[b])
+
+
+def _stretch(tied: NDArray[np.bool_], views: Sequence[at.View],
+             seen: Sequence[tuple[Features, Intrinsics]], stop: Callable[[], bool]) -> None:
+    """Scale the positions of an answer to go with its depths, where the details that its images
+    share say that the cameras are much farther apart, or nearer, than it does."""
+    least = at.TRAVEL_FAR / 2 * at.scene_depth(views)
+    far = [(i, j) for i, j in np.argwhere(np.triu(tied))
+           if at.apart(views[i].T, views[j].T)[0] >= least]
+    said = [at.travel(views[i], views[j], *_shared(seen, i, j), MIN_MATCHES)
+            for i, j in far if not stop()]
+    by = at.stretch([s for s in said if s is not None])
+    for v in views:
+        v.T = v.T.copy()
+        v.T[:3, 3] *= by
+
+
 def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
            seen: Sequence[tuple[Features, Intrinsics]], stop: Callable[[], bool]) -> None:
     """Take from ``tied`` what the model's two passes agree on though the images, of which the
@@ -202,9 +225,7 @@ def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
     def share(i: int, j: int) -> bool:
         if stop():
             return False
-        (f, K), (g, L) = seen[i], seen[j]
-        a, b = matches(f, g)
-        both = views[i], views[j], K.rays(f.at[a]), L.rays(g.at[b])
+        both = views[i], views[j], *_shared(seen, i, j)
         return at.meeting(*both) >= MEETING or at.bearing_out(*both) >= MIN_MATCHES
 
     everything = range(len(seen))

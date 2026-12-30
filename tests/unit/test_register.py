@@ -611,6 +611,22 @@ def test_images_share_details_where_many_matches_lie_near_the_answer(
     assert reg.register(fm, [p], model).placed["a3"].reason == reason
 
 
+def test_cameras_that_the_answer_puts_too_near_each_other(model: Model, tmp_path: Path) -> None:
+    """The model's camera positions have 0.6 of the size of its depths, in a first update and in
+    the next one."""
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.55 * i, height=0.5), 0.5, 0.01)
+              for i in range(5)]
+    for p in photos:
+        model.seen[p.path] = model.poses[p.path].copy()
+        model.seen[p.path][:3, 3] *= 0.6
+    fm = FusedMap(tmp_path)
+    first = reg.register(fm, photos[:4], model)
+    add(fm, first)
+    second = reg.register(fm, photos[4:], model)
+    for got, p in [*((first, p) for p in photos[:4]), (second, photos[4])]:
+        assert off(got, p.name, model, tmp_path) < 0.05
+
+
 def test_a_repeated_floor_alone_places_no_image(model: Model, tmp_path: Path,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §1: the images look away from the map's and match them by the tiles only."""
