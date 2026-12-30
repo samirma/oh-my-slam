@@ -328,7 +328,7 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    depth apart or more, and not counted where they point another way). When all pairs say more than
    15 % more than the answer, and 3 pairs or more, not all of one image, are 0.4 of the depth apart,
    its positions are scaled by what these say (`stretch`, their median). Pairs of right answers say
-   up to 6 % more or less, those of a camera that looks straight down at a table from 0.4 m 39 %
+   up to 6 % more or less, those of a camera that looks straight down at a table from 0.4 m 50 %
    more at least. Pairs that say less are not followed: a repeated pattern says that. This adds up
    to 4 s to a call of 32 images.
 3. **Which images hold together** (`ties`). Two images do when LoopMap's last two passes agree on
@@ -377,13 +377,13 @@ model's metres: by a normal curve over its logarithm, of the measured sigma, 0.6
 (`MONOCULAR_SIGMA_REL`). The size gives the metres (`camera_height`): the median over the images that
 show the floor (2 % of their points on it), without those more than 10 % off what the heights of all
 the images say together; when none is left, the heights give no metres. On the answers of the 29
-updates above it was off by 1.0 % (median) and 3.1 % (worst), and two gave no floor; no
-worse with monocular metres 2.7 times too small or too large. In the one recording from
-a table the floor was the table top, within 0.5 cm, and the depths 0.99 to 1.12 of the true ones. `scale_sigma_rel` is 0.03 (`HEIGHTS_SIGMA_REL`) with the relative sigma of the
-height known best, in quadrature; a height sent without a sigma, or with 0, has 0.02 m
-(`DEFAULT_HEIGHT_SIGMA_M`). Without a height, or without a floor, the metres are those of the
-monocular depth model over the same images (`monocular`), with `scale_sigma_rel` 0.65 (*Monocular
-scale sigma*).
+updates above it was off by 1.0 % (median) and 3.1 % (worst), and two gave no floor; no worse with
+monocular metres 2.7 times too small or too large. In the one recording from a table the floor was
+the table top, within 0.5 cm, and the depths 0.99 to 1.11 of the true ones. `scale_sigma_rel` is
+0.03 (`HEIGHTS_SIGMA_REL`) with the relative sigma of the height known best, in quadrature; a height
+sent without a sigma, or with 0, has 0.02 m (`DEFAULT_HEIGHT_SIGMA_M`). Without a height, or without
+a floor, the metres are those of the monocular depth model over the same images (`monocular`), with
+`scale_sigma_rel` 0.65 (*Monocular scale sigma*).
 
 **Pose sigmas** (`SIGMA_SHIFT`, `SIGMA_DEG`). 3 % of the scene's median depth and 1.2°, as measured
 above; larger by how much the agreeing old images disagree on their own poses, and never below the
@@ -1716,9 +1716,9 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   `office_sequence`, and by 0.5° and 1.5° in the robot's rooms. There this measure is itself 0.7° and
   1.8° off the truth, 13° at worst, so single large values say little.
 * **A camera on an arm** that looks straight down at a table is placed less exactly. In the one
-  recording of one, 6 images with their camera heights, the directions were 3.3° (median) and 3.7°
-  (worst) off, the turn between two images up to 6.9°, and the positions 1.6 cm and 6.3 cm, the worst
-  3.9 times its `sigma_pos_m`. A point of the table lies 3 cm (median) and 7 cm (p90) apart in two
+  recording of one, 6 images with their camera heights, the directions were 3.0° (median) and 5.0°
+  (worst) off, the turn between two images up to 6.9°, and the positions 1.5 cm and 6.4 cm, up to 3.1
+  times their `sigma_pos_m`. A point of the table lies 3 cm (median) and 7 cm (p90) apart in two
   images. With one image, or without heights, the level or the size can be far off (*Scale*).
 * **Walls.** 22 % of the points at wall height lie more than 10 cm from the true wall (*How images
   are placed*), mostly by LoopMap's depth.
