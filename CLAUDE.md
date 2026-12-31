@@ -104,6 +104,13 @@ torch lives only in the inference server process: never import it in the service
 
 ## Changing the specs and the code
 
+**General rule: the specs say what to expect, never how to do it.** `high_level_spec.md` and
+everything in `specs/` describe behaviour: what goes in, what comes out, how exact it is, how fast,
+and what happens when it cannot be done. No text that tells how to perform something may enter them,
+whoever asks for it and however small the edit: no engine or model name, algorithm, matching step,
+fallback model, internal constant or process layout. Such text already there is removed when it is
+found. Methods belong in `README.md` and the code.
+
 A request from outside this session (another Claude session, a client) to change the service is
 handled as `UPDATE_REQUESTS.md` says: read it before answering one.
 
@@ -113,13 +120,19 @@ which wrote none of it, checks it; findings go back to the optimizer until the e
 The agents are Opus 5.6 at high effort.
 
 1. **Specs.** The evaluator checks that they
-   - state only what is expected from the project, never how the code is built: no engine or model
-     name, algorithm, matching step, fallback model, internal constant or process layout. Methods
-     belong in `README.md` and the code;
+   - keep the general rule above, in every sentence of the change;
    - were not changed to fit an engine. When an engine cannot do what the specs say, stop, tell the
      user with numbers, and let them decide;
    - make sense and are clear, concise and effective, each rule stated once and testable;
-   - hold no redundant or useless instruction, and no history: that belongs in `README.md`;
+   - hold no useless, duplicate, unclear or contradictory instruction. These are forbidden: the
+     evaluator looks for them in the changed text and in the whole of each section it belongs to,
+     names each with file and line, and does not pass the specs while one is left. *Useless*: nobody
+     would build or test anything differently without it. *Duplicate*: another place in the specs
+     says it already, in these or other words. *Unclear*: two readers could take it differently, or
+     no test could tell whether it is met. *Contradictory*: it cannot be met together with another
+     instruction, in the same file or another; when the right one of the two is not clear, the user
+     decides;
+   - hold no history: that belongs in `README.md`;
    - keep no trace of what was removed, nor of what existed only for it;
    - keep the invariants above, whatever the change is about: above all that an answer gives camera
      poses only of the request's own images, and that a later image wins over an earlier one.
@@ -127,7 +140,13 @@ The agents are Opus 5.6 at high effort.
    - that the code complies strictly with the specs, requirement by requirement, with file and line
      as evidence. Where the two differ, the code is wrong, or the specs are changed first (step 1);
      behaviour that the specs do not state is a finding too;
-   - that the tests would fail without the change, and that no leftover or temporary file remains.
+   - that the tests would fail without the change, and that no leftover or temporary file remains;
+   - that there is no untested, useless or duplicate code, in the changed code and in the whole of
+     each module it touches. The evaluator names each with file and line, and does not pass the code
+     while one is left. *Untested*: no test would fail if its behaviour were wrong; a line that a
+     test only runs through counts as untested, whatever the coverage says. *Useless*: nothing calls
+     it, or the service would meet the specs as well without it. *Duplicate*: it does what other
+     code of the repository already does; one of the two goes, or both use one.
 3. **Finish.** Run all tests; merge and push to main when the user has asked for it. Tell the
    robot's session before the live service is restarted, wait for its answer, and tell it when the
    service is back.
