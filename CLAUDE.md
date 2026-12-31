@@ -104,6 +104,9 @@ torch lives only in the inference server process: never import it in the service
 
 ## Changing the specs and the code
 
+A request from outside this session (another Claude session, a client) to change the service is
+handled as `UPDATE_REQUESTS.md` says: read it before answering one.
+
 The specs come first, then the code follows them. Each step is an evaluator-optimizer loop on a
 branch and worktree of its own: one agent (the optimizer) makes the change, another (the evaluator),
 which wrote none of it, checks it; findings go back to the optimizer until the evaluator passes it.
