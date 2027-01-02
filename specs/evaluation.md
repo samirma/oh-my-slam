@@ -9,8 +9,8 @@ The two evaluators of high_level_spec.md §11 use only the public API.
   nothing of the service's code, and runs on the machine that holds the episodes and the simulator
   truth, with only Python, numpy and requests installed:
   `python tools/replay_eval/replay_eval.py --server URL [--episodes DIR] [--up-recordings DIR]
-  [--house PATH] --map-prefix NAME --out FILE.json`. Without `--episodes` and `--up-recordings` it sends
-  nothing and ends with an error that names the two.
+  [--camera-recordings DIR] [--house PATH] --map-prefix NAME --out FILE.json`. With none of the three
+  folders it sends nothing and ends with an error that names the three options.
 * **Reference evaluator.** `tools/evaluate/`: `python tools/evaluate/evaluate.py [--url URL]
   [--out DIR] [--baseline PATH] [--set-baseline] [--requests DIR]` runs the reference captures,
   and optionally replays request sets recorded from earlier replays (`--requests`), for
@@ -86,6 +86,7 @@ up to 500 keyframes.
 | `update.sigma_tightness` | C1, C4 | Information, no target: median over registered update frames only of error / sigma (position and rotation separately) |
 | `update.sigma_tightness_bound` | C1, C4 | Median over registered update frames only of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_containment` | C1, C4 | Share of registered update frames whose committed-pose position error ≤ 3 × its position sigma and rotation error ≤ 3 × its rotation sigma |
+| `update.error_by_camera` | C1, C2 | On the recordings of several cameras (below), position and rotation separately: the mean error of one camera's frames over what is allowed for them, which is 0.03 m or 5°, or 1.5 × their mean sigma where that is more; the largest over all cameras and recordings |
 | `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel` |
 | `frame.up` | C1 | On the up recordings (below), the largest angle between a map's +z and the true up |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
@@ -145,6 +146,23 @@ opposite order.
   no map is judged, `frame.up` is not measured, and does not pass.
 * The angle of a map is the median over its registered frames of the angle between +z and the true up,
   taken through the answered and the true rotation of the frame.
+
+**Recordings of several cameras.** `update.error_by_camera` is measured on the recordings of
+`--camera-recordings DIR`, each sending frames of two or more `camera_id`s to one new map. Each is a
+folder with:
+* `requests.json`: a list of [`UpdateRequest`], sent in this order to one new map, each once the job
+  before it has ended. Their part names are names of files of the folder;
+* `judging_only_true_camera_poses.json`, as in an up recording.
+
+The frames that count are the registered ones of the jobs that ended `committed`.
+* The similarity to the truth is fitted on the frames that count of the first committed update and of
+  the camera whose frame fixed the map frame: its rotation on their rotations, then its scale and shift
+  on their positions (least squares). It holds for the whole recording; its scale turns position errors
+  and `sigma_pos_m` into true metres.
+* A camera none of whose frames count adds nothing: refusing what the images do not place is right.
+* A recording is judged when two of the frames that the similarity is fitted on are at least 0.1 m apart
+  in truth. The result names the others. When none is judged, `update.error_by_camera` is not measured,
+  and does not pass.
 
 **Before and after an update.** Only the map's current state can be read. What a metric compares
 over an update (`frame.shift`, `grid.id_stability`, `objects.id_stability`) is therefore

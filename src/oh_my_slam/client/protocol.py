@@ -188,17 +188,14 @@ def cancel_requested(req: MultiviewRequest) -> bool:
 class MultiviewView(BaseModel):
     pose_before: list[list[float]]  # ``pose`` as the pass before the last gave it
     pose: list[list[float]]  # 4x4 cam-to-world (OpenCV axes)
-    fx_px: float  # the horizontal focal length LoopMap found, in pixels of the grid
-    depth_path: str  # float32 (height, width) z-depth, positive everywhere
+    fx_px: float  # the horizontal focal length LoopMap found, in pixels of the depth
+    depth_path: str  # float32 (height, width) z-depth of the whole image, positive everywhere
 
 
 class MultiviewResponse(BaseModel):
     """The images in the order asked. The poses of a pass are relative to the first image; its unit
-    is unknown and its own: that of ``pose_before`` is not that of ``pose`` and the depth. The
-    grid is one for all images: each is resized to it whole, whatever its own shape."""
+    is unknown and its own: that of ``pose_before`` is not that of ``pose`` and the depth."""
 
-    width: int
-    height: int
     views: list[MultiviewView]
     timings: Timings = Field(default_factory=Timings)
 

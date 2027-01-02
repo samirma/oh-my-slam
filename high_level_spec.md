@@ -242,7 +242,7 @@ depends on them, and the package does not contain them.
 
 Two evaluators measure the service against `examples/targets.json`:
 * one replays recordings against their truth: robot-guide episodes, from the base, the humanoid and
-  the arm, and up recordings (map.md §1, Up);
+  the arm, up recordings (map.md §1, Up) and recordings of several cameras;
 * the other runs the reference captures in `examples/`:
   * `office_sequence/`;
   * `ainex-captures/`;

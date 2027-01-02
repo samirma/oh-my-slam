@@ -1560,6 +1560,14 @@ only, **the outputs (poses, depth, so the maps built with it) included**.
   so is the answer, bit for bit. A call that gives no answer (an error, a cancel, a crash, or 300 s,
   `TIMEOUT_S`) ends the process, and a new one loads at once; a cancel is answered in 0.04 s. A
   server that is killed leaves the process only until the call in hand is done.
+* *Images of several shapes* (`run_loopmap.framed`). LoopMap brings every image of a call to the shape
+  of the first, so one of another shape went in squashed: a second camera's group then came out turned
+  by 5° to 13° and 0.7 to 1.5 times as large. Now each is resized in its own proportion, its longer side
+  to the 384 pixels that it has alone, into the middle of a grey frame: the smallest of whole patches
+  (16 pixels) that holds them all, whatever their order (640×360 with 640×480: 384×288; with an upright
+  image: 384×384). LoopMap resizes such a frame no more, so each image covers whole pixels of the depth,
+  and these are cut out before the answer leaves the process. The shorter side is rounded to a pixel,
+  which its stated lens takes into account (`Intrinsics.resized`). Images of one shape go in as they are.
 * *Times* (M3 Pro, 2026-12-28): 1 image about 2.2 s, 2 images 2.4 s, 5 images 4.7-5.0 s, 6 images
   5.7 s, 20 images 12.2-14.7 s, 32 images 33 s.
 * *Turns* (`server/turns.py`). The process is suspended while an interactive request needs the
@@ -1657,8 +1665,9 @@ commit and with nothing else.
   (`tools/replay_eval/README.md`). `analysis.label_match`, `analysis.label_candidates` and
   `analysis.labels_latency` are measured by the replay only: keyframes are analysed with the truth
   labels of the objects in view, and without them.
-* `frame.up` is measured by the replay, on its episodes and on the recordings of `--up-recordings`.
-  Heights that a recording holds are never sent.
+* `frame.up` is measured by the replay, on its episodes and on the recordings of `--up-recordings`,
+  and `update.error_by_camera` on the recordings of `--camera-recordings`. Heights that a recording
+  holds are never sent.
 * **What the targets measure without poses in the requests.**
   * `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an update warps by the poses
     its job answers. A warping update is rejected by `max_rejected_share` or the hard limit only:
@@ -1837,6 +1846,11 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   tells an outdated map from a distorted answer of LoopMap. In the recorded runs the 35 images that
   a single one placed were within 0.15 m. Their `sigma_pos_m` does not say that another image of the
   map contradicts them; a locate names the other place as a rival.
+* **A second camera that shares little with the first.** With enough in common its images go in well: two
+  robot arms with 640×360 and 640×480 images were at most 1.5 mm and 0.03° off each other, whichever
+  began the map. In a sparse survey in which things were moved meanwhile, half of the second arm's
+  images were refused and the others went in 0.65 times as large and 143 mm off, with a `sigma_pos_m`
+  of about 20 mm: it does not say that a whole group hangs on few or contradicting matches.
 * **Strangers of one place beside a good image.** Images that show nothing of the map but share
   details with each other (one image sent twice is enough) go in with a good one when LoopMap holds
   one of them together with it, in a first update too. They then stand at a wrong place with a small

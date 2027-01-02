@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import runpy
 import subprocess
@@ -22,9 +23,12 @@ import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from numpy.typing import NDArray
+from PIL import Image
 
 from oh_my_slam.client import protocol as p
 from oh_my_slam.core.errors import InferenceError
+from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.server.app import ServerState, create_app
 from oh_my_slam.server.gpu_worker import BULK, INTERACTIVE, GpuWorker
 from oh_my_slam.server.models import Registry, run_loopmap
@@ -112,6 +116,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+def picture(path: Path) -> str:
+    Image.new("RGB", (16, 12)).save(path, "PNG")
+    return str(path)
+
+
 class Server:
     """The inference server's app with LoopMap alone."""
 
@@ -125,7 +134,7 @@ class Server:
 
     def ask(self, tmp_path: Path, *names: str) -> httpx.Response:
         for n in names:
-            (tmp_path / n).touch()
+            picture(tmp_path / n)
         return self.http.post(p.ROUTE_MULTIVIEW, json=p.MultiviewRequest(
             image_paths=[str(tmp_path / n) for n in names],
             out_dir=str(tmp_path / "o")).model_dump())
@@ -198,33 +207,130 @@ def test_the_checkpoint_s_tensors_are_taken_without_random_weights() -> None:
                                                 {"strict": True, "assign": True})]
 
 
+class Mapper:
+    """LoopMap's double: every pass sees the images ``sequence`` was given; the depth of a pixel is
+    what the image shows there, and the focal lengths of pass 4 are 400, 401, ..."""
+
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    def sequence(self, paths: list[str], **kw: Any) -> Any:
+        """As LoopMap's own (``inference_size_hw``): each image, whatever its shape, on one grid, the
+        first one's, its sides rounded half up to whole patches."""
+        self.calls.append((paths, kw))
+        pictures = [Image.open(x).convert("RGB") for x in paths]
+        by = 384 / max(pictures[0].size)
+        w, h = (max(16, math.floor(n * by / 16 + 0.5) * 16) for n in pictures[0].size)
+        return types.SimpleNamespace(images=np.stack(
+            [np.asarray(x.resize((w, h), Image.Resampling.BICUBIC)) for x in pictures]
+        ).transpose(0, 3, 1, 2))
+
+    def loop(self, images: Any, **kw: Any) -> Any:
+        self.given = images
+        self.calls.append(kw)
+        n = len(images)
+        return types.SimpleNamespace(reconstructions={k: types.SimpleNamespace(
+            to_numpy=lambda k=k: {
+                "camera_to_world": np.stack([np.eye(4) * k] * n),
+                "depth": images[:, 0].astype(np.float32),
+                "intrinsics": np.stack([np.diag([100.0 * k + i, 1.0, 1.0]) for i in range(n)])})
+            for k in kw["decode_steps"]})
+
+
+def _call(folder: Path, pictures: list[NDArray[np.uint8]]) -> tuple[Mapper, list[str], list[Any]]:
+    """A call on these pictures: the double, their files and the views of the answer."""
+    folder.mkdir()
+    mapper, paths = Mapper(), [str(folder / f"{i}.png") for i in range(len(pictures))]
+    for path, rgb in zip(paths, pictures, strict=True):
+        Image.fromarray(rgb).save(path)
+    with installed(libraries({"loopmap": {"load_image_sequence": mapper.sequence}})):
+        got = p.MultiviewResponse.model_validate(run_loopmap.run(mapper, paths, str(folder)))
+    return mapper, paths, got.views
+
+
+def _noise(sizes: list[tuple[int, int]]) -> list[NDArray[np.uint8]]:
+    """A picture of each size (width, height), no two alike."""
+    rng = np.random.default_rng(0)
+    return [rng.integers(0, 256, (h, w, 3), np.uint8) for w, h in sizes]
+
+
 def test_a_call_runs_four_passes_and_gives_the_last_two(tmp_path: Path) -> None:
-    calls: list[Any] = []
-
-    class Mapper:
-        def loop(self, images: Any, **kw: Any) -> Any:
-            calls.append(kw)
-            return types.SimpleNamespace(reconstructions={k: types.SimpleNamespace(
-                to_numpy=lambda k=k: {
-                    "camera_to_world": np.stack([np.eye(4) * k] * 2),
-                    "depth": np.full((2, 288, 384), k / 2, np.float32),
-                    "intrinsics": np.stack([np.diag([f, 1.0, 1.0]) for f in (300.0, 310.0)])})
-                for k in kw["decode_steps"]})
-
-    def sequence(paths: list[str], **kw: Any) -> Any:
-        calls.append((paths, kw))
-        return types.SimpleNamespace(images=np.zeros((2, 3, 288, 384)))
-
-    with installed(libraries({"loopmap": {"load_image_sequence": sequence}})):
-        got = p.MultiviewResponse.model_validate(run_loopmap.run(Mapper(), ["a", "b"],
-                                                                 str(tmp_path)))
-    assert calls == [(["a", "b"], {"long_side": 384, "resize_policy": "stretch"}),
-                     {"max_steps": 4, "adaptive_stopping": False, "decode_steps": [3, 4]}]
-    assert (got.width, got.height) == (384, 288) and [v.fx_px for v in got.views] == [300.0, 310.0]
-    for v in got.views:
+    mapper, paths, views = _call(tmp_path / "a", _noise([(64, 48), (64, 48)]))
+    assert mapper.calls == [(paths, {"long_side": 384, "resize_policy": "stretch"}),
+                            {"max_steps": 4, "adaptive_stopping": False, "decode_steps": [3, 4]}]
+    assert [v.fx_px for v in views] == [400.0, 401.0]
+    for v, seen in zip(views, mapper.given, strict=True):
         assert v.pose_before[0][0] == 3.0 and v.pose[0][0] == 4.0
         d = np.load(v.depth_path)
-        assert d.dtype == np.float32 and d.shape == (288, 384) and (d == 2.0).all()
+        assert d.dtype == np.float32 and (d == seen[0]).all()
+
+
+@pytest.mark.parametrize("sizes", [[(64, 36)] * 3, [(64, 48), (128, 96)], [(36, 64), (36, 64)],
+                                   [(64, 36)]])
+def test_images_of_one_shape_reach_the_model_as_they_are(tmp_path: Path,
+                                                         sizes: list[tuple[int, int]]) -> None:
+    """The tensor bit for bit that LoopMap's own loader makes of the files, and all its depth."""
+    mapper, paths, views = _call(tmp_path / "a", _noise(sizes))
+    own = Mapper().sequence(paths).images
+    assert mapper.given.tobytes() == own.tobytes() and mapper.given.shape == own.shape
+    assert [np.load(v.depth_path).shape for v in views] == [own.shape[2:]] * len(sizes)
+    assert not list((tmp_path / "a").glob("framed*"))
+
+
+WIDE, LESS_WIDE, UPRIGHT = (640, 360), (640, 480), (360, 640)
+
+
+@pytest.mark.parametrize(("sizes", "grid", "seen"), [  # sizes: width, height; the others: rows, columns
+    ([WIDE, LESS_WIDE], (288, 384), [(216, 384), (288, 384)]),
+    ([LESS_WIDE, WIDE], (288, 384), [(288, 384), (216, 384)]),
+    ([(320, 240), (1280, 720)], (288, 384), [(288, 384), (216, 384)]),
+    ([WIDE, (640, 361)], (224, 384), [(216, 384), (217, 384)]),  # 216.6 rows, an odd margin
+    ([(640, 390), (640, 400)], (240, 384), [(234, 384), (240, 384)]),  # an odd number of patches
+    ([(640, 350), (640, 352)], (224, 384), [(210, 384), (211, 384)]),  # just over whole patches
+    ([(361, 640), (480, 640)], (384, 288), [(384, 217), (384, 288)]),
+    ([WIDE, UPRIGHT, WIDE], (384, 384), [(216, 384), (384, 216), (216, 384)]),
+    ([(1000, 1), (1, 1000)], (384, 384), [(1, 384), (384, 1)]),
+])
+def test_images_of_several_shapes_keep_their_proportions(
+        tmp_path: Path, sizes: list[tuple[int, int]], grid: tuple[int, int],
+        seen: list[tuple[int, int]]) -> None:
+    """Each lies whole in the middle of the smallest grid of whole patches, resized once, and
+    exactly its own pixels are in its depth."""
+    mapper, paths, views = _call(tmp_path / "a", _noise(sizes))
+    assert mapper.given.shape == (len(sizes), 3, *grid)
+    assert [v.fx_px for v in views] == [400.0 + i for i in range(len(sizes))]
+    for v, (h, w), path, given in zip(views, seen, paths, mapper.given, strict=True):
+        with Image.open(path) as im:
+            alone = np.asarray(im.resize((w, h), Image.Resampling.BICUBIC)).transpose(2, 0, 1)
+        whole = np.full((3, *grid), 127, np.uint8)
+        y, x = (grid[0] - h) // 2, (grid[1] - w) // 2
+        whole[:, y:y + h, x:x + w] = alone
+        assert (given == whole).all()
+        depth = np.load(v.depth_path)
+        assert depth.shape == (h, w) and (depth == alone[0]).all()
+
+
+@pytest.mark.parametrize("size", [WIDE, (640, 361), (361, 640)])
+def test_the_stated_lens_goes_with_the_rounded_side(tmp_path: Path, size: tuple[int, int]) -> None:
+    """A picture that brightens evenly along its shorter side, beside one of another shape: the
+    ray of each depth pixel (``Intrinsics.resized``) meets the brightness that the pixel shows."""
+    w, h = size
+    K = Intrinsics(500.0, 500.0, w / 2, h / 2, w, h, "given")
+    n = min(size)
+    ramp = np.round((np.arange(n) + 0.5) / n * 255).astype(np.uint8)
+    rgb = np.broadcast_to((ramp[:, None] if h < w else ramp)[..., None], (h, w, 3))
+    _, _, [v, _] = _call(tmp_path / "a", [rgb, *_noise([LESS_WIDE])])
+    depth = np.load(v.depth_path)
+    rows, cols = depth.shape
+    G = K.resized(cols, rows)
+    if h < w:
+        at = K.cy + K.fy * (np.arange(rows) + 0.5 - G.cy) / G.fy
+        shown = depth.mean(1)
+    else:
+        at = K.cx + K.fx * (np.arange(cols) + 0.5 - G.cx) / G.fx
+        shown = depth.mean(0)
+    off = shown / 255 * n - at  # in pixels of the picture, which shows 255 levels over n
+    assert np.abs(off).max() < 1.6 and abs(off.mean()) < 0.1
 
 
 def test_its_metal_queue_is_kept_short() -> None:
@@ -280,7 +386,8 @@ def _main(home: Path, lines: str, monkeypatch: pytest.MonkeyPatch) -> str:
 def test_the_process_answers_line_by_line_until_its_input_or_an_error_ends_it(
         home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, firsts: tuple[str, ...],
         views: list[int]) -> None:
-    lines = "".join(json.dumps({"images": [f], "out_dir": str(tmp_path)}) + "\n" for f in firsts)
+    lines = "".join(json.dumps({"images": [picture(tmp_path / f)], "out_dir": str(tmp_path)}) + "\n"
+                    for f in firsts)
     loaded, *answers = [json.loads(a) for a in _main(home, lines, monkeypatch).splitlines()]
     assert loaded == {}
     assert [len(a["views"]) for a in answers if "views" in a] == views
@@ -321,10 +428,10 @@ def test_the_process_is_loaded_with_the_server_and_stays(server: Server, tmp_pat
     first = server.slot._proc
     assert first is not None and server.slot._loaded  # no call waits for the model
     got = p.MultiviewResponse.model_validate(server.ask(tmp_path, "a", "b").json())
-    assert (got.width, got.height, len(got.views)) == (16, 12, 2)
-    v = got.views[1]
+    _, v = got.views
     assert (v.pose_before[0][3], v.pose[0][3], v.fx_px) == (3.0, 4.0, 9.0)
-    assert (np.load(v.depth_path) == 4.0).all()
+    d = np.load(v.depth_path)
+    assert d.shape == (12, 16) and (d == 4.0).all()
     assert server.ask(tmp_path, "a").status_code == 200
     assert server.slot._proc is first and first.poll() is None
 
@@ -516,9 +623,9 @@ def test_the_client_sends_the_originals_and_stops_waiting(tmp_path: Path) -> Non
 
     def answer(r: httpx.Request) -> httpx.Response:
         asked.append(json.loads(r.content))
-        return httpx.Response(200, json={"width": 4, "height": 3, "views": []})
+        return httpx.Response(200, json={"views": []})
 
-    assert served(sock, answer).multiview(req).width == 4
+    assert served(sock, answer).multiview(req).views == []
     assert asked == [{"image_paths": ["/big.jpg"], "out_dir": str(tmp_path)}]
     (tmp_path / p.CANCEL_FILE).touch()
     with pytest.raises(InferenceError, match="cancelled while the server was busy"):

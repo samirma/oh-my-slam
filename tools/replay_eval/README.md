@@ -27,10 +27,12 @@ python3 tools/replay_eval/replay_eval.py --episodes ~/robot_guide_skill.state/ex
 python3 tools/replay_eval/replay_eval.py --server http://HOST:9091 \
     --episodes ~/robot_guide_skill.state/experiments --house PATH/TO/house.json \
     --map-prefix rg- --out ~/replay_eval/result-$(date -u +%Y%m%dT%H%M%SZ).json \
-    [--episode e041 ...] [--up-recordings PATH/TO/recordings]
+    [--episode e041 ...] [--up-recordings PATH/TO/recordings] \
+    [--camera-recordings PATH/TO/camera_recordings]
 ```
 
-At least one of `--episodes` and `--up-recordings` is needed: without both, nothing is sent.
+At least one of `--episodes`, `--up-recordings` and `--camera-recordings` is needed: without any of
+the three, nothing is sent.
 
 | Option | Meaning |
 | --- | --- |
@@ -50,6 +52,7 @@ At least one of `--episodes` and `--up-recordings` is needed: without both, noth
 | `--no-jsonschema` | Minimal required-keys validation, even if `jsonschema` is installed. |
 | `--wait-s`, `--probe-interval-s`, `--job-timeout-s`, `--timeout-s`, `--retries`, `--retry-wait-s`, `--range-scans`, `--align-min-spread-m` | Polling, timeouts, retries of retryable errors, frame-analysis samples and the alignment spread (see below). |
 | `--up-recordings DIR` | A folder of up recordings (below), measured after the episodes. |
+| `--camera-recordings DIR` | A folder of recordings of several cameras (below), measured after the up recordings. |
 | `--keep` | Keeps the episodes' maps. The maps of the recordings are always deleted. |
 
 The exit status is 0 when at least one episode or recording was measured, and 1 otherwise.
@@ -114,6 +117,32 @@ the level surface. How the tool checks the conditions:
 In the result, `up_recordings.<recording>` holds `maps` (`as_recorded` and `names_reversed`: the job's
 state, how many frames it registered, and `up_deg` or, with the condition not met, `not_judged`) and
 `metrics`; or `error`.
+
+## Recordings of several cameras (`rpl_cameras.py`)
+
+`specs/evaluation.md` ("Recordings of several cameras") says what a recording holds, how it is sent
+and what `update.error_by_camera` measures:
+
+* Each recording is a folder with `requests.json` (a list of `UpdateRequest`, read without legacy
+  camera heights and sent in order to one new map, each once the job before it has ended) and
+  `judging_only_true_camera_poses.json`.
+* Only registered frames of jobs that ended `committed` count.
+* The map-to-truth similarity is fitted on the anchor camera's counted frames of the first committed
+  update (the anchor is the camera of its first registered frame in natural name order): rotation on
+  their rotations, then scale and shift on their positions (least squares).
+* A recording is judged when two of those frames are at least 0.1 m apart in truth. A camera with no
+  counted frames adds nothing to the metric.
+* For each camera with counted frames, the mean position error (scaled to true metres) and mean
+  rotation error are divided by what is allowed: `max(0.03 m, 1.5 × mean sigma_pos_m)` (with
+  `sigma_pos_m` scaled to true metres) and `max(5°, 1.5 × mean sigma_rot_deg)`.
+  `update.error_by_camera` is the largest `pos` and `rot` ratio over all cameras and judged
+  recordings.
+
+In the result, `camera_recordings.<recording>` holds `jobs` (each job's state and counted frames),
+`metrics`, and either `anchor_camera`, `scale` and `cameras` (per camera: `frames`, and when
+non-zero, `pos_error_m`, `rot_error_deg`, `sigma_pos_m`, `sigma_rot_deg`, `pos_ratio` and
+`rot_ratio`) when judged, or `not_judged` (with `anchor_camera` once an anchor camera was found,
+and no `scale` or `cameras`) when not judged; or `error` alone if loading or sending failed.
 
 ## Skill-v2 episodes (picked automatically)
 
@@ -332,6 +361,7 @@ These items are not measured by the replay:
     median, p90, errors), `jobs` (state, `updated_at`, readable and total seconds, rejected inputs,
     quality) and `warnings`;
 * `up_recordings.<recording>` (Up recordings, above);
+* `camera_recordings.<recording>` (Recordings of several cameras, above);
 * `overall`: every metric over all episodes and recordings.
 
 ## Sending results back

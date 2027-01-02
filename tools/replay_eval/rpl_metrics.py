@@ -93,6 +93,11 @@ DEFS: list[Def] = [
         parts=(("pos", "median", "ratio"), ("rot", "median", "ratio"))),
     Def("update.sigma_containment", "C1, C4", "Registered inputs whose committed pose is "
         "within 3 of its sigmas of the truth", "share", "share"),
+    Def("update.error_by_camera", "C1, C2", "On the recordings of several cameras, the mean "
+        "position and rotation error of one camera's frames over what is allowed for them "
+        "(0.03 m or 5 deg, or 1.5 x their mean sigma where that is more); the largest over all "
+        "cameras and recordings", "max", "ratio",
+        parts=(("pos", "max", "ratio"), ("rot", "max", "ratio"))),
     Def("scale.error_by_direction", "C2", "Worst relative scale error over four horizontal "
         "directions (0, 45, 90, 135 deg) of the keyframes' truth positions (error), and its "
         "verification (within): that error over 3 x the stated scale_sigma_rel (<= 1 passes)",

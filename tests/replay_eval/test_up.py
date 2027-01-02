@@ -133,7 +133,8 @@ def test_a_map_that_does_not_meet_the_conditions_is_named_and_not_judged(
 
 
 def test_what_a_run_needs_and_what_goes_wrong(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="--episodes or --up-recordings"):
+    with pytest.raises(SystemExit,
+                       match="--episodes, --up-recordings or --camera-recordings"):
         replay_eval.main(["--server", "http://127.0.0.1:1", "--out", str(tmp_path / "r.json")])
     empty = tmp_path / "none"
     empty.mkdir()
@@ -162,6 +163,36 @@ def test_an_error_of_the_service_is_reported(tmp_path: Path) -> None:
 
     with pytest.raises(ApiError, match="map_busy"):
         up.measure(Refusing(), set(), up.load_recording(folder), "x-", up.Options())  # type: ignore[arg-type]
+
+
+def test_send_update_checks_inputs_on_rejected_job() -> None:
+    from rpl_metrics import Samples
+
+    def fake_api(inputs: Any) -> Any:
+        class Rejected:
+            def call(self, method: str, *a: Any, **kw: Any) -> tuple[Any, Any]:
+                if method == "POST":
+                    return {"job_id": "j1", "state": "rejected", "updated_at": None,
+                            "inputs": inputs}, {}
+                raise ApiError(404, "map_not_found", "none", False)
+        return Rejected()
+
+    req = {"frames": [{"name": "a"}, {"name": "b"}]}
+    # wrong order on a rejected job fails contract.inputs
+    samples = Samples()
+    bad_order = [{"name": "b", "status": "rejected", "T_map_cam": None},
+                 {"name": "a", "status": "rejected", "T_map_cam": None}]
+    up.send_update(fake_api(bad_order), "/api/maps/m", set(), req, [], up.Options(), None, samples)
+    assert samples.values["contract.inputs"] == [0.0]
+    assert samples.values["contract.unchanged_without_commit"] == [1.0]
+    # empty inputs list (not null) also violates one entry per image
+    empty_samples = Samples()
+    up.send_update(fake_api([]), "/api/maps/m", set(), req, [], up.Options(), None, empty_samples)
+    assert empty_samples.values["contract.inputs"] == [0.0]
+    # null inputs (registration did not run) adds no contract.inputs sample
+    null_samples = Samples()
+    up.send_update(fake_api(None), "/api/maps/m", set(), req, [], up.Options(), None, null_samples)
+    assert "contract.inputs" not in null_samples.values
 
 
 # ---- the conditions -----------------------------------------------------------------------------

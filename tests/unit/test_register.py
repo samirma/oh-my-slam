@@ -36,6 +36,7 @@ class Model:
     def __init__(self) -> None:
         self.poses: dict[Path, NDArray[np.float64]] = {}
         self.depth: dict[Path, NDArray[np.float32]] = {}
+        self.K: dict[Path, Intrinsics] = {}
         self.loose: set[Path] = set()
         self.unsure: dict[Path, float] = {}
         self.blind: set[Path] = set()
@@ -56,12 +57,13 @@ class Model:
             before = T.copy()
             moved = 0.1 * (i + 1) if p in self.loose else np.radians(self.unsure.get(p, 0.0))
             before[:3, :3] = before[:3, :3] @ cv2.Rodrigues(np.array([0.0, moved, 0.0]))[0]
-            out.append(Answer(before, T, K.fx / 2 * self.lens, self.depth[p] / UNIT))
+            out.append(Answer(before, T, self.K[p].fx / 2 * self.lens, self.depth[p] / UNIT))
         return out
 
     def single(self, photo: reg.Photo, up: bool = False) -> reg.Single:
         metres = 0.0 if photo.path in self.blind else self.metres
-        return reg.Single(self.depth[photo.path] * np.float32(metres), K.resized(160, 120),
+        return reg.Single(self.depth[photo.path] * np.float32(metres),
+                          photo.K.resized(photo.K.width // 2, photo.K.height // 2),
                           self.poses[photo.path][2, :3] if up else None)
 
 
@@ -71,10 +73,11 @@ def model() -> Model:
 
 
 def photo(m: Model, tmp: Path, name: str, T: NDArray[np.float64], scale: float = 1.0,
-          ignore: NDArray[np.bool_] | None = None) -> reg.Photo:
+          ignore: NDArray[np.bool_] | None = None, K: Intrinsics = K) -> reg.Photo:
     rgb, z = render(ROOM, T, K, supersample=1)
     path = tmp / f"{name}.jpg"
     m.poses[path], m.depth[path] = T, z[::2, ::2].astype(np.float32) * scale
+    m.K[path] = K
     return reg.Photo(name, "cam", path, rgb, K, features(rgb, ignore), ignore)
 
 
@@ -862,6 +865,31 @@ def test_another_camera_in_the_same_place_is_no_duplicate(model: Model, tmp_path
     assert reg.register(fm, [again], model).placed["b"].reason == "duplicate"
     again.camera_id = "other"
     assert reg.register(fm, [again], model).placed["b"].reason is None
+
+
+@pytest.mark.parametrize("K2", [Intrinsics(150.0, 150.0, 160.0, 90.0, 320, 180, "given"),
+                                Intrinsics(150.0, 150.0, 90.0, 160.0, 180, 320, "given")],
+                         ids=["wide", "upright"])
+@pytest.mark.parametrize("first", [0, 1])
+def test_cameras_of_two_shapes_share_a_map(model: Model, tmp_path: Path, K2: Intrinsics,
+                                           first: int) -> None:
+    """An answer's depths have the shapes of their images: whichever camera began the map, the
+    other's join it and are located on it in their places."""
+    fm = FusedMap(tmp_path)
+    lenses = [K, K2][::1 - 2 * first]
+    for start, lens in zip((0, 3), lenses, strict=True):
+        photos = [photo(model, tmp_path, f"a{i}", base_pose(12.0 * i, 0.1 * i, 0.0, height=0.5),
+                        K=lens) for i in range(start, start + 3)]
+        got = reg.register(fm, photos, model)
+        assert max(off(got, p.name, model, tmp_path) for p in photos) < 0.02
+        add(fm, got)
+    assert [fm.depth_of(k).shape for k in fm.keyframes] \
+        == [(x.height // 2, x.width // 2) for x in lenses for _ in range(3)]
+    for i, lens in enumerate(lenses):
+        T = base_pose(30.0, 0.25, 0.0, height=0.5)
+        found = reg.locate(fm, photo(model, tmp_path, f"b{i}", T, K=lens), model)
+        moved = T[:3, 3] - model.poses[tmp_path / "a0.jpg"][:3, 3]
+        assert found is not None and np.linalg.norm(found.T[:3, 3] - moved) < 0.02
 
 
 @pytest.mark.parametrize("split", [False, True])

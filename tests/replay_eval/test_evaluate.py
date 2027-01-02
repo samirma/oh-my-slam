@@ -478,7 +478,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.recall", "locate.median_pos_error", "locate.ambiguity_flagged",
         "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
-        "update.sigma_tightness_bound", "update.sigma_containment",
+        "update.sigma_tightness_bound", "update.sigma_containment", "update.error_by_camera",
         "scale.error_by_direction", "frame.up", "frame.shift",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",

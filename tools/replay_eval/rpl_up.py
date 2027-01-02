@@ -9,7 +9,6 @@ frames are told apart by their image part, which stays when their names change.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +20,7 @@ from rpl_geometry import Arr, mat4
 from rpl_images import mask_pixels, mime
 from rpl_metrics import Samples, level_share, natural_key, wire
 from rpl_reads import commits, content, one_entry_each
-from rpl_replay import MAP, Options, Replayer, follow
+from rpl_replay import Options, Replayer, delete_map, follow, map_path
 
 # map.md §1 (Up): the conditions
 SURFACE_SHARE = 1 / 3
@@ -44,16 +43,25 @@ class Recording:
     plan: FloorPlan | None = None
 
 
+def load_folder(folder: Path, requests: list[dict[str, Any]]
+                ) -> tuple[dict[str, Part], dict[str, Arr]]:
+    """The file parts that ``requests`` refer to and ``judging_only_true_camera_poses.json``
+    from ``folder``, as 4x4 poses by frame name."""
+    raw = json.loads((folder / "judging_only_true_camera_poses.json").read_text())
+    poses = {f["name"]: mat4(raw[f["name"]]) for req in requests for f in req["frames"]}
+    parts: dict[str, Part] = {}
+    for p in sorted({name for req in requests for name in part_names(req)}):
+        data = (folder / p).read_bytes()
+        parts[p] = (p, p, data, mime(data))
+    return parts, poses
+
+
 def load_recording(folder: Path) -> Recording:
     """The recording in ``folder``. Its truth names no surface."""
     request = without_heights(json.loads((folder / "request.json").read_text()))
-    poses = json.loads((folder / "judging_only_true_camera_poses.json").read_text())
-    parts = {}
-    for p in sorted(part_names(request)):
-        data = (folder / p).read_bytes()
-        parts[p] = (p, p, data, mime(data))
+    parts, poses = load_folder(folder, [request])
     return Recording(folder.name, request, parts,
-                     {f["image"]: mat4(poses[f["name"]]) for f in request["frames"]})
+                     {f["image"]: poses[f["name"]] for f in request["frames"]})
 
 
 def of_episode(replayer: Replayer, objects: list[TruthObject],
@@ -81,8 +89,27 @@ def of_episode(replayer: Replayer, objects: list[TruthObject],
 
 def part_names(request: dict[str, Any]) -> set[str]:
     """The names of the file parts that ``request`` refers to."""
-    return {e[k] for e in [*request["frames"], *request["cameras"].values()]
+    return {e[k] for e in [*request["frames"], *(request.get("cameras") or {}).values()]
             for k in ("image", "ignore_mask") if k in e}
+
+
+def send_update(api: Api, path: str, caps: set[str], request: dict[str, Any], parts: list[Part],
+                opt: Options, before: tuple[str, str] | None, samples: Samples
+                ) -> tuple[dict[str, Any], tuple[str, str] | None]:
+    """Send one update, wait for its job to end, check the commit and input contracts, and return
+    the ended job and the map's content after it."""
+    job, _ = api.call("POST", path + "/updates", "POST updates", "Job", body=request, parts=parts,
+                      ok=(202,))
+    job, error = follow(api, job, opt)
+    if error is not None:
+        raise ApiError(0, "timeout", error, False)
+    after = content(api, path, caps)
+    for check, ok in commits(job, before, after).items():
+        samples.add(check, ok)
+    if (inputs := job.get("inputs")) is not None:
+        samples.add("contract.inputs",
+                    one_entry_each([f["name"] for f in request["frames"]], inputs))
+    return job, after
 
 
 def reversed_names(request: dict[str, Any]) -> dict[str, Any]:
@@ -130,29 +157,13 @@ def measure(api: Api, caps: set[str], rec: Recording, prefix: str,
             opt: Options) -> tuple[dict[str, Any], Samples]:
     """Both maps of a recording, on one name whose map is deleted before and after each: the
     ``up_deg`` of each, or why it is ``not_judged``."""
-    path = MAP.format(name=re.sub(r"[^A-Za-z0-9._-]", "-", prefix + rec.name)[:64])
+    path = map_path(prefix, rec.name)
     s, report = Samples(), {}
-
-    def delete() -> None:
-        try:
-            api.call("DELETE", path, "DELETE map", None, ok=(204,))
-        except ApiError as e:
-            if e.code != "map_not_found":
-                raise
-
     for name, request in (("as_recorded", rec.request),
                           ("names_reversed", reversed_names(rec.request))):
-        delete()
-        job, _ = api.call("POST", path + "/updates", "POST updates", "Job", body=request,
-                          parts=list(rec.parts.values()), ok=(202,))
-        job, error = follow(api, job, opt)
-        if error is not None:
-            raise ApiError(0, "timeout", error, False)
-        for check, ok in commits(job, None, content(api, path, caps)).items():
-            s.add(check, ok)
+        delete_map(api, path)
+        job, _ = send_update(api, path, caps, request, list(rec.parts.values()), opt, None, s)
         inputs = job["inputs"] or []
-        if inputs:
-            s.add("contract.inputs", one_entry_each([f["name"] for f in request["frames"]], inputs))
         placed = {f["image"]: mat4(i["T_map_cam"])
                   for f, i in zip(request["frames"], inputs, strict=False)
                   if job["state"] == "committed" and i["status"] != "rejected"}
@@ -161,6 +172,6 @@ def measure(api: Api, caps: set[str], rec: Recording, prefix: str,
             s.add("frame.up", up := up_deg(rec, placed))
         report[name] = {"state": job["state"], "registered": len(placed),
                         **({"up_deg": up} if why is None else {"not_judged": why})}
-    delete()
+    delete_map(api, path)
     wire(s, api.log)
     return {"maps": report}, s

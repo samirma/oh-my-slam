@@ -119,6 +119,8 @@ class Config:
     tilt_deg: float = 0.0
     fails: bool = False  # every job ends failed before its registration
     labels_s: float = 0.0  # an analysis with labels takes this much longer
+    reject_jobs: set[str] = field(default_factory=set)  # jobs holding these frames end rejected
+    update_sigmas: dict[str, tuple[float, float]] = field(default_factory=dict)  # name -> (m, deg)
 
 
 @dataclass
@@ -177,6 +179,10 @@ class Fake:
         job.updated_at = self.maps[job.map].updated_at = \
             f"2026-11-09T10:{self.commits // 60:02d}:{self.commits % 60:02d}.000Z"
 
+    def is_rejected(self, job: Job) -> bool:
+        return (job.gated and any(n in self.cfg.gate_reject for n in job.names)) or any(
+            n in self.cfg.reject_jobs for n in job.names)
+
     def advance(self, job: Job) -> None:
         """Move a job through its states by elapsed time, with the commit of its registration
         and that of its fusion (O3)."""
@@ -193,7 +199,7 @@ class Fake:
         if age >= q and job.state == "queued":
             job.state = "registering"
         if age >= q + r and job.state == "registering":
-            if job.gated and any(n in self.cfg.gate_reject for n in job.names):
+            if self.is_rejected(job):
                 job.state = "rejected"
                 return
             if job.map not in self.maps:
@@ -225,7 +231,7 @@ class Fake:
     def quality(self, job: Job) -> dict[str, Any]:
         rejected = sum(1 for i in job.inputs if i["status"] == "rejected")
         res = {"median_m": 0.01, "max_m": 0.02, "median_deg": 0.1, "max_deg": 0.2, "count": 3}
-        gated = job.gated and any(n in self.cfg.gate_reject for n in job.names)
+        gated = self.is_rejected(job)
         return {"gauge_shift": {"translation_m": self.cfg.gauge_shift, "rotation_deg": 0.0},
                 "previous_residuals": res,
                 "rejected_share": rejected / max(1, len(job.inputs)),
@@ -632,8 +638,11 @@ class Fake:
 
     def update(self, name: str, req: dict[str, Any], files: dict[str, str],
                dry: bool) -> tuple[int, Any]:
+        ref = {e[k] for e in [*req["frames"], *(req.get("cameras") or {}).values()]
+               for k in ("image", "ignore_mask") if k in e}
         errors = VALIDATOR.errors("UpdateRequest", req) + [
-            f"no part {f['image']}" for f in req["frames"] if f["image"] not in files]
+            f"no part {p}" for p in ref if p not in files] + [
+            f"unreferenced part {p}" for p in files if p not in ref]
         if errors:
             raise FakeError(400, "invalid_request", errors[0])
         with self.lock:
@@ -652,9 +661,10 @@ class Fake:
                 T = self.cfg.sim.pose_to_map(self.cfg.files.get(file, self.cfg.truth.get(n)))
                 if Path(file).stem == n:
                     T = tilt(self.cfg.tilt_deg) @ T
+                sp, sr = self.cfg.update_sigmas.get(n, (0.01, 0.5))
                 inputs.append({**row, "status": "registered", "reason": None,
                                "T_map_cam": T.tolist(),
-                               "sigma_pos_m": 0.01, "sigma_rot_deg": 0.5})
+                               "sigma_pos_m": sp, "sigma_rot_deg": sr})
             if dry:
                 job = Job("dry", name, [], inputs, 0.0, False)
                 return 200, {"schema": "oms/5.0", "map": name, "updated_at": self.maps[name].updated_at if name in self.maps else None,

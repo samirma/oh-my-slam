@@ -119,7 +119,7 @@ class StubMultiview(_Base):
             atomic_save_npy(path, np.full((288, 384), 2.0, np.float32))
             views.append({"pose_before": T.tolist(), "pose": T.tolist(), "fx_px": 370.0,
                           "depth_path": str(path)})
-        return {"width": 384, "height": 288, "views": views, "timings": {}}
+        return {"views": views, "timings": {}}
 
 
 def stub_adapters() -> list[Any]:
