@@ -5,7 +5,7 @@
 
 import { degrees, metres } from './format.mjs';
 import { poseAngles } from './geom.mjs';
-import { JOB_ACTIVE, listOf, words } from './fields.mjs';
+import { JOB_ACTIVE, later, listOf, words } from './fields.mjs';
 import { say } from './compose.mjs';
 
 // A camera's pose from a locate's result or a job's input, with the updated_at it holds at.
@@ -57,11 +57,11 @@ export class LocatedImage {
     if (this.waiting === id) this.lost = error;
   }
 
-  // The camera as the views draw it, or null: stale once the map (`reads`, reads.mjs) has changed
-  // since its pose.
+  // The camera as the views draw it, or null: stale once an update of the map (`reads`, reads.mjs)
+  // has committed since its pose.
   mark(reads) {
     return this.pose && { kind: 'image', id: this.name, name: this.name, pose: this.pose, camera: this.camera, lensKnown: true,
-      stale: reads.stale(this.pose.at) };
+      stale: later(reads.updated, this.pose.at) };
   }
 }
 
@@ -162,10 +162,10 @@ function notAdded(texts, { job, input }) {
     ...listOf(job.quality, 'failed_checks').map((c) => words(texts, 'failed_checks', c))].filter(Boolean).join(' ');
 }
 
-// What became of an image of a job: its status, reason and detail in plain words. A reason
+// What became of an image of a job: its status and reason in plain words. A reason
 // ("because …") ends the sentence of the status.
 export function statusWords(texts, input) {
-  return ['status', 'reason', 'detail'].filter((k) => input[k]).map((k) => words(texts, k, input[k])).join(' ').replace(/\. because /, ', because ');
+  return ['status', 'reason'].filter((k) => input[k]).map((k) => words(texts, k, input[k])).join(' ').replace(/\. because /, ', because ');
 }
 
 // Every line of the image's panel (ui.md §13), the outcome first, as {tone, text}; `stale` as its

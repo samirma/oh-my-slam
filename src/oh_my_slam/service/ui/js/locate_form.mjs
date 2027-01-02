@@ -1,5 +1,5 @@
-// The form that locates images in the chosen map (ui.md §13), made of the update form's images,
-// cameras and height (image_form.mjs). Its one option also sends them as an update.
+// The form that locates images in the chosen map (ui.md §13), made of the update form's images
+// and cameras (image_form.mjs). Its one option also sends them as an update.
 
 import { append, button, fill, h } from './dom.mjs';
 import { redraw } from './dialogs.mjs';
@@ -112,7 +112,7 @@ export class LocateForm extends ImageForm {
     fill(this.modal.body,
       h('section', {}, h('p', { class: 'muted' }, t('locate_help')), h('label', { class: 'drop' }, t('locate_image_label'), ' ', this.imagePicker({ multiple: true })), this.el.note, this.el.list),
       h('section', {}, this.el.option, this.el.jobs),
-      h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('locate_camera_help')), this.el.cameras, this.heightPart(t('locate_height_title'), t('locate_height_help'))),
+      h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('locate_camera_help')), this.el.cameras),
       this.el.problems);
   }
 

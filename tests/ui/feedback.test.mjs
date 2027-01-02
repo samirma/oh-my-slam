@@ -72,7 +72,7 @@ test('a read is shown in progress in the task that sends it, drawn at the next f
     assert.equal(app.loader.inFlight, 1);
     assert.equal(frames.length, 1);
     assert.deepEqual(timers.filter((ms) => ms >= 100), []);
-    send.calls[0].resolve({ schema: 'oms/4.0', updated_at: '2026-12-27T10:00:00.000Z' });
+    send.calls[0].resolve({ schema: 'oms/5.0', updated_at: '2026-12-27T10:00:00.000Z' });
     await flush();
     assert.equal(app.read('grid').state, 'ok');
     // a failed read: its code and message are kept for its panel
@@ -117,7 +117,7 @@ test('a failed read shows its code and message in its panel: map list, health, j
   renderService(app, view, side);
   assert.ok(view.textContent.includes('health: internal: boom'));
   assert.ok(!view.textContent.includes('loading'));
-  app.onHealth({ schema: 'oms/4.0', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
+  app.onHealth({ schema: 'oms/5.0', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
   assert.equal(app.healthError, null);
   app.onHealthError(err);
   renderService(app, view, side);
@@ -129,7 +129,7 @@ test('a failed read shows its code and message in its panel: map list, health, j
   app.jobsError = err;
   renderJobs(app, view, side);
   assert.ok(view.textContent.includes('job list: internal: boom'));
-  app.jobs = { schema: 'oms/4.0', jobs: [], truncated: false };
+  app.jobs = { schema: 'oms/5.0', jobs: [], truncated: false };
   renderJobs(app, view, side);
   assert.ok(view.textContent.includes('job list: internal: boom (the list below is the last one read)'));
   assert.ok(view.textContent.includes('No kept job.'));
@@ -171,7 +171,7 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   assert.ok(last().has('job:0'));
   assert.equal(app.watched.get('j1').error.code, 'unreachable');
   // an answer: the error is gone, the body kept
-  asked().ok({ schema: 'oms/4.0', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
+  asked().ok({ schema: 'oms/5.0', job_id: 'j1', map: 'm', state: 'registering', progress: 0.2 });
   assert.equal(app.jobErrors.has('j1'), false);
   // a transient failure: the last body stays, the error beside it, and the job is polled again
   asked().err(new ReadError('internal', 'boom'));
@@ -182,12 +182,12 @@ test('ui.md §7 Active jobs: a failed poll of an active job keeps it polled and 
   fakeDom();
   const view = new FakeElement('section');
   const side = new FakeElement('aside');
-  app.jobs = { schema: 'oms/4.0', jobs: [], truncated: false };
+  app.jobs = { schema: 'oms/5.0', jobs: [], truncated: false };
   renderJobs(app, view, side);
   assert.ok(side.textContent.includes('job read: internal: boom (below: the last answer)'));
   assert.ok(side.textContent.includes('registering'));
   // a terminal state ends the poll
-  asked().ok({ schema: 'oms/4.0', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
+  asked().ok({ schema: 'oms/5.0', job_id: 'j1', map: 'm', state: 'committed', progress: 1 });
   assert.ok(!last().has('job:0'));
   renderJobs(app, view, side);
   assert.ok(!side.textContent.includes('job read:'));

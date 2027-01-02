@@ -86,23 +86,6 @@ class BoxDetector:
         return p.SegmentResponse(width=100, height=60, instances=inst)
 
 
-def test_edge_on_screens_are_dropped(tmp_path: Path) -> None:
-    """A 'tv' or 'computer monitor' box narrower than half its height is no screen (a picture
-    frame seen edge-on), unless the image's left or right border cuts it; other classes and
-    wider screens are kept."""
-    img = tmp_path / "shelf.png"
-    Image.new("RGB", (100, 60)).save(img)
-    client = BoxDetector([("tv", 0.9, (40, 5, 55, 55)), ("tv", 0.8, (0, 5, 15, 55)),
-                          ("tv", 0.7, (85, 5, 100, 55)), ("computer monitor", 0.65, (60, 10, 70, 50)),
-                          ("chair", 0.6, (20, 5, 30, 55)), ("tv", 0.55, (20, 0, 80, 4))])
-    dets = detect.detect(img, client=client, max_side=100)  # type: ignore[arg-type]
-    assert [(d.label, d.score) for d in dets] == [("tv", 0.8), ("tv", 0.7), ("chair", 0.6),
-                                                  ("tv", 0.55)]
-    assert detect.edge_on_screen("tv", (40, 5, 55, 55), 100)
-    assert not detect.edge_on_screen("tv", (40, 5, 66, 55), 100)  # just wide enough
-    assert not detect.edge_on_screen("person", (40, 5, 55, 55), 100)
-
-
 def test_labels_alone_are_prompted_without_the_defaults(tmp_path: Path) -> None:
     """Frame analysis with ``labels_only`` (api.md §7): the detector is shown the labels alone,
     a default label in the wording the detector knows, equal labels once."""
@@ -122,13 +105,41 @@ def test_labels_alone_are_prompted_without_the_defaults(tmp_path: Path) -> None:
     client = Recording([("mouse", 0.9, (40, 5, 80, 55)), ("Red Mug", 0.8, (0, 5, 30, 55))])
     dets = detect.detect(img, client=client, max_side=100, labels=labels, defaults=False)  # type: ignore[arg-type]
     assert shown == [["Red Mug", "mouse", "tv"]]
-    assert [(d.label, d.score) for d in dets] == [("computer mouse", 0.9), ("red mug", 0.8)]
+    assert [(d.label, d.score) for d in dets] == [("mouse", 0.9), ("red mug", 0.8)]
     from oh_my_slam.segmentation.api import detect_on_grid
 
     dets = detect_on_grid(img, (50, 30), client, labels=["cup"], defaults=False)  # type: ignore[arg-type]
     assert shown[-1] == ["cup"] and dets[0].mask.shape == (30, 50)
     detect.detect(img, client=client, max_side=100, labels=["blue box"])  # type: ignore[arg-type]
     assert shown[-1] == [*detect.default_prompts(), "blue box"]
+
+
+def test_detections_come_with_their_scores_under_the_labels_asked_for(tmp_path: Path) -> None:
+    """Of both passes, on the caller's grid; a label the detector is shown in several wordings
+    scores as its best one."""
+    from oh_my_slam.segmentation.api import detect_on_grid
+
+    img = tmp_path / "wide.png"
+    Image.new("RGB", (2000, 1000)).save(img)
+    chairs = {w: 0.01 * k for k, w in enumerate(detect._vocabulary()["chair"], 1)}
+    asked: list[list[str]] = []
+
+    class Scoring(PassDetector):
+        def segment_image(self, req):  # type: ignore[no-untyped-def]
+            asked.append(req.scored)
+            assert set(req.scored) <= set(req.labels)
+            res = super().segment_image(req)
+            for inst in res.instances:
+                inst.scores = {k: {**chairs, "Red Mug": inst.score / 2}[k] for k in req.scored}
+            return res
+
+    dets = detect_on_grid(img, (200, 100), Scoring((2000, 1000)), labels=["Red Mug"],  # type: ignore[arg-type]
+                          scored=["red_mug", "Chair"])
+    assert asked == [sorted([*chairs, "Red Mug"])] * 2 and len(chairs) == 3
+    assert [(d.label, d.score, d.alternatives, d.mask.shape) for d in dets] == [
+        ("cup", 0.9, {"red mug": 0.45, "chair": 0.03}, (100, 200)),
+        ("window", 0.7, {"red mug": 0.35, "chair": 0.03}, (100, 200)),
+        ("computer monitor", 0.56, {"red mug": 0.28, "chair": 0.03}, (100, 200))]
 
 
 def _rect(r0: int, r1: int, c0: int, c1: int) -> np.ndarray:
@@ -216,31 +227,6 @@ def test_small_images_take_one_detection_pass(tmp_path: Path) -> None:
     dets = detect.detect(img, client=client, max_side=768)  # type: ignore[arg-type]
     assert [r[0] for r in client.requests] == [detect.DETECT_SIDE]
     assert [d.label for d in dets] == ["cup", "window"] and dets[0].mask.shape == (480, 640)
-
-
-class ScreenDetector(PassDetector):
-    """Two narrow 'tv' boxes (0.375 as wide as tall): the fine pass's ends inside the image, the
-    coarse pass's is cut by the right border of the image the detector was shown."""
-
-    FINE = (("tv", 0.8, (0.75, 0.1, 0.9, 0.9)),)  # type: ignore[assignment]
-    COARSE = (("tv", 0.7, (0.85, 0.1, 1.0, 0.9)),)  # type: ignore[assignment]
-
-
-def test_the_edge_on_rule_measures_the_pass_image(tmp_path: Path) -> None:
-    """The edge-on screen rule compares a box with the width of the pass image it lies on (1024
-    or 768 px), neither the input's (2000 px) nor the caller's grid: on either grid the coarse
-    pass's border-cut 'tv' is kept and the fine pass's dropped."""
-    from oh_my_slam.core.images import size_at_max_side
-
-    img = tmp_path / "wall.png"
-    Image.new("RGB", (2000, 1000)).save(img)
-    for side in (detect.DETECT_SIDE, detect.COARSE_SIDE):  # the two passes
-        client = ScreenDetector((2000, 1000))
-        dets = detect.detect(img, client=client, max_side=side)  # type: ignore[arg-type]
-        assert [r[0] for r in client.requests] == [detect.DETECT_SIDE, detect.COARSE_SIDE]
-        assert [(d.label, d.score) for d in dets] == [("tv", 0.7)]
-        gw, gh = size_at_max_side(2000, 1000, side)
-        assert dets[0].box == pytest.approx((0.85 * gw, 0.1 * gh, gw, 0.9 * gh))
 
 
 def test_fuse_passes_and_resample_mask() -> None:

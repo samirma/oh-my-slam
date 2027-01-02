@@ -1,19 +1,18 @@
-"""Which name an object gets and whether it is listed under it: a name one view is sure of, on a
-box of a size the name can have; one record for one thing (one place, one worktop);
-several wordings per label."""
+"""Which name an object gets and whether it is listed under it: a name one view is sure of; one
+record for one thing (one place); several wordings per label."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pytest
 from PIL import Image
 
 from oh_my_slam.mapping import map_objects as ao
-from oh_my_slam.mapping.map_objects import MapObject, ObjectMap, View
+from oh_my_slam.mapping.map_objects import ObjectMap, View
 from oh_my_slam.segmentation import detect
 from oh_my_slam.segmentation.api import Detection
+from oh_my_slam.service.labels import chosen_label
 from tests.synth.table import TOP, Item, TableScene
 from tests.unit.test_map_objects import EYES, _side, view
 from tests.unit.test_segmentation import BoxDetector
@@ -33,35 +32,19 @@ def _labels(om: ObjectMap) -> list[str]:
 def test_doubtful_names_do_not_add_up_to_an_object(tmp_path: Path) -> None:
     """Two views at 0.3 make no name; the object is listed once one view is sure of it."""
     om = ObjectMap(tmp_path)
-    om.update([_seen("a", 0, "toolbox", 0.3), _seen("b", 1, "toolbox", 0.3)], 1, 0.0)
+    om.update([_seen("a", 0, "toolbox", 0.3), _seen("b", 1, "toolbox", 0.3)], 0.0)
     assert len(om.objects) == 1 and _labels(om) == []
-    om.update([_seen("c", 2, "toolbox", 0.6)], 2, 0.0)
+    om.update([_seen("c", 2, "toolbox", 0.6)], 0.0)
     assert _labels(om) == ["toolbox"]
 
 
 def test_a_label_the_client_asked_for_is_listed_from_any_score(tmp_path: Path) -> None:
     """... in two views; one view must still be sure."""
     om = ObjectMap(tmp_path)
-    om.update([_seen("a", 0, "toolbox", 0.3)], 1, 0.0, asked=["Toolbox "])
+    om.update([_seen("a", 0, "toolbox", 0.3)], 0.0, asked=["Toolbox "])
     assert _labels(om) == []
-    om.update([_seen("b", 1, "toolbox", 0.3)], 2, 0.0, asked=["Toolbox "])
+    om.update([_seen("b", 1, "toolbox", 0.3)], 0.0, asked=["Toolbox "])
     assert _labels(om) == ["toolbox"]
-
-
-def test_a_name_must_fit_the_size_of_the_object(tmp_path: Path) -> None:
-    """A person printed on a book's cover is no person, however sure the detector is; a map whose
-    scale is uncertain refutes less."""
-    views = [_seen("a", 0, "person", 0.9), _seen("b", 1, "person", 0.9)]
-    om = ObjectMap(tmp_path)
-    om.update(views, 1, 0.0)
-    assert _labels(om) == [] and om.objects[0].trust(om.objects[0].sightings) < ao.TRUSTED_SCORE
-    loose = ObjectMap(tmp_path)
-    loose.update(views, 1, 0.0, scale_sigma_rel=0.65)
-    assert _labels(loose) == ["person"]
-    # a label only the label scores gave, or no box yet: nothing to trust
-    o = MapObject(1, {}, others={"cup": 0.9})
-    assert o.trust([]) == 0.0
-    assert detect.size_fit("vending machine", 9.0, True) == 1.0  # no typical size
 
 
 def test_a_doubtful_object_seen_gone_was_never_there(tmp_path: Path) -> None:
@@ -69,7 +52,7 @@ def test_a_doubtful_object_seen_gone_was_never_there(tmp_path: Path) -> None:
     gone = [view(f"g{i}", EYES[i], empty, detect=False) for i in (0, 1, 2)]
     om = ObjectMap(tmp_path)
     doubtful = [_seen("a", 0, "toolbox", 0.3), _seen("b", 1, "toolbox", 0.3)]
-    assert om.update([*doubtful, *gone], 1, 0.0) == [] and om.objects == []
+    assert om.update([*doubtful, *gone], 0.0) == [] and om.objects == []
 
 
 def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
@@ -80,46 +63,19 @@ def test_two_objects_in_one_place_are_one(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
     om.objects = [a, b]
     seen = view("r", EYES[0], TableScene(items=[]), detect=False)
-    om._merge({5}, {i: [ao.Verdict("seen", 1.0, "r")] for i in (3, 5)}, [seen], None)
+    om._merge({5}, {i: [ao.Verdict("seen", 1.0, "r")] for i in (3, 5)}, [seen])
     assert [o.id for o in om.objects] == [3] and len(a.sightings) == 5
     assert ao.one_place(_side(3, "cabinet", "pqr", 0.0), _side(5, "door", "rs", 0.01)) > 0.0
     a = _side(3, "blender", "pqr", 0.0)
     part = _side(5, "box", "rs", 0.01)
     part.points[:, 1:] *= 0.3
-    part.box = ao.fitted_box(part.points, "box", None)
+    part.box = ao.fitted_box(part.points)
     assert ao.one_place(a, part) == 0.0
     assert ao.one_place(a, _side(5, "box", "rs", 0.2)) == 0.0
     assert ao.one_place(a, _side(5, "box", "rs", 2.0)) == 0.0
     few = _side(5, "box", "pqr", 0.0)
     few.points = few.points[:ao.JUDGE_MIN - 1]
     assert ao.one_place(a, few) == 0.0  # too few points to judge by
-
-
-def _piece(oid: int, label: str, x0: float, x1: float, z: float = 0.9) -> MapObject:
-    o = _side(oid, label, "ab", 0.0)
-    x, y = np.meshgrid(np.linspace(x0, x1, 20), np.linspace(0.1, 0.5, 20))
-    o.points = np.tile(np.stack([x.ravel(), y.ravel(), np.full(400, z)], 1), (2, 1)
-                       ).astype(np.float32)
-    o.box = ao.fitted_box(o.points, label, None)
-    o.published = True
-    return o
-
-
-def test_pieces_of_one_worktop_are_one_object(tmp_path: Path) -> None:
-    """The views of a long worktop name its ends a desk and a bed: they lie on one measured
-    surface. A published id of an earlier update stays, as does what lies elsewhere."""
-    om = ObjectMap(tmp_path)
-    om.surfaces = [ao.Surface(0.9, [[0, 0], [2, 0], [2, 0.6], [0, 0.6]], 1.2, [1, 0.3],
-                              [0, 0, 2, 0.6])]
-    om.objects = [_piece(1, "desk", 0.0, 0.6), _piece(2, "bed", 1.4, 2.0),
-                  _piece(3, "table", 1.0, 1.3), _piece(4, "bed", 1.4, 2.0, z=0.5),
-                  _piece(5, "desk", 3.0, 3.6), _piece(6, "toaster", 0.0, 0.6),
-                  _piece(7, "carpet", 0.0, 0.6)]
-    om.created = {2, 4, 5, 6, 7}
-    om._join_surfaces(None)
-    assert [o.id for o in om.objects] == [1, 3, 4, 5, 6, 7]
-    assert om.by_id()[1].box is not None and len(om.by_id()[1].sightings) == 4
-    assert set(om.by_id()[1].votes) == {"desk", "bed"}
 
 
 def test_a_label_has_several_wordings(tmp_path: Path) -> None:
@@ -140,7 +96,25 @@ def test_a_label_has_several_wordings(tmp_path: Path) -> None:
     dets = detect.detect(img, client=client, max_side=100, labels=["Cooktop"])  # type: ignore[arg-type]
     assert [d.label for d in dets] == ["cooktop"]
     assert [s.casefold() for s in shown[-1]].count("cooktop") == 1
-    assert detect.extra_labels(["Cooktop", "mouse"]) == ("Cooktop",)
+    assert detect.extra_labels(["Cooktop", "Stove", "cooktop "]) == ("Cooktop",)
+
+
+@pytest.mark.parametrize(("word", "default"), [
+    ("microwave", "microwave oven"), ("mouse", "computer mouse")])
+def test_a_client_s_label_stays_its_own_though_it_is_a_default_s_wording(
+        tmp_path: Path, word: str, default: str) -> None:
+    """map.md §5: also the wording that the detector knows a default label by. It is shown once, and
+    counts as the vocabulary's label: two weak views of it list an object, and it is chosen before
+    a default label a little ahead."""
+    assert detect.prompts([word]).count(word) == 1
+    assert detect.label_of(word) == detect.label_of(word, [default]) == default
+    assert detect.label_of(word, [word.title()]) == word
+    om = ObjectMap(tmp_path)
+    seen = [_seen(k, i, detect.label_of(word, [word]), 0.3) for i, k in enumerate("ab")]
+    om.update(seen, 0.0, asked=[word])
+    assert _labels(om) == [word]
+    votes = [{"label": "tissue box", "share": 0.55}, {"label": word, "share": 0.45}]
+    assert chosen_label({"label": "tissue box", "detection_votes": votes}, [word]) == word
 
 
 def test_a_name_every_view_agrees_on_needs_no_sure_view(tmp_path: Path) -> None:
@@ -151,17 +125,12 @@ def test_a_name_every_view_agrees_on_needs_no_sure_view(tmp_path: Path) -> None:
         if other:
             views[0].dets[0].alternatives["suitcase"] = other
         om = ObjectMap(tmp_path)
-        om.update(views, 1, 0.0)
+        om.update(views, 0.0)
         return _labels(om)
 
     assert run([0.3, 0.4, 0.3]) == ["toolbox"]
     assert run([0.4, 0.4]) == [] and run([0.3, 0.3, 0.3]) == []
     assert run([0.3, 0.4, 0.3], other=0.25) == []
-    # of a size the name does not have: an uncertain scale excuses it only for a sure view
-    small = [_seen(f"k{i}", i, "microwave oven", 0.48) for i in range(3)]
-    om = ObjectMap(tmp_path)
-    om.update(small, 1, 0.0, scale_sigma_rel=0.65)
-    assert _labels(om) == [] and om.objects[0].trust(om.objects[0].sightings, 0.65) > 0.35
 
 
 def test_a_keyframe_judges_as_far_as_its_depth_is_fused(tmp_path: Path) -> None:
@@ -173,7 +142,7 @@ def test_a_keyframe_judges_as_far_as_its_depth_is_fused(tmp_path: Path) -> None:
         for v in gone:
             v.range_m = far
         om = ObjectMap(tmp_path)
-        om.update([view("a", EYES[0], car), *gone], 1, 0.0)
+        om.update([view("a", EYES[0], car), *gone], 0.0)
         assert len(om.objects) == left
 
 
@@ -183,16 +152,16 @@ def test_one_view_lists_only_what_its_depth_reaches(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
     far = _seen("a", 0, "toolbox", 0.9)
     far.range_m = 0.5
-    om.update([far], 1, 0.0)
+    om.update([far], 0.0)
     assert _labels(om) == [] and om.objects[0].sightings[0].beyond
     again = _seen("b", 1, "toolbox", 0.9)
     again.range_m = 0.5
-    om.update([again], 2, 0.0)
+    om.update([again], 0.0)
     assert _labels(om) == ["toolbox"]
     om = ObjectMap(tmp_path)
     gone = view("g", EYES[1], TableScene(items=[]), detect=False)
     gone.depth_rel = ao.MAP_DEPTH_REL  # one view does not strike it
-    om.update([_seen("a", 0, "toolbox", 0.9), gone], 1, 0.0)
+    om.update([_seen("a", 0, "toolbox", 0.9), gone], 0.0)
     assert len(om.objects) == 1 and _labels(om) == []
 
 
@@ -209,7 +178,7 @@ def test_a_passing_thing_does_not_move_to_one_seen_once_far_away(tmp_path: Path)
         last = boxed("z", 3, 0.75)
         last.range_m = far
         om = ObjectMap(tmp_path)
-        om.update([boxed("a", 0, 0.15), boxed("b", 4, 0.15), *gone, last], 1, 0.0)
+        om.update([boxed("a", 0, 0.15), boxed("b", 4, 0.15), *gone, last], 0.0)
         assert [o["state"] for o in om.records()["objects"]] == [state]
 
 
@@ -218,6 +187,6 @@ def test_a_door_and_a_doorway_are_objects_of_any_shape(tmp_path: Path, label: st
     """map.md §5: listed with the block's own box, thick and low as it is."""
     sc = TableScene(items=[Item(label, [((0.15, 0.15, 0.0), (0.55, 0.55, 0.6))])])
     om = ObjectMap(tmp_path)
-    om.update([view(f"k{i}", EYES[i], sc) for i in range(3)], 1, 0.0)
+    om.update([view(f"k{i}", EYES[i], sc) for i in range(3)], 0.0)
     (o,) = om.records()["objects"]
     assert o["label"] == label and min(o["size_m"][:2]) > 0.3 and o["size_m"][2] < 0.8

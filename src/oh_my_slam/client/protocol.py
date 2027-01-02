@@ -152,6 +152,8 @@ class SegmentRequest(BaseModel):
     # every label a candidate scores above ``conf``, as instances of their own (the same box and
     # mask), instead of its best label alone (class-agnostic selection)
     per_label: bool = False
+    # those of ``labels`` that every instance is scored under, whatever it is detected as
+    scored: list[str] = Field(default_factory=list)
 
 
 class Instance(BaseModel):
@@ -160,6 +162,7 @@ class Instance(BaseModel):
     source: Literal["yoloe"]
     box_xyxy: list[float]  # on the mask grid
     mask: dict[str, object]  # COCO RLE {"size": [h, w], "counts": str}
+    scores: dict[str, float] = Field(default_factory=dict)  # by the request's ``scored``
 
 
 class SegmentResponse(BaseModel):

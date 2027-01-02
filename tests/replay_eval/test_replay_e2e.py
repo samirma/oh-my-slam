@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import runpy
 import sys
@@ -52,7 +53,7 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
         reject={name(syn, "r1/wall", 1): "too_close", name(syn, "r1/wall", 2): "plain",
                 name(syn, "r2/start", 0): "no_overlap"},
         locate_offset={name(syn, "r1/loc", 2): 0.5}, ambiguous={name(syn, "r1/loc", 2)},
-        locate_reject={name(syn, "r1/loc", 3)})
+        locate_reject={name(syn, "r1/loc", 3)}, labels_s=0.03)
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "out" / "r.json", "--house",
                   str(tmp_path / "house.json"), "--episode", "e041", "--range-scans", "40")
@@ -61,7 +62,6 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
                                              "max_displacement_deg": 3,
                                              "max_rejected_share": 0.5}
                                        for a in fake.accept_ifs)
-        assert fake.heights == [pytest.approx(0.5)] * len(fake.heights)  # every update frame's camera height
         labels = [a["labels"] for a in fake.analysed if "labels" in a]
     ov = res["overall"]
     assert ov["gate.others_accepted"]["value"] == 1.0
@@ -100,24 +100,29 @@ def test_base_episode_all_capabilities(base_episode: tuple[Path, synth.Synth],
         assert ov[mid]["value"] == 1.0, (mid, ov[mid])
     assert ov["diag.ambiguity_null_on_right"]["value"] == 1.0
     assert ov["diag.locate_pos_error_m"]["status"] == "info"
-    assert ov["scale.error_camera_height"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["objects.centre_error"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["analysis.range_scan_error"]["value"] == pytest.approx(0.0, abs=1e-9)
     # keyframes analysed with the truth labels of the objects in view, every match right
     assert labels and all(x == sorted(set(x)) for x in labels)
     assert ov["analysis.label_match"]["value"] == 1.0
+    assert ov["analysis.label_candidates"]["value"] == 1.0
+    # the same images and outputs, objects among them, with those labels and without
+    assert ov["analysis.labels_latency"]["value"] > 1.2
+    pairs = [(a, b) for a, b in itertools.pairwise(fake.analysed) if "labels" in a]
+    assert len(pairs) == len(labels) and all(
+        b == {k: v for k, v in a.items() if k != "labels"} and "objects" in b["outputs"]
+        for a, b in pairs)
     assert ov["grid.floor_plan_agreement"]["value"] > 0.95
     assert ov["grid.floor_height"]["value"] == pytest.approx(0.0, abs=1e-9)
     assert ov["gate.warping_rejected"]["status"] == "no_samples"  # no update slips 0.3 m
     assert ov["gate.others_accepted"]["value"] == 1.0
     assert ov["grid.floor_false_obstacles"]["status"] in ("pass", "fail")
     # latencies of the fake (milliseconds, noisy ratios) are not judged here
-    # the keyframes span both rooms: all four directions are measured, and the floor, z = 0 by the
-    # first camera's height
+    # the keyframes span both rooms: all four directions are measured
     assert replay["metrics"]["scale.error_by_direction"]["status"] == "pass"
-    assert len(replay["info"]["scale_by_direction"]) == 5
+    assert len(replay["info"]["scale_by_direction"]) == 4
     fails = {k: m for k, m in ov.items() if m["status"] == "fail" and m["unit"] != "s"
-             and k not in ("locate.sigma_containment",
+             and k not in ("locate.sigma_containment", "analysis.labels_latency",
                            # the fake's fixed sigmas are not calibrated against its errors
                            "locate.sigma_tightness_bound", "update.sigma_tightness_bound")}
     # the fake locates some frames wrongly with a 1 cm sigma: never contained
@@ -172,12 +177,10 @@ def test_humanoid_and_arm(tmp_path: Path) -> None:
         res = run(fake, root, tmp_path / "r.json", "--house", str(houses))
     h, a = res["episodes"]["e017"], res["episodes"]["e044"]
     assert h["floor_plan"] is True and a["floor_plan"] is False
-    hm = h["run"]["metrics"]
-    assert hm["scale.error_camera_height"]["value"] == pytest.approx(0.1, abs=1e-6)
+    assert h["run"]["info"]["alignment"]["scale"] == pytest.approx(0.9, abs=1e-6)
     am = a["run"]["metrics"]
     assert am["grid.floor_plan_agreement"]["status"] == "not_measurable"
     assert am["grid.floor_plan_agreement"]["missing"].startswith("floor plan")
-    assert am["scale.error_camera_height"]["value"] == pytest.approx(0.1, abs=1e-6)
 
 
 def test_house_json_held_by_the_episode(tmp_path: Path) -> None:
@@ -206,7 +209,7 @@ def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
     cfg = base_config(syn, fail_route="/grid", unready_once=True)
     with Fake(cfg) as fake:
         res = run(fake, root, tmp_path / "r.json", "--house", str(houses), "--no-probes",
-                  "--no-height", "--machine", "m4max", rc=1)
+                  "--machine", "m4max", rc=1)
     assert "unknown_bot" in res["episodes"]["e099"]["error"]
     run_ = res["episodes"]["e041"]["run"]
     assert "internal" in run_["error"]
@@ -217,16 +220,15 @@ def test_errors_are_reported_per_episode(base_episode: tuple[Path, synth.Synth],
     assert "e041: error" in replay_eval.summary_table(res)
 
 
-def test_retry_timeout_and_monocular(base_episode: tuple[Path, synth.Synth],
-                                     tmp_path: Path) -> None:
+def test_retry_and_timeout(base_episode: tuple[Path, synth.Synth],
+                           tmp_path: Path) -> None:
     root, syn = base_episode
-    cfg = base_config(syn, scale_source="monocular", unready_once=True, capabilities=["O1", "O2", "O4"], eta=None)
+    cfg = base_config(syn, unready_once=True, capabilities=["O1", "O2", "O4"], eta=None)
     with Fake(cfg) as fake:
-        res = run(fake, root, tmp_path / "r.json", "--no-height",
+        res = run(fake, root, tmp_path / "r.json",
                   "--retry-wait-s", "0", "--targets", str(write(tmp_path / "t.json", {"metrics": {
                       "fusion.time_per_frame": {"op": "<=", "value": 1e-9}}})))
     ov = res["overall"]
-    assert ov["diag.scale_error_monocular"]["status"] == "info"
     assert ov["fusion.time_per_frame"]["status"] == "fail"
     assert "error" not in res["episodes"]["e041"]["run"]  # the first answer was retried
     cfg = base_config(syn, durations=(0.0, 0.05, 30.0))
@@ -295,8 +297,8 @@ def test_script_entry_point(base_episode: tuple[Path, synth.Synth],
 
 
 def test_arm_floor_like_e044(tmp_path: Path) -> None:
-    """e044's shape: the hello block at meta.sim.hello, placement "worktop", no camera height. The
-    floor is the lowest large plane at most the furniture step below the worktop: the room floor.
+    """e044's shape: the hello block at meta.sim.hello, placement "worktop". The floor is
+    the lowest large plane at most the floor step below the worktop: the room floor.
     A floor_z_m on the worktop is a 1.1 m error, and the info shows which."""
     root = tmp_path / "eps"
     sets = [synth.SetSpec("r1", "pp", [(0, 0, 0), (0.3, 0, 10), (0.6, 0.3, 20)])]
@@ -315,7 +317,6 @@ def test_arm_floor_like_e044(tmp_path: Path) -> None:
         assert r["metrics"]["grid.floor_height"]["value"] == pytest.approx(want, abs=1e-6)
         assert r["info"]["floor_reference_m"] == 0.0
         assert r["info"]["floor_z_world_m"] == pytest.approx(floor_world, abs=1e-6)
-        # the worktop's extent makes the room floor past it a truth drop: measured, with a
-        # blind_disc footprint grid read (the fake marks no drop and frees nothing by rule)
+        # with the room floor as the floor, what lies past the worktop's edge is no drop
         drops = r["metrics"]["grid.drops"]
-        assert drops["n"] > 0 and drops["value"] == {"marked": 0.0, "free_by_rule": 0.0}
+        assert drops["status"] == "not_measurable" and "room floor is the floor" in drops["missing"]

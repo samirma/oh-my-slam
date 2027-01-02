@@ -272,45 +272,32 @@ def test_the_cloud_s_voxels(tmp_path: Path) -> None:
     assert len(Cloud.load(tmp_path / "none.npz").keys) == 0
 
 
-def test_a_map_on_a_sent_height_has_its_floor_without_points(tmp_path: Path) -> None:
-    """Its only image's content is withheld: the camera height alone says where the floor is."""
-    m = FusedMap(tmp_path)
-    m.on_floor = True
-    withheld = _view(_flat(2.0))
-    withheld.floor_unjudged = True
-    m.add(withheld)
-    assert not len(m.cloud.points()) and m.floor() == (0.0, 0.02)
-    m.on_floor = False
-    m.floor_was = None
-    assert m.floor() == (None, 0.02)
+def test_a_map_without_points_has_no_floor(tmp_path: Path) -> None:
+    assert FusedMap(tmp_path).floor() == (None, 0.02)
 
 
 def test_a_stored_map_is_read_back(tmp_path: Path) -> None:
     """The next update has the images, depths, ignored pixels and features of the stored
     keyframes, and its own come after them."""
     m = FusedMap(tmp_path)
-    m.scale_source, m.scale_sigma_rel, m.on_floor = "camera_height", 0.04, True
+    m.scale_sigma_rel = 0.04
     ignore = np.zeros((96, 128), bool)
     ignore[:10] = True
     image = np.full((96, 128, 3), (200, 40, 90), np.uint8)
     a = _view(_flat(2.0), image=image, ignore=ignore, name="a")
     a.feats = Features(np.ones((3, 2), np.float32), np.full((3, 128), 7, np.uint8))
-    a.height_m = 0.5
     m.add(a)
     b = _view(_flat(2.0), name="b")
-    b.height_wrong = True  # its content is withheld
-    n = len(m.cloud.keys)
     m.add(b)
-    assert len(m.cloud.keys) == n
+    b.withheld = True  # as an image of a map of oms/4 can be
     m.floor()
     m.save()
 
     got = FusedMap.load(tmp_path)
-    assert (got.scale_source, got.scale_sigma_rel, got.on_floor, got.next_id) \
-        == ("camera_height", 0.04, True, 2)
+    assert (got.scale_sigma_rel, got.next_id) == (0.04, 2)
     assert got.floor_z == m.floor_z and np.array_equal(got.cloud.keys, m.cloud.keys)
     ka, kb = got.keyframes
-    assert (ka.name, ka.order, ka.height_m, kb.contributes()) == ("a", 0, 0.5, False)
+    assert (ka.name, ka.order, ka.withheld, kb.withheld) == ("a", 0, False, True)
     assert np.abs(got.image_of(ka).astype(int) - image).max() < 6
     assert np.array_equal(got.ignore_of(ka), ignore) and got.ignore_of(kb) is None
     assert (got.depth_of(ka)[~ignore] == 2.0).all() and (got.depth_of(ka)[ignore] == 0).all()
@@ -342,6 +329,9 @@ def test_a_place_is_carved_but_for_what_later_keyframes_show_there(tmp_path: Pat
 
     assert there > 50 and carved("k000001", shown=False) > 0.8 * there
     assert carved("k000001") == 0
+    m.keyframes[2].withheld = True  # an image of a map of oms/4 whose content is not in it
+    assert carved("k000001") > 0.8 * there
+    m.keyframes[2].withheld = False
     assert m.shown_after()([], np.zeros((0, 3))).shape == (0, 0)
     m.add(_view(_flat(3.0)))
     assert carved("k000004") > 0.8 * there

@@ -21,10 +21,9 @@ job list) and one field, `camera_id` of a job's input (api.md §4). Locate's `up
 **Scope test.** A feature belongs here only if a row of the client contract or of the operator
 contract (§2) needs it. Anything else is removed. oh-my-slam knows nothing about any
 particular robot, scene or task:
-* robot knowledge reaches it only as camera parameters, the camera's height above the floor
-  included (§4), with one exception: **places**, what clients write on a map for each other (C15;
-  api.md §12). The service stores them and uses them for nothing: no registration, locate, fusion,
-  object, grid or frame analysis depends on one;
+* robot knowledge reaches it only as camera parameters (§4), with one exception: **places**, what
+  clients write on a map for each other (C15; api.md §12). The service stores them and uses them for
+  nothing: no registration, locate, fusion, object, grid or frame analysis depends on one;
 * footprints and height bands are parameters of the requests that need them.
 
 The skill's scripts do all numeric work against this API, so every number the skill needs is in
@@ -35,7 +34,8 @@ by the language model:
 * **Base:** a wheeled base, or a walking robot, gets from locate, the grid and its passages
   everything it needs to plan a route and verify that it followed it.
 * **Arm:** an arm gets from objects, support surfaces, frame analysis and points everything it
-  needs to place its gripper and verify the outcome.
+  needs to place its gripper and verify the outcome; in true metres only from a frame analysis with a
+  depth image (api.md §7, Scale).
 
 **Pruning.** A response field that no skill script reads is a candidate for removal. The skill
 publishes the fields its client reads, and the rest are pruned in a later minor version. The
@@ -70,7 +70,7 @@ used.
 | # | The skill needs | Provided by |
 | --- | --- | --- |
 | C1 | One map frame that never jumps: positions it stored before an update are still valid after it. | Anchored map frame (map.md §1) |
-| C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_source`, `scale_sigma_rel` on every metric output |
+| C2 | The map's metric scale and how well it is known, so map distances can be driven. | `scale_sigma_rel` on every metric output (map.md §1) |
 | C3 | A readable, current map at any moment, including while an update runs. | Atomic reads of the current state, also while an update job runs (map.md §2–§3) |
 | C4 | To know, per frame sent, whether it was used, and why not. | Per-input status in the update result (api.md §4) |
 | C6 | To reject an update automatically when it would damage the map. | Quality report, `accept_if` gate and hard limit (map.md §4) |
@@ -81,8 +81,9 @@ used.
 | C11 | What the camera sees now, without changing the map: objects, points, and a range scan. | Frame analysis (api.md §7) |
 | C12 | Locate, frame analysis and dry runs answered within seconds even while an update runs. | Answers while an update runs (§8) |
 | C13 | A map that shows what is there now: a later observation wins over an earlier one, and what it shows to be gone is no longer in the map. | Update semantics (map.md §3, §5); example in api.md §11 |
-| C14 | To find objects it names by text in what the camera sees now: the best match per name, with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
+| C14 | To find objects it names by text in what the camera sees now: the best match per name, and the objects that fit the name best whatever they were labelled, each with its 3-D centre (also in the camera's own frame), extent and image mask. | Frame analysis labels and matches (api.md §7) |
 | C15 | To leave on the map, for other robots and later sessions, the things it confirmed and the rooms it knows, by name, with where it stood and how it got there; and to read them from the map with no memory of its own. | Places (api.md §12) |
+| C16 | To give an object of the map a label of its own beside the model's, that every client reads and that counts wherever a label does. | The client's label of an object (api.md §13; map.md §5, Two labels) |
 
 **Operator contract.** Each row is something the operator needs in order to check
 or tend the map. Each row's test is in ui.md §11 or in §11 below.
@@ -91,7 +92,7 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
 | --- | --- | --- |
 | U1 | To choose a map without knowing its name. | Map list (api.md §10); picker (ui.md §3) |
 | U2 | To see the map as the robot uses it: where it may drive, which objects it holds and where. | Plan view and 3-D view (ui.md §4–§5) |
-| U3 | To see how far each number can be trusted: the scale's source and sigma, the sigmas of a shown camera's pose, of objects, support surfaces and passages, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
+| U3 | To see how far each number can be trusted: the scale's sigma, the sigmas of a shown camera's pose, of objects, support surfaces and passages, what was observed and what was not. | Status bar, detail panels (ui.md §3, §6) |
 | U4 | To see what became of each frame of an update, and why. | Job list (api.md §10); jobs view (ui.md §7) |
 | U5 | To see whether the service is healthy and what it is busy with. | Service view (ui.md §8) |
 | U6 | To look without changing the map and without slowing the robot's client. | Views that only read, with bounded load (ui.md §1, §9) |
@@ -113,9 +114,8 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   straight down or up, within a limit in `README.md`, it is the horizontal direction of the
   image's top edge (down) or bottom edge (up).
 * **Scale.** Every response that carries map-frame metres, the answer to a place's write apart
-  (api.md §12), also carries:
-  * `scale_source`: `camera_height` or `monocular` (map.md §1, Scale);
-  * `scale_sigma_rel`: the relative one-sigma uncertainty of the map's scale.
+  (api.md §12), also carries `scale_sigma_rel`, the relative one-sigma uncertainty of the map's scale
+  (map.md §1).
 
 ## 4. Inputs
 
@@ -126,15 +126,10 @@ or tend the map. Each row's test is in ui.md §11 or in §11 below.
   * distortion: the OpenCV model, or none;
   * optional ignore mask, for pixels showing the robot itself. A frame may add its own mask,
     for example the arms in a head camera or a held object in a wrist camera. The two masks are
-    combined, and a pixel in their union contributes nothing anywhere (map.md §2, Ignored pixels);
-  * optional height of the optical centre above the floor, the surface the robot stands on
-    (map.md §6), with a sigma: an anchor of the scale and the floor. A frame may carry its own
-    height, with a sigma, which overrides the camera's: a camera on a pan-tilt head or a wrist
-    moves with the robot's joints.
+    combined, and a pixel in their union contributes nothing anywhere (map.md §2, Ignored pixels).
 * **No poses.** No input says where a camera or the robot is or how it moved, or how a camera sits
-  on the robot, its height above the floor apart. Only its images decide whether a frame is in the
-  map, and where, but for the height of its camera above the floor, which a height sent with its sigma
-  may correct (map.md §1). There is no IMU, odometry, stereo or LiDAR input.
+  on the robot. Only its images decide whether a frame is in the map, and where (map.md §1). There is no
+  IMU, odometry, stereo or LiDAR input.
 * There is no video input. The client samples its own frames.
 
 ## 5. Map model and lifecycle
@@ -182,8 +177,8 @@ against this schema.
 ## 8. Concurrency and latency
 
 * **Reads.** Reads never wait for an update. These are map summary, objects, grid, points,
-  bird's-eye image and jobs, the places (O12), whose writes do not wait either (api.md §12), and
-  the operator reads (O11): map list and job list.
+  bird's-eye image and jobs, the places (O12), and the operator reads (O11): map list and job list.
+  Nor do the writes of a place (api.md §12) and of an object's client label (O13, api.md §13).
 * **Answers while an update runs.** Locate, frame analysis and dry runs are answered within seconds
   also while an update runs: they never wait for the end of its registration or its fusion (C12;
   `interactive.latency_under_load`).
@@ -203,7 +198,7 @@ Every estimate the skill acts on carries its uncertainty in the same response:
 * the camera pose of an image of the request: position and rotation sigmas;
 * a located camera: also its ambiguity, the distance to the next best place;
 * object centres: a sigma, and whether each extent was seen in full or partially;
-* the map scale: its source and relative sigma;
+* the map scale: a relative sigma;
 * grid cells: an observation count, with the unknown state kept distinct from free;
 * support surfaces: a height sigma and a horizontal polygon-boundary sigma (map.md §5);
 * passages: position sigmas for `centre_m` and `jambs_m`, and a width sigma (map.md §6).
@@ -242,23 +237,21 @@ An estimate the console shows has its uncertainty beside it, never the estimate 
 
 ## 11. Evaluation
 
-The evaluators are client-side tools. They may live in the repository under `tools/`, but they
-are outside the service's scope: the service never depends on them, and the package does not
-contain them.
+The evaluators are client-side tools under `tools/`, outside the service's scope: the service never
+depends on them, and the package does not contain them.
 
-A standalone evaluator replays recorded robot-guide episodes, from the base, the humanoid and
-the arm, against the simulator's ground truth.
-* It is a remote client of the API, run on the machine that holds the episodes and the truth.
-* It also runs on the reference captures in `examples/`:
+Two evaluators measure the service against `examples/targets.json`:
+* one replays recordings against their truth: robot-guide episodes, from the base, the humanoid and
+  the arm, and up recordings (map.md §1, Up);
+* the other runs the reference captures in `examples/`:
   * `office_sequence/`;
   * `ainex-captures/`;
   * `camera/`, the only one through a distorting lens: it covers the camera model's distortion
     (§4) for C1 and C8.
-* It measures each client-contract row (§2) but C15, and the operator-contract rows a client can
-  measure: U1, U4 and U6. The other operator rows are tested with the console (ui.md §11).
-* C15 is tested by the offline unit tests (§10), the time limits of api.md §12 included: a place
-  holds nothing the service estimates.
-* Its targets are data in `examples/targets.json`, the single source of targets.
+
+Together they measure each client-contract row (§2) but C15 and C16, and the operator-contract rows a
+client can measure: U1, U4 and U6. The other operator rows are tested with the console (ui.md §11),
+and C15 and C16 by the offline unit tests (§10), the time limits of api.md §12 included.
 
 The details, with the metrics and the outputs, are in
 [specs/evaluation.md](specs/evaluation.md).
@@ -283,6 +276,7 @@ refuse what is missing instead of failing. A group is claimed when it is served 
 | `O10` | Dry run (api.md §4) |
 | `O11` | The operator console and its reads (ui.md, api.md §10). It shows only what the other claimed groups serve |
 | `O12` | Places (api.md §12) |
+| `O13` | The client's label of an object (api.md §13) |
 
 A service never claims both `O3` and `O3-jobs`; the rules that need `O3` say so. Health,
 `GET /api/openapi.json`, timings and errors belong to no group: every implementation serves them.

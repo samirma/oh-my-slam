@@ -14,7 +14,7 @@ import json
 import math
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +25,9 @@ from PIL import Image
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping.placement import natural_key
 from oh_my_slam.reconstruction.multiview import Answer
+from oh_my_slam.segmentation.api import normalize_label
 from oh_my_slam.service.backend import Cloud, InternalMap, Mono
-from oh_my_slam.service.store import State, Store, clone_tree
+from oh_my_slam.service.store import State, Store
 
 
 def state(store: Store, name: str = "m") -> State:
@@ -45,11 +46,14 @@ def recommit(store: Store, name: str, change: Callable[[dict[str, Any]], Any],
     """Commit a copy of the map's state with its record changed by ``change``, to the map ``to``
     (default: the same map); its ``updated_at``."""
     with store.reading(name) as now:
-        rec, mapper = copy.deepcopy(now.record), store.work / uuid.uuid4().hex
-        clone_tree(now.mapper, mapper)
+        rec = copy.deepcopy(now.record)
         change(rec)
         masks = {c: (d, now.mask(c) or b"") for c, d in rec["masks"].items()}
-        return store.commit(to or name, rec, mapper, now.objects(), rec["cameras"], masks)
+        with store.reading_if_any(to or name) as base:
+            at = store.commit(to or name, base, rec, now.mapper, now.objects(), rec["cameras"],
+                              masks)
+    assert at is not None
+    return at
 
 
 def commit(store: Store, name: str, rec: dict[str, Any], cameras: dict[str, Any] | None = None,
@@ -57,7 +61,17 @@ def commit(store: Store, name: str, rec: dict[str, Any], cameras: dict[str, Any]
     """Commit a state without content: its record as given, an empty mapper map, no object."""
     mapper = store.work / uuid.uuid4().hex
     mapper.mkdir()
-    return store.commit(name, rec, mapper, {"objects": [], "surfaces": []}, cameras, masks)
+    with store.reading_if_any(name) as base:
+        at = store.commit(name, base, rec, mapper, {"objects": [], "surfaces": []}, cameras, masks)
+    assert at is not None
+    mapper.rmdir()
+    return at
+
+
+def written_by(store: Store, name: str, version: str) -> None:
+    """Make the map one that a service of the schema ``version`` wrote."""
+    for path in (state(store, name).dir / "state.json", store.dir(name) / "map.json"):
+        path.write_text(json.dumps({**json.loads(path.read_text()), "schema": version}))
 
 
 def textured(seed: int, w: int = 320, h: int = 240) -> bytes:
@@ -102,7 +116,7 @@ def listed_objects(monkeypatch: Any, backend: FakeBackend) -> None:
              "centre_m": o["center"], "size_m": o["size"], "yaw_deg": 0.0, "sigma_centre_m": 0.02,
              "extent_seen": {a: "full" for a in "xyz"}, "mean_rgb": [200, 40, 40],
              "detection_votes": o.get("votes", []), "state": "confirmed", "moved_from_m": None,
-             "supported_by": None, "inside_of": None, "seen_from": []}
+             "supported_by": None, "inside_of": None}
             for o in backend.objects]}
 
     monkeypatch.setattr(ObjectMap, "records", records)
@@ -190,6 +204,7 @@ class FakeBackend:
     # up direction ``infer`` answers with gravity; the detections and the monocular depth of an
     # image whose bytes are unknown (a frame the service encoded again)
     asked: list[tuple[float, bool]] = field(default_factory=list)
+    scored: list[list[str]] = field(default_factory=list)
     # the up direction of every image; None: that of single images by their sha256 (``ups``),
     # else a known image's true one, else a level camera's; ``image_up``: that of the image alone
     # (None: the same)
@@ -281,14 +296,15 @@ class FakeBackend:
         return out
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Any = (),
-               min_score: float | None = None, defaults: bool = True) -> list[Any]:
-        from oh_my_slam.segmentation.api import Detection
+               min_score: float | None = None, defaults: bool = True, scored: Any = ()
+               ) -> list[Any]:
         from oh_my_slam.service.errors import ApiError
 
         self.detected.append((image.name, grid))
         self.received.append(image.read_bytes())
         self.prompted.append(list(labels))
         self.asked.append((min_score or 0.0, defaults))
+        self.scored.append(list(scored))
         if self.detect_error:
             raise ApiError("inference_unavailable", "down (test)")
         out = []
@@ -299,8 +315,9 @@ class FakeBackend:
             m = cv2.resize(d.mask.astype(np.uint8), grid, interpolation=cv2.INTER_NEAREST) > 0
             sx, sy = grid[0] / d.mask.shape[1], grid[1] / d.mask.shape[0]
             b = d.box
-            out.append(Detection(d.label, d.score, d.source, m,
-                                 (b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy)))
+            out.append(replace(d, mask=m, box=(b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy),
+                               alternatives={normalize_label(k): d.alternatives.get(k, 0.0)
+                                             for k in scored}))
         return out
 
     def look_closer(self, image: Path, regions: list[Any], dets: list[Any],

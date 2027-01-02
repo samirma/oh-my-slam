@@ -22,15 +22,9 @@ from numpy.typing import NDArray
 
 from oh_my_slam.core.images import on_grid
 from oh_my_slam.core.types import Intrinsics
+from oh_my_slam.mapping import adjust
 from oh_my_slam.mapping import placement as at
 from oh_my_slam.mapping.checks import TOO_CLOSE_M, median_depth
-from oh_my_slam.mapping.floor import (
-    DEFAULT_HEIGHT_SIGMA_M,
-    FLOOR_JUDGED_REL,
-    K_SIGMA,
-    floor_band,
-    own_floor,
-)
 from oh_my_slam.mapping.fused_map import FusedMap, Keyframe
 from oh_my_slam.mapping.matching import MIN_MATCHES, Features, matches, shows_same, verified
 from oh_my_slam.reconstruction.multiview import MAX_IMAGES, Answer
@@ -43,7 +37,6 @@ FEW_FEATURES = 60  # placed images with fewer were up to 6.5 deg off, with 120 o
 MEETING = 3  # matches that lie where the answer puts them: details two images share
 CONFIRMED_BY = 2  # an image that holds together with this many others is never ``too_close``
 DUPLICATE_M, DUPLICATE_DEG = 0.02, 2.0  # api.md §4
-HEIGHTS_SIGMA_REL = 0.03  # of a map's metres from camera heights, at least (README "Scale")
 RIVAL_M, RIVAL_DEG = 0.10, 5.0  # api.md §6 "Ambiguity": a rival is farther off, ...
 RIVAL_SUPPORT = 0.25  # ... and supported by this share of the best place's images
 
@@ -63,8 +56,6 @@ class Photo:
     K: Intrinsics
     feats: Features
     ignore: NDArray[np.bool_] | None = None
-    height_m: float | None = None  # of the camera above the floor, as sent; and its sigma
-    height_sigma_m: float | None = None
 
     @property
     def few(self) -> bool:
@@ -109,16 +100,13 @@ class Placed:
 
 @dataclass
 class Registration:
-    """What ``register`` found: every image by name, the scale (the map's, or the one a first
-    update gives it), the placed images whose sent camera height
-    is compared (``height_ratios``), what the model said of images by themselves, and per call each
-    image's camera, lens and focal length found (in pixels of the image; ``focal_warnings``)."""
+    """What ``register`` found: every image by name, the relative sigma of the map's size (the
+    map's, or the one a first update gives it), what the model said of images by themselves, and
+    per call each image's camera, lens and focal length found (in pixels of the image;
+    ``focal_warnings``)."""
 
     placed: dict[str, Placed] = field(default_factory=dict)
-    scale_source: str = ""
     scale_sigma_rel: float = 0.0
-    on_floor: bool = False
-    heights: list[tuple[Keyframe, Photo]] = field(default_factory=list)
     single: dict[str, Single] = field(default_factory=dict)
     focal: list[list[tuple[str, Intrinsics, float]]] = field(default_factory=list)
 
@@ -170,7 +158,8 @@ def _ask(fm: FusedMap, held: Sequence[Keyframe], new: list[Photo], models: Model
         grids.append(K.resized(a.depth.shape[1], a.depth.shape[0]))
         if (off := on_grid(ignore, a.depth.shape)) is not None:
             a.depth[off] = 0.0
-    views = [at.View(a.before, a.T, a.depth, G.K()) for a, G in zip(got, grids, strict=True)]
+    views = [at.View(a.before, a.T, a.depth, G.K(), math.log(a.fx / G.fx))
+             for a, G in zip(got, grids, strict=True)]
     seen = [(fm.feats_of(k), k.K) for k in old] + [(p.feats, p.K) for p in new]
     few = [_few(f) for f, _ in seen]
     tied, near = at.ties(views), at.ties(views, at.AGREE_DEG, at.AGREE_SHIFT)
@@ -242,15 +231,50 @@ def _doubt(tied: NDArray[np.bool_], n: int, views: Sequence[at.View],
             tied[group, :n] = tied[:n, group] = False
 
 
-def _keyframe(call: _Call, i: int, onto: at.Similarity, sigma_pos_m: float, sigma_rot_deg: float,
-              solve_m: float) -> Keyframe:
-    """New image ``i`` of a call where ``onto`` puts it, with its depth in the map's metres."""
-    p, view, K_grid = call.new[i], call.views[len(call.old) + i], call.grids[len(call.old) + i]
-    return Keyframe("", p.name, p.camera_id, p.K, onto.pose(view.T), round(sigma_pos_m, 4),
-                    round(sigma_rot_deg, 3), K_grid, round(solve_m, 4), p.height_m,
-                    p.height_sigma_m, feats=p.feats,
-                    depth=(view.depth * onto.size).astype(np.float32), rgb=p.rgb,
-                    ignore=on_grid(p.ignore, view.depth.shape), path=p.path)
+@dataclass
+class _Lies:
+    """Where an image lies on the map, and one sigma of its place (m) and turn (degrees)."""
+
+    view: at.View
+    sigma_pos_m: float
+    sigma_rot_deg: float
+
+
+def _cured(fm: FusedMap, call: _Call, groups: Sequence[dict[int, _Lies]], models: Models
+           ) -> Sequence[dict[int, _Lies]]:
+    """``groups`` of images of a call (by their places in it) as they are placed, moved to where the
+    lenses that the request states see them, but for the old ones; as they are when that does not
+    hold up for every group (``adjust``). An image that is moved is no surer than the old ones."""
+    n = len(call.old)
+
+    def picture(i: int) -> adjust.Picture:
+        if i < n:
+            k = call.old[i]
+            return adjust.picture(fm.image_of(k), k.K, fm.ignore_of(k))
+        p = call.new[i - n]
+        return adjust.picture(p.rgb, p.K, p.ignore)
+
+    pictures = {i: picture(i) for i in set().union(*groups)}
+    out = []
+    for group in groups:
+        held = [[x.sigma_pos_m, x.sigma_rot_deg] for i, x in group.items() if i < n]
+        got = adjust.adjust([pictures[i] for i in group], [call.views[i] for i in group],
+                            [x.view for x in group.values()], len(held), models.stop)
+        if got is None:
+            return groups
+        sigmas = np.maximum(got[1], np.median(held, axis=0) if held else 0.0)
+        out.append({i: _Lies(v, float(m), float(deg))
+                    for i, v, (m, deg) in zip(group, got[0], sigmas, strict=True)})
+    return out
+
+
+def _keyframe(call: _Call, i: int, lies: _Lies, solve_m: float) -> Keyframe:
+    """New image ``i`` of a call where it lies."""
+    p, view = call.new[i - len(call.old)], lies.view
+    return Keyframe("", p.name, p.camera_id, p.K, view.T, round(lies.sigma_pos_m, 4),
+                    round(lies.sigma_rot_deg, 3), call.grids[i], round(solve_m, 4), feats=p.feats,
+                    depth=view.depth, rgb=p.rgb, ignore=on_grid(p.ignore, view.depth.shape),
+                    path=p.path)
 
 
 def _too_near(call: _Call, i: int, k: Keyframe) -> float | None:
@@ -270,10 +294,9 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
     their order, but that the later of two that contradict each other wins. At most ``MAX_IMAGES``
     images go into a call: more take several, in the order of their names, the ones a call places
     being known to the next. One that nothing ties is asked about again once a later call placed
-    some. The images that stay fix a new map's frame and metres (``_fix``)."""
-    out = Registration(scale_source=fm.scale_source, scale_sigma_rel=fm.scale_sigma_rel,
-                       on_floor=fm.on_floor)
-    held, floor_z = list(fm.keyframes), fm.floor_z
+    some. The images that stay fix a new map's frame and size (``_fix``)."""
+    out = Registration(scale_sigma_rel=fm.scale_sigma_rel)
+    held = list(fm.keyframes)
     links = _Links(fm, list(held))
     by_name = {p.name: p for p in photos}
     stored = len(held)
@@ -294,9 +317,9 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
                       if ties.sum() >= CONFIRMED_BY}
         out.placed |= {p.name: Placed(p.name, "no_overlap") for p in batch}
         if held:
-            _add(fm, call, photos, links, out)
+            _add(fm, call, photos, links, out, models)
         else:
-            _begin(call, alone, links, out)
+            _begin(call, alone, links, out, models)
         held = links.settle(out)
         got = any(out.placed[p.name].keyframe is not None for p in batch)
         left = [p for p in batch if out.placed[p.name].reason == "no_overlap"]
@@ -308,40 +331,25 @@ def register(fm: FusedMap, photos: Sequence[Photo], models: Models) -> Registrat
             out.placed[p.name] = Placed(p.name, "too_close", scene_m=scene)
     new = sorted(held[stored:], key=lambda k: at.natural_key(k.name))
     if not stored:
-        floor_z = _fix(fm, new, [by_name[k.name] for k in new], alone, out)
-    for k in (k for k in new if k.height_m is not None):
-        if out.scale_source != "camera_height" or _withhold(k, floor_z):
-            out.heights.append((k, by_name[k.name]))
+        out.scale_sigma_rel = at.MONOCULAR_SIGMA_REL
+        if new:
+            _fix(fm, new, [alone(by_name[k.name]) for k in new])
     return out
 
 
-def height_ratios(reg: Registration, models: Models) -> list[float]:
-    """The ratios of ``quality.scale_check`` (api.md §4): each sent camera height over the one the
-    image shows by itself, where it shows the floor. Apart from ``register``: an update asks for
-    them while it fuses."""
-    out = []
-    for k, p in reg.heights:
-        assert k.height_m is not None
-        s = reg.single.get(p.name) or models.single(p)
-        shown = own_floor(s.depth, s.K, k.T[:3, :3], k.height_m,
-                          floor_band("mono", k.height_m, k.height_sigma_m))
-        if shown is not None:
-            out.append(k.height_m / shown)
-    return out
-
-
-def _begin(call: _Call, alone: Callable[[Photo], Single], links: _Links, out: Registration
-           ) -> None:
+def _begin(call: _Call, alone: Callable[[Photo], Single], links: _Links, out: Registration,
+           models: Models) -> None:
     """A map's first images: those that hold together with the first one, in the frame of the
     answer. One too near the scene gives way to the next."""
     left = [i for i, p in enumerate(call.new) if not p.few or call.tied[i].any()]
     while left and not links.base:
         group = sorted(at.joined(call.tied, [left[0]], left))
         views = [call.views[i] for i in group]
-        _, size = _metres(views, [call.new[i] for i in group], alone)
-        onto = at.Similarity(size, np.eye(3), np.zeros(3))
-        links.put(call, {i: _keyframe(call, i, onto, at.sigma_m(views, size), at.SIGMA_DEG, 0.0)
-                         for i in group}, set(), out)
+        size = _own_size(views, [alone(call.new[i]) for i in group])
+        onto, sigma_m = at.Similarity(size, np.eye(3), np.zeros(3)), at.sigma_m(views, size)
+        [cured] = _cured(links.fm, call, [{i: _Lies(onto.view(call.views[i]), sigma_m, at.SIGMA_DEG)
+                                           for i in group}], models)
+        links.put(call, {i: _keyframe(call, i, lies, 0.0) for i, lies in cured.items()}, set(), out)
         if first := links.found.get(call.new[left[0]].name):
             links.base.append(first)
         else:
@@ -418,41 +426,17 @@ class _Links:
         return kept, same
 
 
-def _fix(fm: FusedMap, new: Sequence[Keyframe], photos: Sequence[Photo],
-         alone: Callable[[Photo], Single], out: Registration) -> float | None:
-    """A new map's frame and metres (map.md §1), by the images it keeps, the first of which fixes
-    the frame; the floor's height in it."""
-    out.scale_source, out.scale_sigma_rel = "monocular", at.MONOCULAR_SIGMA_REL
-    if not new:
-        return None
-    level, size = _metres([at.View(k.T, k.T, fm.depth_of(k), k.K_grid.K())
-                           for k in new], photos, alone)
-    if level.size is not None:
-        known = min((photos[i].height_sigma_m or DEFAULT_HEIGHT_SIGMA_M)
-                    / (photos[i].height_m or math.inf) for i in level.shown)
-        out.scale_source = "camera_height"
-        out.scale_sigma_rel = round(math.hypot(HEIGHTS_SIGMA_REL, known), 5)
+def _fix(fm: FusedMap, new: Sequence[Keyframe], singles: Sequence[Single]) -> None:
+    """A new map's frame and size (map.md §1), by the images it keeps, the first of which fixes the
+    frame."""
+    views = [at.View(k.T, k.T, fm.depth_of(k), k.K_grid.K()) for k in new]
+    size, up = _own_size(views, singles), at.level(views, [s.up for s in singles])
     T = new[0].T
-    above = None if level.floor is None else size * (float(T[:3, 3] @ level.up) - level.floor)
-    out.on_floor = above is not None and photos[0].height_m is not None
-    T_map = at.first_pose(T[:3, :3].T @ level.up, (above or 0.0) if out.on_floor else 0.0)
-    R = T_map[:3, :3] @ T[:3, :3].T
-    onto = at.Similarity(size, R, T_map[:3, 3] - size * R @ T[:3, 3])
+    R = at.first_pose(T[:3, :3].T @ up)[:3, :3] @ T[:3, :3].T
+    onto = at.Similarity(size, R, -size * R @ T[:3, 3])
     for k in new:
         k.T, k.depth = onto.pose(k.T), (fm.depth_of(k) * size).astype(np.float32)
         k.sigma_pos_m, k.solve_m = round(k.sigma_pos_m * size, 4), round(k.solve_m * size, 4)
-    return None if above is None else float(T_map[2, 3]) - above
-
-
-def _metres(views: Sequence[at.View], photos: Sequence[Photo], alone: Callable[[Photo], Single]
-            ) -> tuple[at.Level, float]:
-    """The level of images placed together and the metres of their unit: by the camera heights
-    sent, else as the monocular model sees them."""
-    singles = [alone(p) for p in photos]
-    own = _own_size(views, singles)
-    level = at.level(views, [s.up for s in singles if s.up is not None],
-                     [p.height_m for p in photos], own)
-    return level, level.size or own
 
 
 def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
@@ -468,16 +452,28 @@ def _own_size(views: Sequence[at.View], singles: Sequence[Single]) -> float:
     return float(np.median(each)) if each else 1.0
 
 
-def _add(fm: FusedMap, call: _Call, photos: Sequence[Photo], links: _Links, out: Registration
-         ) -> None:
+def _add(fm: FusedMap, call: _Call, photos: Sequence[Photo], links: _Links, out: Registration,
+         models: Models) -> None:
     """New images onto a map, each by the newest agreeing old ones that hold together with it
     (map.md §3)."""
-    n = len(call.old)
+    fits: list[tuple[at.Fit, dict[int, _Lies]]] = []
     done: set[int] = set()
     for fit in _fits(fm, call, photos):
-        links.put(call, {j: _keyframe(call, j - n, fit.onto, fit.sigma_pos_m, fit.sigma_rot_deg,
-                                      fit.spread_m) for j in fit.new - done}, set(fit.old), out)
-        done |= fit.new
+        if new := fit.new - done:
+            fits.append((fit, _laid(fm, call, fit, new)))
+            done |= new
+    for (fit, _), group in zip(fits, _cured(fm, call, [x for _, x in fits], models), strict=True):
+        links.put(call, {i: _keyframe(call, i, lies, fit.spread_m)
+                         for i, lies in group.items() if i >= len(call.old)}, set(fit.old), out)
+
+
+def _laid(fm: FusedMap, call: _Call, fit: at.Fit, new: set[int]) -> dict[int, _Lies]:
+    """On the map: the old images of a fit as it has them, and the ``new`` ones that they place."""
+    old = ((i, call.old[i]) for i in sorted(fit.old))
+    return {i: _Lies(at.View(k.T, k.T, fm.depth_of(k), k.K_grid.K()), k.sigma_pos_m,
+                     k.sigma_rot_deg) for i, k in old} \
+        | {i: _Lies(fit.onto.view(call.views[i]), float(fit.sigma_pos_m[i]), fit.sigma_rot_deg)
+           for i in sorted(new)}
 
 
 def _equal(fm: FusedMap, k: Keyframe, o: Keyframe) -> bool:
@@ -488,81 +484,44 @@ def _equal(fm: FusedMap, k: Keyframe, o: Keyframe) -> bool:
         and shows_same(k.rgb, k.feats, fm.image_of(o), fm.feats_of(o), k.ignore, fm.ignore_of(o))
 
 
-def _withhold(k: Keyframe, floor_z: float | None) -> bool:
-    """What the height sent with a placed image says of its content (map.md §2 "Content
-    withheld"), on a map whose metres come from camera heights; whether the image shows the
-    floor. A level surface nearer than the map's floor is a thing on it, not the floor."""
-    assert k.height_m is not None and k.depth is not None
-    near = FLOOR_JUDGED_REL * k.height_m
-    above = k.height_m if floor_z is None else float(k.T[2, 3]) - floor_z
-    if k.height_sigma_m is not None:
-        k.height_wrong = abs(above - k.height_m) > K_SIGMA * math.hypot(
-            k.height_sigma_m or DEFAULT_HEIGHT_SIGMA_M, k.sigma_pos_m / math.sqrt(3.0))
-    shown = own_floor(k.depth, k.K_grid, k.T[:3, :3], above, near)
-    if shown is None or shown < above - near:
-        return False
-    k.floor_unjudged = bool(abs(shown - k.height_m) > near)
-    return True
-
-
 # -- one image by itself ---------------------------------------------------------------------------
 
 
 @dataclass
 class Located:
-    """Where an image was taken: its pose, the other places that fit as (m, deg, support), the
-    strongest first, and whether its height is the expected one (None: none is)."""
+    """Where an image was taken: its pose and the other places that fit as (m, deg, support), the
+    strongest first."""
 
     T: Array
     sigma_pos_m: float
     sigma_rot_deg: float
     rivals: list[tuple[float, float, float]]
-    height_consistent: bool | None
 
 
 def locate(fm: FusedMap, photo: Photo, models: Models) -> Located | None:
     """Where an image was taken on the map, None when nothing ties it. The place an update would
-    give it comes first, one that contradicts the expected camera height after every other
-    (api.md §6)."""
+    give it comes first (api.md §6)."""
     call = _ask(fm, fm.keyframes, [photo], models)
     n = len(call.old)
     fits = [f for f in _fits(fm, call, []) if n in f.reach]  # none that ties to it is left out
     if not fits:
         return None
+    first = next((f for f in fits if n in f.new), fits[0])
+    [cured] = _cured(fm, call, [_laid(fm, call, first, {n})], models)
+    # a rival is another place than the one reported, and than that was before it was adjusted: a
+    # fit to the same place, itself not adjusted, is none
+    here = [cured[n].view.T, first.onto.pose(call.views[n].T)]
     best = max(len(f.old) for f in fits)
-    places = []
-    for f in fits:
-        T = f.onto.pose(call.views[n].T)
-        off, sure = _height_off(fm, photo, T, f, call)
-        places.append((off is None or sure, len(f.old) / best, T, f, off))
-    places.sort(key=lambda p: (not p[0], n not in p[3].new))  # each in the order of ``fits``
-    sure, _, T, fit, off = places[0]
     rivals: list[tuple[Array, float]] = []
-    for _, support, other, _, _ in sorted(places[1:], key=lambda p: -p[1]):
+    for f in sorted((f for f in fits if f is not first), key=lambda f: -len(f.old)):
+        other, support = f.onto.pose(call.views[n].T), len(f.old) / best
         if support >= RIVAL_SUPPORT and all(
-                _elsewhere(other, x) for x in [T, *(r[0] for r in rivals)]):
+                _elsewhere(other, x) for x in [*here, *(r[0] for r in rivals)]):
             rivals.append((other, support))
-    return Located(T, max(fit.sigma_pos_m, off or 0.0), fit.sigma_rot_deg,
-                   [(*at.apart(r, T), support) for r, support in rivals],
-                   None if off is None else sure)
+    return Located(here[0], cured[n].sigma_pos_m, cured[n].sigma_rot_deg,
+                   [(*at.apart(r, here[0]), support) for r, support in rivals])
 
 
 def _elsewhere(A: Array, B: Array) -> bool:
     m, deg = at.apart(A, B)
     return m > RIVAL_M or deg > RIVAL_DEG
-
-
-def _height_off(fm: FusedMap, photo: Photo, T: Array, fit: at.Fit, call: _Call
-                ) -> tuple[float | None, bool]:
-    """How far a place is off the expected camera height (None: none is), and whether that is
-    within three sigmas of the two."""
-    if photo.height_m is None or fm.floor_z is None or fm.scale_source != "camera_height":
-        return None, True
-    near = [call.old[i] for i in fit.old]
-    sent = [k.height_sigma_m for k in near if k.height_sigma_m is not None]
-    sigma = photo.height_sigma_m or (float(np.median(sent)) if sent else None) \
-        or float(np.median([k.sigma_pos_m for k in near])) / math.sqrt(3.0) \
-        or DEFAULT_HEIGHT_SIGMA_M
-    off = abs(float(T[2, 3]) - fm.floor_z - photo.height_m)
-    return off, off <= K_SIGMA * math.hypot(sigma, fit.sigma_pos_m / math.sqrt(3.0))
-

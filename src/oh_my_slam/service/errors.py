@@ -12,6 +12,7 @@ ERRORS: dict[str, tuple[int, bool]] = {
     "map_not_found": (404, False),
     "job_not_found": (404, False),
     "place_not_found": (404, False),
+    "object_not_found": (404, False),
     "map_replaced": (409, False),
     "map_unreadable": (410, False),
     "map_busy": (409, True),

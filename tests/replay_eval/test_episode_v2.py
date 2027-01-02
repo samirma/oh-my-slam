@@ -45,7 +45,6 @@ def test_reader_e051_shape(tmp_path: Path) -> None:
         assert f.truth_source == "stamp" and f.camera_id == "astra"
         assert np.allclose(f.truth, s.truth[stem], atol=1e-9), stem
         assert f.depth_path is not None and f.depth_path.name == f"{stem}.depth.png"
-        assert f.height_m == 0.5 and f.height_sigma_m is None
     close = next(f for f in ep.all_frames() if f.file.startswith("close"))
     assert not close.has_pose
     assert ep.odom_scale["r1"] == pytest.approx(1 / synth.ODOM_SCALE)  # biased odometry
@@ -216,10 +215,10 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
                                  str(out), "--probe-interval-s", "0.02", "--wait-s", "1"]) == 0
         assert fake.accept_ifs == [{"max_gauge_shift_m": 0.05},
                                    {"max_gauge_shift_m": 0.05, "max_rejected_share": 0.5}]
-        assert fake.heights == [0.5] * 8  # every update frame's recorded camera height
-        # an analysis sends the frame's own depth and height
-        assert fake.analysed and all(
-            "depth" in a and a["camera"]["height_above_floor_m"] == 0.5 for a in fake.analysed)
+        # recorded heights are never sent, and an analysis sends the frame's own depth
+        assert all(set(f) == {"name", "image", "camera_id"} for u in fake.updates for f in u["frames"])
+        assert fake.analysed and all("depth" in a and set(a["camera"]) == {
+            "width", "height", "fx", "fy", "cx", "cy"} for a in fake.analysed)
     res = json.loads(out.read_text())
     run = res["episodes"]["e051"]["run"]
     assert [j["recorded_s"] for j in run["jobs"]] == [4.958, 6.1]
@@ -227,7 +226,7 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
     m = run["metrics"]
     # the look sweep turns in place: the transform is fitted once the second job moved the camera
     assert run["info"]["alignment"]["updated_at"] == run["jobs"][1]["updated_at"]
-    assert m["scale.error_camera_height"]["value"] == pytest.approx(0.0, abs=1e-9)
+    assert run["info"]["alignment"]["scale"] == pytest.approx(1.0)
     assert m["contract.schema_valid"]["value"] == 1.0
     assert m["diag.sweep_yaw_error_deg"]["value"] == pytest.approx(0.0, abs=1e-6)
     assert m["diag.sweep_yaw_span_ratio"]["value"] == pytest.approx(1.0)
@@ -236,17 +235,14 @@ def test_v2_replay_end_to_end(tmp_path: Path) -> None:
         pytest.approx(75.0)
     with Fake(cfg) as fake:
         assert replay_eval.main(["--server", fake.url, "--episodes", str(root), "--out",
-                                 str(out), "--no-probes", "--no-height", "--camera",
+                                 str(out), "--no-probes", "--camera",
                                  '{"fx": 1, "fy": 1, "cx": 1, "cy": 1, '
                                  '"width": 640, "height": 480}']) == 0
-        assert fake.heights == []
-        assert fake.analysed and not any(
-            "height_above_floor_m" in a["camera"] for a in fake.analysed)
 
 
 def test_frame_entry(tmp_path: Path) -> None:
-    """A request states a frame's image, camera and camera height, no pose and no depth image
-    (api.md §3), though the recording has both."""
+    """A request states a frame's image and camera, no pose, no depth image and no camera height
+    (api.md §3), though the recording has them."""
     from rpl_api import Log
     from rpl_replay import Options, Replayer
 
@@ -259,11 +255,8 @@ def test_frame_entry(tmp_path: Path) -> None:
         log = Log()
 
     r = Replayer(Stub(), ep, ["O1"], "m", Options())  # type: ignore[arg-type]
-    e = {"name": f.name, "image": "f0", "camera_id": "astra", "height_above_floor_m": 0.5}
-    assert r.frame_entry(f, "f0") == {**e, "height_sigma_m": 0.02}  # none recorded
-    f.height_sigma_m = 0.01
     body, parts = r.body_and_parts([f])
-    assert body["frames"] == [{**e, "height_sigma_m": 0.01}]
+    assert body["frames"] == [{"name": f.name, "image": "f0", "camera_id": "astra"}]
     assert [(p[0], p[1]) for p in parts] == [("f0", f.file)]
 
 

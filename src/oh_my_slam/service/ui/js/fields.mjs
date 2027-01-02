@@ -10,8 +10,6 @@ import { NONE, byName, instant, metres, nested } from './format.mjs';
 export const SIGMA_OF = {
   centre_m: 'sigma_centre_m',
   floor_z_m: 'floor_sigma_m',
-  height_above_floor_m: 'height_sigma_m',
-  scale_source: 'scale_sigma_rel',
   // a support surface's and a passage's (ui.md §6)
   height_m: 'sigma_height_m',
   polygon_m: 'sigma_polygon_m',
@@ -49,6 +47,13 @@ export function boundsOf(summary) {
   const b = summary && typeof summary === 'object' ? summary.bounds_m : null;
   const ok = (p) => Array.isArray(p) && p.length >= 3 && p.every((v) => typeof v === 'number');
   return b && ok(b.min) && ok(b.max) ? [b.min, b.max] : null;
+}
+
+// An object record's name in a view (ui.md §4): its label, its client_label when it has one, its
+// id, and its state when it is not where the map first held it.
+export function objectName(o) {
+  const state = ['struck', 'moved'].includes(o.state) ? ` (${o.state})` : '';
+  return `${joinPresent(o.label ?? 'object', o.client_label)} #${o.id}${state}`;
 }
 
 // An object record's display color as [r, g, b] (0-255), or null when it holds none.
@@ -136,11 +141,10 @@ export function rawText(body, limit = 400) {
   }, 2);
 }
 
-// The status bar's scale is weak when scale_source is monocular or scale_sigma_rel is above
-// 0.10 (ui.md §3).
+// The status bar's scale is weak when scale_sigma_rel is above 0.10 (ui.md §3).
 export const WEAK_SCALE = 0.10;
 export function weakScale(body) {
-  return Boolean(body) && (body.scale_source === 'monocular' || (typeof body.scale_sigma_rel === 'number' && body.scale_sigma_rel > WEAK_SCALE));
+  return Boolean(body) && typeof body.scale_sigma_rel === 'number' && body.scale_sigma_rel > WEAK_SCALE;
 }
 
 // The banner shown while the service does not answer (ui.md §3), since `sinceMs`; null while
@@ -160,28 +164,12 @@ export function words(texts, field, value) {
 }
 
 // One line saying what happened to a frame of an update and what it contributes to the map
-// (ui.md §7): its status, reason and detail in plain words, then its contribution. `quality` the
-// job's quality report, when it has one (contribution).
-export function frameLine(texts, input, quality = null) {
+// (ui.md §7): its status and reason in plain words, then its contribution.
+export function frameLine(texts, input) {
   const parts = [words(texts, 'status', input.status)];
   if (input.reason) parts.push(words(texts, 'reason', input.reason));
-  if (input.detail) parts.push(words(texts, 'detail', input.detail));
-  const c = contribution(input, quality);
-  if (c) parts.push(words(texts, 'contribution', c));
+  if (has(texts.contribution, input.status)) parts.push(words(texts, 'contribution', input.status));
   return parts.join(' ');
-}
-
-// What a frame contributes to the map (map.md §2 "Content withheld", api.md §4), as a key of the
-// texts file's `contribution`; null for a status the console does not know.
-// * registered or provisional: its content, unless its detail is floor_not_judged or the job's
-//   quality report lists it under height_inconsistent;
-// * rejected: nothing.
-export function contribution(input, quality = null) {
-  const { name, status, detail } = input || {};
-  if (status === 'registered' || status === 'provisional') {
-    return detail === 'floor_not_judged' || listOf(quality, 'height_inconsistent').includes(name) ? 'content_withheld' : status;
-  }
-  return status === 'rejected' ? 'rejected' : null;
 }
 
 // The text of field `key` of an input status (api.md §4) in a panel: a null with what it
@@ -196,12 +184,12 @@ export function inputText(texts, key, value) {
 export function inputColumns(inputs) {
   return [...new Set(listOf({ inputs }, 'inputs').flatMap((i) => (i && typeof i === 'object' ? Object.keys(i) : [])))];
 }
-// The inputs table's columns (ui.md §7): the fields of inputColumns with status, reason and
-// detail together after the name, followed by INPUT_LINE, the column of the plain-words line
-// (frameLine) saying what happened to the frame and what it contributes. A pose is left to the
+// The inputs table's columns (ui.md §7): the fields of inputColumns with status and reason
+// together after the name, followed by INPUT_LINE, the column of the plain-words line (frameLine)
+// saying what happened to the frame and what it contributes. A pose is left to the
 // panels of the cameras (ui.md §13, §14).
 export const INPUT_LINE = 'what happened';
-const INPUT_HEAD = ['status', 'reason', 'detail'];
+const INPUT_HEAD = ['status', 'reason'];
 export function inputTableColumns(keys) {
   const head = INPUT_HEAD.filter((k) => keys.includes(k));
   const rest = keys.filter((k) => !INPUT_HEAD.includes(k) && k !== 'T_map_cam');
@@ -315,17 +303,16 @@ export function jobEnded(body, readError = null) {
 // The quality report of a job (ui.md §7, map.md §4): `head` the rows of accepted and
 // failed_checks (each check followed by its plain words); `fields` every other field, numbers
 // with their units, the known ones in the schema's order and then any field this console does
-// not know; `withheld` the frame names of height_inconsistent, null when the report has no such list.
+// not know.
 export const QUALITY_FIELDS = ['gauge_shift', 'max_displacement_m', 'max_displacement_deg', 'previous_residuals',
-  'rejected_share', 'low_confidence_share', 'scale_check'];
+  'rejected_share', 'low_confidence_share'];
 export function qualityReport(q, texts) {
   const over = Object.fromEntries(QUALITY_FIELDS.map((k) => [k, (v) => nested(k, v)]));
   const head = rows(q, ['accepted', 'failed_checks'], [], {
     accepted: (v) => String(v),
     failed_checks: (v) => (Array.isArray(v) && v.length ? v.map((c) => `${c}: ${words(texts, 'failed_checks', c)}`).join(' ') : 'none'),
   }).filter((r) => r.known);
-  const fields = rows(q, QUALITY_FIELDS, ['accepted', 'failed_checks', 'height_inconsistent'], over);
-  return { head, fields, withheld: has(q, 'height_inconsistent') ? listOf(q, 'height_inconsistent') : null };
+  return { head, fields: rows(q, QUALITY_FIELDS, ['accepted', 'failed_checks'], over) };
 }
 
 // -- the map picker (ui.md §3 "Map picker")

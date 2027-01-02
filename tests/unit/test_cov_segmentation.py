@@ -90,8 +90,8 @@ def test_detections_on_a_keyframe_grid(monkeypatch: pytest.MonkeyPatch) -> None:
         return [small, same]
 
     monkeypatch.setattr(api, "detect", detect)
-    out = api.detect_on_grid(Path("a.jpg"), (80, 60))
-    assert seen["max_side"] == 80
+    out = api.detect_on_grid(Path("a.jpg"), (80, 60), min_score=0.3)
+    assert seen["max_side"] == 80 and seen["min_score"] == seen["floor"] == 0.3
     assert out[0].mask.shape == (60, 80) and out[0].box == (20.0, 15.0, 40.0, 30.0)
     assert out[1] is same
 

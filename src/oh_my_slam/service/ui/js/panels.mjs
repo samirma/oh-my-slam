@@ -85,7 +85,7 @@ export function renderSide(app, side) {
     app.located ? imagesPanel(app, app.located, item) : null,
     detail(app, objects, grid),
     list('Objects', objects, 'objects', listOf(objects, 'objects').filter((o) => showStruck || o.state !== 'struck')
-      .map((o) => item('object', o.id, joinPresent(`#${o.id}${o.label !== undefined ? ` ${o.label}` : ''}`, o.state))), OBJECTS_KNOWN),
+      .map((o) => item('object', o.id, joinPresent(`#${o.id}${o.label !== undefined ? ` ${o.label}` : ''}`, o.client_label, o.state))), OBJECTS_KNOWN),
     list('Surfaces', objects, 'surfaces', listOf(objects, 'surfaces').map((x) => item('surface', x.id, joinPresent(`surface ${x.id}`, has(x, 'height_m') ? fmt.metres(x.height_m) : null)))),
     list('Passages', grid, 'passages', listOf(grid, 'passages').map((p) => item('passage', p.id,
       joinPresent(`${p.kind ?? 'passage'} ${p.id}`, has(p, 'width_m') ? fmt.metres(p.width_m) : null, p.narrow ? 'narrow' : null)))),
@@ -97,8 +97,8 @@ export function renderSide(app, side) {
 // The other bodies the view is drawn from (ui.md §3 "Raw body", "Later minors"): the map
 // summary, the grid's header, the bird's-eye metadata and the points reads; each with every field, the unknown
 // ones by name, and its raw body.
-const SUMMARY_KNOWN = ['map', 'updated_at', 'created_at', 'scale_source', 'scale_sigma_rel', 'frames', 'provisional_frames', 'objects', 'floor_z_m', 'bounds_m', 'running_job', 'labels'];
-const GRID_KNOWN = ['updated_at', 'origin_m', 'cell_m', 'shape', 'z_band_m', 'floor_z_m', 'floor_sigma_m', 'height_cap_m', 'blind_disc', 'scale_source', 'scale_sigma_rel'];
+const SUMMARY_KNOWN = ['map', 'updated_at', 'created_at', 'scale_sigma_rel', 'frames', 'provisional_frames', 'objects', 'floor_z_m', 'bounds_m', 'running_job', 'labels'];
+const GRID_KNOWN = ['updated_at', 'origin_m', 'cell_m', 'shape', 'z_band_m', 'floor_z_m', 'floor_sigma_m', 'height_cap_m', 'blind_disc', 'scale_sigma_rel'];
 const GRID_LISTS = ['schema', 'map', 'layers', 'regions', 'passages', 'frontiers'];
 const POINTS_KNOWN = ['updated_at', 'box_min_m', 'box_max_m', 'voxel_m', 'truncated'];
 const POINTS_SKIP = ['map', 'xyz', 'rgb', 'object_id'];
@@ -123,7 +123,7 @@ function sources(app) {
     source('Map summary', 'summary', sr, SUMMARY_KNOWN, ['cameras']),
     s && s.cameras ? h('p', {}, 'Cameras: ', Object.keys(s.cameras).map((c) => [link(c, () => app.select('camera', c), `l-cam-${c}`), ' '])) : null,
     source('Grid header', 'grid', d.grid, GRID_KNOWN, GRID_LISTS),
-    source("Bird's-eye metadata", 'birdseye', d.birdseye, ['updated_at', 'width', 'height', 'pixel_to_map', 'scale_source', 'scale_sigma_rel'], ['map']),
+    source("Bird's-eye metadata", 'birdseye', d.birdseye, ['updated_at', 'width', 'height', 'pixel_to_map', 'scale_sigma_rel'], ['map']),
     source('Points read', 'points', d.points, POINTS_KNOWN, POINTS_SKIP),
     source('Closer look points read', 'closer', d.closer, POINTS_KNOWN, POINTS_SKIP));
 }
@@ -131,7 +131,7 @@ function sources(app) {
 // The input images' own panel (ui.md §13): of several, the list of them all with what came of each;
 // then the part of one, what came of it, its pose with sigmas, the locate's other fields and its
 // job. It stays until the operator clears it.
-export const RESULT_KNOWN = ['height_consistent', 'rivals'];
+export const RESULT_KNOWN = ['rivals'];
 const RESULT_ABOVE = ['name', 'status', 'reason', 'T_map_cam', 'sigma_pos_m', 'sigma_rot_deg', 'ambiguity'];
 
 function imagesPanel(app, images, item) {
@@ -209,7 +209,7 @@ function detail(app, objects, grid) {
     const sr = app.summaryRead();
     const s = sr && sr.body;
     const cam = s && s.cameras && s.cameras[id];
-    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'height_above_floor_m', 'height_sigma_m', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
+    return cam ? panel(`Camera ${id}`, s.updated_at, staleNote(sr), fieldList(rows(cam, ['fx', 'fy', 'cx', 'cy', 'width', 'height', 'distortion', 'ignore_mask'])), rawBody(s, { key: 'detail', record: cam }))
       : panel(`Camera ${id}`, null, h('p', { class: 'empty' }, 'Not in this map.'));
   }
   const src = sel.kind === 'surface' ? objects : grid;
@@ -234,16 +234,17 @@ function missing(sel, r) {
 }
 
 // An input status's fields (api.schema.json InputStatus) but its name.
-export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'detail', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'min_distance_m', 'scene_distance_m'];
+export const INPUT_KNOWN = ['camera_id', 'status', 'reason', 'sigma_pos_m', 'sigma_rot_deg', 'duplicate_of', 'min_distance_m', 'scene_distance_m'];
 // A job's fields (api.schema.json Job): those listed at its head, and those with a place of their own.
-const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'updated_at', 'scale_source', 'scale_sigma_rel'];
+const JOB_HEAD = ['state', 'map', 'progress', 'eta_s', 'created_at', 'ended_at', 'updated_at', 'scale_sigma_rel'];
 const JOB_PARTS = ['schema', 'job_id', 'timings_s', 'error', 'inputs', 'quality', 'focal_warnings'];
 export const JOB_KNOWN = [...JOB_HEAD, ...JOB_PARTS];
+// An object record's fields (api.schema.json MapObject), as its panel lists them.
+export const OBJECT_KNOWN = ['id', 'label', 'client_label', 'label_scores', 'detected_as', 'score', 'detection_votes', 'state', 'centre_m', 'size_m', 'yaw_deg',
+  'sigma_centre_m', 'extent_seen', 'mean_rgb', 'color', 'moved_from_m', 'region', 'supported_by', 'inside_of'];
 
 function objectDetail(app, o, objects) {
-  const known = ['id', 'label', 'label_scores', 'detected_as', 'score', 'detection_votes', 'state', 'centre_m', 'size_m', 'yaw_deg',
-    'sigma_centre_m', 'extent_seen', 'mean_rgb', 'color', 'moved_from_m', 'region', 'supported_by', 'inside_of'];
-  const out = rows(o, known, [], {
+  const out = rows(o, OBJECT_KNOWN, [], {
     state: (v) => `${v} — ${words(app.texts, 'object_state', v)}`,
     extent_seen: (v) => (v ? Object.entries(v).map(([k, x]) => `${k} ${x ?? '—'}`).join(', ') : '—'),
   });
@@ -353,9 +354,7 @@ function focalWarnings(app, j) {
 function quality(app, q) {
   if (!q) return h('p', { class: 'empty' }, 'No quality report yet.');
   const report = qualityReport(q, app.texts);
-  return h('div', {}, h('h3', {}, 'Quality report'), fieldList([...report.head, ...report.fields]),
-    !report.withheld ? null : report.withheld.length ? [h('h4', {}, 'height_inconsistent'), table(['name'], report.withheld.map((name) => ({ cells: [name] })))]
-      : h('p', { class: 'muted' }, 'height_inconsistent: empty'));
+  return h('div', {}, h('h3', {}, 'Quality report'), fieldList([...report.head, ...report.fields]));
 }
 
 function inputs(app, j) {
@@ -365,13 +364,13 @@ function inputs(app, j) {
     ['', 'registered', 'provisional', 'rejected'].map((s) => h('option', { value: s }, s || 'every status')));
   select.value = filter;
   const list = inputsWith(j.inputs, filter);
-  // every field of an input status but its pose; status, reason and detail followed by the line
-  // of plain words (ui.md §7)
+  // every field of an input status but its pose; status and reason followed by the line of plain
+  // words (ui.md §7)
   const keys = inputTableColumns(inputColumns(j.inputs));
   const known = new Set(['name', INPUT_LINE, ...INPUT_KNOWN]);
   const out = list.map((i) => ({
     i,
-    cells: keys.map((k) => (k === INPUT_LINE ? h('span', { class: 'words' }, frameLine(app.texts, i, j.quality))
+    cells: keys.map((k) => (k === INPUT_LINE ? h('span', { class: 'words' }, frameLine(app.texts, i))
       : known.has(k) ? inputText(app.texts, k, i[k]) : rawValue(i[k]))),
   }));
   return h('div', {}, h('h3', {}, `Inputs (${j.inputs.length}, in request order)`), h('label', {}, 'Status ', select),

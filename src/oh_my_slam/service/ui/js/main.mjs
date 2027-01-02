@@ -42,6 +42,7 @@ export class App {
     this.summaryError = null;
     this.jobs = null; // the job list
     this.jobsError = null;
+    this.listAsked = null; // the selected map's updated_at known when the job list was last asked for
     this.jobsAll = true; // every map's jobs, or the selected map's
     this.watched = new Map(); // job id -> Job body (polled while active)
     this.jobErrors = new Map(); // job id -> the last failed read of a watched job, until one answers
@@ -122,6 +123,11 @@ export class App {
   // Whether their reads are wanted: their switch is on and a view that draws them is open, on a map.
   get lastOpen() {
     return this.last.on && this.lastServed && MAP_VIEWS.includes(this.state.view) && this.reads.current !== null;
+  }
+
+  // Whether the job list is wanted to tell whether the input images' cameras are stale (§13).
+  get locatedUnsure() {
+    return Boolean(this.located) && MAP_VIEWS.includes(this.state.view) && this.lastServed && this.reads.unlisted;
   }
 
   // The cameras to draw: those of the last update, each at its newest placed image.
@@ -242,9 +248,9 @@ export class App {
       want.set('summary', { key: `summary|${map}`, read: () => poll(paths.summary(map)), ok: (b) => this.onSummary(b), err: (e) => { this.summaryError = e; this.takeLast(); this.changed(); } });
     }
     // a dialog needs every map's active jobs (ui.md §12), whatever else is open
-    if (view === 'jobs' || this.modal || this.lastOpen) {
+    if (view === 'jobs' || this.modal || this.lastOpen || this.locatedUnsure) {
       const filter = this.modal || (view === 'jobs' && this.jobsAll) ? null : map;
-      want.set('jobs', { key: `jobs|${filter}`, read: () => poll(paths.jobs(filter, 50)), ok: (b) => this.onJobs(b, filter), err: (e) => this.onJobsError(e, filter) });
+      want.set('jobs', { key: `jobs|${filter}`, read: () => { this.listAsked = this.reads.current; return poll(paths.jobs(filter, 50)); }, ok: (b) => this.onJobs(b, filter), err: (e) => this.onJobsError(e, filter) });
     }
     const watch = new Set();
     if (this.summary && this.summary.running_job && this.summary.map === map) watch.add(this.summary.running_job);
@@ -317,9 +323,10 @@ export class App {
     if (filter === (this.jobsAll ? null : this.state.map)) this.jobs = b;
     this.jobsError = null;
     const { map } = this.state;
-    for (const j of listOf(b, 'jobs')) if (j.map === map && this.reads.current !== null) this.reads.saw(map, j.updated_at);
+    for (const j of listOf(b, 'jobs')) this.reads.sawUpdate(j.map, j.updated_at);
+    this.reads.listed = this.listAsked;
     if (map && filter === map) {
-      this.last.onList(b, this.madeAt.get(map));
+      this.last.onList(b, this.madeAt.get(map), this.listAsked);
       this.takeLast(); // when it was read already
       this.syncPollers();
     }
@@ -340,12 +347,11 @@ export class App {
       this.startAgain(b.map);
       return;
     }
-    const job = this.summary && this.summary.running_job;
     this.summary = b;
     this.summaryError = null;
     this.reads.saw(b.map, b.updated_at);
     this.takeLast();
-    if (job !== b.running_job) this.syncPollers();
+    this.syncPollers();
     this.changed();
   }
 
@@ -354,7 +360,7 @@ export class App {
     if (this.run) this.run.onJob(b);
     this.followLocated((images) => images.onJob(b));
     // a watched job that committed: the views move on (ui.md §7 "Active jobs")
-    if (b.map === this.state.map && this.reads.current !== null) this.reads.saw(b.map, b.updated_at);
+    this.reads.sawUpdate(b.map, b.updated_at);
     if (!JOB_ACTIVE.includes(b.state)) this.syncPollers();
     this.changed();
   }
@@ -649,10 +655,10 @@ export class App {
           parts.push(h('span', { class: summary.stale ? 'stale' : '' }, `last commit ${fmt.instant(s.updated_at, now)}`,
             summary.stale ? h('span', { class: 'stale-mark' }, ' newer state loading (stale)') : null));
         }
-        if (has(s, 'scale_source') || has(s, 'scale_sigma_rel')) {
+        if (has(s, 'scale_sigma_rel')) {
           const weak = weakScale(s);
-          parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_source and scale_sigma_rel of the map' },
-            `scale ${s.scale_source ?? '—'} ± ${fmt.percent(s.scale_sigma_rel)}`, weak ? ' — weak' : ''));
+          parts.push(h('span', { class: `scale${weak ? ' weak' : ''}`, title: 'scale_sigma_rel of the map' },
+            `size is an estimate ± ${fmt.percent(s.scale_sigma_rel)}`, weak ? ' — weak' : ''));
         }
         if (has(s, 'floor_z_m')) {
           // the summary has no floor sigma: the default grid's header gives it once it is read

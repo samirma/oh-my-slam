@@ -109,7 +109,7 @@ def test_a_photo_ignores_its_mask_and_what_its_image_does_not_reach(tmp_path: Pa
     mask[100:140, 200:240] = True
 
     def ignored(cam: Camera, mask: np.ndarray | None) -> np.ndarray | None:
-        return photo("a", "cam", cam, image, rgb, mask, (None, None), tmp_path / "a.jpg").ignore
+        return photo("a", "cam", cam, image, rgb, mask, tmp_path / "a.jpg").ignore
 
     cam = Camera.from_json(CAMERA)
     assert ignored(cam, None) is None and ignored(cam, np.zeros((240, 320), bool)) is None
@@ -276,10 +276,10 @@ def test_a_state_is_derived_before_its_commit_from_its_own_mapper_map(
     d = Derived(s, read_map)  # no worker: only commits and reads derive
     frame = {"name": "a", "camera_id": "cam", "T_map_cam": np.eye(4).tolist(), "sigma_pos_m": 0.01,
              "sigma_rot_deg": 0.1,
-             "pose_state": "fused", "contributes": True, "height_above_floor_m": None,
+             "pose_state": "fused", "contributes": True,
              "internal": "k0"}
     rec = {"job_id": "j", "objects": 0, "frames": [frame], "floor_z_m": 0.0, "floor_sigma_m": 0.02,
-           "labels": [], "scale_source": "camera_height", "scale_sigma_rel": 0.01}
+           "labels": [], "scale_sigma_rel": 0.01}
     commit(s, "m", rec, {"cam": CAMERA})
     one = state(s)
     assert read == [(one.id, None)] and (one.derived / "meta.json").exists()

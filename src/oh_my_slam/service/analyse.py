@@ -11,17 +11,15 @@
   camera at the origin, z up along the gravity the image shows, refined by the floor plane of the
   frame's depth, x the camera's heading.
 * **Scale** (``scale_source``, ``scale_sigma_rel``): ``depth`` with a depth image; else
-  ``camera_height`` when the camera gives its height and its own floor plane is measurable
-  (``height_factor``); else ``monocular``.
-* **The floor** of the outputs: the frame's own floor plane (``mapping.analysis.own_floor_z``),
-  else the camera's height below it, else unknown: no object is grounded and every beam of the
-  range scan is ``unseen``.
-* **Scale check**: the floor plane of the raw depth, its tilt from the gravity of the image alone.
+  ``monocular``.
+* **The floor** of the outputs: the frame's own floor plane (``mapping.floor.own_floor``), else
+  unknown: every beam of the range scan is ``unseen``.
 * **Depth sigma** (``depth_sigma``): hypot(the scale's sigma, the depth's own relative noise:
   ``MONO_DEPTH_REL`` / ``SENSOR_DEPTH_REL``).
 * **Prompts**: the default vocabulary, the map's (``map`` given) and the request's ``labels``;
   ``labels`` alone with ``labels_only``. A detection's label takes the client's form
-  (``client_form``) and ``matches`` names the best object of each client label.
+  (``client_form``) and ``matches`` names the best object of each client label, and those that
+  the detector scores highest under it, whatever they were detected as.
 * **Inference** is asked as interactive (``Backend.interactive``): served before a job's fusion
   requests (inference.md, Health: the lanes): the monocular depth with the gravity of every frame,
   and the detections when objects are asked."""
@@ -45,7 +43,7 @@ from oh_my_slam.core.images import on_grid
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping import analysis
-from oh_my_slam.mapping.floor import DEFAULT_HEIGHT_SIGMA_M, floor_band, own_floor_plane
+from oh_my_slam.mapping.floor import own_floor
 from oh_my_slam.mapping.map_objects import (
     View,
     regrid,
@@ -57,7 +55,6 @@ from oh_my_slam.segmentation.api import (
     Detection,
     color_for_id,
     normalize_label,
-    prompt_of,
     request_floor,
 )
 from oh_my_slam.segmentation.detect import order
@@ -71,18 +68,20 @@ from oh_my_slam.service.cameras import (
     write_image,
 )
 from oh_my_slam.service.errors import invalid
+from oh_my_slam.service.labels import vocabulary
 from oh_my_slam.service.nav import DEFAULT_Z_BAND, binary
 from oh_my_slam.service.store import State, Store
 
 log = get_logger("oh_my_slam.service.analyse")
 
-DEPTH_SIGMA_REL, MIN_SCALE_SIGMA_REL = 0.01, 0.002  # README "Scale"
+DEPTH_SIGMA_REL = 0.01  # README "Scale"
 # the relative noise of a frame's depth: a depth image's, the monocular model's
 SENSOR_DEPTH_REL, MONO_DEPTH_REL = 0.01, 0.05
 DEFAULT_DEPTH_SCALE_M = 0.001
 DEFAULT_BEARING_STEP_DEG = 1.0
 DEFAULT_VOXEL_M = 0.02
 DEFAULT_MIN_SCORE = 0.5
+MAX_CANDIDATES = 3
 MAX_DEPTH_UNITS = 65535
 DEPTH_OUTPUT_UNIT_M = 0.001  # the depth output's unit, whatever the request's depth_scale_m
 SIGMA_OUTPUT_UNIT = 0.001  # depth_sigma's unit: sigma(ln z) = value x this
@@ -171,27 +170,32 @@ def work(state: State | None, req: dict[str, Any], parts: dict[str, bytes]) -> W
                 mask, frozenset(req["outputs"]), labels, only,
                 (lo, hi), step, float(req.get("voxel_m", DEFAULT_VOXEL_M)),
                 float(req.get("min_score", DEFAULT_MIN_SCORE)),
-                () if state is None else tuple(state.record["labels"]))
+                tuple(vocabulary(state)))
 
 
 def client_form(label: str, client: list[str]) -> str:
-    """A detection's label in the client's form (api.md §7): the first client label equal
-    (map.md §5, ``normalize_label``) to it or to the prompt it was detected as (a default
-    label's own wording for the detector, ``prompt_of``); else the label."""
-    keys = {normalize_label(label), normalize_label(prompt_of(label))}
-    return next((c for c in client if normalize_label(c) in keys), label)
+    """A detection's label in the client's form (api.md §7): the first client label equal to it
+    (map.md §5, ``normalize_label``); else the label."""
+    key = normalize_label(label)
+    return next((c for c in client if normalize_label(c) == key), label)
 
 
-def matches(labels: list[str], objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def matches(labels: list[str], objects: list[dict[str, Any]],
+            scores: dict[int, dict[str, float]]) -> list[dict[str, Any]]:
     """``matches`` (api.md §7): per client label, in request order, the returned object whose
-    label equals it with the highest score (ties: the lower id), or nulls."""
+    label equals it with the highest score (ties: the lower id), or nulls; and the
+    ``MAX_CANDIDATES`` returned objects with the highest score for the label, whatever theirs.
+    ``scores``: each object's score for each label (``normalize_label``), by its id."""
     out = []
     for lab in labels:
         key = normalize_label(lab)
-        best = min((o for o in objects if normalize_label(o["label"]) == key),
-                   key=lambda o: (-o["score"], o["id"]), default=None)
-        out.append({"label": lab, "object_id": None if best is None else best["id"],
-                    "score": None if best is None else best["score"]})
+        same = {o["id"]: o["score"] for o in objects if normalize_label(o["label"]) == key}
+        every = {oid: s[key] for oid, s in scores.items()} | same
+        ranked = [{"object_id": oid, "score": score}
+                  for oid, score in sorted(every.items(), key=lambda e: (-e[1], e[0])) if score > 0]
+        best = min(same, key=lambda oid: (-same[oid], oid), default=None)
+        out.append({"label": lab, "object_id": best, "score": None if best is None else same[best],
+                    "candidates": ranked[:MAX_CANDIDATES]})
     return out
 
 
@@ -204,19 +208,6 @@ def color_of(object_id: int) -> tuple[int, int, int]:
 
 def _round(v: Any, nd: int = 4) -> list[float]:
     return [round(float(x), nd) for x in v]
-
-
-def _scale_check(raw: NDArray[np.float32], K: Intrinsics, T: Array, T_image: Array, height: float,
-                 kind: str, sigma_m: float | None) -> dict[str, Any]:
-    """The ``scale_check`` of a frame's raw depth (api.md §7) for the sent camera ``height``: its
-    floor plane at the level pose ``T``, the one the scale is taken on, and that plane's tilt from
-    the up axis of ``T_image``, the level pose of the gravity of the image alone."""
-    R, R_image = T[:3, :3], T_image[:3, :3]
-    plane = own_floor_plane(raw, K, R, height, floor_band(kind, height, sigma_m))
-    if plane is not None:
-        plane = plane[0], R_image @ R.T @ plane[1]
-    return analysis.checked(plane, raw, K, R_image, height,
-                            "sensor" if kind == "sensor" else "monocular")
 
 
 class Analyser:
@@ -241,33 +232,19 @@ class Analyser:
         mono, dets, rgb = self._infer(w, K, ignore)
         assert mono.up_cam is not None and mono.image_up_cam is not None  # asked for
         if sensor is not None:
-            raw, K_grid, kind, rel = sensor, K, "sensor", SENSOR_DEPTH_REL
-            up = level_up(raw, K, mono.image_up_cam)
+            depth, K_grid, rel = sensor, K, SENSOR_DEPTH_REL
+            source, sigma = "depth", DEPTH_SIGMA_REL
+            up = level_up(depth, K, mono.image_up_cam)
         else:
-            raw, K_grid, kind, rel = mono.depth, mono.K_grid, "mono", MONO_DEPTH_REL
+            depth, K_grid, rel = mono.depth, mono.K_grid, MONO_DEPTH_REL
+            source, sigma = "monocular", MONOCULAR_SIGMA_REL
             up = mono.up_cam
-            m = on_grid(ignore, raw.shape)
+            m = on_grid(ignore, depth.shape)
             if m is not None:
-                raw = np.where(m, 0.0, raw).astype(np.float32)
+                depth = np.where(m, 0.0, depth).astype(np.float32)
         T = analysis.gravity_pose(up)
-        # the camera's height above the floor, when it gives one that is a height
-        height = cam.height_above_floor_m if (cam.height_above_floor_m or 0.0) > 0 else None
-        scale_check = None if height is None else _scale_check(
-            raw, K_grid, T, analysis.gravity_pose(mono.image_up_cam), height, kind,
-            cam.height_sigma_m)
-        factor, source, sigma = 1.0, "depth", DEPTH_SIGMA_REL
-        if sensor is None:
-            f = analysis.height_factor(raw, K_grid, T[:3, :3], height, cam.height_sigma_m)
-            if f is None or height is None:
-                source, sigma = "monocular", MONOCULAR_SIGMA_REL
-            else:
-                factor, source, sigma = f, "camera_height", max(
-                    (cam.height_sigma_m or DEFAULT_HEIGHT_SIGMA_M) / height, MIN_SCALE_SIGMA_REL)
-        depth = (raw * factor).astype(np.float32)
-        # the plane the scale was taken on (``height_factor``, ``scale_check``): one band
-        floor = analysis.own_floor_z(depth, K_grid, T, height, kind, cam.height_sigma_m)
-        if floor is None and height is not None:
-            floor = -height
+        below = own_floor(depth, K_grid, T[:3, :3])  # the camera is at height 0
+        floor = None if below is None else -below
         shape = (depth.shape[0], depth.shape[1])
         grid_ignore = on_grid(ignore, shape)
         if rgb.shape[:2] != shape:
@@ -281,8 +258,6 @@ class Analyser:
             if w.wants_objects else []
         out: dict[str, Any] = {"T_level_cam": T.tolist(), "scale_source": source,
                                "scale_sigma_rel": round(sigma, 5)}
-        if scale_check is not None:
-            out["scale_check"] = scale_check
         if w.wants_objects:
             out["objects"] = self._objects(w, seen, T)
             returned = {o["id"] for o in out["objects"]}
@@ -310,8 +285,8 @@ class Analyser:
                 noise = round(math.hypot(sigma, rel) / SIGMA_OUTPUT_UNIT)
                 out["depth_sigma"] = binary(np.where(units > 0, noise, 0).astype(np.uint16))
         if w.labels is not None:
-            out["matches"] = matches(w.labels, out["objects"])
-        log.info("analysed a frame: scale %s x%.3f, %d objects", source, factor, len(seen))
+            out["matches"] = matches(w.labels, out["objects"], {s.id: s.scores for s in seen})
+        log.info("analysed a frame: scale %s, %d objects", source, len(seen))
         return out
 
     def _infer(self, w: Work, K: Intrinsics, ignore: NDArray[np.bool_] | None
@@ -335,8 +310,8 @@ class Analyser:
                 # asked on an update's detection grid, down to the floor that keeps the objects
                 # independent of min_score (``segmentation.detect.request_floor``)
                 found = pool.submit(backend.detect, path, detection_grid(K), shown,
-                                    request_floor(w.min_score), not w.labels_only
-                                    ) if w.wants_objects else None
+                                    request_floor(w.min_score), not w.labels_only,
+                                    w.labels or ()) if w.wants_objects else None
                 return mono.result(), [] if found is None else found.result(), rgb
         finally:
             shutil.rmtree(workdir, ignore_errors=True)

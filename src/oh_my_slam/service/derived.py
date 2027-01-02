@@ -18,8 +18,7 @@ serialised by that state's own lock; a state that preparation did not derive (an
 by its first read.
 
 Everything it needs comes from the state's record (``frames[]`` with ``name``, ``camera_id``,
-``internal``, ``T_map_cam``, ``sigma_pos_m``, ``contributes``, ``height_above_floor_m``;
-``floor_z_m``, ``scale_source``) and its mapper map
+``internal``, ``T_map_cam``, ``sigma_pos_m``; ``floor_z_m``) and its mapper map
 read by the backend (``backend.InternalMap``)."""
 
 from __future__ import annotations
@@ -53,7 +52,7 @@ from oh_my_slam.reconstruction.pointcloud import pixel_points
 from oh_my_slam.segmentation.detect import DOOR_LABEL, normalize_label
 from oh_my_slam.service.backend import InternalMap
 from oh_my_slam.service.cameras import Camera
-from oh_my_slam.service.labels import chosen_label
+from oh_my_slam.service.labels import chosen_label, label_choice
 from oh_my_slam.service.store import State, Store
 
 log = get_logger("oh_my_slam.service.derived")
@@ -146,17 +145,13 @@ class DerivedState:
             return self._cloud
 
 
-def _stands(record: dict[str, Any], frames: list[dict[str, Any]], cams: dict[str, Any]
-            ) -> list[navgrid.Stand]:
-    """Where the cameras of a state's ``frames`` stand (map.md §6 "Where the robot stood is free";
-    those whose content is withheld do too), with the heights sent for them on a map whose metres
-    come from such heights: on another they change nothing (map.md §1 "Scale")."""
-    sent = record["scale_source"] == "camera_height"
+def _stands(frames: list[dict[str, Any]], cams: dict[str, Any]) -> list[navgrid.Stand]:
+    """Where the cameras of a state's ``frames`` stand (map.md §6 "Where the robot stood is
+    free")."""
     out = []
     for f in frames:
         K = Camera.from_json(cams[f["camera_id"]]).canonical()
-        out.append(navgrid.Stand(np.asarray(f["T_map_cam"], np.float64), K.K(), K.width, K.height,
-                                 f["height_above_floor_m"] if sent else None))
+        out.append(navgrid.Stand(np.asarray(f["T_map_cam"], np.float64), K.K(), K.width, K.height))
     return out
 
 
@@ -232,7 +227,7 @@ class Derived:
                 if not meta.exists():
                     self._derive(state, base)
                 ds = DerivedState(state, json.loads(meta.read_text()),
-                                  _stands(state.record, state.record["frames"], state.cameras))
+                                  _stands(state.record["frames"], state.cameras))
                 with self._lock:
                     self._states[state.id] = ds
             return ds
@@ -264,8 +259,9 @@ class Derived:
             return depth_of[f["name"]]
 
         def usable(f: dict[str, Any]) -> NDArray[np.bool_] | None:
-            """The pixels of a frame's depth that give grid evidence, None without any."""
-            d = depth(f) if f["contributes"] else None
+            """The pixels of a frame's depth that give grid evidence, None without any: in a map
+            of oms/4 that withheld a frame's content, it is none (``Keyframe.withheld``)."""
+            d = depth(f) if f.get("contributes", True) else None
             if d is None:
                 return None
             ok: NDArray[np.bool_] = d > 0
@@ -276,9 +272,9 @@ class Derived:
         # what later frames show there
         cleared = [Clearing.from_json(c) for c in record.get("cleared", [])]
         # where the cameras that give it evidence stood, whatever disc a request asks for;
-        # without a floor, their own cells (and the disc of a camera whose height was sent)
-        stands = _stands(record, [f for f in frames if f["name"] in vol.frames
-                                  or usable(f) is not None], state.cameras)
+        # without a floor, their own cells
+        stands = _stands([f for f in frames if f["name"] in vol.frames
+                          or usable(f) is not None], state.cameras)
         floor_z = record.get("floor_z_m")
         stood = navgrid.stood_places(stands, math.inf if floor_z is None else float(floor_z))
 
@@ -327,21 +323,18 @@ class Derived:
             np.savez(buf, xyz=cloud.xyz, rgb=cloud.rgb, object_id=cloud.object_id)
             atomic_write_bytes(vdir / "cloud.npz", buf.getvalue())
         # the floor: the state's one estimate (map.md §5), which its objects used; without one,
-        # the lowest plane of the volume's flat points below the cameras, else from the camera
-        # heights
+        # the lowest plane of the volume's flat points below the cameras
         floor = floor_z
         if floor is None:
             floor = vol.estimate_floor(float(C[:, 2].min()))
         if floor is None:
-            heights = [st.T_map_cam[2, 3] - st.height_m
-                       for st in _stands(record, frames, state.cameras) if st.height_m is not None]
-            floor = float(np.median(heights)) if heights else \
-                float(C[:, 2].min()) - DEFAULT_CAMERA_HEIGHT_M
-        labels = record.get("labels") or []
+            floor = float(C[:, 2].min()) - DEFAULT_CAMERA_HEIGHT_M
+        choice = label_choice(record)
         # the objects read's (``service.objects``): a passage's leaves name them (map.md §6)
         doors = [{k: o[k] for k in ("id", "centre_m", "size_m", "yaw_deg")}
                  for o in state.objects()["objects"] if o["state"] != "struck"
-                 and normalize_label(chosen_label(o, labels)) == DOOR_LABEL]
+                 and DOOR_LABEL in (normalize_label(chosen_label(o, choice)),
+                                    normalize_label(o.get("client_label") or ""))]
         atomic_write_json(vdir / "meta.json", {
             "floor_z": float(floor), "floor_sigma": float(record["floor_sigma_m"]),
             "doors": doors})

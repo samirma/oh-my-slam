@@ -90,11 +90,13 @@ class Backend(Protocol):
         up direction when ``gravity``, to which the ignored pixels ``ignore`` give nothing)."""
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Sequence[str] = (),
-               min_score: float = MAP_MIN_SCORE, defaults: bool = True) -> list[Detection]:
+               min_score: float = MAP_MIN_SCORE, defaults: bool = True,
+               scored: Sequence[str] = ()) -> list[Detection]:
         """The detections of an image scoring at least ``min_score``, masks on ``grid`` (width,
         height); ``labels``: the map's vocabulary, prompted with the defaults
         (``segmentation.detect.prompts``), or alone without ``defaults`` (frame analysis with
-        ``labels_only``)."""
+        ``labels_only``). Each comes with its scores under those of the labels that are ``scored``
+        (``Detection.alternatives``)."""
 
     def look_closer(self, image: Path, regions: list[Region], dets: list[Detection],
                     grid: tuple[int, int], labels: Sequence[str] = ()) -> list[Detection]:
@@ -217,11 +219,13 @@ class InferenceBackend:
                       for g in (fr.gravity, fr.image_gravity)))
 
     def detect(self, image: Path, grid: tuple[int, int], labels: Sequence[str] = (),
-               min_score: float = MAP_MIN_SCORE, defaults: bool = True) -> list[Detection]:
+               min_score: float = MAP_MIN_SCORE, defaults: bool = True,
+               scored: Sequence[str] = ()) -> list[Detection]:
         from oh_my_slam.segmentation.api import detect_on_grid
 
         return self._ask(lambda client: detect_on_grid(
-            image, grid, client, min_score=min_score, labels=labels, defaults=defaults))
+            image, grid, client, min_score=min_score, labels=labels, defaults=defaults,
+            scored=scored))
 
     def look_closer(self, image: Path, regions: list[Region], dets: list[Detection],
                     grid: tuple[int, int], labels: Sequence[str] = ()) -> list[Detection]:

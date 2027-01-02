@@ -45,13 +45,14 @@ def render() -> str:
         "---",
         "name: oh-my-slam",
         f'description: "Short reference of the oh-my-slam HTTP API (schema {SCHEMA_VERSION}) for '
-        "the robot-guide skill's client: update jobs (and dry runs) that build an anchored map "
+        "the robot-guide skill's client: update jobs (and dry runs) that build a map "
         "from camera images alone, per-frame status and pose and the quality gate; the map "
         "summary, objects and support surfaces, navigation grid, points near a place "
         "and bird's-eye image, each from the map's current state; locating frames with uncertainty and "
         "ambiguity, and adding them to the map when asked; analysing one frame without changing "
         "a map (objects, the best match per label, image masks, points, a range scan); "
-        "the places robots leave on a map for each other by name (things, rooms); health "
+        "the places robots leave on a map for each other by name (things, rooms); a label of the "
+        "client's own on an object; health "
         'and timings."',
         "---",
         "",
@@ -70,7 +71,7 @@ def render() -> str:
         "cannot be used is an input status, never an error; but locate and frame analysis answer "
         "`invalid_request` for an image that does not decode or is not its camera's size, and "
         "locate for a repeated frame name.",
-        "* A map has one current state, which each committed update replaces as a whole; every "
+        "* A map has one current state, which each commit replaces as a whole; every "
         "read answers from the state current as it arrives. `updated_at` names it: two answers "
         "with the same one come from the same state, another one tells that the map changed (a "
         "committed job gives the one it made). Another `created_at` tells that the map was "
@@ -95,9 +96,7 @@ def render() -> str:
         "An update answers `202` with a job (`Location: /api/jobs/{id}`); poll it with "
         "`?wait_s=30` until `state` is `committed`, `rejected`, `cancelled` or `failed`. "
         "`inputs[]` gives each frame's `status`, `reason`, `T_map_cam` and sigmas; `quality` the "
-        "residuals and the gate, and `scale_check`, the sent camera heights against the frames' "
-        "own floor heights "
-        "(ratio near 1: they agree). Every image sent has its own entry, in the order sent, and "
+        "residuals and the gate. Every image sent has its own entry, in the order sent, and "
         "its camera's pose unless it is `rejected`. Send the images of one camera in the order they "
         "were taken: in the map a later one wins, and the operator's console draws each camera at "
         "the last of its placed images.",
@@ -115,9 +114,13 @@ def render() -> str:
         "and nothing of it is stored: go back to what the map holds, send images that overlap from "
         "there on, then send it again. A map's first update keeps its first image in name order "
         "and those tied to it: give the first name to the image that most others overlap. It also "
-        "fixes the map's scale for good: send a camera "
-        "with `height_above_floor_m` and the floor in view in it; a map that answers "
-        "`scale_source: monocular` has rough metres.",
+        "fixes the map's size for good, which is an estimate from the images: "
+        "`scale_sigma_rel` says how rough its metres are. z = 0 is the height of the first image's "
+        "camera; the floor is at `floor_z_m`.",
+        "",
+        "`GET /api/maps/{name}/grid`: free means free at the map's floor, `floor_z_m`. A robot "
+        "that stands on something higher, such as a table, must not take it as safe to drive, and "
+        "the edge of what it stands on may not be marked as a drop.",
         "",
         "```sh",
         "curl -s http://HOST:9091/api/maps/home/updates \\",
@@ -149,18 +152,27 @@ def render() -> str:
         "`T_level_cam` is the camera's pose in it. To bring an output into the map, locate the "
         "same image and apply `T_map_cam` x inverse(`T_level_cam`). `map` gives the camera of a "
         "`camera_id` and its labels, nothing else; the object ids (from 1 000 000) name no object "
-        "of a map. Every object also has `centre_cam_m`. A camera with `height_above_floor_m` "
-        "gets metres from it when the floor is in view, a floor for the range scan, and "
-        "`scale_check`: that height against the camera's height above the frame's own floor plane "
-        "in its raw depth (`floor_tilt_deg`: that floor's tilt from the image's gravity). Each "
+        "of a map. Every object also has `centre_cam_m`. A depth "
+        "image gives true metres (`scale_source: depth`); without one they are an estimate. Each "
         "range-scan beam has `support`, its pixels; one that no supported pixel holds is "
-        "`unseen`, and so is every beam when the floor is neither seen nor known by the height. "
+        "`unseen`, and so is every beam when the image shows no floor. "
         "`depth_sigma` is sigma(ln z) per pixel (x 0.001).",
         "",
         "```sh",
         "curl -s http://HOST:9091/api/frames/analyse \\",
         f"  -F 'request={_example('post_analyse')};type=application/json' \\",
         "  -F f0=@f0.jpg",
+        "```",
+        "",
+        "`PUT /api/maps/{name}/objects/{id}/label` gives an object a label of your own, "
+        "`client_label`, beside the model's `label`: every client reads it, an object it calls a "
+        "door is a passage's leaf, and the next updates look for it. It waits for no job; "
+        "`map_created_at` works as in the write of a place (below).",
+        "",
+        "```sh",
+        "curl -s -X PUT http://HOST:9091/api/maps/home/objects/7/label \\",
+        "  -H 'content-type: application/json' \\",
+        f"  -d '{_example('put_label')}'",
         "```",
         "",
         "`GET /api/maps/{name}/places` lists what robots left on the map for each other: things "

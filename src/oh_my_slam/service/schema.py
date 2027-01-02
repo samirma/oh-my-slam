@@ -16,14 +16,19 @@ from referencing import Registry, Resource
 from oh_my_slam.service.errors import ApiError, invalid
 
 SCHEMA_FILE = Path(__file__).with_name("api.schema.json")
-SCHEMA_VERSION = "oms/4.0"
+SCHEMA_VERSION = "oms/5.0"
 MAX_DEPTH = 32  # of a request's JSON: the deepest body of the API nests far less
 
 
 def same_major(stored: dict[str, Any]) -> bool:
-    """Whether a stored record names a schema version of this service's major: it reads no
-    other."""
+    """Whether a stored job names a schema version of this service's major: it reads no other."""
     return str(stored.get("schema")).partition(".")[0] == SCHEMA_VERSION.partition(".")[0]
+
+
+def readable(stored: dict[str, Any]) -> bool:
+    """Whether a stored map names a schema version that the service reads: since oms/4.0
+    (map.md §1)."""
+    return str(stored.get("schema")).partition(".")[0] in ("oms/4", "oms/5")
 
 
 @cache

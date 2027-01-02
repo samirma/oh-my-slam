@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as fmt from '../../src/oh_my_slam/service/ui/js/format.mjs';
 import { readFragment, writeFragment } from '../../src/oh_my_slam/service/ui/js/fragment.mjs';
-import { PAGE_BG, SIGMA_OF, contrast, contribution, frameLine, inputColumns, inputText, inputsWith, jobDuration, orderJobs, parseColour, rows, textColour, withSigma, words } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { PAGE_BG, SIGMA_OF, contrast, frameLine, inputColumns, inputText, inputsWith, jobDuration, orderJobs, parseColour, rows, textColour, withSigma, words } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 
 const texts = JSON.parse(readFileSync(new URL('../../src/oh_my_slam/service/ui/texts.json', import.meta.url)));
 
@@ -94,17 +94,16 @@ test('unknown keys and values a fragment cannot hold are ignored', () => {
 });
 
 test('an unknown field and an unknown enum value are shown, not dropped', () => {
-  const r = rows({ name: 'f', sigma_pos_m: 0.02, brand_new: { x: 1 }, schema: 'oms/4.9' }, ['name', 'sigma_pos_m', 'gone'], ['schema']);
+  const r = rows({ name: 'f', sigma_pos_m: 0.02, brand_new: { x: 1 }, schema: 'oms/5.9' }, ['name', 'sigma_pos_m', 'gone'], ['schema']);
   assert.deepEqual(r.map((x) => [x.key, x.text, x.known]), [['name', 'f', true], ['sigma_pos_m', '0.020 m', true], ['brand_new', '{"x":1}', false]]);
   assert.deepEqual(rows(null), []);
   assert.equal(words(texts, 'status', 'registered'), texts.status.registered);
   assert.equal(words(texts, 'status', 'teleported'), 'teleported');
   assert.equal(words(texts, 'no_such_field', 'x'), 'x');
   assert.equal(words(texts, 'status', null), '—');
-  const line = frameLine(texts, { status: 'rejected', reason: 'no_overlap', detail: null });
+  const line = frameLine(texts, { status: 'rejected', reason: 'no_overlap' });
   assert.equal(line, `${texts.status.rejected} ${texts.reason.no_overlap} ${texts.contribution.rejected}`);
-  assert.ok(frameLine(texts, { status: 'registered', reason: null, detail: 'floor_not_judged' }).includes(texts.detail.floor_not_judged));
-  assert.equal(frameLine(texts, { status: 'registered', reason: null, detail: null }), `${texts.status.registered} ${texts.contribution.registered}`);
+  assert.equal(frameLine(texts, { status: 'registered', reason: null }), `${texts.status.registered} ${texts.contribution.registered}`);
   assert.equal(frameLine(texts, { status: 'teleported' }), 'teleported');
 });
 
@@ -113,9 +112,8 @@ test('an estimate is written with its uncertainty beside it, never alone', () =>
   const r = rows(o, ['id', 'centre_m', 'sigma_centre_m']);
   assert.equal(r.find((x) => x.key === 'centre_m').text, '[1.00, 2.00, 0.50] m ± 0.040 m');
   assert.equal(r.find((x) => x.key === 'sigma_centre_m').text, '0.040 m');
-  assert.equal(withSigma({ scale_source: 'camera_height', scale_sigma_rel: 0.02 }, 'scale_source'), 'camera_height ± 2.0 %');
   assert.equal(withSigma({ floor_z_m: -0.5, floor_sigma_m: 0.02 }, 'floor_z_m'), '-0.50 m ± 0.020 m');
-  assert.equal(withSigma({ height_above_floor_m: 1.2, height_sigma_m: null }, 'height_above_floor_m'), '1.20 m ± —');
+  assert.equal(withSigma({ floor_z_m: -0.5, floor_sigma_m: null }, 'floor_z_m'), '-0.50 m ± —');
   // no sigma in the body, or no estimate: the value alone, as it is
   assert.equal(withSigma({ floor_z_m: -0.5 }, 'floor_z_m'), '-0.50 m');
   assert.equal(withSigma({ centre_m: null, sigma_centre_m: 0.1 }, 'centre_m'), '—');
@@ -157,26 +155,15 @@ test('every value the schema gives a status, reason, check or kind has its words
     if (p.items) return values(p.items);
     return [...(p.enum || []), ...('const' in p ? [p.const] : []), ...(p.oneOf || p.anyOf || []).flatMap(values)].filter((v) => v !== null);
   };
-  for (const [key, def, field] of [['status', 'InputStatus', 'status'], ['reason', 'InputStatus', 'reason'], ['detail', 'InputStatus', 'detail'],
+  for (const [key, def, field] of [['status', 'InputStatus', 'status'], ['reason', 'InputStatus', 'reason'],
     ['failed_checks', 'Quality', 'failed_checks'], ['predicted', 'DryRunFrame', 'predicted_status'], ['predicted_reason', 'DryRunFrame', 'predicted_reason'],
     ['locate_reason', 'LocateResult', 'reason'], ['passage_kind', 'Passage', 'kind']]) {
     assert.deepEqual(Object.keys(texts[key]).sort(), values(defs[def].properties[field]).sort(), key);
   }
+  assert.deepEqual(Object.keys(texts.contribution).sort(), Object.keys(texts.status).sort());
 });
 
-test('the plain words of an input say what happened to the frame and what it contributes', () => {
-  const c = (status, reason = null, detail = null) => contribution({ status, reason, detail });
-  assert.equal(c('registered'), 'registered');
-  assert.equal(c('provisional'), 'provisional');
-  assert.equal(c('registered', null, 'floor_not_judged'), 'content_withheld');
-  assert.equal(c('provisional', null, 'floor_not_judged'), 'content_withheld');
-  assert.equal(c('rejected', 'duplicate'), 'rejected');
-  assert.equal(c('teleported'), null);
-  assert.equal(contribution(null), null);
-  for (const k of ['registered', 'provisional', 'content_withheld', 'rejected']) {
-    assert.ok(typeof texts.contribution[k] === 'string' && texts.contribution[k], k);
-  }
-  // an input's fields in a panel: by their units, a null with what it means
+test('an input\'s fields in a panel: by their units, a null with what it means', () => {
   const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', import.meta.url))).$defs.InputStatus.properties;
   const nullable = (p) => [p.type, p.enum, (p.oneOf || []).map((o) => o.type)].flat().some((v) => v === null || v === 'null');
   assert.deepEqual(Object.keys(texts.input_null).sort(), Object.keys(schema).filter((k) => k !== 'T_map_cam' && nullable(schema[k])).sort());

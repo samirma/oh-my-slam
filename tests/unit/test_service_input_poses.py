@@ -272,7 +272,7 @@ def test_the_bounds_are_the_cloud_s_whatever_the_cameras(app: An) -> None:
     assert bottom[1] > centre[1]  # the image ends before the camera's place, margin included
     text = _png_text(app, "/api/maps/t/birdseye.png")
     assert set(text) == {"map", "updated_at", "Description", "pixel_to_map", "map_to_pixel",
-                         "metres_per_pixel", "legend", "scale_source", "scale_sigma_rel"}
+                         "metres_per_pixel", "legend", "scale_sigma_rel"}
 
 
 def test_a_map_without_points_answers_its_origin(app: An) -> None:
@@ -284,9 +284,9 @@ def test_a_map_without_points_answers_its_origin(app: An) -> None:
         "job_id": "j", "frames": [{"name": "w", "camera_id": "cam", "T_map_cam": T.tolist(),
                                    "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1,
                                    "pose_state": "fused", "contributes": True,
-                                   "height_above_floor_m": None, "internal": "k000000"}],
+                                   "internal": "k000000"}],
         "objects": 0, "floor_z_m": None, "floor_sigma_m": 0.02, "labels": [],
-        "scale_source": "camera_height", "scale_sigma_rel": 0.01,
+        "scale_sigma_rel": 0.01,
         "bounds_m": cloud_box(np.zeros((0, 3)))}, {"cam": CAM})
     zero = {"min": [0.0] * 3, "max": [0.0] * 3}
     assert app.get("/api/maps/t", "MapSummary")["bounds_m"] == zero

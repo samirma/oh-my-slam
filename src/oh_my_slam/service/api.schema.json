@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/samirma/oh-my-slam/specs/api.schema.json",
   "title": "oh-my-slam API bodies",
-  "description": "Schema version oms/4.0. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major.",
+  "description": "Schema version oms/5.0. Units: metres, degrees, seconds. Map frame: x, y horizontal, z up, yaw counter-clockwise from +x. Camera frame: x right, y down, z forward. T_a_b is the 4x4 pose of b in a, row-major nested arrays. Binary arrays are base64 of little-endian data, row-major.",
   "$defs": {
     "SchemaVersion": {
       "type": "string",
-      "pattern": "^oms/4\\.[0-9]+$",
-      "description": "Schema version of the body, oms/4.<minor>; what a minor may change is in high_level_spec.md section 7."
+      "pattern": "^oms/5\\.[0-9]+$",
+      "description": "Schema version of the body, oms/5.<minor>; what a minor may change is in high_level_spec.md section 7."
     },
     "UpdatedAt": {
       "type": "string",
@@ -88,27 +88,16 @@
       "minLength": 1,
       "description": "Name of a multipart file part. In a request: a part of that same request. In an answer: the name an earlier request gave it, no part to send back."
     },
-    "ScaleSource": {
-      "enum": [
-        "camera_height",
-        "monocular"
-      ],
-      "description": "What gives a map its metric scale, the first available in this order: the cameras' heights above the floor, the service's own estimate from the images. The map's first update fixes it for good (map.md section 1, Scale)."
-    },
     "Scale": {
       "type": "object",
       "required": [
-        "scale_source",
         "scale_sigma_rel"
       ],
       "properties": {
-        "scale_source": {
-          "$ref": "#/$defs/ScaleSource"
-        },
         "scale_sigma_rel": {
           "type": "number",
           "minimum": 0,
-          "description": "One-sigma relative uncertainty of the map scale, fixed by the map's first update; the relative error of any horizontal distance, in every direction, stays within 3 x scale_sigma_rel."
+          "description": "One-sigma relative uncertainty of the map's size: the relative error of any horizontal distance, in every direction, stays within 3 x scale_sigma_rel. Fixed by the map's first update (map.md section 1, Scale)."
         }
       }
     },
@@ -174,15 +163,6 @@
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
           "description": "8-bit PNG of the image size; non-zero pixels are ignored (e.g. the robot's own body). Pixels in it (or in a frame's own mask) contribute nothing anywhere (map.md section 2, Ignored pixels)."
-        },
-        "height_above_floor_m": {
-          "type": "number",
-          "description": "Height of the optical centre above the floor, when known: the map's metres come from it (map.md section 1, Scale)."
-        },
-        "height_sigma_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         }
       }
     },
@@ -207,15 +187,6 @@
         "camera_id": {
           "type": "string",
           "minLength": 1
-        },
-        "height_above_floor_m": {
-          "type": "number",
-          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's."
-        },
-        "height_sigma_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "One sigma of height_above_floor_m, metres. Without it, or with 0, the scale takes the default in README.md (api.md section 3)."
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
@@ -286,7 +257,7 @@
             "pattern": "^\\s*\\S(.{0,62}\\S)?\\s*$",
             "description": "A text prompt, 1-64 characters after trimming."
           },
-          "description": "Text prompts added to the map's label vocabulary (the union over all its updates). Objects are looked for by the default vocabulary and the map's. Labels are equal when their Unicode case-folded forms are equal after trimming, reading _ as a space and collapsing whitespace runs. A label equal to a default stays in the map's vocabulary. An invalid label refuses the request with invalid_request (details.field labels)."
+          "description": "Text prompts added to the map's label vocabulary (map.md section 5). Objects are looked for by the default vocabulary and the map's. Labels are equal when their Unicode case-folded forms are equal after trimming, reading _ as a space and collapsing whitespace runs. A label equal to a default stays in the map's vocabulary. An invalid label refuses the request with invalid_request (details.field labels)."
         }
       }
     },
@@ -300,7 +271,7 @@
         "duplicate",
         "unusable_image"
       ],
-      "description": "Why a frame is rejected (api.md section 4, Choosing a status). unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. duplicate: a name the map or request already holds, or a view the map already has; duplicate_of names that frame. too_close, plain, blur, few_features: the image cannot be used, the first that holds in that order. no_overlap: nothing ties the images of the frame to the map."
+      "description": "Why a frame is rejected: the first that holds, in the order of api.md section 4 (Choosing a status). duplicate: a name the map or request already holds, whatever the image, or a view the map already has; duplicate_of names that frame. unusable_image: the image is no 8-bit RGB JPEG or PNG, or its size is not the camera's. too_close, plain, blur, few_features: the image cannot be used. no_overlap: nothing ties the images of the frame to the map."
     },
     "InputStatus": {
       "type": "object",
@@ -311,8 +282,7 @@
         "reason",
         "T_map_cam",
         "sigma_pos_m",
-        "sigma_rot_deg",
-        "detail"
+        "sigma_rot_deg"
       ],
       "properties": {
         "name": {
@@ -380,13 +350,6 @@
         "duplicate_of": {
           "type": "string",
           "description": "With reason duplicate: the name of the frame it duplicates (api.md section 4, Choosing a status)."
-        },
-        "detail": {
-          "enum": [
-            "floor_not_judged",
-            null
-          ],
-          "description": "floor_not_judged, only on a registered or provisional frame: the floor it shows, in the map's metres, contradicts its sent height, so it adds nothing to the map but its place; on a camera_height map only (map.md section 2, Content withheld). Null for every other frame."
         }
       },
       "allOf": [
@@ -424,9 +387,6 @@
             "properties": {
               "reason": {
                 "$ref": "#/$defs/RejectReason"
-              },
-              "detail": {
-                "type": "null"
               }
             }
           }
@@ -520,8 +480,7 @@
         "rejected_share",
         "low_confidence_share",
         "accepted",
-        "failed_checks",
-        "height_inconsistent"
+        "failed_checks"
       ],
       "properties": {
         "gauge_shift": {
@@ -533,7 +492,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the update moves the map: the median translation and rotation of the cameras the map held before it; about 0, since nothing the map holds moves. Null on a map's first update."
+          "description": "How far the update moves the map: the median translation and rotation of the cameras the map held before it. Null on a map's first update."
         },
         "max_displacement_m": {
           "type": [
@@ -588,43 +547,7 @@
               "hard_limit"
             ]
           },
-          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers nothing."
-        },
-        "height_inconsistent": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Names of the frames whose camera, where the images alone place it, stands at a height above the map's floor that differs from the one sent with its sigma by more than three times the combined sigma of the two; on a camera_height map only. They add nothing to the map but their place (map.md section 2, Content withheld), and their status is unchanged. Empty when none."
-        },
-        "scale_check": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "required": [
-            "median_ratio",
-            "spread",
-            "frames"
-          ],
-          "additionalProperties": false,
-          "description": "Sent camera heights against the heights the images show in the service's own estimate of metres: the ratio sent / shown per frame that has a sent height and shows the floor (api.md section 4, Scale check). Null when there is no such frame.",
-          "properties": {
-            "median_ratio": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "description": "1 when they agree."
-            },
-            "spread": {
-              "type": "number",
-              "minimum": 0,
-              "description": "Robust relative standard deviation of the ratios."
-            },
-            "frames": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
+          "description": "The checks that failed. max_*: the accept_if gate of that name (map.md section 4, The gate). hard_limit: an update that registers no frame."
         }
       }
     },
@@ -641,7 +564,6 @@
         "updated_at",
         "inputs",
         "quality",
-        "scale_source",
         "scale_sigma_rel",
         "timings_s",
         "error",
@@ -717,21 +639,12 @@
             }
           ]
         },
-        "scale_source": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/ScaleSource"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "scale_sigma_rel": {
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "The map's or, for a new map without a commit, what it would have had. Null until registration has run, and for a new map while no input has a pose."
         },
         "focal_warnings": {
           "description": "Cameras whose images show another focal length than the one sent, one entry per camera (api.md section 4); none where the estimate is not reliable. Horizontal focal lengths in pixels, as the camera's fx. Advice only.",
@@ -1076,7 +989,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The map's label vocabulary (read-only): the union of its updates' labels, without the defaults. A label equal to a default stays here."
+          "description": "The map's label vocabulary (read-only): the labels of its updates and the client_label of its objects, without the defaults. A label equal to a default stays here."
         }
       }
     },
@@ -1108,7 +1021,8 @@
           "description": "In a MapObject: the object's persistent id, unique over the map's life and never reused. In an AnalysisObject: an id of that answer alone, 1000000 or more."
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "The label the service's model gives the object."
         },
         "detected_as": {
           "type": "array",
@@ -1192,6 +1106,7 @@
         }
       ],
       "required": [
+        "client_label",
         "state",
         "moved_from_m",
         "region",
@@ -1200,13 +1115,20 @@
         "detection_votes"
       ],
       "properties": {
+        "client_label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The label a client gave the object (api.md section 13); null when none did. No update changes it. Where a rule depends on an object's label, either this or label meets it (map.md section 5, Two labels)."
+        },
         "state": {
           "enum": [
             "confirmed",
             "moved",
             "struck"
           ],
-          "description": "confirmed: seen where it is. moved: seen elsewhere than before; moved_from_m is where it was. struck: seen gone, so no longer in the map: do not act on it; the next commit drops the record."
+          "description": "confirmed: seen where it is. moved: seen elsewhere than before; moved_from_m is where it was. struck: seen gone, so no longer in the map: do not act on it; the next update that commits drops the record."
         },
         "moved_from_m": {
           "oneOf": [
@@ -1224,7 +1146,7 @@
             "integer",
             "null"
           ],
-          "description": "Id of the grid region it is in or borders; null when it touches none."
+          "description": "Id of the grid region it belongs to (map.md section 5); null when it is in none and borders none."
         },
         "supported_by": {
           "oneOf": [
@@ -1269,7 +1191,7 @@
               }
             }
           ],
-          "description": "The object whose concave interior holds its centre (a bowl, a drawer, a box), or null."
+          "description": "The object that this one lies in, the innermost when several do: it rests on it, or on something else that lies in it, within its box seen from above and lower than its top, whatever the two are. It may stand out above that top. Null when it lies in none (map.md section 5)."
         },
         "detection_votes": {
           "type": "array",
@@ -1314,7 +1236,7 @@
               }
             }
           },
-          "description": "Up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A default label is not chosen while a client label's share is within a margin (README.md) of the highest. Empty when label has no share. Present whenever the map's label vocabulary holds client labels; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
+          "description": "Up to the 3 best label candidates in the order of the label choice (map.md section 5): the first is label, the rest by score, highest first. A default label is not chosen while a vocabulary label's share is within a margin (README.md) of the highest. Empty when label has no share. Present whenever the map's label vocabulary is not empty; otherwise may be omitted. Fewer than 3 entries when fewer labels got votes."
         }
       },
       "description": "An object record of an objects read (map.md §5)."
@@ -1408,6 +1330,63 @@
           }
         }
       }
+    },
+    "ObjectLabelWrite": {
+      "type": "object",
+      "required": [
+        "map_created_at",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "map_created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The created_at of the map the object is in, character for character as the service gave it (map summary, map list or Places); another value than the present map's is refused with map_replaced."
+        },
+        "label": {
+          "type": "string",
+          "pattern": "^\\s*\\S(.{0,62}\\S)?\\s*$",
+          "description": "1-64 characters after trimming; kept trimmed."
+        }
+      },
+      "description": "O13. PUT /api/maps/{name}/objects/{id}/label: the client's label of the object, in place of any earlier one (api.md section 13)."
+    },
+    "ObjectLabels": {
+      "type": "object",
+      "required": [
+        "schema",
+        "map",
+        "updated_at",
+        "id",
+        "label",
+        "client_label"
+      ],
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "map": {
+          "type": "string"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/UpdatedAt",
+          "description": "The instant of the commit that this write made."
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "label": {
+          "type": "string",
+          "description": "The model's label."
+        },
+        "client_label": {
+          "type": "string",
+          "description": "The client's label, as just written."
+        }
+      },
+      "description": "O13. An object's two labels after a write (api.md section 13)."
     },
     "Region": {
       "type": "object",
@@ -1567,7 +1546,7 @@
               }
             }
           },
-          "description": "The door leaves of the passage: the objects labelled door whose centre_m is, seen from above, within 0.6 m of the segment between the jambs; empty when none."
+          "description": "The objects labelled door, by label or client_label, whose centre_m is, seen from above, within 0.6 m of the segment between the jambs; empty when none."
         },
         "narrow": {
           "type": [
@@ -1668,7 +1647,7 @@
         },
         "floor_z_m": {
           "type": "number",
-          "description": "Absolute map-frame z of the floor, the surface the robot stands on; an assumed one when the images show no surface below the cameras (map.md section 6, Floor)."
+          "description": "Map-frame z of the floor; an assumed one when the images show no surface below the cameras (map.md section 6, Floor)."
         },
         "floor_sigma_m": {
           "type": "number",
@@ -1804,15 +1783,6 @@
           "type": "string",
           "minLength": 1
         },
-        "height_above_floor_m": {
-          "type": "number",
-          "description": "Height of this frame's optical centre above the floor, known from the robot's joints; overrides the camera's."
-        },
-        "height_sigma_m": {
-          "type": "number",
-          "minimum": 0,
-          "description": "One sigma of height_above_floor_m, metres. Without it: api.md section 6, Camera height."
-        },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
           "description": "Per-frame 8-bit PNG mask, non-zero = ignore; combined with the camera's ignore_mask."
@@ -1857,8 +1827,7 @@
         "sigma_pos_m",
         "sigma_rot_deg",
         "ambiguity",
-        "rivals",
-        "height_consistent"
+        "rivals"
       ],
       "properties": {
         "name": {
@@ -1895,14 +1864,14 @@
               "type": "null"
             }
           ],
-          "description": "The place an update would give the image, one that disagrees with the expected camera height ranking below every one that agrees (api.md section 6, The reported pose). Null for a rejected frame."
+          "description": "The place an update would give the image (api.md section 6, The reported pose). Null for a rejected frame."
         },
         "sigma_pos_m": {
           "type": [
             "number",
             "null"
           ],
-          "description": "One-sigma uncertainty of the reported pose, from the images, the map and, on a camera_height map, the camera height, never from an estimate of where the camera is (api.md section 6, Locate sigmas). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
+          "description": "One-sigma uncertainty of the reported pose, from the images and the map, never from an estimate of where the camera is (api.md section 6, Locate sigmas). 3-D RMS: sigma^2 is the trace of the position (or rotation) covariance."
         },
         "sigma_rot_deg": {
           "type": [
@@ -1961,13 +1930,6 @@
             }
           },
           "description": "Every other place that fits the image (support >= 0.25, farther than 0.10 m or 5 deg from the reported pose), strongest first; empty when none. Of rivals within 0.10 m and 5 deg of each other only the strongest is listed."
-        },
-        "height_consistent": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "When the map's scale_source is camera_height: whether the located camera height agrees with the expected one within three times the combined sigma of the expected height and of the height that the images alone give, not of sigma_pos_m as reported, which is widened by their difference (api.md section 6, Camera height). Null without any height, or with another scale source."
         }
       }
     },
@@ -2026,7 +1988,7 @@
         },
         "map": {
           "type": "string",
-          "description": "With camera_id: take the camera from this map, with the height stored there. With an inline camera: optional, for its labels alone. Its label vocabulary joins the labels looked for. The outputs neither are in the map's frame nor use its scale or objects.",
+          "description": "With camera_id: take the camera from this map. With an inline camera: optional, for its labels alone. Its label vocabulary joins the labels looked for. The outputs neither are in the map's frame nor use its scale or objects.",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
         },
         "depth": {
@@ -2077,7 +2039,8 @@
           "type": "number",
           "minimum": 0,
           "maximum": 1,
-          "default": 0.5
+          "default": 0.5,
+          "description": "Only objects with at least this score are returned. It does not apply to the scores of matches[].candidates."
         },
         "ignore_mask": {
           "$ref": "#/$defs/PartName",
@@ -2166,10 +2129,9 @@
         "scale_source": {
           "enum": [
             "depth",
-            "camera_height",
             "monocular"
           ],
-          "description": "What gives the analysis its metric scale, the first available in this order: the frame's depth image, the camera's height above the floor, the service's own estimate from the image (api.md section 7, Scale)."
+          "description": "What gives the analysis its metres: the frame's depth image, else the service's own estimate from the image (api.md section 7, Scale)."
         },
         "scale_sigma_rel": {
           "type": "number"
@@ -2214,19 +2176,20 @@
         },
         "matches": {
           "type": "array",
-          "description": "Present when the request has labels: one entry per client label, in request order.",
+          "description": "Present when the request has labels: one entry per label of the request, in its order.",
           "items": {
             "type": "object",
             "required": [
               "label",
               "object_id",
-              "score"
+              "score",
+              "candidates"
             ],
             "additionalProperties": false,
             "properties": {
               "label": {
                 "type": "string",
-                "description": "The client label, as sent (trimmed)."
+                "description": "The label, as sent (trimmed)."
               },
               "object_id": {
                 "type": [
@@ -2242,61 +2205,35 @@
                   "null"
                 ],
                 "minimum": 0,
-                "maximum": 1
+                "maximum": 1,
+                "description": "The object's score; null when object_id is."
+              },
+              "candidates": {
+                "type": "array",
+                "maxItems": 3,
+                "description": "The returned objects that fit this label best, at most 3, whatever their own label: highest score first, ties by the lower object_id. The match's own object_id need not be among them. Empty when no returned object scores above 0 for the label (api.md section 7, Matches).",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "object_id",
+                    "score"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "object_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "id of a returned object."
+                    },
+                    "score": {
+                      "type": "number",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1,
+                      "description": "How well the object fits this label, on the scale of an object's score; that score when the object's label equals this label."
+                    }
+                  }
+                }
               }
-            }
-          }
-        },
-        "scale_check": {
-          "type": "object",
-          "required": [
-            "sent_height_m",
-            "model_height_m",
-            "ratio",
-            "floor_inlier_share",
-            "depth_source",
-            "floor_tilt_deg"
-          ],
-          "additionalProperties": false,
-          "description": "Present when the camera gives height_above_floor_m: the sent height against the one the frame shows, before the sent height rescales it.",
-          "properties": {
-            "sent_height_m": {
-              "type": "number"
-            },
-            "model_height_m": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "Camera height above the floor in the frame's own depth; null when the frame shows no floor."
-            },
-            "ratio": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "description": "sent_height_m / model_height_m."
-            },
-            "floor_inlier_share": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1,
-              "description": "Share of the frame's valid depth pixels that lie on the floor."
-            },
-            "depth_source": {
-              "enum": [
-                "sensor",
-                "monocular"
-              ],
-              "description": "sensor: the depth image. monocular: the service's own estimate."
-            },
-            "floor_tilt_deg": {
-              "type": [
-                "number",
-                "null"
-              ],
-              "minimum": 0,
-              "description": "Angle between that floor and level as the image alone shows it. Null when the frame shows no floor."
             }
           }
         },
@@ -2463,6 +2400,7 @@
               "O10",
               "O11",
               "O12",
+              "O13",
               "O3-jobs"
             ]
           },
@@ -2518,6 +2456,7 @@
             "camera_conflict",
             "map_not_found",
             "job_not_found",
+            "object_not_found",
             "place_not_found",
             "map_replaced",
             "map_unreadable",
@@ -2527,7 +2466,7 @@
             "payload_too_large",
             "internal"
           ],
-          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads: delete it and send its images again. Only on places (api.md section 12): place_not_found, the map holds no place of that id; map_replaced, the place is meant for another map than the one that has the name now."
+          "description": "invalid_request also answers an unknown route (HTTP 404) and a wrong method (HTTP 405). map_unreadable: the map is stored in a format the service no longer reads: delete it and send its images again. place_not_found: the map holds no place of that id (api.md section 12). map_replaced: the place or the object's label is meant for another map than the one that has the name now (api.md sections 12 and 13). object_not_found: the object to label is not in the map (api.md section 13)."
         },
         "message": {
           "type": "string"
@@ -2903,7 +2842,7 @@
           "description": "The Job's error.code; null without an error."
         }
       },
-      "description": "O11. A job of the job list (api.md section 10): the Job without inputs, quality, focal_warnings, scale_source, scale_sigma_rel and timings_s, which GET /api/jobs/{id} gives."
+      "description": "O11. A job of the job list (api.md section 10): the Job without inputs, quality, focal_warnings, scale_sigma_rel and timings_s, which GET /api/jobs/{id} gives."
     },
     "Jobs": {
       "type": "object",

@@ -135,7 +135,7 @@ test("the page drops the summary of the map it no longer shows (ui.md §9 'In fl
     const old = send.calls.find((c) => c.path === '/api/maps/m');
     assert.ok(old, send.paths().join(' '));
     app.selectMap('n'); // while the summary of m is in flight
-    old.resolve({ schema: 'oms/4.0', map: 'm', updated_at: AT });
+    old.resolve({ schema: 'oms/5.0', map: 'm', updated_at: AT });
     await flush();
     assert.deepEqual([app.summary, app.state.map], [null, 'n']);
     app.polls.sync(new Map());

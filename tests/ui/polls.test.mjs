@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { App } from '../../src/oh_my_slam/service/ui/js/main.mjs';
+import { LocatedImages } from '../../src/oh_my_slam/service/ui/js/located.mjs';
 import { PollSet } from '../../src/oh_my_slam/service/ui/js/load.mjs';
 
 const active = (id) => ({ job_id: id, map: 'm', state: 'registering' });
@@ -71,6 +72,72 @@ test('one job list is polled: that of the last cameras in a view of the map, and
   app.health = { capabilities: ['O1', 'O5'] };
   app.syncPollers();
   assert.deepEqual([...app.want.keys()], ['health', 'maps', 'summary']);
+});
+
+test('the job list tells whether a later state of the map is an update: the input images turn stale by it, not by the write of a label', () => {
+  const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
+  const { app } = page({ view: 'plan' }, { last: false });
+  const T = [[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]];
+  app.located = new LocatedImages({ map: 'm', images: [{ name: 'a.jpg', camera: {} }],
+    body: { map: 'm', updated_at: AT(0), frames: [{ name: 'a.jpg', status: 'located', T_map_cam: T }] } });
+  const now = () => [app.want.has('jobs'), app.cameras(true).map((c) => c.stale)];
+  // the list answers with a job that committed at AT(n), and one of another map, later
+  const job = (id, map, n) => ({ job_id: id, map, state: 'committed', updated_at: AT(n), statuses: { registered: 1 } });
+  const answer = (jobs, n) => jobs.ok({ jobs: [job('k', 'other', 9), job('j', 'm', n)] });
+  const list = (n) => { const jobs = app.want.get('jobs'); jobs.read(); answer(jobs, n); };
+  app.syncPollers();
+  list(0);
+  assert.deepEqual(now(), [false, [false]]);
+  app.onSummary({ map: 'm', updated_at: AT(1) }); // the write of a label, or an update: not known
+  assert.deepEqual(now(), [true, [false]]);
+  const jobs = app.want.get('jobs');
+  jobs.read(); // sent before the next change is known, answered after: it is asked again
+  app.onSummary({ map: 'm', updated_at: AT(2) });
+  answer(jobs, 0);
+  assert.deepEqual(now(), [true, [false]]);
+  list(0); // it was a label: the list is not asked for again
+  assert.deepEqual([now(), app.reads.current], [[false, [false]], AT(2)]);
+  app.onSummary({ map: 'm', updated_at: AT(3) });
+  list(3);
+  assert.deepEqual(now(), [false, [true]]);
+  // the list of every map, of a dialog, tells it as well; another map's is no news of this one
+  app.onSummary({ map: 'm', updated_at: AT(4) });
+  app.modal = {};
+  app.syncPollers();
+  list(3);
+  app.modal = null;
+  app.syncPollers();
+  assert.deepEqual([now(), app.reads.updated], [[false, [true]], AT(3)]);
+});
+
+test('a job of a map that is not known to be there tells no state of it', () => {
+  const { app } = page({ view: 'plan' });
+  app.reads.reset('m'); // chosen, and not in the map list: deleted, or never committed
+  const job = { job_id: 'j', map: 'm', state: 'committed', updated_at: '2026-12-27T10:00:01.000Z' };
+  app.onJobs({ jobs: [job] }, null);
+  app.onJob(job);
+  assert.equal(app.reads.current, null);
+});
+
+test('the last cameras are stale from a later state of the map until the job list has been asked for since', () => {
+  const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
+  const { app } = page({ view: 'plan' });
+  const T = [[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]];
+  const body = { jobs: [{ job_id: 'j', map: 'm', state: 'committed', updated_at: AT(0), statuses: { registered: 1 } }] };
+  const stale = () => app.lastCameras.map((c) => c.stale);
+  const jobs = app.want.get('jobs');
+  jobs.read();
+  jobs.ok(body);
+  app.onJob({ job_id: 'j', map: 'm', state: 'committed', updated_at: AT(0), inputs: [{ name: 'a', camera_id: 'c', status: 'registered', T_map_cam: T }] });
+  assert.deepEqual(stale(), [false]);
+  jobs.read(); // sent before the write of a label is known, answered after
+  app.onSummary({ map: 'm', updated_at: AT(1), cameras: {} });
+  jobs.ok(body);
+  assert.deepEqual(stale(), [true]);
+  jobs.read();
+  assert.deepEqual(stale(), [true]);
+  jobs.ok(body);
+  assert.deepEqual(stale(), [false]);
 });
 
 test('watched jobs that share a poll take turns, each answer its own job', () => {

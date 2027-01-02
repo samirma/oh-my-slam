@@ -2,8 +2,8 @@
 
 * ``<data>/oms/maps/<name>/map.json`` — the schema version it was written under (``schema``), which
   state is the map's (``state``, its folder's name below), the instants of its first and last
-  commits (``created_at``, ``updated_at``), the job that made the last one and the counts of the
-  map list. Replacing this file is the commit;
+  commits (``created_at``, ``updated_at``), the job of its last update, the ``updated_at`` that
+  this made (``job_updated_at``) and the counts of the map list. Replacing this file is the commit;
 * ``<data>/oms/maps/<name>/ids.json`` — the ids the grid gave regions, passages and frontiers
   (``nav.Ids``);
 * ``<data>/oms/maps/<name>/places.txt`` — what clients wrote on it, no part of its state
@@ -18,9 +18,9 @@
 A commit writes a new state's folder, then replaces ``map.json``: a service stopped at any point
 of it restarts with the old state or the new one, and deletes the folder no map names
 (``clean``). A state that a commit replaced, or whose map was deleted, stays while a read or a
-job uses it (``reading``) and is deleted when the last one ends. A map written under another major
-schema version, or whose files are missing or damaged, keeps its files: listed, deletable, and
-``map_unreadable`` to every other use."""
+job uses it (``reading``) and is deleted when the last one ends. A map written before oms/4.0, or
+whose files are missing or damaged, keeps its files: listed, deletable, and ``map_unreadable`` to
+every other use."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ from oh_my_slam.core.atomic import atomic_write_bytes, atomic_write_json
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.routes import MAP_NAME
-from oh_my_slam.service.schema import SCHEMA_VERSION, same_major
+from oh_my_slam.service.schema import SCHEMA_VERSION, readable
 
 log = get_logger("oh_my_slam.service.store")
 
@@ -53,6 +53,8 @@ NAME = re.compile(MAP_NAME)  # matched in full: ``$`` alone would take a final n
 ROOT = "oms"  # under --data, beside what the earlier tools keep there
 MAP, IDS = "map.json", "ids.json"  # a map's files
 STATE, OBJECTS, MASKS = "state.json", "objects.json", "masks"  # a state's
+HEIGHTS = ("height_above_floor_m", "height_sigma_m")  # of a camera, up to oms/4
+
 
 def cloud_box(xyz: NDArray[Any]) -> dict[str, list[float]]:
     """``MapSummary.bounds_m`` of a map whose cloud is ``xyz`` (N, 3); without points, the empty
@@ -112,8 +114,9 @@ class State:
 
     @property
     def cameras(self) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = self.record["cameras"]
-        return out
+        """Its cameras (``Camera`` bodies), without the heights that those of oms/4 may have."""
+        return {cid: {k: v for k, v in c.items() if k not in HEIGHTS}
+                for cid, c in self.record["cameras"].items()}
 
     def mask_digest(self, camera_id: str) -> str | None:
         out: str | None = self.record["masks"].get(camera_id)
@@ -142,7 +145,6 @@ class State:
     def header(self) -> dict[str, Any]:
         """What every answer about the map says of the state it comes from."""
         return {"map": self.map, "updated_at": self.updated_at,
-                "scale_source": self.record["scale_source"],
                 "scale_sigma_rel": self.record["scale_sigma_rel"]}
 
 
@@ -219,12 +221,12 @@ class Store:
     def require(self, name: str, created_at: str | None = None) -> dict[str, Any]:
         """The map's ``map.json``; ``map_not_found`` without one, or when the map is not the one
         made at ``created_at`` (deleted, then made again under its name); ``map_unreadable`` for
-        a map written under another major schema version, or damaged."""
+        a map written before oms/4.0, or damaged."""
         meta = self.meta(name)
         if meta is None:
             raise ApiError("map_not_found", f"no map named {name!r}: an update creates it "
                            f"(POST /api/maps/{name}/updates)", {"map": name})
-        if not same_major(meta):
+        if not readable(meta):
             raise _unreadable(name)
         if created_at is not None and meta["created_at"] != created_at:
             raise ApiError("map_not_found", f"the map {name!r} made at {created_at} was deleted; "
@@ -248,8 +250,8 @@ class Store:
                 for name, m in self.committed().items()]
 
     def commits(self) -> dict[str, str]:
-        """The job that made each map's last commit, with the commit's ``updated_at``."""
-        return {str(m.get("job_id")): m["updated_at"] for m in self.committed().values()}
+        """The job of each map's last update, with the ``updated_at`` that update made."""
+        return {str(m.get("job_id")): job_updated_at(m) for m in self.committed().values()}
 
     # -- states --------------------------------------------------------------------------------
 
@@ -296,60 +298,71 @@ class Store:
             record = _json(d / STATE)
         except (OSError, ValueError):
             record = {}
-        if not (same_major(record) and (d / OBJECTS).is_file() and (d / "mapper").is_dir()):
+        if not (readable(record) and (d / OBJECTS).is_file() and (d / "mapper").is_dir()):
             raise _unreadable(name)
         return State(name, d, record)
 
     def is_current(self, state: State) -> bool:
         return (self.meta(state.map) or {}).get("state") == state.id
 
-    def commit(self, name: str, record: dict[str, Any], mapper: Path, objects: dict[str, Any],
+    def commit(self, name: str, base: State | None, record: dict[str, Any], mapper: Path,
+               objects: dict[str, Any],
                cameras: dict[str, dict[str, Any]] | None = None,
-               masks: dict[str, tuple[str, bytes]] | None = None) -> str:
-        """Replace the map's state (creating the map), and return its new ``updated_at``. The
-        new state is ``record``, the ``objects`` records, the mapper map ``mapper`` moved into
-        place, and the cameras and ignore masks of the state it replaces with the job's new
-        ``cameras`` and ``masks`` (``camera_id -> (digest, PNG bytes)``). One job commits at a
-        time (``jobs``)."""
+               masks: dict[str, tuple[str, bytes]] | None = None) -> str | None:
+        """Replace the map's state ``base``, which the caller holds (None: make the map), and
+        return its new ``updated_at``; None, with nothing changed, when ``base`` is not the map's
+        any more: a client wrote a label meanwhile, a job committed, or the map was deleted. The
+        new state is ``record``, the ``objects`` records, a copy of the mapper map ``mapper``, and
+        the cameras and ignore masks of ``base`` with the job's new ``cameras`` and ``masks``
+        (``camera_id -> (digest, PNG bytes)``). Only one job commits at a time (``jobs``)."""
         d = self.states / uuid.uuid4().hex
-        with self.reading_if_any(name) as base:
-            d.mkdir(parents=True)
+        d.mkdir(parents=True)
+        if base is None:
             self.dir(name).mkdir(exist_ok=True)  # the ids its first grid gives (``nav.Ids``)
-            if base is None:  # a first commit that a stop cut short may have given some
-                (self.dir(name) / IDS).unlink(missing_ok=True)
-            try:
-                at = self._write(State(name, d, record), base, mapper, objects, cameras or {},
-                                 masks or {})
-            except BaseException:
-                self._drop(d.name)
-                if base is None:
-                    shutil.rmtree(self.dir(name), ignore_errors=True)
-                raise
-            if base is not None:
-                self._retire(base.id)
+            # a first commit that a stop cut short may have given some
+            (self.dir(name) / IDS).unlink(missing_ok=True)
+        try:
+            at = self._write(State(name, d, record), base, mapper, objects, cameras or {},
+                             masks or {})
+        except BaseException:
+            self._drop(d.name)
+            if base is None:
+                shutil.rmtree(self.dir(name), ignore_errors=True)
+            raise
+        if at is None:
+            self._drop(d.name)
+            return None
+        if base is not None:
+            self._retire(base.id)
         _tell(self.listeners, name)
         return at
 
     def _write(self, state: State, base: State | None, mapper: Path, objects: dict[str, Any],
-               cameras: dict[str, dict[str, Any]], masks: dict[str, tuple[str, bytes]]) -> str:
-        """``commit``: the new state's folder, then the map's ``map.json`` that names it."""
+               cameras: dict[str, dict[str, Any]], masks: dict[str, tuple[str, bytes]]
+               ) -> str | None:
+        """``commit``: the new state's folder, then the map's ``map.json`` that names it, unless
+        that names another than ``base`` by now."""
         d = state.dir
         old: dict[str, Any] = {} if base is None else base.record
         if base is not None and (base.dir / MASKS).exists():
             clone_tree(base.dir / MASKS, d / MASKS)
         for digest, data in masks.values():
             atomic_write_bytes(d / MASKS / f"{digest}.png", data)
-        mapper.rename(state.mapper)
+        clone_tree(mapper, state.mapper)
         atomic_write_json(d / OBJECTS, objects)
         state.record = {
-            "schema": SCHEMA_VERSION, **state.record,
-            "cameras": {**old.get("cameras", {}), **cameras},
+            **state.record, "schema": SCHEMA_VERSION,
+            "cameras": {**({} if base is None else base.cameras), **cameras},
             "masks": {**old.get("masks", {}), **{c: digest for c, (digest, _) in masks.items()}}}
         _tell(self.preparing, state, base)
         at = commit_instant(old.get("updated_at"))
         state.record.update(created_at=old.get("created_at", at), updated_at=at)
         atomic_write_json(d / STATE, state.record)
-        atomic_write_json(self.dir(state.map) / MAP, map_entry(state))
+        with self._lock:
+            present = self.meta(state.map)
+            if (present and present["state"]) != (base and base.id):
+                return None
+            atomic_write_json(self.dir(state.map) / MAP, map_entry(state))
         return at
 
     def delete(self, name: str) -> bool:
@@ -409,11 +422,23 @@ def _unreadable(name: str) -> ApiError:
                     "does not read: delete it and send its images again", {"map": name})
 
 
+def map_replaced(what: str, name: str, meant: str, present: str) -> ApiError:
+    return ApiError("map_replaced", f"the {what} is meant for a map {name!r} made at {meant}, "
+                    f"but the map of that name was made at {present}: positions and ids of "
+                    "another map are void in it", {"map": name, "created_at": present})
+
+
+def job_updated_at(record: dict[str, Any]) -> str:
+    """The ``updated_at`` that a map's last update made: a label written since made a later one."""
+    return str(record.get("job_updated_at", record["updated_at"]))
+
+
 def map_entry(state: State) -> dict[str, Any]:
     """The ``map.json`` that makes ``state`` its map's."""
     r = state.record
     return {"schema": SCHEMA_VERSION, "state": state.id, "created_at": r["created_at"],
-            "updated_at": r["updated_at"], "job_id": r["job_id"], "frames": len(r["frames"]),
+            "updated_at": r["updated_at"], "job_id": r["job_id"],
+            "job_updated_at": job_updated_at(r), "frames": len(r["frames"]),
             "objects": r["objects"]}
 
 

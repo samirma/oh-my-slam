@@ -47,7 +47,7 @@ const [AT3, AT4] = ['2026-12-20T10:00:03.000Z', '2026-12-20T10:00:04.000Z'];
 const STALE = `Showing the map of ${instant(AT3)} while its newer state loads (stale).`;
 
 function sideApp(view = 'plan') {
-  const read = (body) => ({ state: 'loading', body: { schema: 'oms/4.0', map: 'm', updated_at: AT3, ...body }, at: AT3, stale: true });
+  const read = (body) => ({ state: 'loading', body: { schema: 'oms/5.0', map: 'm', updated_at: AT3, ...body }, at: AT3, stale: true });
   const results = {
     objects: read({ objects: [{ id: 1, state: 'confirmed' }], surfaces: [], x_m: 0.123456 }),
     grid: read({ cell_m: 0.05, passages: [], regions: [], frontiers: [] }),
@@ -62,7 +62,7 @@ function sideApp(view = 'plan') {
     planOptions: { gridParams: null },
     plan: { overlays: { struck: false }, d },
     view3d: { d },
-    summary: { schema: 'oms/4.0', map: 'm', updated_at: AT3, cameras: { c: { fx: 500 } } },
+    summary: { schema: 'oms/5.0', map: 'm', updated_at: AT3, cameras: { c: { fx: 500 } } },
     located: null,
     texts: {},
     select() {},
@@ -100,6 +100,33 @@ test('every panel drawn from an earlier state than the current one is marked sta
   assert.equal(App.prototype.summaryRead.call({ ...app, summary: { map: 'm' } }).stale, false);
 }));
 
+test("an object's fields are listed as the console knows them, with their units and sigma", () => withDom(() => {
+  const app = sideApp();
+  const o = { id: 1, label: 'box', label_scores: [{ label: 'box', score: 0.6 }], state: 'confirmed', centre_m: [1.23456, 0.5, 0.1], sigma_centre_m: 0.02,
+    size_m: [0.3, 0.2, 0.4], extent_seen: { x: 'full', y: 'partial', z: 'full' }, new_m: 0.123456 };
+  app.read('objects').body.objects = [o];
+  app.state.select = { kind: 'object', id: '1' };
+  app.texts = { object_state: { confirmed: 'Seen there.' } };
+  const side = new FakeElement('aside');
+  renderSide(app, side);
+  const list = side.children.find((c) => c.textContent.startsWith('Object #1')).all('dl')[0];
+  const values = list.all('dd');
+  const shown = Object.fromEntries(list.all('dt').map((dt, i) => [dt.textContent, [values[i].textContent, dt.className]]));
+  assert.deepEqual(shown, {
+    id: ['1', ''], label: ['box', ''], label_scores: ['(label box, score 60.0 %)', ''], state: ['confirmed — Seen there.', ''],
+    centre_m: ['[1.23, 0.50, 0.10] m ± 0.020 m', ''], sigma_centre_m: ['0.020 m', ''], size_m: ['[0.30, 0.20, 0.40] m', ''], extent_seen: ['x full, y partial, z full', ''],
+    new_m: ['0.123456', 'unknown'],
+  });
+}));
+
+test("the list of objects names each by its label and by the client's", () => withDom(() => {
+  const app = sideApp();
+  app.read('objects').body.objects = [{ id: 1, label: 'box', client_label: 'my tin', state: 'confirmed' }, { id: 2, label: 'cup', client_label: null, state: 'moved' }];
+  const side = new FakeElement('aside');
+  renderSide(app, side);
+  assert.deepEqual(panelOf(side, 'Objects').all('li').map((li) => li.textContent), ['#1 box · my tin · confirmed', '#2 cup · moved']);
+}));
+
 test("a list body's unknown fields are shown by name with their raw value, never rounded by their name", () => withDom(() => {
   const side = new FakeElement('aside');
   renderSide(sideApp(), side);
@@ -122,7 +149,7 @@ test('the jobs and service views and the map picker keep a body\'s unknown field
   const side = new FakeElement('aside');
   const app = {
     state: { map: 'm', view: 'jobs', job: null }, texts: {}, has: () => true,
-    jobs: { schema: 'oms/4.0', jobs: [{ job_id: 'j1', state: 'committed', map: 'm', created_at: '2026-12-20T10:00:00Z', weird_m: 1.23456 }], truncated: false, page_s: 0.123456 },
+    jobs: { schema: 'oms/5.0', jobs: [{ job_id: 'j1', state: 'committed', map: 'm', created_at: '2026-12-20T10:00:00Z', weird_m: 1.23456 }], truncated: false, page_s: 0.123456 },
     jobsAll: true, watched: new Map(), jobErrors: new Map(),
   };
   renderJobs(app, view, side);
@@ -130,15 +157,15 @@ test('the jobs and service views and the map picker keep a body\'s unknown field
   assert.ok(view.textContent.includes('weird_m') && view.textContent.includes('1.23456'));
   // a job's inputs: a field the console does not know, raw; a known one by its unit
   app.state.job = 'j1';
-  app.watched.set('j1', { schema: 'oms/4.0', job_id: 'j1', map: 'other', state: 'committed',
+  app.watched.set('j1', { schema: 'oms/5.0', job_id: 'j1', map: 'other', state: 'committed',
     inputs: [{ name: 'f1', status: 'registered', min_distance_m: 0.5, new_m: 0.123456 }] });
   renderJobs(app, view, side);
   assert.ok(side.textContent.includes('0.123456'));
   assert.ok(side.textContent.includes('0.50 m'));
   // the map list's own fields in the service view; each entry's in its line of the map picker
   const real = new App();
-  real.onHealth({ schema: 'oms/4.0', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
-  real.onMaps({ schema: 'oms/4.0', maps: [{ name: 'm', updated_at: AT3, brand_new_m: 0.123456 }], list_note: 'kept' });
+  real.onHealth({ schema: 'oms/5.0', service: 'ok', version: 'x', capabilities: [], inference: { state: 'ready' } });
+  real.onMaps({ schema: 'oms/5.0', maps: [{ name: 'm', updated_at: AT3, brand_new_m: 0.123456 }], list_note: 'kept' });
   renderService(real, view, side);
   assert.ok(view.textContent.includes('Map list') && view.textContent.includes('list_notekept'));
   real.renderPickers();
@@ -146,7 +173,7 @@ test('the jobs and service views and the map picker keep a body\'s unknown field
   assert.equal(entryExtra({ name: 'm', updated_at: AT3 }), null);
   // with no field the console does not know, the map list still shows the body it was drawn
   // from (ui.md §3 "Raw body"), and nothing by name
-  real.mapsBody = { schema: 'oms/4.0', maps: [] };
+  real.mapsBody = { schema: 'oms/5.0', maps: [] };
   renderService(real, view, side);
   assert.ok(view.textContent.includes('Map list') && view.textContent.includes('Raw body of the map list'));
   assert.ok(!view.textContent.includes('list_note'));
@@ -160,9 +187,9 @@ test('a view whose group is not served is disabled with its reason, also when a 
   assert.equal(app.viewOff('plan'), null);
   assert.equal(app.viewOff('jobs'), null);
   assert.match(app.viewOff('3d'), /capabilities \(health\)/); // health not read yet: waits
-  app.onHealth({ schema: 'oms/4.0', service: 'ok', version: 'x', capabilities: ['O1', 'O4'], inference: { state: 'ready' } });
+  app.onHealth({ schema: 'oms/5.0', service: 'ok', version: 'x', capabilities: ['O1', 'O4'], inference: { state: 'ready' } });
   assert.match(app.viewOff('3d'), /needs O6, which this service does not serve/);
-  app.onHealth({ schema: 'oms/4.0', service: 'ok', version: 'x', capabilities: ['O1', 'O2', 'O6'], inference: { state: 'ready' } });
+  app.onHealth({ schema: 'oms/5.0', service: 'ok', version: 'x', capabilities: ['O1', 'O2', 'O6'], inference: { state: 'ready' } });
   assert.equal(app.viewOff('3d'), null);
   // a health read that failed before any answer: the capabilities stay unknown, the view is drawn
   const failed = new App();

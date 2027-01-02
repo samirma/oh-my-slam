@@ -153,7 +153,9 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
                                  "/api/jobs/{id}", "/api/maps/{name}",
                                  "/api/maps/{name}/grid", "/api/maps/{name}/points",
                                  "/api/maps/{name}/locate",
-                                 "/api/maps/{name}/objects", "/api/maps/{name}/birdseye.png",
+                                 "/api/maps/{name}/objects",
+                                 "/api/maps/{name}/objects/{id}/label",
+                                 "/api/maps/{name}/birdseye.png",
                                  "/api/maps/{name}/birdseye", "/api/maps/{name}/places",
                                  "/api/maps/{name}/places/{id}", "/api/frames/analyse"}
     # no request asks for a state but the current one (api.md §2)
@@ -174,6 +176,9 @@ def test_openapi_describes_every_endpoint_with_the_schema_defs(client: Client) -
     sent = put["requestBody"]["content"]["application/json"]
     assert sent["schema"] == {"$ref": "#/components/schemas/PlaceWrite"}
     assert "multipart/form-data" not in put["requestBody"]["content"] and "description" not in put
+    (label,) = doc["paths"]["/api/maps/{name}/objects/{id}/label"].items()
+    assert label[0] == "put" and label[1]["requestBody"]["content"]["application/json"][
+        "schema"] == {"$ref": "#/components/schemas/ObjectLabelWrite"}
     assert doc["paths"]["/api/maps/{name}"]["delete"]["responses"]["204"] == {
         "description": "Delete the map; map_busy while a job of the map is queued "
         "or running (never cancels a job)"}
@@ -251,6 +256,9 @@ def test_each_input_has_a_status_and_a_reason(client: Client) -> None:
     assert reasons["near"] == ("rejected", "too_close")
     near_in = next(i for i in job["inputs"] if i["name"] == "near")
     assert near_in["min_distance_m"] == 0.3 and near_in["scene_distance_m"] == 0.15
+    for i in job["inputs"]:  # with that reason only
+        assert {"min_distance_m", "scene_distance_m"} & set(i) == (
+            {"min_distance_m", "scene_distance_m"} if i["reason"] == "too_close" else set()), i
     assert reasons["wallnear"] == ("rejected", "too_close")
     assert reasons["blur"] == ("rejected", "blur")
     assert reasons["zdup"] == ("rejected", "duplicate")
@@ -585,7 +593,7 @@ def test_delete_removes_a_map(client: Client) -> None:
 def test_health_lists_capabilities_and_default_then_measured_timings(client: Client) -> None:
     h = client.get("/api/health", "Health")
     assert h["capabilities"] == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11",
-                                 "O12"]
+                                 "O12", "O13"]
     reg = h["timings"]["registration_per_frame"]
     assert reg["source"] == "default" and reg["count"] == 0 and reg["median_s"] > 0
     frames, files, _ = frames_of(client, 3)

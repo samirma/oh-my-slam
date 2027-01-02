@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from oh_my_slam.mapping.floor import edge_free
 from oh_my_slam.mapping.fused_map import Cloud
 from oh_my_slam.mapping.map_objects import Box, MapObject, ObjectMap, Sighting, View
 from oh_my_slam.reconstruction.pointcloud import pixel_points
-from oh_my_slam.segmentation.api import OBB, Detection
+from oh_my_slam.segmentation.api import Detection
 from oh_my_slam.service.labels import label_scores
 from tests.synth.table import K_TABLE, TOP, Item, TableScene, container, default_items, look_at
 
@@ -88,13 +89,9 @@ def test_objects_and_relations() -> None:
     rec, _ = _first()
     o = by_label(rec)
     assert set(o) == {"table", "box", "basket", "apple"}
-    floor, top = rec["surfaces"]
-    assert o["table"]["supported_by"] == {"kind": "surface", "id": floor["id"]}
-    assert o["box"]["supported_by"]["kind"] == "surface"
-    assert o["box"]["supported_by"]["id"] == top["id"]
+    top = rec["surfaces"][1]
+    assert o["box"]["supported_by"] == {"kind": "surface", "id": top["id"]}
     assert o["basket"]["supported_by"]["id"] == top["id"]
-    assert o["apple"]["inside_of"] == {"id": o["basket"]["id"]}
-    assert o["apple"]["supported_by"] == {"kind": "object", "id": o["basket"]["id"]}
     # boxes rest on their support: the box's bottom is the table top
     box = o["box"]
     assert box["centre_m"][2] - box["size_m"][2] / 2 == pytest.approx(TOP, abs=0.01)
@@ -104,7 +101,6 @@ def test_objects_and_relations() -> None:
         assert x["state"] == "confirmed" and x["moved_from_m"] is None
         assert x["extent_seen"] == {"x": "full", "y": "full", "z": "full"}
         assert 0.005 <= x["sigma_centre_m"] < 0.05
-        assert x["seen_from"]
 
 
 def test_mean_rgb_is_the_observed_colour() -> None:
@@ -207,28 +203,26 @@ def test_the_images_that_see_an_object_gone_may_come_in_different_updates(tmp_pa
     om.update(list(seen.values()), 0.0)
     om.update([gone["c"]], 0.0)
     om.update([view("x", EYES[3], BOX)], 0.0)
-    assert om.objects[0].since == [] and om.objects[0].contradicted == 1
+    assert om.objects[0].since == []
     assert om.update([gone["d"]], 0.0) == [] and _states(om) == [(1, "confirmed")]
 
 
 def test_the_order_of_addition_judges_an_object(tmp_path: Path) -> None:
     """map.md §3 Order of addition, §5: only the images added after the last one that detected an
     object judge it, whatever order their views come in: two that see it gone strike it when
-    they are later, and say nothing when they are earlier (nor does the detection after them
-    contradict one: nothing saw through it)."""
+    they are later, and say nothing when they are earlier."""
     order = {k: i for i, k in enumerate("abcde")}
     late = ObjectMap(tmp_path / "late")
     struck = late.update([*(_mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("de")),
                           view("b", EYES[1], BOX), view("c", EYES[2], BOX)], 0.0, order=order)
-    assert _states(late) == [(1, "struck")] and late.objects[0].contradicted == 0
+    assert _states(late) == [(1, "struck")]
     assert len(struck) == 1 and late.cleared[0].frames == ["d", "e"]
     early = ObjectMap(tmp_path / "early")
     assert early.update([view("c", EYES[2], BOX), view("d", EYES[3], BOX),
                          *(_mono(view(k, EYES[i], EMPTY)) for i, k in enumerate("ab"))], 0.0,
                         order=order) == []
     o = early.objects[0]
-    assert _states(early) == [(1, "confirmed")] and o.since == []
-    assert (o.misses, o.contradicted) == (0, 0)
+    assert _states(early) == [(1, "confirmed")] and (o.since, o.misses) == ([], 0)
 
 
 def test_an_object_found_elsewhere_by_an_earlier_update_keeps_its_id(tmp_path: Path) -> None:
@@ -428,18 +422,18 @@ def test_cut_masks_leave_extents_partial(tmp_path: Path) -> None:
 # -- pieces ---------------------------------------------------------------------------------------
 
 
-def test_box_of_an_obb_and_footprint() -> None:
-    R = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-    b = Box.of(OBB(np.zeros(3), R, np.array([0.2, 0.5, 0.1])))
-    assert b.size.tolist() == [0.5, 0.2, 0.1] and b.yaw_deg == pytest.approx(0.0, abs=1e-9) or \
-        b.yaw_deg in (90.0, 0.0)
-    b2 = Box.of(OBB(np.zeros(3), np.eye(3) @ np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1.0]]),
-                    np.array([0.5, 0.2, 0.1])))
-    assert b2.yaw_deg == 90.0
+def test_a_fitted_box_and_its_footprint() -> None:
+    x, y, z = (g.ravel() for g in np.meshgrid(np.linspace(-0.1, 0.1, 21), np.linspace(-0.25, 0.25, 51),
+                                              np.linspace(0, 0.1, 5)))
+    b = ao.fitted_box(np.stack([x, y, z], 1))  # longer along y
+    assert b.size.tolist() == pytest.approx([0.48, 0.2, 0.1], abs=0.03) and b.yaw_deg == 90.0
+    b = Box(np.zeros(3), np.array([0.5, 0.2, 0.1]), 0.0)
     assert len(b.footprint()) == 4
     assert Box.from_json(b.to_json()).to_json() == b.to_json()
     assert b.footprint_contains(np.array([0.1, 0.0])) and not b.footprint_contains(
         np.array([0.0, 0.3]))
+    b.yaw_deg = 45.0
+    assert b.footprint_contains(np.array([[0.15, 0.15], [0.15, -0.15]])).tolist() == [True, False]
 
 
 def test_match_and_affinity() -> None:
@@ -449,8 +443,11 @@ def test_match_and_affinity() -> None:
     o.points[:, 2] += 0.05
     near = o.points.astype(np.float64) + [0.1, 0.0, 0.0]
     far = near + [1.0, 0.0, 0.0]
-    assert ao.affinity("mug", near, near.mean(0), o) > ao.MATCH_MIN
-    assert ao.affinity("chair", near, near.mean(0), o) == 0.0  # partly inside, other kind
+    assert ao.affinity("cup", near, near.mean(0), o) > ao.MATCH_MIN
+    assert ao.affinity("mug", near, near.mean(0), o) == 0.0  # partly inside, another label ...
+    o.client_label = "Mug"
+    assert ao.affinity("mug", near, near.mean(0), o) > ao.MATCH_MIN  # ... but its client's
+    assert ao.affinity("chair", near, near.mean(0), o) == 0.0
     assert ao.affinity("cup", far, far.mean(0), o) == 0.0
     assert ao.affinity("chair", o.points.astype(np.float64), np.zeros(3), o) >= ao.MATCH_ANY
     assert ao.affinity("cup", np.zeros((0, 3)), np.zeros(3), o) == 0.0
@@ -504,10 +501,11 @@ def test_find_surfaces_lines_and_tops() -> None:
                            np.full(4000, 0.5)])
     strip = np.column_stack([rng.uniform(0, 3, 3000), rng.uniform(2.0, 2.04, 3000),
                              np.full(3000, 0.3)])  # a ledge one cell wide: no plane
-    small = np.column_stack([rng.uniform(3, 3.1, 300), rng.uniform(3, 3.1, 300),
-                             np.full(300, 0.9)])  # under the least area
-    out = ao.find_surfaces(np.vstack([top, strip, small]))
-    assert [round(s.height_m, 3) for s in out] == [0.5]
+    # 0.09 m2 is over the least area, 0.04 m2 is not
+    stool, small = (np.column_stack([rng.uniform(x, x + a, 3000), rng.uniform(3, 3 + a, 3000),
+                                     np.full(3000, z)]) for x, a, z in ((1, 0.3, 0.7), (3, 0.2, 0.9)))
+    out = ao.find_surfaces(np.vstack([top, strip, stool, small]))
+    assert [round(s.height_m, 3) for s in out] == [0.5, 0.7]
     assert ao.find_surfaces(np.vstack([top, strip]), top_z=0.4) == []
     sparse = top[:150]
     sparse = np.vstack([sparse, rng.uniform(5, 9, (100, 3))])
@@ -577,7 +575,7 @@ def test_summaries_without_sightings() -> None:
     assert ao.extent_seen(o)["y"] == "full"  # seen from both ends
     o.points = np.zeros((0, 3), np.float32)
     o.source = np.zeros(0, np.int32)
-    ObjectMap(Path("."))._fit(o, None)  # nothing to fit: the box stays
+    ObjectMap(Path("."))._fit(o)  # nothing to fit: the box stays
     assert o.box is not None
 
 
@@ -606,9 +604,14 @@ def test_moves_need_a_like_object(tmp_path: Path) -> None:
     lone = obj(10, "lamp", [5, 5, 1], [0.2, 0.2, 0.5], [9, 9, 9])
     om._moves([lone], set())
     assert lone.state == "confirmed"
+    # a client's label is one it goes by, and it keeps it (map.md §5 "Two labels")
+    lone.client_label = "Night Light"
+    om.objects = [lone, obj(11, "night light", [6, 5, 1], [0.2, 0.2, 0.5], [9, 9, 9])]
+    om._moves([lone], {11})
+    assert (lone.state, lone.client_label) == ("moved", "Night Light") and om.objects == [lone]
 
 
-def test_relations_prefer_object_tops_and_containers(tmp_path: Path) -> None:
+def test_relations_prefer_object_tops(tmp_path: Path) -> None:
     om = ObjectMap(tmp_path)
 
     def obj(oid: int, label: str, c: list[float], size: list[float]) -> MapObject:
@@ -617,29 +620,20 @@ def test_relations_prefer_object_tops_and_containers(tmp_path: Path) -> None:
 
     book = obj(1, "book", [0, 0, 0.765], [0.3, 0.2, 0.03])
     cup = obj(2, "cup", [0, 0, 0.83], [0.08, 0.08, 0.1])  # on the book, above the table top
-    tray = obj(3, "box", [2, 0, 0.8], [0.4, 0.4, 0.1])
-    big = obj(4, "box", [2, 0, 0.8], [0.6, 0.6, 0.2])
-    pen = obj(5, "pen", [2, 0, 0.77], [0.1, 0.02, 0.02])
     om.surfaces = [ao.Surface(0.75, [[-1, -1], [3, -1], [3, 1], [-1, 1]], 8.0, [1, 0],
                               [-1, -1, 3, 1], 7)]
-    om.objects = [book, cup, tray, big, pen]
+    om.objects = [book, cup]
     om.finish(np.zeros((0, 3)), None)  # no cloud: no surfaces measured
     assert om.surfaces == []
     om.surfaces = [ao.Surface(0.75, [[-1, -1], [3, -1], [3, 1], [-1, 1]], 8.0, [1, 0],
                               [-1, -1, 3, 1], 7)]
     for o in om.live():
-        om._relate(o, om.live())
+        om._relate(o, om.live(), {})
     assert cup.supported_by == {"kind": "object", "id": 1}
     assert book.supported_by == {"kind": "surface", "id": 7}
-    assert pen.inside_of == {"id": 3}  # the smaller container
-    assert tray.inside_of == {"id": 4}
-    tray.box = Box(np.array([5.0, 0, 0.8]), np.array([0.4, 0.4, 0.1]), 0.0)
-    for o in om.live():
-        om._relate(o, om.live())
-    assert pen.inside_of == {"id": 4}
     om.surfaces = []
     book.box = Box(np.array([0.0, 0, 1.765]), np.array([0.3, 0.2, 0.03]), 0.0)
-    om._relate(cup, om.live())
+    om._relate(cup, om.live(), {})
     assert cup.supported_by is None
 
 
@@ -687,16 +681,286 @@ def test_load_without_state_and_save_roundtrip(tmp_path: Path) -> None:
         (root / "x.npz").rename(root / ao.OBJECTS_NPZ)
 
 
-def test_containers_interior(tmp_path: Path) -> None:
-    sc = TableScene(items=[default_items()[0], Item("bowl", container(0.4, 0.2, TOP, 0.4, 0.15)),
-                           Item("egg", [((0.57, 0.37, TOP + 0.01), (0.63, 0.43, TOP + 0.06))])])
-    om = ObjectMap(tmp_path)
-    cloud = Cloud()
-    om.update([view(f"k{i}", e, sc, cloud) for i, e in enumerate(EYES[:3])], 0.0)
+def cube(x: float, y: float, z: float, side: float, height: float) -> list[Any]:
+    return [((x - side / 2, y - side / 2, z), (x + side / 2, y + side / 2, z + height))]
+
+
+def dish(x: float, y: float, z: float, r: float, height: float) -> list[Any]:
+    """A round tapered bowl of small blocks."""
+    out = [((x - 0.4 * r, y - 0.4 * r, z), (x + 0.4 * r, y + 0.4 * r, z + 0.006))]
+    for k in range(6):
+        ring, w = r * math.sqrt((k + 1) / 6), 0.004 + 0.12 * r * math.sqrt((k + 1) / 6)
+        for a in np.linspace(0, 2 * math.pi, 32, endpoint=False):
+            cx, cy, cz = x + ring * math.cos(a), y + ring * math.sin(a), z + height * k / 6
+            out.append(((cx - w, cy - w, cz), (cx + w, cy + w, cz + height / 6)))
+    return out
+
+
+OPEN = container(0.4, 0.2, TOP, 0.2, 0.12)
+WIDE = container(0.4, 0.2, TOP, 0.35, 0.15)
+HIGH = [(0.55, -0.1, 1.5), (1.1, 0.4, 1.5), (0.55, 0.9, 1.5)]  # look down at 55 deg
+
+
+@pytest.mark.parametrize(("items", "inside"), [
+    ({"plate": dish(0.6, 0.4, TOP, 0.09, 0.07), "egg": cube(0.6, 0.4, TOP + 0.01, 0.05, 0.05)},
+     {"egg": "plate"}),  # a bowl, whatever its label
+    ({"plate": WIDE, "egg": cube(0.48, 0.3, TOP + 0.01, 0.05, 0.05),
+      "apple": cube(0.62, 0.42, TOP + 0.01, 0.07, 0.07)}, {"egg": "plate", "apple": "plate"}),
+    ({"plate": container(0.4, 0.2, TOP, 0.2, 0.1), "bottle": cube(0.5, 0.3, TOP + 0.01, 0.06, 0.25)},
+     {"bottle": "plate"}),  # it stands out above the rim
+    ({"thing": WIDE, "bowl": container(0.5, 0.3, TOP + 0.01, 0.14, 0.07)}, {"bowl": "thing"}),
+    ({"plate": WIDE, "book": cube(0.55, 0.37, TOP + 0.01, 0.16, 0.05),
+      "egg": cube(0.55, 0.37, TOP + 0.06, 0.05, 0.05)}, {"book": "plate", "egg": "plate"}),
+    ({"plate": WIDE, "dish": dish(0.57, 0.37, TOP + 0.01, 0.1, 0.08),
+      "egg": cube(0.57, 0.37, TOP + 0.02, 0.05, 0.05)}, {"dish": "plate", "egg": "dish"}),
+    ({"box": cube(0.5, 0.4, TOP, 0.2, 0.12), "egg": cube(0.5, 0.4, TOP + 0.12, 0.05, 0.05)}, {}),
+    ({"box": OPEN, "apple": cube(0.635, 0.3, TOP, 0.07, 0.07)}, {}),  # beside it, touching
+    ({"box": OPEN, "book": [((0.6 + 0.005 * k, 0.22, TOP + 0.18 - 0.02 * k),
+                            (0.61 + 0.005 * k, 0.38, TOP + 0.2 - 0.02 * k)) for k in range(10)]},
+     {}),  # leaning on it
+    ({"bowl": cube(0.5, 0.4, TOP, 0.26, 0.015), "egg": cube(0.5, 0.4, TOP + 0.015, 0.05, 0.05)}, {}),
+    ({"bowl": container(0.35, 0.2, TOP, 0.4, 0.05),
+      "egg": cube(0.55, 0.4, TOP + 0.01, 0.05, 0.05)}, {"egg": "bowl"}),  # wide, its sides 5 cm
+    ({"bowl": [b for i, b in enumerate(container(0.4, 0.2, TOP, 0.3, 0.12)) if i != 3],
+      "egg": cube(0.55, 0.35, TOP + 0.01, 0.05, 0.05)}, {"egg": "bowl"}),  # open to a side
+    ({"bowl": [((0.4, 0.2, TOP + z), (0.8, 0.5, TOP + z + 0.02)) for z in (0.0, 0.3)]
+      + [((0.4, 0.48, TOP), (0.8, 0.5, TOP + 0.3))],
+      "egg": cube(0.6, 0.27, TOP + 0.02, 0.05, 0.05)}, {"egg": "bowl"})],  # a shelf
+    ids=["bowl", "two", "tall", "small in wide", "stacked", "innermost", "closed", "beside",
+         "leaning", "flat", "tray", "side", "shelf"])
+@pytest.mark.parametrize("eyes", [HIGH, EYES[:3]], ids=["from above", "aslant"])
+def test_what_an_object_lies_in(tmp_path: Path, items: dict[str, list[Any]],
+                                inside: dict[str, str], eyes: list[Any]) -> None:
+    """map.md §5 ``inside_of``: by the boxes, whatever the labels. From aslant a side can hide the
+    foot of what stands behind it, and then nothing is said of it."""
+    sc = TableScene(items=[default_items()[0], *(Item(k, v) for k, v in items.items())])
+    om, cloud = ObjectMap(tmp_path), Cloud()
+    om.update([view(f"k{i}", e, sc, cloud) for i, e in enumerate([*eyes, (0.6, -0.6, 0.8)])], 0.0)
     om.finish(cloud.points(), 1.5)
     o = by_label(om.records())
-    assert o["egg"]["inside_of"]["id"] == o["bowl"]["id"]
-    assert o["bowl"]["supported_by"]["kind"] == "surface"
+    assert set(items) <= set(o)
+    names = {x["id"]: x["label"] for x in o.values()}
+    got = {k: names[x["inside_of"]["id"]] for k, x in o.items() if x["inside_of"]}
+    assert got == inside if eyes is HIGH else got.items() <= inside.items()
+    for k, x in o.items():
+        if k in got:  # it rests on the container, or on what else lies in it
+            on = names[x["supported_by"]["id"]]
+            assert x["supported_by"]["kind"] == "object"
+            assert on == inside[k] or inside.get(on) == inside[k]
+
+
+def test_a_wide_brimmed_bowl_in_a_narrower_pot(tmp_path: Path) -> None:
+    """map.md §5 ``inside_of``: it rests inside the pot's sides, though it is the larger; what lies
+    in the bowl names the innermost of the two."""
+    z0, z1 = TOP + 0.13, TOP + 0.14
+    brim = [((0.45, 0.25, z0), (0.75, 0.31, z1)), ((0.45, 0.49, z0), (0.75, 0.55, z1)),
+            ((0.45, 0.31, z0), (0.51, 0.49, z1)), ((0.69, 0.31, z0), (0.75, 0.49, z1))]
+    sc = TableScene(items=[default_items()[0], Item("pot", container(0.48, 0.28, TOP, 0.24, 0.08)),
+                           Item("bowl", container(0.51, 0.31, TOP + 0.01, 0.18, 0.13) + brim),
+                           Item("egg", cube(0.6, 0.4, TOP + 0.02, 0.05, 0.05))])
+    om, cloud = ObjectMap(tmp_path), Cloud()
+    om.update([view(f"k{i}", e, sc, cloud) for i, e in enumerate([*HIGH, (0.6, -0.6, 0.8)])], 0.0)
+    om.finish(cloud.points(), 1.5)
+    o = by_label(om.records())
+    assert o["bowl"]["inside_of"] == {"id": o["pot"]["id"]}
+    assert o["egg"]["inside_of"] == {"id": o["bowl"]["id"]}
+
+
+def thing(oid: int, points: Any, box: Box | None = None) -> MapObject:
+    """An object of these points, seen from straight above."""
+    pts = np.asarray(points, float)
+    o = MapObject(oid, {"thing": 1.0}, box=box or Box(
+        (pts.min(0) + pts.max(0)) / 2, pts.max(0) - pts.min(0), 0.0))
+    o.points, o.source = pts, np.zeros(len(pts), int)
+    o.sightings = [Sighting("k", [0, 0, 0], 1.0, 100, [False] * 4, [0, 0, -1.0], [0, 0, 1.0], 0.01,
+                            [1.0, 1, 1], "thing", 0.9)]
+    return o
+
+
+def level(z: float, half: float = 0.02, x: float = 0.0, n: int = 9) -> Any:
+    """Points of a level square around (``x``, 0)."""
+    a, b = (g.ravel() for g in np.meshgrid(np.linspace(-half, half, n), np.linspace(-half, half, n)))
+    return np.stack([a + x, b, np.full(a.size, z)], 1)
+
+
+def tub(deep: float = 0.1, half: float = 0.1) -> Any:
+    """The bottom and the rim of an open box on z 0."""
+    rim = level(deep, half, n=41)
+    return np.r_[level(0.0, half, n=41), rim[np.abs(rim[:, :2]).max(1) > half - 1e-6]]
+
+
+def brick(z: float, height: float = 0.05, x: float = 0.0) -> Any:
+    return np.r_[level(z, x=x), level(z + height, x=x)]
+
+
+def walled(deep: float, half: float) -> Any:
+    """The same box with its sides."""
+    return np.concatenate([tub(deep, half), *(
+        tub(z, half)[41 * 41:] for z in np.linspace(0.02, deep, 15))])
+
+
+def shelf(z: float, half: float = 1.0, x: float = 0.0) -> ao.Surface:
+    a, b = x - half, x + half
+    return ao.Surface(z, [[a, -half], [b, -half], [b, half], [a, half]], 4 * half ** 2, [x, 0],
+                      [a, -half, b, half])
+
+
+def holder(objects: list[MapObject], surfaces: list[ao.Surface] | None = None) -> dict[int, int]:
+    return {k: o.id for k, o in ao.innermost(objects, surfaces or []).items()}
+
+
+@pytest.mark.parametrize(("deep", "inside"), [(0.022, True), (0.012, False)])
+def test_what_lies_in_another_rests_lower_than_its_top(deep: float, inside: bool) -> None:
+    """map.md §5: by more than the margin of README.md, 1.5 cm."""
+    assert holder([thing(1, tub(deep)), thing(2, brick(0.005))]) == ({2: 1} if inside else {})
+
+
+def test_what_lies_in_another_rests_on_it() -> None:
+    """map.md §5: on its bottom, on a surface within it or on what else lies in it, at a point
+    within its box seen from above."""
+    deep = thing(1, np.r_[tub(0.5), level(0.25, 0.1)])
+    leaning = thing(2, brick(0.45, x=0.06))
+    assert holder([deep, leaning]) == {}  # it touches the side alone
+    middle = thing(3, brick(0.25, 0.04))
+    middle.sightings[0].ray = [1.0, 0.0, 0.0]  # its whole height seen: it does not reach down
+    assert holder([deep, middle]) == {} and holder([deep, middle], [shelf(0.25)]) == {3: 1}
+    # a surface that is not under it: above it, below it, beside it
+    for other in (shelf(0.35), shelf(0.15), shelf(0.25, 0.1, x=0.3)):
+        assert holder([deep, middle], [other]) == {}
+    pile = [thing(1, tub(0.3)), thing(2, brick(0.0, 0.1)), thing(3, brick(0.1, 0.1)),
+            thing(4, brick(0.2, 0.3))]
+    for o in pile:
+        o.sightings[0].ray = [1.0, 0.0, 0.0]
+    assert holder(pile) == {2: 1, 3: 1, 4: 1}  # the last stands out above the rim
+    assert holder(pile[::-1]) == {2: 1, 3: 1, 4: 1}
+    # most of its foot counts, not what hangs over the rim
+    handle = np.c_[np.linspace(0.05, 0.6, 200), np.zeros(200), np.linspace(0.06, 0.3, 200)]
+    assert holder([thing(1, tub()), thing(2, np.r_[level(0.01, n=5), handle])]) == {2: 1}
+    assert holder([thing(1, tub()), thing(2, brick(0.0, x=0.12))]) == {}  # beside it
+    for x, in_it in ((0.099, True), (0.104, False)):  # 5 and 4 of the 9 rows of its foot
+        assert holder([thing(1, tub()), thing(2, brick(0.0, x=x))]) == ({2: 1} if in_it else {})
+    assert holder([thing(1, tub()), thing(2, np.zeros((0, 3)), box=Box(
+        np.array([0, 0, 0.05]), np.full(3, 0.05), 0.0))]) == {}  # nothing known of its foot
+
+
+def whole(oid: int, points: Any) -> MapObject:
+    """A thing seen from the side: its height is not completed downwards."""
+    o = thing(oid, points)
+    o.sightings[0].ray = [1.0, 0.0, 0.0]
+    return o
+
+
+def test_what_leans_on_something_in_another_does_not_lie_in_it() -> None:
+    box = whole(1, tub(0.3, 0.2))
+    bottle = whole(2, np.concatenate([level(z) for z in np.linspace(0.01, 0.28, 10)]))
+    assert holder([box, bottle, whole(3, brick(0.15, 0.2, x=0.05))]) == {2: 1}
+    assert holder([box, bottle, whole(3, brick(0.29))]) == {2: 1}  # no lower than its top
+    # on top of it, or on what stands in a bowl on it
+    assert holder([whole(1, tub(0.4, 0.2)), bottle, whole(3, brick(0.28))]) == {2: 1, 3: 1}
+    stack = [whole(1, tub(0.5, 0.2)), whole(2, brick(0.0, 0.25)),
+             whole(3, tub(0.1, 0.15) + [0, 0, 0.25]), whole(4, brick(0.26, 0.2, x=0.12)),
+             whole(5, brick(0.46, 0.2, x=0.12))]
+    assert holder(stack) == {2: 1, 3: 1, 4: 3, 5: 1}
+
+
+def test_what_leans_near_the_top_of_something_in_another_does_not_lie_in_it() -> None:
+    box, bottle = whole(1, tub(0.5, 0.2)), whole(2, np.concatenate(
+        [level(z) for z in np.linspace(0.0, 0.3, 10)]))
+    for z, x in ((0.25, 0.05), (0.275, 0.03),  # below its top, beside it and partly over it
+                 (0.295, 0.05)):  # as high as its top, beside it
+        assert holder([box, bottle, whole(3, brick(z, x=x))]) == {2: 1}
+    assert holder([box, bottle, whole(3, brick(0.295, x=0.03))]) == {2: 1, 3: 1}  # on its top
+
+
+@pytest.mark.parametrize("seen", [thing, whole])  # from above, from the side
+def test_what_leans_on_a_side_does_not_lie_in_it(seen: Any) -> None:
+    box = whole(1, walled(0.5, 0.2))
+    assert holder([box, seen(2, brick(0.25, x=0.16))]) == {}
+    assert holder([box, seen(2, brick(0.45, x=0.16))], [shelf(0.5)]) == {}  # nor under its lid
+
+
+@pytest.mark.parametrize("bottom", [0.0, -0.002])
+def test_a_flat_thing_lies_in_the_box_whose_bottom_it_covers(bottom: float) -> None:
+    """The box could not lie in the flat thing."""
+    flat = np.r_[level(bottom, 0.08, n=21), level(bottom + 0.01, 0.08, n=21)]
+    assert holder([thing(1, tub(0.1, 0.1)), thing(2, flat)]) == {2: 1}
+
+
+@pytest.mark.parametrize("rows", [
+    [(10, 0.0, 0.0), (20, 0.18, 0.001), (70, 0.0, 0.05)],  # of the lowest fifth most is outside
+    [(6, 0.18, 0.0), (14, 0.0, 0.001), (80, 0.0, 0.05)]])  # and here of the lowest twentieth
+def test_a_foot_is_the_lowest_tenth_of_the_points(rows: list[tuple[int, float, float]]) -> None:
+    points = np.concatenate([np.tile([x, 0.0, z], (n, 1)) for n, x, z in rows])
+    assert holder([thing(1, tub(0.15)), thing(2, points)]) == {2: 1}
+
+
+def test_what_a_misplaced_image_shows_lower_still_lies_in_another(tmp_path: Path) -> None:
+    """A fourth image stands 12 cm aside and 1 cm low: it says where their feet are but not where
+    their boxes are, so neither rests on itself. Nor does that hide the pile beside them."""
+    def seen(o: MapObject) -> MapObject:
+        n, [s] = len(o.points), o.sightings
+        aside = np.array([-0.12, 0.0, -0.01])
+        o.sightings = [s, s, s, replace(s, centre=aside.tolist())]
+        o.points = np.concatenate([o.points] * 3 + [o.points + aside])
+        o.source = np.repeat(range(4), n)
+        ObjectMap(tmp_path)._fit(o)
+        return o
+
+    pile = [whole(i, brick(z, 0.1) + [0.0, 0.06, 0.0]) for i, z in ((3, 0.0), (4, 0.1), (5, 0.2))]
+    objects = [seen(thing(1, tub(0.4))), seen(thing(2, brick(0.0, x=0.06))), *pile]
+    assert holder(objects) == {2: 1, 3: 1, 4: 1, 5: 1}
+
+
+@pytest.mark.parametrize("bottom", [0.2, 0.204])
+def test_what_stands_on_something_in_another_lies_in_it_however_their_bottoms_read(
+        bottom: float) -> None:
+    board = np.r_[level(0.203, 0.24, n=21), level(0.213, 0.24, n=21)]
+    cupboard = [whole(1, walled(0.6, 0.25)), whole(2, board), whole(3, brick(bottom))]
+    assert holder(cupboard, [shelf(0.2)]) == {2: 1, 3: 1}
+
+
+def test_nothing_lies_in_itself_through_others() -> None:
+    def tray(i: int, half: float, z: float = 0.0) -> MapObject:
+        return thing(i, tub(0.1, half) + [0, 0, z])
+
+    twins = [tray(1, 0.1), tray(2, 0.1)]  # one lies in the other, no matter which
+    assert holder(twins) == holder(twins[::-1]) == {2: 1}
+    # each within 5 mm of the next: the lowest would lie in the middle one
+    assert holder([tray(1, 0.102), tray(2, 0.104, 0.004), tray(3, 0.1, 0.008)]) == {3: 1, 2: 3}
+
+
+@pytest.mark.parametrize(("bottom", "inside"), [(0.0, True), (-0.004, True), (-0.006, False)])
+def test_what_lies_in_another_is_no_lower_than_it(bottom: float, inside: bool) -> None:
+    """Give or take the noise of README.md, 5 mm, however wide the other is."""
+    tall = np.concatenate([level(z, 0.06) for z in np.linspace(bottom, 0.4, 10)])
+    for half in (0.2, 0.6):
+        assert holder([thing(1, tub(0.03, half)), thing(2, tall)]) == ({2: 1} if inside else {})
+
+
+@pytest.mark.parametrize("ids", [(1, 2), (2, 1)])
+def test_of_two_that_could_lie_in_each_other_the_higher_lies_in_the_lower(
+        ids: tuple[int, int]) -> None:
+    low, high = (thing(i, tub(0.1, half) + [0, 0, z])
+                 for i, half, z in zip(ids, (0.1, 0.105), (0.0, 0.003), strict=True))
+    assert holder([low, high]) == holder([high, low]) == {high.id: low.id}
+
+
+def test_what_stands_under_another_does_not_lie_in_it() -> None:
+    """A table whose top and legs are far from it."""
+    legs = [level(z, 0.01) + [x, y, 0.0] for z in np.linspace(0.0, 0.7, 20)
+            for x in (-0.5, 0.5) for y in (-0.3, 0.3)]
+    table = thing(1, np.concatenate([*legs, level(0.7, 0.5, n=41)]))
+    assert holder([table, thing(2, brick(0.0))]) == {}
+    # one foot touches a leg from outside the table, the others are far from any
+    bench = np.concatenate([brick(0.0, x=x) + [0, 0.3, 0] for x in (-0.55, -0.1, 0.1)])
+    assert holder([table, thing(2, bench)]) == {}
+
+
+@pytest.mark.parametrize("ids", [(1, 2, 3), (3, 2, 1)])
+def test_the_innermost_of_several(ids: tuple[int, int, int]) -> None:
+    large, small, egg = (thing(i, p) for i, p in zip(
+        ids, (tub(0.2, 0.2), tub(0.1, 0.1) + [0, 0, 0.01], brick(0.02)), strict=True))
+    assert holder([egg, small, large]) == {small.id: large.id, egg.id: small.id}
 
 
 def test_observations_trimmed_to_nothing_are_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -771,33 +1035,26 @@ def test_seen_twice_then_gone_in_one_update_is_struck(tmp_path: Path) -> None:
     empty = TableScene(items=[])
     om = ObjectMap(tmp_path)
     struck = om.update([view("a", EYES[0], sc), view("b", EYES[1], sc),
-                        view("c", EYES[2], empty), view("d", EYES[3], empty)], 1, 0.0)
+                        view("c", EYES[2], empty), view("d", EYES[3], empty)], 0.0)
     assert len(struck) == 1
     assert [(o["label"], o["state"]) for o in om.records()["objects"]] == [("box", "struck")]
 
 
-def test_a_contradicted_object_is_judged_by_its_detection_only(tmp_path: Path) -> None:
-    sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
-    empty = TableScene(items=[])
+@pytest.mark.parametrize("glass", [True, False])
+def test_what_an_image_shows_through_an_object_never_strikes_it(tmp_path: Path, glass: bool
+                                                                 ) -> None:
+    """map.md §5: two images see through half of it, whatever it is; those that see all the way
+    through it do not show its place without it."""
+    seen = [view(k, EYES[i], BOX) for i, k in enumerate("ab")]
+    for v in seen if glass else []:
+        behind = view(v.kid, EYES[0 if v.kid == "a" else 1], EMPTY).depth
+        half = v.dets[0].mask & (np.arange(v.depth.shape[0])[:, None]
+                                 < np.median(np.nonzero(v.dets[0].mask)[0]))
+        v.depth = np.where(half, behind, v.depth)
     om = ObjectMap(tmp_path)
-    # seen, its place seen through (the depth looks past it), seen again: unjudgeable by depth
-    om.update([view("a", EYES[0], sc), view("b", EYES[1], sc), view("c", EYES[2], empty),
-               view("d", EYES[3], sc)], 1, 0.0)
-    o = om.objects[0]
-    assert o.contradicted == 1 and ao.see_through(o) and o.state == "confirmed"
-    # one keyframe that does not detect it never strikes it
-    assert om.update([view("e", EYES[0], empty)], 0.0) == []
-    assert om.objects[0].state == "confirmed"
-    assert ao.judge(o, view("f", EYES[1], empty)) == ("gone", ao.ABSENT_SHARE)
-    # hidden behind a nearer surface, or too small to be detected: no verdict
-    wall = TableScene(items=[Item("wall", [((0.0, -0.4, 0.0), (1.2, -0.38, 2.0))])])
-    assert ao.judge(o, view("g", EYES[0], wall)) is None
-    tiny = MapObject(9, {"box": 1.0}, box=o.box, sightings=[
-        Sighting("k", [0, 0, 0], 0.1, 1, [False] * 4, [1.0, 0, 0], [0, 0, 0], 0.01,
-                 [1.0, 1, 1], "box", 0.9)], points=o.points, contradicted=1)
-    assert ao.judge(tiny, view("h", EYES[1], empty)) is None
-    # two keyframes that do not detect it strike it
-    assert len(om.update([view("i", EYES[1], empty), view("j", EYES[2], empty)], 0.0)) == 1
+    om.update(seen, 0.0)
+    om.update([view(k, EYES[i], EMPTY) for i, k in enumerate("cde")], 0.0)
+    assert _states(om) == [(1, "confirmed" if glass else "struck")]
 
 
 def test_a_place_detected_as_something_else_is_not_judged() -> None:
@@ -806,8 +1063,7 @@ def test_a_place_detected_as_something_else_is_not_judged() -> None:
     obs = ao.observe(v, None)
     o = MapObject(1, {"box": 1.0}, sightings=[obs[0].sighting],
                   points=obs[0].points.astype(np.float32))
-    o.box = Box.of(__import__("oh_my_slam.segmentation.api", fromlist=["x"]).fit_object_obb(
-        obs[0].points, "box", ao.UP, None))
+    o.box = ao.fitted_box(obs[0].points)
     gone = view("b", EYES[0], TableScene(items=[]))
     assert ao.judge(o, gone)[0] == "gone"  # type: ignore[index]
     gone.dets = [Detection("globe", 0.8, "test", v.dets[0].mask, v.dets[0].box)]
@@ -828,7 +1084,6 @@ def test_see_through_evidence_inside_the_masks() -> None:
     assert not ao.see_through(o)  # one sighting alone
     o.sightings = [sighting(0.5, 1.0), sighting(0.0, 2.0), sighting(0.0, 1.0)]
     assert ao.see_through(o)  # its mask's depth beyond its points, and beyond its box
-    assert not ao.see_through(MapObject(2, {"globe": 1.0}))
     sc = TableScene(items=[Item("box", [((0.15, 0.15, TOP), (0.35, 0.3, TOP + 0.12))])])
     v = view("a", EYES[0], sc)
     m = np.zeros(v.depth.shape, bool)
@@ -846,27 +1101,32 @@ def test_one_keyframe_strikes_nothing(tmp_path: Path) -> None:
     assert om.update([view("d", EYES[3], TableScene(items=[]))], 0.0)
 
 
-def test_specific_labels_win_over_generic_ones() -> None:
-    o = MapObject(1, {"ball": 2.0, "apple": 0.6, "fruit": 0.5})
-    assert o.label == "apple"
-    o = MapObject(1, {"ball": 4.0, "apple": 0.6})
-    assert o.label == "ball"  # too little evidence for the specific label
-    assert MapObject(1, {"ball": 1.0}).label == "ball"
-    assert MapObject(1, {"cup": 1.0, "apple": 0.5}).label == "cup"
-    assert ao.alike("ball", "tomato") and ao.alike("egg", "fruit") and not ao.alike("egg", "cup")
+def test_the_label_has_the_most_evidence() -> None:
+    """Whatever it names: no label goes before another."""
+    assert MapObject(1, {"ball": 2.0, "apple": 0.6, "fruit": 0.5}).label == "ball"
+    assert MapObject(1, {"satellite dish": 0.67, "computer mouse": 0.65}).label == "satellite dish"
+    o = MapObject(1, {"ball": 0.6, "apple": 0.5}, others={"apple": 0.2, "egg": 0.65})
+    assert o.label == "apple" and o.detected_as() == ["ball", "apple"]
+    o.others["egg"] = 0.8  # one that only the label scores gave
+    assert o.label == "egg" and o.detected_as() == ["egg", "ball", "apple"]
+    assert o.called() == {"egg", "ball", "apple"}
+    assert MapObject.from_json(o.to_json()).others == o.others
+
 
 ABOVE = [(0.42, 0.05, 1.5), (0.40, 0.15, 1.55), (0.45, 0.1, 1.45)]
 OBLIQUE = [(0.0, 0.0, 1.45), (0.1, -0.3, 1.5), (0.0, 0.3, 1.4), (0.2, 0.0, 1.55)]
 
 
+@pytest.mark.parametrize("floor", [0.0, 0.9], ids=["room floor", "worktop is the floor"])
 @pytest.mark.parametrize("eyes", [OBLIQUE, ABOVE], ids=["oblique", "above"])
 def test_worktop_support_heights_with_noisy_depth(tmp_path: Path,
-                                                  eyes: list[tuple[float, float, float]]
-                                                  ) -> None:
+                                                  eyes: list[tuple[float, float, float]],
+                                                  floor: float) -> None:
     """An arm's worktop at 0.9 m at 640 x 360 with 1 % + 3 mm depth noise, beside a lower
     counter 9 cm down, a rug detected on the worktop: the worktop's height within 1 cm; the
     items 3-8 cm tall rest on it with their full heights, also when seen only from above (their
-    height then ``partial``); a tomato on a plate; the rug neither listed nor a support."""
+    height then ``partial``), the mug too, that stands on the rug; a tomato on a plate. The rug, 2 mm
+    thick, is an object unless the worktop is the map's floor (map.md §5 "Floor")."""
     from oh_my_slam.core.types import Intrinsics
     from tests.synth.room import Room
 
@@ -898,18 +1158,19 @@ def test_worktop_support_heights_with_noisy_depth(tmp_path: Path,
         views.append(View(f"k{i}", T, 0.005, K, z, rgb, detections(sc, idx), None,
                           0.01))
     om = ObjectMap(tmp_path)
-    om.update(views, w)
+    om.update(views, floor)
     om.finish(cloud.points(), 1.6, np.array([v.centre for v in views]))
     rec = om.records()
     top = next(s for s in rec["surfaces"] if abs(s["height_m"] - w) < 0.05)
     assert top["height_m"] == pytest.approx(w, abs=0.01)
     o = by_label(rec)
-    assert "rug" not in o
+    assert ("rug" in o) == (floor < w)
     heights = {"apple": 0.07, "egg": 0.045, "plate": 0.02, "mug": 0.08}
     for name, h in heights.items():
-        assert o[name]["supported_by"]["id"] == top["id"], name
+        on = o["rug"]["id"] if name == "mug" and floor < w else top["id"]
+        assert o[name]["supported_by"]["id"] == on, name
         bottom = o[name]["centre_m"][2] - o[name]["size_m"][2] / 2
-        assert bottom == pytest.approx(w, abs=0.01), name
+        assert bottom == pytest.approx(w, abs=0.02 if name == "mug" else 0.01), name
         assert o[name]["size_m"][2] == pytest.approx(h, abs=0.02), name
     assert o["tomato"]["supported_by"] == {"kind": "object", "id": o["plate"]["id"]}
     if eyes is ABOVE:
@@ -947,11 +1208,6 @@ def test_a_fragment_at_the_border_is_the_object(tmp_path: Path) -> None:
     om2 = ObjectMap(tmp_path / "two")
     om2.update([_edge_view(sc, "c")], 0.0)
     assert not [o for o in om2.records()["objects"] if o["label"] == "apple"]
-
-
-def test_produce_goes_together() -> None:
-    assert ao.alike("apple", "orange") and ao.alike("tomato", "peach")
-    assert not ao.alike("apple", "cup")
 
 
 def test_tiny_fragments_are_not_listed() -> None:
@@ -1029,7 +1285,7 @@ def _side(oid: int, label: str, kids: str, x: float, rgb: float = 90.0) -> MapOb
     pts = np.stack([np.full(y.size, x), y.ravel(), z.ravel()], 1).astype(np.float32)
     o = MapObject(oid, {label: 0.8 * len(s)}, s, np.tile(pts, (len(s), 1)),
                   np.repeat(np.arange(len(s), dtype=np.int32), len(pts)))
-    o.box = ao.fitted_box(o.points, label, None)
+    o.box = ao.fitted_box(o.points)
     return o
 
 
@@ -1043,7 +1299,7 @@ def test_one_thing_named_differently_from_two_sides_is_one_object(tmp_path: Path
     assert ao.one_thing(a, _side(5, "box", "rs", 0.2)) == 0.0  # near, not on it
     small = _side(5, "box", "rs", 0.03)
     small.points[:, 1:] *= 0.3
-    small.box = ao.fitted_box(small.points, "box", None)
+    small.box = ao.fitted_box(small.points)
     assert ao.one_thing(a, small) == 0.0  # an item on it
     small.box = None
     assert ao.one_thing(a, small) == 0.0
@@ -1062,9 +1318,9 @@ def test_one_thing_named_differently_from_two_sides_is_one_object(tmp_path: Path
     says = {3: [("seen", "p"), ("seen", "q"), ("gone", "r"), ("gone", "t")],
             5: [("in_place", "q"), ("seen", "r"), ("seen", "s"), ("gone", "t"), ("gone", "u")]}
     events = {i: [ao.Verdict(what, 0.9, k) for what, k in e] for i, e in says.items()}
-    om._merge(set(), events, list(v.values()), 0.0)
+    om._merge(set(), events, list(v.values()))
     assert [o.id for o in om.objects] == [3, 5, 7]  # both published earlier: neither id goes
-    om._merge({5, 7}, events, list(v.values()), 0.0)
+    om._merge({5, 7}, events, list(v.values()))
     assert [o.id for o in om.objects] == [3, 7]
     assert [s.kid for s in a.sightings] == list("pqrs") and set(a.source) == {0, 1, 2, 3}
     assert a.votes == {"stool": 1.6, "box": 1.6} and a.others == {"stool": 0.2}
@@ -1080,7 +1336,7 @@ def test_an_update_joins_every_pair_that_is_one_thing_and_no_other(tmp_path: Pat
     om.objects = [_side(3, "stool", "pq", 0.0), _side(5, "box", "rs", 0.03),
                   _side(7, "lamp", "pq", 3.0), _side(9, "vase", "rst", 3.03),
                   _side(11, "chair", "pq", 6.0)]
-    om._merge({5, 9, 11}, {}, [], 0.0)
+    om._merge({5, 9, 11}, {}, [])
     assert {o.id: "".join(s.kid for s in o.sightings) for o in om.objects} == {
         3: "pqrs", 7: "pqrst", 11: "pq"}
 
@@ -1212,7 +1468,7 @@ def test_objects_seen_from_many_views_are_seen_in_full(tmp_path: Path) -> None:
     cloud = Cloud()
     om = ObjectMap(tmp_path)
     views = [view(f"k{i}", e, sc, cloud) for i, e in enumerate(eyes)]
-    om.update(views, 1, 0.0)
+    om.update(views, 0.0)
     om.finish(cloud.points(), 1.5, np.array([v.centre for v in views]), 0.0)
     recs = om.records()["objects"]
     assert {o["label"] for o in recs} >= {"box", "basket", "apple"}

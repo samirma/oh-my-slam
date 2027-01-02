@@ -23,7 +23,7 @@ const pose = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
 const lens = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
 const entry = (id, n, more = {}) => ({ job_id: id, map: 'm', state: 'committed', updated_at: n === null ? null : AT(n), statuses: { registered: 2, rejected: 1 }, ...more });
-const input = (name, status, x = 1, more = {}) => ({ name, camera_id: 'head', status, reason: null, detail: null, T_map_cam: status === 'rejected' ? null : pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ...more });
+const input = (name, status, x = 1, more = {}) => ({ name, camera_id: 'head', status, reason: null, T_map_cam: status === 'rejected' ? null : pose(x), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ...more });
 const by = (camera_id, more = {}) => ({ camera_id, ...more }); // another camera took it
 const jobOf = (id, n, inputs) => ({ job_id: id, map: 'm', state: 'committed', updated_at: AT(n), inputs });
 const list = (jobs, truncated = false) => ({ jobs, truncated });
@@ -183,6 +183,11 @@ test('a newer update replaces all the cameras at once: the earlier ones stay, st
   last.onList(list([entry('l', 4, { statuses: { rejected: 1 } }), entry('k', 3)]), MADE);
   assert.deepEqual([last.wanted, told(4)[0]], [null, ['c.jpg', false]]);
   assert.equal(told(5)[0][1], true);
+  // a label was written at AT(5): stale until the list has been asked for since, and gives the same job
+  last.onList(list([entry('l', 4, { statuses: { rejected: 1 } }), entry('k', 3)]), MADE, AT(4));
+  assert.equal(told(5)[0][1], true);
+  last.onList(list([entry('l', 4, { statuses: { rejected: 1 } }), entry('k', 3)]), MADE, AT(5));
+  assert.deepEqual([told(5)[0][1], told(6)[0][1]], [false, true]);
   // a failed read of the list or the newer job keeps those drawn
   last.listError = new Error('x');
   assert.equal(told(4)[0][0], 'c.jpg');
@@ -203,7 +208,6 @@ test('the panel tells the age, what is stale, and what became of an image', () =
   const parts = (...inputs) => { const l = chosen(inputs); return l.items.map((i) => lastPartLines(texts, l, i, l.marks(reads(2), { head: lens, arm: lens })).map((x) => x.text).join(' | ')); };
   const part = (...of) => parts(input('a', ...of))[0];
   assert.match(part('registered'), /^Registered: /);
-  assert.equal(part('registered', 1, by('head', { detail: 'floor_not_judged' })), `${texts.status.registered} ${texts.detail.floor_not_judged}`);
   assert.equal(part('rejected', 1, { reason: 'no_overlap' }), "Rejected: the frame is not in the map and its image is not kept, because nothing in its image ties it to the map.");
   // the image its camera is drawn at, when it is not the last one sent of that camera
   const newer = (name) => new RegExp(`This image is not drawn: ${name}, a newer image of its camera, is\\.`);

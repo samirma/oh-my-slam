@@ -71,9 +71,9 @@ locates images in one (§13).
 * **Status bar.** Always visible once a map is selected. It shows, from the map summary and
   health:
   * the map and the age of its last commit;
-  * `scale_source` and `scale_sigma_rel` (as a percentage), as prominent as the map's name. The
-    scale is marked **weak** when `scale_source` is `monocular` or `scale_sigma_rel` is above
-    0.10;
+  * `scale_sigma_rel` (as a percentage), as prominent as the map's name, with the words that the
+    map's size is an estimate. The scale is marked **weak** when
+    `scale_sigma_rel` is above 0.10;
   * `floor_z_m`, the keyframe count with the provisional ones apart, and the object count;
   * the map's active job, with its state and progress;
   * the service and inference states. When the service does not answer, a banner says since
@@ -115,7 +115,8 @@ The map seen from above: map +x to the right, +y up, as the bird's-eye image.
   `origin_m[0] + col × cell_m` and y from `origin_m[1] + row × cell_m`, one cell wide.
 * **Overlays**, each switched on or off, each with a legend entry:
   * **objects**: each record's footprint, the rectangle of `size_m` x and y about `centre_m`
-    turned by `yaw_deg`, outlined in its `color`, with its label and id. An axis whose
+    turned by `yaw_deg`, outlined in its `color`, with its `label`, its `client_label` when it has
+    one, and its id. An axis whose
     `extent_seen` is `partial` has its two end sides dashed, those the axis crosses (for `x`,
     the sides at ± half of `size_m` x): the box may reach farther past them. `struck` records
     are hidden unless asked for. A `moved` record has an arrow from `moved_from_m`;
@@ -167,7 +168,7 @@ The map in three dimensions, z up.
 * **Cameras.** Those of the images located (§13) and the last cameras (§14), as their frustums
   (§15), in the colours of the plan view, with their names (a last camera's by §14, Names).
 * **Objects.** Each record as a box of `size_m` about `centre_m`, turned by `yaw_deg` about
-  z, in its `color`, with its label. `struck` records are hidden unless asked for.
+  z, in its `color`, with its labels as in the plan view. `struck` records are hidden unless asked for.
 * **Layers.** The input images' cameras, the object boxes and the object labels are each switched
   on or off (on by default), and the last cameras by the switch of §14; what is switched off
   cannot be picked and has no legend entry. The size of the points on the screen can be set, from
@@ -193,7 +194,7 @@ The map in three dimensions, z up.
     vertical;
   * pitch: asin(f_z), positive upward;
   * roll: atan2(r_z, −d_z), 0 when the image's horizontal is level.
-* **Object.** Every field of the record (map.md §5): `id`, `label`, `label_scores`,
+* **Object.** Every field of the record (map.md §5): `id`, `label`, `client_label`, `label_scores`,
   `detected_as`, `score`, `detection_votes`, `state`, `centre_m`, `size_m`, `yaw_deg`,
   `sigma_centre_m`, `extent_seen` per axis, `mean_rgb` as a swatch beside the display `color`,
   `moved_from_m`, `region`, `supported_by` and
@@ -204,7 +205,7 @@ The map in three dimensions, z up.
   with `sigma_polygon_m`, `centre_m` with `sigma_centre_m`, `width_m` with `sigma_width_m`, and
   `jambs_m` with `sigma_jambs_m`.
 * **Camera model.** The summary's record of a camera, which has no position: intrinsics, image
-  size, `distortion` and `height_above_floor_m` with `height_sigma_m`.
+  size and `distortion`.
 
 ## 7. Jobs view
 
@@ -213,26 +214,26 @@ The map in three dimensions, z up.
   `failed_checks`, `error_code` and `updated_at`. Active jobs first, then the newest.
 * **A job.** From `GET /api/jobs/{id}`:
   * state, `progress`, `eta_s`, `created_at`, `ended_at`, `updated_at`;
-  * `scale_source`, `scale_sigma_rel`, and `timings_s` as a table of every stage it holds;
+  * `scale_sigma_rel`, and `timings_s` as a table of every stage it holds;
   * `focal_warnings`, when present, as a table with a warning in plain words;
   * `error`: `code`, `message`, `retryable`, `details`.
 * **Inputs.** One row per frame sent, in request order, with every field of its input status
-  (api.md §4): `name`, `camera_id`, `status`, `reason`, `detail`, the sigmas, and the fields a reason
+  (api.md §4): `name`, `camera_id`, `status`, `reason`, the sigmas, and the fields a reason
   brings (`min_distance_m`, `scene_distance_m`, `duplicate_of`), a null one with what it means. Its
   `T_map_cam` is not shown, in the row or in the raw body, but for the input images' (§13): those of
   the last update are in the last cameras' panel (§14).
   * A row that is not `registered` is highlighted, and the rows can be filtered by status.
-  * `status`, `reason` and `detail` are followed by one line of plain words saying what
+  * `status` and `reason` are followed by one line of plain words saying what
     happened to the frame and what it contributes to the map.
 * **Quality report.** `accepted` and `failed_checks` first, then every field of `quality`
-  (map.md §4), numbers with their units, and its list `height_inconsistent` as a table.
+  (map.md §4), numbers with their units.
 * **Texts.** There are plain words for every value the schema lists of a job's state, an input's
-  `status`, `reason` and `detail`, `failed_checks`, a locate's `reason`, an object's `state` and a
-  passage's `kind`.
+  `status` and `reason`, `failed_checks`, a locate's `reason`, an object's `state` and a passage's
+  `kind`.
 * **Active jobs.** A queued or running job is polled (§9). It can be cancelled (§12).
 * **No commit.** A job that ended without a commit is followed by what to try, in plain words
-  chosen from its inputs' reasons; one that was to make a new map says that
-  no map was created.
+  chosen from its inputs' reasons and `failed_checks`; one that was to make a new map says that no map
+  was created.
 
 ## 8. Service view
 
@@ -282,7 +283,7 @@ The console must never slow the robot's client. These limits hold per open page.
     watched job;
   * at each commit, at most every 5 s, one after another: objects, the default grid, the
     bird's-eye metadata and its PNG;
-  * at each commit, once: the job that made it;
+  * at each commit of a job, once: that job;
   * at each commit, at most every 30 s: points over the bounds with `max_points`
     200 000.
 
@@ -360,8 +361,8 @@ a request of the public API, sent only when the operator uses the control that n
   upright before sending it, unless the operator declines.
 * **Cameras.** One per image size and lens. Proposed in this order: a camera the map holds for
   that size, the photo's EXIF focal length, a horizontal field of view labelled as a guess. The
-  operator may type calibrated values with distortion, and a camera height with its sigma. A new
-  camera gets an id of its own values, so it never conflicts with one the map holds.
+  operator may type calibrated values with distortion. A new camera gets an id of its own values, so it
+  never conflicts with one the map holds.
 * **What the images must share.** The form says in plain words that images alone place a camera:
   each must overlap the map or another image that does, and the rest are rejected (api.md §4,
   `no_overlap`). For a new map it says that the first usable image by name decides which images
@@ -430,8 +431,9 @@ locate of api.md §6.
     chosen: its commit empties the form (§12, Errors), unless the operator has changed the form
     since. Outside the jobs view, the console tells what the job did only for images not yet
     cleared, the rejected ones included.
-* **Stale.** A camera is marked stale once the map's `updated_at` is later than that of its pose:
-  the image is not located again by itself.
+* **Stale.** A camera is marked stale once an update has committed after the `updated_at` of its pose:
+  the image is not located again by itself. The write of an object's label (api.md §13) alone makes no
+  camera stale.
 * **Cleared**, all of them together, by the operator, by the answer to the next locate, whatever
   its images' status, or by choosing another map. An error or a missing answer clears nothing.
   They are not part of the URL's fragment (§3).
@@ -471,14 +473,13 @@ image (U10), whoever sent the update; normally it is the robot's.
     a rejected one with its `reason` too, and says in words which are drawn. Choosing one shows its
     part and selects its frustum; when it is not drawn, no frustum is selected and none is added.
     Until one is chosen, no part is shown. An image alone is shown without a list.
-  * An image's part gives its name; its `status`, `reason` and `detail` in plain words; and, unless
+  * An image's part gives its name; its `status` and `reason` in plain words; and, unless
     it is `rejected`, the camera pose with its sigmas (§6) and, where it applies, that the lens is
     not known (§15). The part of a placed image that is not drawn says that a newer image of its
     camera is, and names it; that of a drawn one says when newer images of its camera were rejected.
   * When a newer update replaces the cameras, an open panel moves on to it, with no image chosen.
-* **Stale.** The cameras are marked stale while the map's current `updated_at` (§3) is later than
-  that of every job in the list theirs was chosen from, or while the newly chosen job is still being
-  read.
+* **Stale.** The cameras are marked stale from the moment a later `updated_at` of the map is known
+  (§3) until the job list has been read again and, when it gives another job, that job too.
 * **Beside the switch**, while it is on, one line gives the number of cameras drawn, the number of
   images the update had when it is larger, and the update's age, and opens the panel. When
   there is no last camera it says why, in plain words, by the first that holds:

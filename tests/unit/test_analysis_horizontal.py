@@ -30,10 +30,10 @@ def test_border_edge_and_low_confidence_pixels_hold_no_beam(an: An) -> None:
     image's border, on a sliver of depth edges and beside its low-confidence pixels (no
     depth); a beam that those alone hold is unseen with support 0, never a short obstacle, and
     the wall the other beams see keeps its range, held by many pixels."""
-    cam = {"fx": 300.0, "fy": 300.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480,
-           "height_above_floor_m": 0.5}
+    cam = {"fx": 300.0, "fy": 300.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
     d = np.zeros((480, 640), np.float32)
-    d[:, 100:540] = 3.0  # a wall 3 m ahead in the middle of the image; no depth elsewhere ...
+    # a wall 3 m ahead in the middle of the image, on a floor 0.5 m below; no depth elsewhere ...
+    d[:, 100:540] = np.minimum(3.0, 150.0 / np.maximum(np.arange(480) - 239.5, 1.0))[:, None]
     d[:, :8] = 0.4  # ... but an 8 px band on the image's border at 0.4 m
     d[:, 400:403] = 0.4  # ... a sliver of depth edges (3 px) at 0.4 m on the wall
     d[:, 560:565] = 0.4  # ... and a phantom beside the model's low-confidence pixels
@@ -49,12 +49,6 @@ def test_border_edge_and_low_confidence_pixels_hold_no_beam(an: An) -> None:
     centre = beams[0.0]
     assert centre["kind"] == "obstacle" and centre["range_m"] == pytest.approx(3.0, abs=0.01)
     assert centre["support"] > analysis.MIN_BEAM_SUPPORT
-
-
-def test_the_tilt_of_a_floor_plane() -> None:
-    assert analysis.tilt_deg(np.array([0.0, 0.0, 1.0])) == 0.0
-    n = np.array([math.sin(math.radians(7.0)), 0.0, math.cos(math.radians(7.0))])
-    assert analysis.tilt_deg(n) == pytest.approx(7.0)
 
 
 def test_supported_pixels() -> None:

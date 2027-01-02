@@ -20,7 +20,7 @@ from oh_my_slam.service import store as store_mod
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.places import Places
 from oh_my_slam.service.store import Store
-from tests.fakes.service import commit, recommit, state
+from tests.fakes.service import commit, recommit, state, written_by
 from tests.unit.test_service_api import Client, client, frames_of  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("noise_pictures")
@@ -38,8 +38,7 @@ def rec(centres: dict[str, tuple[float, float, float]]) -> dict[str, Any]:
         T[:3, 3] = c
         frames.append({"name": f"image {k}", "internal": k, "T_map_cam": T.tolist(),
                        "pose_state": "fused"})
-    return {"job_id": None, "scale_source": "camera_height",
-            "scale_sigma_rel": 0.01, "objects": 0, "frames": frames, "floor_z_m": None,
+    return {"job_id": None, "scale_sigma_rel": 0.01, "objects": 0, "frames": frames, "floor_z_m": None,
             "floor_sigma_m": 0.02, "labels": [],
             "bounds_m": store_mod.cloud_box(np.zeros((0, 3)))}
 
@@ -95,7 +94,7 @@ def test_a_place_is_written_read_replaced_and_deleted(
     clock = [1_800_000_000.0]
     monkeypatch.setattr(store_mod.time, "time", lambda: clock[0])
     summary = m.get("/api/maps/m", "MapSummary")
-    head = {k: summary[k] for k in ("schema", "map", "created_at", "updated_at", "scale_source",
+    head = {k: summary[k] for k in ("schema", "map", "created_at", "updated_at",
                                     "scale_sigma_rel")}
     assert m.get(URL, "Places") == {**head, "places": []}
     full = {"name": "Gefrierschrank\t\n\u2028é", "kind": "thing", "position_m": [1, 0.25, 0.9],
@@ -206,7 +205,8 @@ def test_the_first_error_that_applies_is_the_answer(m: Client) -> None:
 
 
 def test_a_map_of_another_major(m: Client) -> None:
-    commit(m.service.store, "old", {**rec(THREE), "schema": "oms/3.4"})
+    commit(m.service.store, "old", rec(THREE))
+    written_by(m.service.store, "old", "oms/3.4")
     assert m.get("/api/maps/old/places", status=410)["error"]["code"] == "map_unreadable"
     assert error(put(m, "p", body(m), 410, name="old"))[0] == "map_unreadable"
     assert error(delete(m, "p", 410, name="old"))[0] == "map_unreadable"

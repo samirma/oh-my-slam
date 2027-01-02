@@ -58,16 +58,21 @@ def test_smoke_geometry(client: InferenceClient, sample: Path, tmp_path: Path) -
 def test_smoke_gravity(client: InferenceClient, sample: Path) -> None:
     gr = client.gravity(p.GravityRequest(image_path=str(sample)))
     assert abs(np.linalg.norm(gr.up_cam) - 1) < 1e-3
+    again = client.gravity(p.GravityRequest(image_path=str(sample)))
+    assert again.up_cam == gr.up_cam  # the same image, the same answer
     assert gr.up_cam[1] < -0.5  # roughly level photo: up points to -y (OpenCV)
 
 
 def test_smoke_segment(client: InferenceClient, sample: Path) -> None:
-    s = client.segment_image(p.SegmentRequest(image_path=str(sample), labels=["door", "book"]))
+    s = client.segment_image(p.SegmentRequest(image_path=str(sample), labels=["door", "book"],
+                                              scored=["book"]))
     assert s.instances
     for inst in s.instances[:5]:
         m = rle.decode(inst.mask)
         assert m.shape == (s.height, s.width) and m.any()
         assert inst.label in ("door", "book")
+        # the score of its own label is the one it is detected with, that of another is lower
+        assert (inst.scores["book"] == inst.score) == (inst.label == "book")
 
 
 @pytest.mark.parametrize("folder,pattern", [

@@ -14,17 +14,19 @@ const schema = JSON.parse(readFileSync(new URL('../../specs/api.schema.json', im
 const at = (x) => [[1, 0, 0, x], [0, 0, 1, 2], [0, -1, 0, 1.5], [0, 0, 0, 1]];
 const camera = { width: 640, height: 480, fx: 500, fy: 500, cx: 320, cy: 240 };
 
-const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [], height_consistent: null };
+const located = { name: 'a.jpg', status: 'located', reason: null, T_map_cam: at(1), sigma_pos_m: 0.02, sigma_rot_deg: 0.5, ambiguity: null, rivals: [] };
 const rejected = { ...located, status: 'rejected', reason: 'no_overlap', T_map_cam: null, sigma_pos_m: null, sigma_rot_deg: null };
 const queued = { job_id: 'j1', map: 'room', state: 'queued', inputs: null, quality: null, error: null, updated_at: null };
-const input = { name: 'a.jpg', status: 'registered', reason: null, detail: null, T_map_cam: at(5), sigma_pos_m: 0.01, sigma_rot_deg: 0.2 };
+const input = { name: 'a.jpg', status: 'registered', reason: null, T_map_cam: at(5), sigma_pos_m: 0.01, sigma_rot_deg: 0.2 };
 
 const AT = (n) => `2026-12-27T10:00:0${n}.000Z`;
-// the reads of the map once an answer gave AT(n)
-function seen(n) {
+// the reads of the map once an update committed at AT(n), and a label was written at AT(m)
+function seen(n, m = null) {
   const reads = new MapReads({});
   reads.reset('room');
-  reads.saw('room', AT(n));
+  reads.saw('room', AT(0));
+  reads.sawUpdate('room', AT(n));
+  if (m !== null) reads.saw('room', AT(m));
   return reads;
 }
 function image(result, job = null) {
@@ -36,8 +38,8 @@ const told = (i, stale = false) => locatedLines(texts, i, stale).map((l) => l.te
 
 test('the request: the map alone with the option off, update_map with it on; no labels, the frame as an update\'s', () => {
   const frame = { name: 'a.jpg', cameraId: 'c1' };
-  const given = { cameras: { c1: camera }, height: 1.2, sigma: 0.05 };
-  const sent = { cameras: { c1: camera }, frames: [{ name: 'a.jpg', image: 'image0', camera_id: 'c1', height_above_floor_m: 1.2, height_sigma_m: 0.05 }] };
+  const given = { cameras: { c1: camera } };
+  const sent = { cameras: { c1: camera }, frames: [{ name: 'a.jpg', image: 'image0', camera_id: 'c1' }] };
   assert.deepEqual(locateRequest([frame], { ...given, update: false }), sent);
   assert.deepEqual(locateRequest([frame], { ...given, update: true }), { ...sent, update_map: true });
   // a camera the map holds is named, not sent
@@ -83,10 +85,12 @@ test('an ambiguity warns in plain words with the distance and the angle to the o
   assert.match(line.text, /another place in the map also fits this image, 2\.35 m and 178\.3° away|2\.34 m and 178\.3° away/);
 });
 
-test('the pose is stale once the map has changed since it was located', () => {
+test('the pose is stale once an update has committed since it was located, not for the write of a label', () => {
   const i = image(located);
   assert.deepEqual([staleAt(i, 2), staleAt(i, 3), staleAt(i, 4)], [false, false, true]);
-  assert.match(told(i, true), /Stale: the map has changed since this pose/);
+  assert.equal(i.mark(seen(3, 5)).stale, false);
+  assert.equal(i.mark(seen(4, 5)).stale, true);
+  assert.match(told(i, true), /Stale: an update has changed the map since this pose/);
   assert.doesNotMatch(told(i), /Stale/);
   assert.deepEqual([i.mark(seen(4)).kind, i.mark(seen(4)).name, i.mark(seen(4)).camera], ['image', 'a.jpg', camera]);
 });

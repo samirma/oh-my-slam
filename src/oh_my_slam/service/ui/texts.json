@@ -22,19 +22,14 @@
     "duplicate": "because its name, or the same view, is already in the map or in the request.",
     "unusable_image": "because the image does not decode or is not its camera's size."
   },
-  "detail": {
-    "floor_not_judged": "The floor it shows contradicts the camera height sent with it."
-  },
   "input_null": {
     "reason": "it was not rejected",
-    "detail": "no remark",
     "sigma_pos_m": "no pose",
     "sigma_rot_deg": "no pose"
   },
   "contribution": {
-    "registered": "It contributes its content to the map: points, occupancy, heights and objects; unless the job's quality report lists it under height_inconsistent, which withholds that content.",
+    "registered": "It contributes its content to the map: points, occupancy, heights and objects.",
     "provisional": "Its pose is in the map; its content (points, occupancy, heights, objects) enters with its fusion.",
-    "content_withheld": "It keeps its place, ties other images to the map and counts for the cells that are free by rule, but its content (points, occupancy, heights, objects) is left out.",
     "rejected": "It contributes nothing to the map."
   },
   "failed_checks": {
@@ -82,7 +77,8 @@
     "blur": "Some images are blurred: hold the camera still for each photo.",
     "too_close": "Some images were taken too close to what they show: step back.",
     "duplicate": "Some images are already in the map, by name or by content: remove them, or give them new names.",
-    "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them."
+    "unusable": "Some images do not match their camera's size or do not decode: check the camera chosen for them.",
+    "limits": "The update exceeds a limit that was sent with it (accept_if): look at the images that were rejected or do not fit, or send the update with a larger limit."
   },
   "write": {
     "no_map_yet": "There is no map yet. Make one from photos of a place.",
@@ -141,11 +137,6 @@
     "camera_numbers": "fx and fy must be numbers above 0, cx and cy numbers.",
     "camera_distortion": "the distortion must be 4 to 8 numbers, or empty.",
     "camera_fov": "the field of view must be from 10 to 170 degrees.",
-    "height_title": "Camera height (gives a new map its size in metres)",
-    "height_help": "Without it, a new map's size in metres is only estimated from the images, and later images do not correct it. If every photo was taken with the camera at the same known height above the floor, and the floor is in view, give that height.",
-    "height_label": "Height above the floor, metres",
-    "sigma_label": "Its uncertainty (1 sigma), metres",
-    "height_invalid": "The camera height must be a number above 0 and its uncertainty 0 or more, given together with a height.",
     "labels_label": "Objects to look for besides the usual ones, optional (one a line, or between commas)",
     "labels_help": "Text such as \"fire extinguisher\". The map keeps them for its later updates.",
     "labels_invalid": "At most 64 labels, each of 1 to 64 characters.",
@@ -160,7 +151,7 @@
     "check_first_part": "Only the images of the first update ({count}) were checked: the later ones depend on the map it makes.",
     "check_uncertain_mark": "{line} (uncertain)",
     "check_uncertain": "Images with an uncertain prediction: {count}. The update may end otherwise than predicted here.",
-    "check_note": "Predicted time {seconds}; scale from {source} ± {sigma}. A prediction, not a promise. What becomes of each image is beside it in the list.",
+    "check_note": "Predicted time {seconds}; the map's size is an estimate, ± {sigma}. A prediction, not a promise. What becomes of each image is beside it in the list.",
     "check_stale": "The form changed since the last check: check again.",
     "send_new": "Create map",
     "send_add": "Add images",
@@ -200,8 +191,6 @@
     "locate_add_off": "The map does not change: the images are only located in it, and not kept.",
     "locate_add_on": "The images are located, and then also sent as an update that adds them to the map: that can take minutes.",
     "locate_camera_help": "The pose found depends on the focal length. The best source is a calibration, then the focal length the photo itself records (EXIF, a rounded number that can be 8 % off), then a guess.",
-    "locate_height_title": "Camera height, optional",
-    "locate_height_help": "The height of the camera above the floor, if you know it. It helps to tell apart places that look alike.",
     "locate_go": "Locate",
     "step_locating": "The service is locating the images…",
     "locate_refused": "Nothing was located. {error}",
@@ -215,7 +204,7 @@
     "located_not_added": "{name} was not added to the map. {why}",
     "located_job_lost": "Whether {name} was added to the map is not known: its job can no longer be read. {error}",
     "located_pose_stays": "The pose shown is still the one the image was located at.",
-    "located_stale": "Stale: the map has changed since this pose.",
+    "located_stale": "Stale: an update has changed the map since this pose.",
     "located_ambiguous": "Not certain: another place in the map also fits this image, {distance} and {angle} away from this pose.",
     "located_ambiguous_locate": "This is what the location said, before the image was added.",
     "located_pose_locate": "Camera pose, located in the map of {at}",

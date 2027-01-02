@@ -16,8 +16,7 @@ nowhere:
   (``reconstruction.pointcloud.pixel_mask``: valid, not ignored, no flying pixel), with the id of
   the object whose points it was lifted into (0: none) and its colour.
 * **Range scan** (``range_scan``): the points by bearing around the camera, a beam's return
-  held only by supported pixels (``reconstruction.pointcloud.supported_pixels``).
-* **Scale** of a monocular depth: onto a known camera height (``height_factor``)."""
+  held only by supported pixels (``reconstruction.pointcloud.supported_pixels``)."""
 
 from __future__ import annotations
 
@@ -29,8 +28,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from oh_my_slam.core.geometry import voxel_downsample_indices
-from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.floor import SCALE_RANGE, floor_band, floor_share, own_floor
 from oh_my_slam.mapping.map_objects import (
     MIN_OBJECT_M,
     Box,
@@ -48,7 +45,6 @@ Array = NDArray[np.float64]
 
 LOCAL_ID_START = 1_000_000  # api.md §7
 RANGE_MIN_POINTS = 3  # a beam's range: its third point (one or two flying pixels are no surface)
-MIN_CAMERA_HEIGHT_M = 0.05  # a camera this near the floor measures no scale from its height
 MIN_BEAM_SUPPORT = 12  # api.md §7 "Beams that are not sure": supported pixels a beam's return needs
 BEAM_MARGIN_PX = 3  # ... none within this of a low-confidence pixel or a depth edge
 BEAM_BORDER_REL = 0.02  # ... nor in the image's outer share of its larger side, on each side
@@ -60,66 +56,7 @@ def gravity_pose(up_cam: Any) -> Array:
     """The pose of a frame in its level camera frame (api.md §7): the camera at the origin,
     z up along the gravity it sees (``up_cam``), x its viewing direction on
     the horizontal plane (``placement.first_pose``)."""
-    return first_pose(np.asarray(up_cam, np.float64), 0.0)
-
-
-def tilt_deg(normal: Array) -> float:
-    """The angle (degrees) between a unit normal with z up and the up axis +z."""
-    return math.degrees(math.acos(min(1.0, max(-1.0, float(normal[2])))))
-
-
-# -- scale ---------------------------------------------------------------------------------------
-
-
-def height_factor(depth: NDArray[np.float32], K: Intrinsics, R: Array, height_m: float | None,
-                  sigma_m: float | None = None) -> float | None:
-    """The factor bringing a frame's monocular depth onto a known camera height above the floor
-    (``height_m``, its sigma ``sigma_m``): the height over the camera's above its own floor plane
-    (``floor.own_floor``, the depth levelled by ``R``: the supported plane near that height,
-    ``floor.floor_band``, else the widest plausible one, since the model's metres do not say
-    which plane lies at that height). None without a height above ``MIN_CAMERA_HEIGHT_M``, without a
-    measurable floor plane, or outside ``floor.SCALE_RANGE``."""
-    if height_m is None or height_m <= MIN_CAMERA_HEIGHT_M:
-        return None
-    h = own_floor(depth, K, R, height_m, floor_band("mono", height_m, sigma_m))
-    if h is None:
-        return None
-    f = height_m / h
-    return f if SCALE_RANGE[0] <= f <= SCALE_RANGE[1] else None
-
-
-def checked(plane: tuple[float, Array] | None, depth: NDArray[np.float32], K: Intrinsics,
-            R: Array, height_m: float, source: str) -> dict[str, Any]:
-    """A frame's ``scale_check`` (api.md §7): the sent camera height ``height_m`` against the
-    camera's height above the frame's own floor ``plane`` (``floor.own_floor_plane`` in the raw
-    ``depth`` levelled by ``R``: its distance and unit normal; None: no measurable plane), the
-    ratio of the two, the share of the frame's valid depth pixels on that plane
-    (``floor.floor_share``) and the angle between its normal and the up axis of ``R``. Without
-    a plane: no model height, ratio or tilt, a share of 0. ``source``: the raw depth's, ``sensor``
-    or ``monocular``."""
-    out: dict[str, Any] = {"sent_height_m": round(float(height_m), 4), "model_height_m": None,
-                           "ratio": None, "floor_inlier_share": 0.0, "depth_source": source,
-                           "floor_tilt_deg": None}
-    if plane is not None:
-        h, normal = plane
-        out.update(model_height_m=round(h, 4), ratio=round(height_m / h, 4),
-                   floor_inlier_share=round(floor_share(depth, K, R, h, normal), 4),
-                   floor_tilt_deg=round(tilt_deg(normal), 3))
-    return out
-
-
-def own_floor_z(depth: NDArray[np.float32], K: Intrinsics, T: Array, height_m: float | None,
-                kind: str, sigma_m: float | None = None) -> float | None:
-    """The floor's z in the frame of the pose ``T``, from the frame's own depth: its own floor
-    plane (``floor.own_floor``: with real support, nearest ``height_m`` within the band
-    ``height_factor`` takes it in, ``floor.floor_band`` of the depth's
-    ``kind`` and the height's sigma ``sigma_m``, else the widest plausible one), the lowest one
-    without a height; None without such a plane."""
-    if not height_m:
-        h = own_floor(depth, K, T[:3, :3], None, 0.0)
-    else:
-        h = own_floor(depth, K, T[:3, :3], height_m, floor_band(kind, height_m, sigma_m))
-    return None if h is None else float(T[2, 3]) - h
+    return first_pose(np.asarray(up_cam, np.float64))
 
 
 # -- objects -------------------------------------------------------------------------------------
@@ -127,14 +64,15 @@ def own_floor_z(depth: NDArray[np.float32], K: Intrinsics, T: Array, height_m: f
 
 @dataclass
 class Seen:
-    """An object of an analysed frame: its id (of this answer alone), the label it was
-    detected as and its score, its upright box in the view's frame with a map object's
-    uncertainty fields, its exclusive mask on the view's grid without the ignored pixels, and
-    the flat grid pixels its points were lifted from."""
+    """An object of an analysed frame: its id (of this answer alone), the label it was detected
+    as and its score, its scores under the labels asked for, its upright box in the view's frame
+    with a map object's uncertainty fields, its exclusive mask on the view's grid without the
+    ignored pixels, and the flat grid pixels its points were lifted from."""
 
     id: int
     label: str
     score: float
+    scores: dict[str, float]
     box: Box
     sigma_centre_m: float
     extent_seen: dict[str, str]
@@ -146,19 +84,18 @@ class Seen:
 def objects(view: View, floor_z: float | None, floor_sigma: float, min_score: float
             ) -> list[Seen]:
     """The objects of a view (see the module docstring), in its detections' order, their ids of
-    this answer only; ``floor_z``: the floor in the view's frame (None: unknown, nothing is
-    grounded on it)."""
+    this answer only; ``floor_z``: the floor in the view's frame (None: unknown)."""
     out: list[Seen] = []
     for ob in observe(view, floor_z, floor_sigma):
         if ob.score < min_score:
             continue
-        box = fitted_box(ob.points, ob.label, floor_z)
+        box = fitted_box(ob.points)
         if float(np.max(box.size)) < MIN_OBJECT_M:
             continue
         oid = LOCAL_ID_START + len(out)
         one = MapObject(oid, {ob.label: ob.score}, [ob.sighting], box=box)
         mask = ob.mask if view.ignore is None else ob.mask & ~view.ignore
-        out.append(Seen(oid, ob.label, ob.score, box, sigma_centre(one),
+        out.append(Seen(oid, ob.label, ob.score, ob.alternatives, box, sigma_centre(one),
                         extent_seen(one, support=False), [round(c) for c in ob.sighting.rgb],
                         mask, ob.pixels))
     return out

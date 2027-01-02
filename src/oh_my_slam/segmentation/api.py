@@ -3,14 +3,14 @@
 ``detect_on_grid`` gives the detections of an image on a depth grid (a map's keyframe, a frame to
 analyse) and ``look_closer`` looks again at the raised areas they leave uncovered;
 ``lift_on_grid`` lifts them to 3-D, ``trim_support`` takes off the support their masks bled onto,
-``fit_object_obb`` fits the boxes. Other
+``fit_obb`` fits the boxes. Other
 packages use segmentation through this module, never its internals (import-linter contract).
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +19,8 @@ from numpy.typing import NDArray
 from scipy import ndimage
 
 from oh_my_slam.client.client import InferenceClient
-from oh_my_slam.core.geometry import depth_edge_mask
+from oh_my_slam.core.geometry import depth_edge_mask, fit_plane, ransac_plane, unproject_pixels
 from oh_my_slam.core.types import Intrinsics, Pose
-from oh_my_slam.segmentation.colors import UNSEGMENTED as UNSEGMENTED
 from oh_my_slam.segmentation.colors import color_for_id as color_for_id
 from oh_my_slam.segmentation.detect import (
     DEFAULT_MIN_SCORE,
@@ -30,20 +29,13 @@ from oh_my_slam.segmentation.detect import (
     dedupe,
     detect,
     detect_regions,
-    grounding,
     label_scores,
     mask_iou,
-    order,
+    resample_mask,
 )
-from oh_my_slam.segmentation.detect import DOOR_LABEL as DOOR_LABEL
 from oh_my_slam.segmentation.detect import Detection as Detection
-from oh_my_slam.segmentation.detect import compatible as compatible
-from oh_my_slam.segmentation.detect import label_fit as label_fit
 from oh_my_slam.segmentation.detect import normalize_label as normalize_label
-from oh_my_slam.segmentation.detect import prompt_of as prompt_of
 from oh_my_slam.segmentation.detect import request_floor as request_floor
-from oh_my_slam.segmentation.detect import size_fit as size_fit
-from oh_my_slam.segmentation.detect import surface_label as surface_label
 from oh_my_slam.segmentation.lift import (
     MIN_POINTS,
     SUPPORT_MAX_SHARE,
@@ -51,8 +43,8 @@ from oh_my_slam.segmentation.lift import (
     lift_mask,
     support_fringe,
 )
-from oh_my_slam.segmentation.obb import OBB as OBB
-from oh_my_slam.segmentation.obb import fit_obb
+from oh_my_slam.segmentation.obb import fit_obb as fit_obb
+from oh_my_slam.segmentation.regions import RAISE_MIN_M
 from oh_my_slam.segmentation.regions import Region as Region
 from oh_my_slam.segmentation.regions import raised_regions as raised_regions
 
@@ -96,42 +88,59 @@ def trim_support(inst: LiftedInstance, depth: NDArray[Any], K: Intrinsics, valid
     return LiftedInstance(inst.detection, mask, lifted)
 
 
-# The floor named as an object. An open-vocabulary detector names bare floor at the bottom of a
-# low camera's views after the furniture it saw elsewhere: "bed" at 0.50-0.79 on the floor strip
-# of 20 of 45 frames of a robot's rendered room, a camera 0.44 m above the floor, in frames that
-# show no bed at all. A detection is the floor, not the object it names, when its class stands on
-# the floor (``detect.grounding``: a body rises from it — a bed, a table, a chair, a cabinet) and
-# more than FLOOR_SHARE of its lifted points lie within the floor's own thickness
-# (``reconstruction.gravity.floor_band``: the floor's spread about its level, measured from the
-# floor's points); nothing more of a body is left than the share a support fringe may take of an
-# object (``lift.SUPPORT_MAX_SHARE``). The floor strips of that room: 100 % of their points; the
-# room's real detections at most 12 %. A floor covering (a rug, a mat) or what may lie flat on
-# the floor (a towel, a book) is no floor-standing class and is kept. On a map the band is the
-# map's floor band (map.md §5: ``core.constants.floor_band_m``, at least 6 cm): a
-# floor-standing object must rise above it. The rule judges only what stands on the floor
-# estimate: an object on another support, a worktop above or a lower floor more than the band
-# below, keeps its detection whatever its height, and no support surface becomes an object.
+# The floor named as an object. An open-vocabulary detector names bare floor after things it saw
+# elsewhere. Only the depth tells such a detection from a body on the floor, never its label: more
+# than FLOOR_SHARE of its lifted points lie within the map's floor band
+# (``core.constants.floor_band_m``), and next to nothing of its mask rises from the floor. The floor
+# is looked for among the pixels within the band around the mask (within FLOOR_RING_PX of it), many
+# of which may be a container's walls or another thing: the plane with the most of them on it, to half
+# of ``regions.RAISE_MIN_M``. What lies within ``regions.RAISE_MIN_M`` of it is the floor: the plane
+# is fitted again to that, twice, and how far that lies off it is the depth's noise. What is above
+# FLOOR_NOISE times the noise, and above ``regions.RAISE_MIN_M``, rises; for both, each pixel is the
+# mean over 3 x 3 pixels of the same side: the mask's, or those around it within the band. A body's
+# own flat part may be at the floor's level (the bottom of a tray), so BODY_SHARE of the mask is
+# enough, its depth edges included, which lifting drops. README "The floor named as an object" has
+# the measures.
 FLOOR_SHARE = 1.0 - SUPPORT_MAX_SHARE
+FLOOR_RING_PX = 40
+FLOOR_MIN_UP = 0.7  # z of the normal of a plane that can be a floor: steeper is a wall's foot
+FLOOR_NOISE = 5.0
+BODY_SHARE = 0.08
 
 
-def on_the_floor(inst: LiftedInstance, up: NDArray[Any], floor_level: float, band: float
-                 ) -> bool:
-    """Whether a lifted detection is the floor itself (see ``FLOOR_SHARE``): its points (in a
-    frame whose unit up is ``up``) lie within ``band`` of the floor at ``floor_level`` (along
-    ``up``)."""
-    pts = np.asarray(inst.lifted.points, np.float64)
-    if grounding(inst.detection.label)[0] <= 0 or not len(pts):
+def on_the_floor(inst: LiftedInstance, depth: NDArray[Any], K: Intrinsics, valid: NDArray[Any],
+                 T_parent_cam: Pose, floor_z: float, band: float) -> bool:
+    """Whether a lifted detection is the floor itself (see ``FLOOR_SHARE``), at ``floor_z`` give or
+    take ``band`` in the parent frame, which is gravity-aligned (z up); also when the view shows
+    no floor around it to tell it from, or more of a steep plane there than of the floor."""
+    if np.mean(np.abs(inst.lifted.points[:, 2] - floor_z) <= band) <= FLOOR_SHARE:
         return False
-    h = pts @ np.asarray(up, np.float64) - floor_level
-    return bool(np.mean(np.abs(h) <= band) > FLOOR_SHARE)
+    near = ndimage.binary_dilation(inst.mask, iterations=FLOOR_RING_PX) & valid
+    v, u = np.nonzero(near)
+    points = T_parent_cam.apply(unproject_pixels(u, v, depth[v, u], K.K()))
+    floor = near & ~inst.mask
+    floor[v, u] &= np.abs(points[:, 2] - floor_z) <= band
+    around = points[floor[v, u]]
+    plane = ransac_plane(around, RAISE_MIN_M / 2) if len(around) >= MIN_POINTS else None
+    if plane is None:
+        return True
+    normal, offset, _ = plane
+    for _ in range(2):
+        flat = np.abs(around @ normal + offset) <= RAISE_MIN_M
+        normal, offset = fit_plane(around[flat])
+    if abs(normal[2]) < FLOOR_MIN_UP:
+        return True
+    rise = np.zeros(depth.shape)
+    rise[v, u] = (points @ normal + offset) * np.sign(normal[2])
 
+    def evened(of: NDArray[Any]) -> NDArray[Any]:
+        """The rise of these pixels, each the mean with those of them beside it."""
+        total, share = (ndimage.uniform_filter(x, 3) for x in (rise * of, of.astype(float)))
+        return np.asarray(total[of] / share[of])
 
-def fit_object_obb(points: NDArray[Any], label: str, up: NDArray[Any],
-                   floor_level: float | None = None) -> OBB:
-    """Upright OBB of an object's points; floor-standing classes are grounded on the floor at
-    ``floor_level`` (the floor's coordinate along ``up``) when their visible bottom floats just
-    above it and the visible part is not a sliver of the grounded box (``detect.grounding``)."""
-    return fit_obb(points, up, floor_level, *grounding(label))
+    noise = 1.4826 * float(np.median(np.abs(evened(floor)[flat])))
+    rises = evened(inst.mask & valid) > max(RAISE_MIN_M, FLOOR_NOISE * noise)
+    return bool(np.mean(rises) <= BODY_SHARE)
 
 
 def lift_on_grid(dets: list[Detection], depth: NDArray[Any], K: Intrinsics,
@@ -155,15 +164,13 @@ def lift_on_grid(dets: list[Detection], depth: NDArray[Any], K: Intrinsics,
 
 def detect_on_grid(image_path: Path, grid: tuple[int, int], client: InferenceClient | None = None,
                    min_score: float = DEFAULT_MIN_SCORE, labels: Sequence[str] = (),
-                   defaults: bool = True) -> list[Detection]:
+                   defaults: bool = True, scored: Sequence[str] = ()) -> list[Detection]:
     """Detections of an image with masks and boxes on ``grid`` (width, height): a keyframe's
     depth grid, whatever its size (the detector's input does not depend on it). Without
     ``defaults`` the detector is shown ``labels`` alone (``detect.own_prompts``: frame analysis
-    with ``labels_only``)."""
-    from oh_my_slam.segmentation.detect import resample_mask
-
+    with ``labels_only``), and each detection comes with its scores under those ``scored``."""
     dets = detect(image_path, min_score=min_score, floor=min_score, max_side=max(grid),
-                  client=client, labels=labels, defaults=defaults)
+                  client=client, labels=labels, defaults=defaults, scored=scored)
     out = []
     for d in dets:
         h, w = d.mask.shape
@@ -172,8 +179,8 @@ def detect_on_grid(image_path: Path, grid: tuple[int, int], client: InferenceCli
             continue
         sx, sy = grid[0] / w, grid[1] / h
         b = d.box
-        out.append(Detection(d.label, d.score, d.source, resample_mask(d.mask, grid),
-                             (b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy)))
+        out.append(replace(d, mask=resample_mask(d.mask, grid),
+                           box=(b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy)))
     return out
 
 
@@ -209,8 +216,7 @@ def label_regions(regions: list[Region], looks: list[list[Detection]], dets: lis
             if any(mask_iou(d.mask, e.mask) > PASS_IOU for e in dets):
                 continue
             out.append(d)
-    return order(dedupe(out))
-
+    return dedupe(out)
 
 
 def look_closer(image_path: Path, regions: list[Region], dets: list[Detection],

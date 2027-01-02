@@ -1,8 +1,13 @@
-"""Image size and EXIF focal length of JPEG and PNG frames, with the standard library only."""
+"""Image size and EXIF focal length of JPEG and PNG frames, and the pixels of a PNG, without an image
+library."""
 
 from __future__ import annotations
 
 import struct
+import zlib
+from typing import Any
+
+import numpy as np
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # JPEG start-of-frame markers (every SOFn except DHT C4, JPG C8 and DAC CC)
@@ -12,6 +17,7 @@ TAG_FOCAL_LENGTH = 0x920A
 TAG_FP_XRES = 0xA20E
 TAG_FP_YRES = 0xA20F
 TAG_FP_UNIT = 0xA210
+TAG_FOCAL_35MM = 0xA405
 # FocalPlaneResolutionUnit -> millimetres per unit
 UNIT_MM = {1: 1.0, 2: 25.4, 3: 10.0, 4: 1.0, 5: 0.001}
 UNIT_NAMES = {"inch": 2, "cm": 3, "mm": 4}
@@ -76,6 +82,38 @@ def image_size(data: bytes) -> tuple[int, int]:
     raise ImageError("JPEG without a start-of-frame segment")
 
 
+def mask_pixels(data: bytes) -> Any:
+    """The pixels (rows x columns) of an 8-bit grey PNG, as an ignore mask is."""
+    return png_pixels(data, 1)[:, :, 0]
+
+
+def png_pixels(data: bytes, channels: int = 3) -> Any:
+    """The pixels (rows x columns x channels) of an 8-bit RGB PNG without interlacing, as the service
+    writes the bird's-eye image, or grey with 1 channel; ``ImageError`` for any other file."""
+    if mime(data) != "image/png":
+        raise ImageError("not a PNG")
+    chunks = _png_chunks(data)
+    try:
+        w, h, *form = struct.unpack(">IIBBBBB", dict(chunks)[b"IHDR"])
+        raw = np.frombuffer(zlib.decompress(b"".join(b for kind, b in chunks if kind == b"IDAT")),
+                            np.uint8).reshape(h, 1 + channels * w)
+    except (KeyError, ValueError, struct.error, zlib.error) as exc:
+        raise ImageError(f"a damaged PNG, or not of {channels} channels: {exc!r}") from exc
+    if form != [8, {1: 0, 3: 2}[channels], 0, 0, 0] or raw[:, 0].max(initial=0) > 4:
+        raise ImageError(f"not an 8-bit PNG of {channels} channels without interlacing: {form}")
+    kinds, x = raw[:, :1], raw[:, 1:].reshape(h, w, channels)
+    out = np.zeros((h + 1, w + 1, channels), np.int16)  # a row above, a column to the left: zeros
+    for d in range(h + w - 1):  # a pixel needs its left, upper and upper left ones: by diagonals
+        r = np.arange(max(0, d - w + 1), min(h, d + 1))
+        c = d - r
+        left, up, corner = out[r + 1, c], out[r, c + 1], out[r, c]
+        dl, du, dc = abs(up - corner), abs(left - corner), abs(left + up - 2 * corner)
+        paeth = np.where((dl <= du) & (dl <= dc), left, np.where(du <= dc, up, corner))
+        guess = np.choose(kinds[r], [np.zeros_like(left), left, up, (left + up) // 2, paeth])
+        out[r + 1, c + 1] = (x[r, c] + guess) & 255
+    return out[1:, 1:].astype(np.uint8)
+
+
 def _tiff_block(data: bytes) -> bytes | None:
     if mime(data) == "image/png":
         for kind, body in _png_chunks(data):
@@ -113,22 +151,31 @@ def _ifd(tiff: bytes, offset: int, order: str) -> dict[int, float]:
     return tags
 
 
+def _exif(data: bytes) -> dict[int, float]:
+    """The numeric EXIF tags of an image, those of its Exif IFD first; none without EXIF."""
+    tiff = _tiff_block(data)
+    order = {b"II": "<", b"MM": ">"}.get((tiff or b"")[:2])
+    if tiff is None or len(tiff) < 8 or order is None:
+        return {}
+    (ifd0,) = struct.unpack(order + "I", tiff[4:8])
+    tags = _ifd(tiff, ifd0, order)
+    if TAG_EXIF_IFD in tags:
+        tags = {**tags, **_ifd(tiff, int(tags[TAG_EXIF_IFD]), order)}
+    return tags
+
+
+def exif_focal35(data: bytes) -> float | None:
+    """The 35 mm-equivalent focal length (mm) of an image, or None."""
+    return _exif(data).get(TAG_FOCAL_35MM) or None
+
+
 def exif_focal_px(data: bytes, default_unit: str = "mm") -> tuple[float, float] | None:
     """(fx, fy) in pixels from FocalLength and FocalPlaneX/YResolution, or None.
 
     fx = FocalLength [mm] x FocalPlaneXResolution [px per unit] / mm per unit. The unit is
     FocalPlaneResolutionUnit, or ``default_unit`` when the tag is absent.
     """
-    tiff = _tiff_block(data)
-    if tiff is None or len(tiff) < 8:
-        return None
-    order = {b"II": "<", b"MM": ">"}.get(tiff[:2])
-    if order is None:
-        return None
-    (ifd0,) = struct.unpack(order + "I", tiff[4:8])
-    tags = _ifd(tiff, ifd0, order)
-    if TAG_EXIF_IFD in tags:
-        tags = {**tags, **_ifd(tiff, int(tags[TAG_EXIF_IFD]), order)}
+    tags = _exif(data)
     if TAG_FOCAL_LENGTH not in tags or TAG_FP_XRES not in tags:
         return None
     unit = int(tags.get(TAG_FP_UNIT, UNIT_NAMES[default_unit]))

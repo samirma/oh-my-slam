@@ -5,14 +5,12 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
 
 from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping import analysis
 from oh_my_slam.mapping import floor as fl
 from oh_my_slam.mapping.fused_map import Cloud, FusedMap, Keyframe
 from oh_my_slam.reconstruction.pointcloud import pixel_points
@@ -134,7 +132,7 @@ def test_a_wrong_floor_is_corrected(tmp_path: Path, wrong: float) -> None:
 def test_a_tilted_far_plane_ends_the_search(tmp_path: Path, x: tuple[float, float],
                                             tilt: float) -> None:
     """A far plane off to one side that tilts: its distance to the cameras exceeds the depth of
-    its points by more than the furniture step. The search goes by level, so each pass takes
+    its points by more than the floor step. The search goes by level, so each pass takes
     points away and it ends; the square hidden by such a river is found."""
     river = _plane(-10.9, x, (-20.0, 20.0), 200_000, 2, 0.05, tilt)
     q = river + [0.0, 0.0, 0.05]
@@ -154,7 +152,7 @@ def test_a_tilted_far_plane_ends_the_search(tmp_path: Path, x: tuple[float, floa
     ((5.0, 4.0), -0.2, 0.01, 60_000)])
 def test_the_walls_of_a_room_are_no_floor(size: tuple[float, float], top: float, noise: float,
                                           floor_points: int, height: float) -> None:
-    """A room whose floor lies more than the furniture step below the cameras (a scale read too
+    """A room whose floor lies more than the floor step below the cameras (a scale read too
     long) and whose walls are seen to ``top`` m above them: a slice of the walls is level and
     large, but its neighbours are as dense. Alone or with a cupboard 0.9 m high."""
     x, y = (-0.4 * size[0], 0.6 * size[0]), (-0.5 * size[1], 0.5 * size[1])
@@ -191,7 +189,7 @@ def test_a_voxel_layer_of_the_walls_is_no_floor(height: float, top: float) -> No
 @pytest.mark.parametrize("scale, top", [(1.4, 0.3), (1.5, 0.3), (1.5, 0.8)])
 def test_a_dresser_and_a_table_hide_no_floor(scale: float, top: float) -> None:
     """A room seen from 1.45 m with a table 0.74 m, a worktop 0.9 m and a dresser 1.2 m high,
-    its scale read too long: the dresser stands more than the furniture step above the floor,
+    its scale read too long: the dresser stands more than the floor step above the floor,
     but the search looks only more than that step above the nearest plane found, the
     worktop."""
     def box(x: float, y: float, w: float, d: float, h: float, seed: int) -> list[Points]:
@@ -211,7 +209,7 @@ def test_a_dresser_and_a_table_hide_no_floor(scale: float, top: float) -> None:
 def test_a_square_above_a_quay_above_a_river() -> None:
     """A known limit (README "What it cannot decide"): the square holds 1.4 % of the points and
     is no large plane among them; the quay is the nearest one found, and the square lies within
-    the furniture step above it, where the search does not look. The river, within that step
+    the floor step above it, where the search does not look. The river, within that step
     below the quay, is the floor."""
     q = np.vstack([_plane(-1.1, (-3.0, 4.0), (-3.0, 3.0), 20_000, 1),
                    _plane(-2.5, (4.0, 14.0), (-10.0, 10.0), 500_000, 2),
@@ -231,13 +229,13 @@ def test_the_previous_floor_holds_within_its_band(tmp_path: Path) -> None:
     assert floors == [pytest.approx(-1.1, abs=0.01), -1.13, floors[0]]
 
 
-def test_the_furniture_step_bounds_what_lies_under_the_nearest_plane() -> None:
+def test_the_floor_step_bounds_what_lies_under_the_nearest_plane() -> None:
     """The step is measured from the nearest plane, not from plane to plane: a chain of small
     steps down (terraces) does not lead to the bottom one. No plane: no floor."""
     levels = [0.8, 1.9, 3.0]
     q = np.vstack([_plane(-h, (-2.0, 2.0), (-2.0, 2.0), 10_000, i, 0.002)
                    for i, h in enumerate(levels)])
-    assert levels[1] - levels[0] < fl.FURNITURE_STEP_M < levels[2] - levels[0]
+    assert levels[1] - levels[0] < fl.FLOOR_STEP_M < levels[2] - levels[0]
     assert fl.standing_floor(q) == pytest.approx(1.9, abs=0.01)
     assert fl.standing_floor(q[:10]) is None
 
@@ -263,7 +261,7 @@ def _level_floor(n: int, rng: np.random.Generator, half: float = 1.5) -> np.ndar
 
 
 def _map_with(tmp_path: Path, cloud: np.ndarray) -> FusedMap:
-    """A map without a camera height: one camera 0.37 m up at ``AT`` and its cloud."""
+    """A map of one camera 0.37 m up at ``AT`` and its cloud."""
     m = FusedMap(tmp_path / "m")
     T = np.eye(4)
     T[:3, 3] = (*AT, 0.37)
@@ -309,7 +307,7 @@ def test_the_floor_sigma_is_taken_under_the_robot(tmp_path: Path) -> None:
 
 
 def test_a_map_without_points_has_no_floor(tmp_path: Path) -> None:
-    """map.md §6 floor_z_m: no plane, no dense layer and no camera height: none."""
+    """map.md §6 floor_z_m: no plane and no dense layer: none."""
     m = _map_with(tmp_path, np.zeros((0, 3)))
     assert m._floor_estimate() == (None, FLOOR_SIGMA_DEFAULT_M)
 
@@ -353,13 +351,6 @@ def _view(room: Room, height: float, pitch: float) -> tuple[np.ndarray, np.ndarr
     return render(room, T, K640, supersample=1)[1], T
 
 
-def _check(z: np.ndarray, K: Intrinsics, R: np.ndarray, height: float, source: str,
-           sigma: float | None = None) -> dict[str, Any]:
-    """The scale check of a frame's raw depth on its own floor plane, as frame analysis takes it."""
-    band = fl.floor_band("sensor" if source == "sensor" else "mono", height, sigma)
-    return analysis.checked(fl.own_floor_plane(z, K, R, height, band), z, K, R, height, source)
-
-
 def test_a_plane_s_support_is_all_its_points(monkeypatch: pytest.MonkeyPatch) -> None:
     """``horizontal_plane`` counts every point on the plane: the floor of the low view holds
     three quarters of the frame, not the 5000-point sample's ~2000 inliers."""
@@ -381,82 +372,20 @@ def test_a_plane_s_support_is_all_its_points(monkeypatch: pytest.MonkeyPatch) ->
     assert fl.large_planes(p, 0.0) == []
 
 
-def test_a_sliver_at_the_sent_height_is_not_the_floor() -> None:
-    """The client's low camera: sent 0.37 m, the model's floor 0.9 m below it. The floor is the
-    wide plane, the scale 0.41, and ``scale_check`` says so."""
+def test_a_frame_s_floor_is_the_lowest_large_plane() -> None:
+    """The wide floor 0.9 m below a low camera, not the top of a box 0.37 m below it; the counters
+    0.7 m below, not a worktop 0.5 m below that holds less."""
     z, T = _view(LOW, 0.9, -30.0)
-    R = T[:3, :3]
-    assert fl.own_floor(z, K640, R, 0.37, fl.floor_band("mono", 0.37, 0.03)) == pytest.approx(
-        0.9, abs=0.01)
-    assert analysis.height_factor(z, K640, R, 0.37, 0.03) == pytest.approx(0.37 / 0.9, rel=0.01)
-    check = _check(z, K640, R, 0.37, "monocular", 0.03)
-    assert check["model_height_m"] == pytest.approx(0.9, abs=0.01)
-    assert check["ratio"] == pytest.approx(0.411, abs=0.01) and check["floor_inlier_share"] > 0.7
-    assert _check(z, K640, R, 0.9, "sensor")["ratio"] == pytest.approx(1.0, abs=0.01)
-
-
-def test_the_worktop_under_the_robot_is_its_floor_among_wider_counters() -> None:
-    """A camera 0.5 m above a worktop that holds 7 % of the frame, counters 0.2 m lower that
-    hold 59 %: the plane near the sent height is the floor (never simply the widest), for a
-    depth image and for a monocular depth 20 % off; without a height, the lowest."""
+    assert fl.own_floor(z, K640, T[:3, :3]) == pytest.approx(0.9, abs=0.01)
     z, T = _view(TOP, 1.6, -30.0)
-    R = T[:3, :3]
-    p = pixel_points(z, K640, fl.edge_free(z))[0] @ R.T
-    share = {h: float((np.abs(-p[:, 2] - h) < 0.02 * h).mean()) for h in (0.5, 0.7)}
-    assert 0.05 < share[0.5] < 0.1 and share[0.7] > 0.5
-    assert fl.own_floor(z, K640, R, 0.5, fl.floor_band("sensor", 0.5, 0.01)) == pytest.approx(
-        0.5, abs=0.005)
-    assert analysis.height_factor(z * 1.2, K640, R, 0.5, 0.01) == pytest.approx(1 / 1.2, rel=0.02)
-    assert fl.own_floor(z, K640, R, None, 0.0) == pytest.approx(0.7, abs=0.005)
-    assert analysis.own_floor_z(z, K640, T, None, "sensor") == pytest.approx(0.9, abs=0.005)
-    assert analysis.own_floor_z(z, K640, T, 0.5, "sensor", 0.01) == pytest.approx(1.1, abs=0.005)
-    # no plane near the height: the widest plausible one, and none when none is plausible
-    assert fl.own_floor(z, K640, R, 0.6, 0.03) == pytest.approx(0.7, abs=0.005)
-    assert fl.own_floor(z, K640, R, 0.05, 0.01) is None
-    # the band a plane is near its height in: the floor check's bound, a monocular depth's bound
-    assert fl.floor_band("sensor", 0.5, 0.01) == pytest.approx(3 * np.hypot(0.01, 0.005))
-    assert fl.floor_band("sensor", 0.5, None) == pytest.approx(3 * np.hypot(0.02, 0.005))
-    assert fl.floor_band("mono", 0.5, 0.01) == pytest.approx(fl.FLOOR_JUDGED_REL * 0.5)
-    assert fl.floor_band("mono", 0.1, 0.03) == pytest.approx(3 * np.hypot(0.03, 0.001))
-
-
-def test_the_widest_plausible_plane_when_the_widest_is_implausible() -> None:
-    """map.md §2: with no plane near the expected height, the widest plane whose implied scale
-    lies within ``SCALE_RANGE`` (0.2-5); a widest one beyond it gives way to the next widest.
-    The worktop view: counters 0.7 m below (the widest), the worktop 0.5 m; a height of 0.12 m
-    implies 0.17 on the counters (implausible) and 0.24 on the worktop."""
-    z, T = _view(TOP, 1.6, -30.0)
-    R = T[:3, :3]
-    assert fl.SCALE_RANGE == (0.2, 5.0)
-    assert 0.12 / 0.7 < fl.SCALE_RANGE[0] <= 0.12 / 0.5
-    assert fl.own_floor(z, K640, R, 0.6, 0.03) == pytest.approx(0.7, abs=0.005)  # the widest
-    assert fl.own_floor(z, K640, R, 0.12, 0.01) == pytest.approx(0.5, abs=0.005)  # the next
-
-
-def test_the_frame_s_floor_and_its_scale_check_take_one_plane() -> None:
-    """Frame analysis (api.md §7): its own floor (``own_floor_z``) takes the plane in the same
-    band (``floor_band`` of the depth's kind and the height's sigma) as its ``scale_check``. A depth
-    image of the worktop view sent 0.57 m up: with a 0.01 m sigma no plane is that near and both
-    take the widest (the counters, 0.7 m); with 0.1 m both take the nearest (the worktop, 0.5
-    m)."""
-    z, T = _view(TOP, 1.6, -30.0)
-    for sigma, h in ((0.01, 0.7), (0.1, 0.5)):
-        check = _check(z, K640, T[:3, :3], 0.57, "sensor", sigma)
-        assert check["model_height_m"] == pytest.approx(h, abs=0.005)
-        floor = analysis.own_floor_z(z, K640, T, 0.57, "sensor", sigma)
-        assert floor == pytest.approx(float(T[2, 3]) - check["model_height_m"], abs=1e-4)
+    assert fl.own_floor(z, K640, T[:3, :3]) == pytest.approx(0.7, abs=0.005)
 
 
 def test_a_frame_with_slivers_only_has_no_floor() -> None:
-    """A wall and two ledges of 1-2 % of the frame: no measurable floor plane, so no scale from
-    the camera's height and an empty ``scale_check``."""
+    """A wall and two ledges of 1-2 % of the frame: no plane is large."""
     z, T = _view(LEDGES, 0.9, 12.0)
-    R = T[:3, :3]
-    assert fl.own_floor(z, K640, R, 0.37, 0.06) is None
-    assert fl.own_floor(z, K640, R, None, 0.0) is None
-    assert analysis.height_factor(z, K640, R, 0.37) is None
-    check = _check(z, K640, R, 0.37, "monocular")
-    assert check["ratio"] is None and check["floor_inlier_share"] == 0.0
+    assert fl.own_floor(z, K640, T[:3, :3]) is None
+    assert fl.own_floor(np.zeros_like(z), K640, T[:3, :3]) is None
 
 
 def _floor_points(h: float, n: int = 64) -> tuple[np.ndarray, Intrinsics, np.ndarray]:
@@ -484,29 +413,15 @@ def _wall(Hc: float, noise: float, yaw_deg: float = 20.0) -> tuple[np.ndarray, I
     return z, Kw, T
 
 
-def test_an_own_floor_plane_and_its_inlier_share() -> None:
-    z, Kg, T = _floor_points(0.5)
-    R = T[:3, :3]
-    got = fl.own_floor_plane(z, Kg, R, 0.5, 0.06)
-    assert got is not None and got[0] == pytest.approx(0.5, abs=0.01)
-    assert got[1] == pytest.approx([0.0, 0.0, 1.0], abs=0.05)
-    share = fl.floor_share(z, Kg, R, got[0], got[1])
-    assert 0.0 < share < 1.0
-    assert fl.floor_share(np.zeros_like(z), Kg, R, 0.5, got[1]) == 0.0
-    assert fl.own_floor_plane(np.zeros_like(z), Kg, R, 0.5, 0.06) is None
-    checked = analysis.checked(got, z, Kg, R, 0.5, "sensor")
-    assert checked["ratio"] == pytest.approx(1.0, abs=0.03)
-
-
 @pytest.mark.parametrize("Hc", [0.34, 0.5, 0.8])
 def test_a_wall_slice_is_no_floor(Hc: float) -> None:
     """A noisy depth of a wall alone holds no measurable floor plane: a horizontal slice of it
     spreads along one axis only."""
     z, Kw, T = _wall(Hc, 0.004)
-    assert fl.own_floor(z, Kw, T[:3, :3], Hc, 0.06) is None
+    assert fl.own_floor(z, Kw, T[:3, :3]) is None
     # a real floor still measures within 1 cm, and a tilted plane's own normal is no floor
     zf, Kg, Tf = _floor_points(Hc)
-    assert fl.own_floor(zf, Kg, Tf[:3, :3], Hc, 0.06) == pytest.approx(Hc, abs=0.01)
+    assert fl.own_floor(zf, Kg, Tf[:3, :3]) == pytest.approx(Hc, abs=0.01)
     q = np.random.default_rng(1).uniform(-1.0, 1.0, (4000, 3))
     q[:, 2] = -Hc + 0.03 * q[:, 0]  # 1.7 deg: a floor
     assert fl.horizontal_plane(q, Hc) is not None

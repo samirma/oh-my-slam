@@ -8,36 +8,29 @@ keyframe by keyframe in request order, after the keyframes are placed and fused:
   support a mask bled onto and without the floor named as an object). Each one is a ``Sighting``:
   its centre, distance, pixel count, which image borders cut its mask, its viewing direction,
   the pose's sigma, and its colour (``robust_rgb``).
-* **Association** (``match``, reusable by frame analysis): an observation goes to the object it
+* **Association** (``match``): an observation goes to the object it
   overlaps most — the share of its points inside the object's box grown by ``MATCH_GROW_M`` (or
-  of the object's inside its own; both, for other labels), or the nearness of the centres for
-  compatible labels — one
-  object per observation and one observation per object in a keyframe. Compatible labels match
-  from ``MATCH_MIN`` (a generic label, ``GENERIC_LABELS``, goes with any), others (a
+  of the object's inside its own; both, for another label), or the nearness of the centres for a
+  label the object goes by (``MapObject.called``) — one object per observation and one observation
+  per object in a keyframe. An observation of such a label matches from ``MATCH_MIN``, another (a
   flickering label) only from ``MATCH_ANY``; a detection cut by the image border with half its
   points within an object's grown box is that object, whatever its label (a fragment of it), and
-  votes for its label with a quarter of its score; round produce the detector confuses
-  (``PRODUCE``) goes together. The label has the most evidence (``MapObject.evidence``: the
-  scores of the sightings detected as it and those the detector gave the others under it,
-  ``Detection.alternatives``), weighted by how well the box and its relief seen from above
-  (``relief``) fit the class (``segmentation.api.label_fit``), a specific one first
-  (``MapObject.label``). An unmatched
+  votes for its label with a quarter of its score. The label has the most evidence: the scores of
+  the sightings detected as it and those the detector gave the others under it
+  (``Detection.alternatives``). An unmatched
   observation starts a new object, its id the next of ``next_id`` (never reused).
 * **Merge** (``ObjectMap._merge``). A detector that names a thing differently from its two sides
   starts two objects; after the update's views, an object it created joins the lower id when they
-  are one thing (``one_thing``) or fill one place (``one_place``). Pieces of one worktop, on one
-  measured surface, are joined once the surfaces are known (``ObjectMap._join_surfaces``).
+  are one thing (``one_thing``) or fill one place (``one_place``).
 * **Latest wins** (map.md §3). Every object that a keyframe has in view (``IN_VIEW_SHARE`` of its
   samples in the image, within the range its depth is fused to: ``View.range_m``, up to 30 m
   outdoors) but did not detect is judged on that keyframe's
   depth (``judge``): samples seen through by more than ``tau`` (max(``SEEN_TAU_M``,
   ``SEEN_TAU_REL`` x depth)) against samples seen in place; samples hidden by something nearer
   and those in the bottom ``FOOT_SHARE`` of the box (the support at its foot looks the same with
-  or without it) tell nothing. An object the depth sees through (``see_through``: a keyframe
-  detected it after a keyframe's depth had seen it gone, or in several of its sightings the
-  depth inside its mask lies beyond its own points — a glass globe, a window, trees behind one) is
-  never judged on depth: only a keyframe that has its place in view, unhidden and large enough, and
-  does not detect it counts against it, and one such keyframe never strikes it. Nor does a keyframe
+  or without it) tell nothing. An object the depth sees through (``see_through``: in several of its
+  sightings the depth inside its mask lies beyond its own points) is not judged: an image that shows
+  what is behind it does not show its place without it. Nor does a keyframe
   judge an object on depth where one of its detections of a comparable size covers the object's
   place (``_detected_there``: a glass detected under another label). After an object's last
   sighting, in the order the images were added and whatever updates they came in
@@ -46,21 +39,21 @@ keyframe by keyframe in request order, after the keyframes are placed and fused:
   the next update, which removes it; the cloud voxels inside its box that its witnesses see through
   are carved (``carve``), and the grid's hits with them (``Clearing``, ``service.derived``), so the
   surface behind it shows the latest view. The place a moved object left is cleared the same way.
-* **Moved.** A new object of a compatible label, similar size (``MOVE_SIZE``) and colour
-  (``MOVE_RGB``) that appears in the update in which an object is struck takes that object's id:
+* **Moved.** A new object with a label in common (``MapObject.called``), similar size (``MOVE_SIZE``)
+  and colour (``MOVE_RGB``) that appears in the update in which an object is struck takes that object's id:
   ``state: moved`` with ``moved_from_m`` its old centre.
 * **Published.** Detections are kept from a score of 0.2 (``service.backend.MAP_MIN_SCORE``),
   without masks over 40 % of the image (background) or nearer the camera than 12 cm (the robot).
   An object is listed once two keyframes detected it, or one did, whole (its mask touching no
   image border) and within the range its depth is fused to, and no later keyframe that had it in
   view saw its place without detecting it, in place or gone; and only under a name one view is
-  sure of (``MapObject.trust``: a score of ``TRUSTED_SCORE`` on a box of a size the name can
-  have, or a label the client asked for, which needs the two keyframes below that score) or
+  sure of (``MapObject.trust``: a score of ``TRUSTED_SCORE``, or a label the client asked for,
+  which needs the two keyframes below that score) or
   that several views agree on (``MapObject.named``). Once listed it stays listed. A
   single or doubtful detection that later keyframes see gone is dropped; two or more make it
   ``struck``.
-* **Boxes** are upright boxes (``segmentation.api.fit_object_obb``) fitted to the points of its
-  sightings that agree on the centre; floor-standing classes are grounded on the map's floor.
+* **Boxes** are upright boxes (``segmentation.api.fit_obb``) fitted to the points of its
+  sightings that agree on the centre.
 * **Surfaces** (``find_surfaces``): horizontal planes of the fused cloud's points that face up
   (normals within 25 degrees of up, turned towards the cameras: no object sides, walls or
   ceiling) — cells of
@@ -75,16 +68,14 @@ keyframe by keyframe in request order, after the keyframes are placed and fused:
   origin, map.md §1), and at least the
   contour cell's discretisation (``SURFACE_CELL_M`` / √12 per axis), the largest over the
   vertices.
-* **Relations.** ``supported_by``: the surface or the top of an object within
-  ``SUPPORT_TOL_M`` of the box's bottom under its centre (a surface when both fit, unless the
-  object's top is clearly nearer and it is no furniture top; of surfaces as near, the largest;
-  a support object is at least as large as the object and no floor covering, which is listed
-  only on a room-sized surface); the box, as fitted, rests on it: a view from above sees only
-  an object's top, so its height is completed down to the support, found up to
-  ``SUPPORT_REACH_M`` below it (``z`` stays ``partial``
-  unless a sighting saw its height from the side). ``inside_of``:
-  the centre within a container's box (``CONTAINERS``: a bowl, a box, a drawer, a cup) that is
-  larger than the object, which then is supported by it too.
+* **Relations.** ``supported_by``: the surface within ``SUPPORT_TOL_M`` of the box's bottom under
+  its centre (of surfaces as near, the largest), else the object whose top is (one at least as large);
+  but the object when it stands on that surface itself and its top is clearly nearer. The box, as
+  fitted, rests on it: a view from above sees only an object's top, so its height is completed down
+  to the support, found up to ``SUPPORT_REACH_M`` below it (``z`` stays ``partial`` unless a
+  sighting saw its height from the side). ``inside_of``: the smallest object that it lies in
+  (``innermost``); it is supported by that one, by a surface within it or by what else
+  lies in it.
 * **Uncertainty.** ``sigma_centre_m`` combines the sightings' pose sigmas and depth noise (over
   their number) and, while an axis is seen only in part or centres seen from one place
   spread more than that noise, that spread.
@@ -127,18 +118,13 @@ from oh_my_slam.core.images import masked_views
 from oh_my_slam.core.log import get_logger
 from oh_my_slam.core.types import Intrinsics, Pose
 from oh_my_slam.segmentation.api import (
-    OBB,
     Detection,
     Region,
-    compatible,
-    fit_object_obb,
-    label_fit,
+    fit_obb,
     lift_on_grid,
     normalize_label,
     on_the_floor,
     raised_regions,
-    size_fit,
-    surface_label,
     trim_support,
 )
 
@@ -204,57 +190,30 @@ SURFACE_PEAK_BINS = 2
 SURFACE_ID_DZ = 0.04
 SURFACE_ID_IOU = 0.25
 SURFACE_ID_CENTRE_M = 0.3
-SUPPORT_TOL_M = 0.05
-SUPPORT_PREFER_OBJECT_M = 0.01
+SUPPORT_TOL_M = 0.08  # README "Relations": a map's metres may read twice too long
 CARVE_GROW_M = 0.02
 BEHIND_SHARE = 0.3  # of a detection's mask: depth beyond its own points (it is seen through)
 SEE_THROUGH_VIEWS = 2
-ABSENT_SHARE = 0.5  # a see-through object's verdict when a keyframe does not detect it
-DETECT_MIN_PX = 200  # ... judged only where it would cover this many pixels
 COVERED_SHARE = 0.5  # a keyframe that detects something over this share of an object's place
 COVER_SIZE = 4.0  # ... at most this many times its size, sees it there: no depth verdict
-# labels the detector gives what it cannot name better: they never outvote a specific label that
-# has SPECIFIC_SHARE of their votes, and they go with any label
-GENERIC_LABELS = frozenset({"ball", "food", "fruit", "vegetable", "toy", "container"})
-SPECIFIC_SHARE = 0.25
-# relief (``relief``): of an object at most RELIEF_MAX_M across, seen from above (a ray within
-# 45 degrees of down) in RELIEF_VIEWS sightings, its top inside (RELIEF_INNER of its half
-# footprint) against its rim (from RELIEF_RIM): lower by RELIEF_M or RELIEF_SHARE of its height
-# is "open", higher by as much "closed"
-RELIEF_MAX_M = 0.6
-RELIEF_DOWN = 0.7
-RELIEF_VIEWS = 1
-RELIEF_INNER = 0.4
-RELIEF_RIM = 0.6
-RELIEF_M = 0.01
-RELIEF_SHARE = 0.25
-RELIEF_MIN_POINTS = 10
 MIN_OBJECT_M = 0.03  # a box smaller than this on its longest side is a fragment, not listed
 TRUSTED_SCORE = 0.5  # an object is listed only once a detection of its label scored this ...
 AGREED_SCORE = 0.35  # ... or this, when at least AGREED_VIEWS views agree on it (MapObject.named)
 AGREED_VIEWS = 3
 PLACE_ANY = 0.7  # one_place: this share of each of two objects' points on the other's
 PLACE_NEAR_SHARE = 0.25  # ... on it: within MERGE_NEAR_M, but at most this share of its side
-SURFACE_MATCH_M = 0.05  # _join_surfaces: a top within this of a surface's height is that surface
-PIECE_STRIDE = 8  # ... of every so many of its points
-SURFACE_ON = 0.2  # ... and at least this share of its points within the surface's outline
 MAX_MASK_SHARE = 0.4  # a mask over more of the image than this is the background
 NEAR_CAMERA_M = 0.12  # a detection nearer the camera than this is on the robot
-PRODUCE = frozenset({"apple", "orange", "tomato", "peach", "lemon", "pear", "onion", "potato"})
 FRAGMENT_INSIDE = 0.5  # a border-cut detection with this share of its points in an object's box
 CUT_VOTE = 0.25  # (grown by MATCH_GROW_M) is that object; it votes with this share of its score
-# floor coverings: never a support, and listed only on a room-sized surface (ROOM_FLOOR_M2)
-FLOOR_COVERINGS = frozenset({"rug", "carpet", "mat", "doormat", "bath mat"})
-ROOM_FLOOR_M2 = 3.0
 SUPPORT_AREA_RATIO = 1.0  # a support object's footprint is at least the object's
-SUPPORT_SAME_M = 0.01
+SUPPORT_SAME_M = 0.01  # two levels this near are one: a surface before an object, a larger one first
 SUPPORT_REACH_M = 0.30  # surfaces this near in gap: the larger one supports
 VIEW_NEAR_M = 0.05  # a point nearer a camera than this is not in its view (detection_votes)
-CONTAINERS = frozenset({
-    "bowl", "box", "cardboard box", "basket", "bin", "trash can", "recycling bin", "bucket",
-    "drawer", "cup", "mug", "pot", "pan", "sink", "tray", "crate", "container", "storage box",
-    "lunch box", "tissue box", "toolbox", "jar", "vase", "bathtub", "glass",
-})
+LOW_SHARE = 10.0  # an object's foot: its points up to this percentile of their height
+INSIDE_M = 0.015  # an object lies in another when it rests lower than its top by more than this
+LEVEL_M = 0.005  # and its bottom may be lower than the other's by this (a tray and what is in it may
+# show the same bottom, give or take the noise)
 
 
 # -- one keyframe as the objects see it ----------------------------------------------------------
@@ -359,9 +318,11 @@ class Box:
         out: NDArray[np.bool_] = np.all(np.abs(local) <= self.size / 2 + margin, axis=1)
         return out
 
-    def footprint_contains(self, xy: Array, margin: float = 0.0) -> bool:
-        local = (np.array([xy[0], xy[1], self.centre[2]]) - self.centre) @ self.R
-        return bool(np.all(np.abs(local[:2]) <= self.size[:2] / 2 + margin))
+    def footprint_contains(self, xy: Array) -> NDArray[np.bool_]:
+        """Whether the box holds each point (x, y, whatever else), seen from above."""
+        local = (xy[..., :2] - self.centre[:2]) @ self.R[:2, :2]
+        out: NDArray[np.bool_] = np.all(np.abs(local) <= self.size[:2] / 2, axis=-1)
+        return out
 
     def footprint(self) -> list[list[float]]:
         h = self.size[:2] / 2
@@ -378,23 +339,12 @@ class Box:
         return Box(np.asarray(d["centre"], np.float64), np.asarray(d["size"], np.float64),
                    float(d["yaw_deg"]))
 
-    @staticmethod
-    def of(obb: OBB) -> Box:
-        """The upright box of an OBB: x the longer horizontal side, yaw in (-90, 90]."""
-        size = np.asarray(obb.size, np.float64).copy()
-        ax = np.asarray(obb.R, np.float64)[:, 0]
-        if size[1] > size[0]:
-            size[0], size[1] = size[1], size[0]
-            ax = np.asarray(obb.R, np.float64)[:, 1]
-        return Box(np.asarray(obb.center, np.float64).copy(), size,
-                   yaw_deg(math.degrees(math.atan2(float(ax[1]), float(ax[0])))))
 
-
-def fitted_box(points: Array, label: str, floor_z: float | None) -> Box:
-    """The upright box of an object's points (map frame, z up) under ``label``
-    (``segmentation.api.fit_object_obb``: a floor-standing class grounded on the floor
-    ``floor_z``): a map object's, and an analysed frame's (``mapping.analysis``)."""
-    return Box.of(fit_object_obb(points, label, UP, floor_z))
+def fitted_box(points: Array) -> Box:
+    """The upright box of an object's points (map frame, z up): a map object's, and an analysed
+    frame's (``mapping.analysis``)."""
+    obb = fit_obb(points, UP)
+    return Box(obb.center, obb.size, yaw_deg(math.degrees(math.atan2(obb.R[1, 0], obb.R[0, 0]))))
 
 
 class Verdict(NamedTuple):
@@ -418,8 +368,6 @@ class MapObject:
     moved_from: list[float] | None = None
     published: bool = False
     misses: int = 0  # keyframes that saw its place in place without detecting it
-    # keyframes that detected it after a keyframe's depth saw it gone (``see_through``)
-    contradicted: int = 0
     # the verdicts of the keyframes added after the last one that detected it, in that order
     since: list[Verdict] = field(default_factory=list)
     supported_by: dict[str, Any] | None = None
@@ -431,59 +379,40 @@ class MapObject:
     # pixels), set on its box as fitted (``ObjectMap.finish``); stored, so that a later job's
     # publication and strikes count no earlier masked sighting either (map.md §5)
     masked: set[str] = field(default_factory=set)
+    # the label a client gave it (``ObjectMap.hear``): the records keep it, not the mapper's files
+    client_label: str | None = None
+
+    def views(self) -> list[Sighting]:
+        """Its sightings but those ``masked``; all of them when every one is."""
+        return [s for s in self.sightings if s.kid not in self.masked] or self.sightings
 
     @property
     def label(self) -> str:
-        """The label with the most evidence (``evidence``), the specific ones first: a specific
-        label with at least ``SPECIFIC_SHARE`` of the leading generic one's evidence wins (an
-        apple also scored as a ball or a fruit is an apple)."""
-        ev = self.evidence()
-        best = max(sorted(ev), key=lambda k: ev[k])
-        specific = [k for k in sorted(ev) if k not in GENERIC_LABELS]
-        if not specific or best not in GENERIC_LABELS:
-            return best
-        top = max(specific, key=lambda k: ev[k])
-        return top if ev[top] >= SPECIFIC_SHARE * ev[best] else best
+        """The label with the most evidence: the scores of the sightings detected as it (``votes``)
+        and those the detector gave the other sightings under it (``others``), summed over the
+        views."""
+        return max(sorted(self.votes.keys() | self.others.keys()),
+                   key=lambda k: self.votes.get(k, 0.0) + self.others.get(k, 0.0))
 
-    def trust(self, viewed: list[Sighting], scale_sigma_rel: float = 0.0,
-              asked: frozenset[str] = frozenset()) -> float:
-        """How sure its name is: the best score of the sightings ``viewed`` detected as it, times
-        how well its box's longest side fits it (``size_fit``, loosened by the map's relative scale
-        sigma, at most twofold). A label the client ``asked`` for is trusted from any score."""
+    def called(self) -> set[str]:
+        """The labels it goes by (``normalize_label``): its own, those it was detected as and its
+        client's (map.md §5 "Two labels")."""
+        return {normalize_label(k) for k in (self.label, *self.votes, self.client_label) if k}
+
+    def trust(self, viewed: list[Sighting], asked: frozenset[str] = frozenset()) -> float:
+        """How sure its name is: the best score of the sightings ``viewed`` detected as it; a label
+        the client ``asked`` for is trusted from any score."""
         label = self.label
         best = max((s.score for s in viewed if s.label == label), default=0.0)
-        if self.box is None or not best or label in asked:
-            return 1.0 if best else 0.0
-        seen = extent_seen(self)
-        return best * size_fit(label, float(np.max(self.box.size)),
-                               seen["x"] == "full" and seen["y"] == "full",
-                               1.0 + min(scale_sigma_rel, 1.0))
+        return 1.0 if best and label in asked else best
 
-    def named(self, viewed: list[Sighting], scale_sigma_rel: float = 0.0,
-              asked: frozenset[str] = frozenset()) -> bool:
+    def named(self, viewed: list[Sighting], asked: frozenset[str] = frozenset()) -> bool:
         """Whether its name is sure enough to list it: one view is sure of it (``trust`` of
         ``TRUSTED_SCORE``), or at least ``AGREED_VIEWS`` all gave it, none gave it any other
-        name, and the best of them scored ``AGREED_SCORE`` on a box of a size the name has, the
-        map's scale taken as it is."""
-        return self.trust(viewed, scale_sigma_rel, asked) >= TRUSTED_SCORE or (
-            len(viewed) >= AGREED_VIEWS and len(self.evidence()) == 1
+        name, and the best of them scored ``AGREED_SCORE``."""
+        return self.trust(viewed, asked) >= TRUSTED_SCORE or (
+            len(viewed) >= AGREED_VIEWS and len(self.votes.keys() | self.others.keys()) == 1
             and self.trust(viewed) >= AGREED_SCORE)
-
-    def evidence(self) -> dict[str, float]:
-        """Each label's evidence: the scores of the sightings detected as it (``votes``) and
-        those the detector gave the other sightings under it (``others``: label scores), summed
-        over the views, times how well the object's box and relief fit the label
-        (``segmentation.api.label_fit``: a mug's rim seen from above, scored as a satellite dish,
-        defers to the cup it was also scored as)."""
-        ev = {k: self.votes.get(k, 0.0) + self.others.get(k, 0.0)
-              for k in sorted(set(self.votes) | set(self.others))}
-        if self.box is None or len(ev) < 2:
-            return ev
-        seen = extent_seen(self)
-        whole = seen["x"] == "full" and seen["y"] == "full"
-        size = (float(self.box.size[0]), float(self.box.size[1]), float(self.box.size[2]))
-        shape = relief(self)
-        return {k: v * label_fit(k, size, whole, shape) for k, v in ev.items()}
 
     @property
     def score(self) -> float:
@@ -503,7 +432,7 @@ class MapObject:
                 "moved_from": self.moved_from, "published": self.published,
                 "misses": self.misses, "supported_by": self.supported_by,
                 "inside_of": self.inside_of,
-                "contradicted": self.contradicted, "since": [list(v) for v in self.since],
+                "since": [list(v) for v in self.since],
                 "others": self.others, "masked": sorted(self.masked)}
 
     @staticmethod
@@ -514,7 +443,6 @@ class MapObject:
                          state=d["state"], moved_from=d["moved_from"],
                          published=bool(d["published"]), misses=int(d["misses"]),
                          supported_by=d["supported_by"], inside_of=d["inside_of"],
-                         contradicted=int(d["contradicted"]),
                          since=[Verdict(*v) for v in d["since"]],
                          others={k: float(v) for k, v in d["others"].items()},
                          masked=set(d["masked"]))
@@ -540,14 +468,6 @@ class Observation:
 
 
 # -- association (also frame analysis') ----------------------------------------------------------
-
-
-def alike(a: str, b: str) -> bool:
-    """Compatible labels (``segmentation.api.compatible``), one of them generic
-    (``GENERIC_LABELS``: a ball, a fruit, a container may be anything of its shape), or both
-    round produce the detector confuses (``PRODUCE``: an apple seen as an orange)."""
-    return compatible(a, b) or a in GENERIC_LABELS or b in GENERIC_LABELS or (
-        a in PRODUCE and b in PRODUCE)
 
 
 def _extent(points: Array) -> float:
@@ -578,7 +498,7 @@ def affinity(label: str, points: Array, centre: Array, o: MapObject, cut: bool =
     if len(o.points):
         lo, hi = points.min(0) - MATCH_GROW_M, points.max(0) + MATCH_GROW_M
         back = float(np.mean(np.all((o.points >= lo) & (o.points <= hi), axis=1)))
-    if alike(label, o.label) or any(alike(label, k) for k in o.votes):
+    if normalize_label(label) in o.called():
         a = max(inside, back)
         gate = _gate(_extent(points), o.box)
         d = float(np.linalg.norm(centre - o.box.centre))
@@ -698,9 +618,8 @@ def _thin(points: Array, cap: int = SIGHTING_POINTS) -> Array:
 
 def observe(view: View, floor_z: float | None,
             floor_sigma: float = FLOOR_SIGMA_DEFAULT_M) -> list[Observation]:
-    """The lifted detections of a keyframe (see the module docstring). A floor-standing
-    detection that lies within the floor band (``core.constants.floor_band_m`` of ``floor_sigma``)
-    of the floor ``floor_z`` is the floor (map.md §5)."""
+    """The lifted detections of a keyframe (see the module docstring), but those that are the
+    floor itself, at ``floor_z`` with ``floor_sigma`` (``segmentation.api.on_the_floor``)."""
     if not view.dets:
         return []
     depth = np.where(np.isfinite(view.depth), view.depth, 0.0).astype(np.float32)
@@ -718,7 +637,8 @@ def observe(view: View, floor_z: float | None,
             continue  # too few points, or the background (a tree, a sign over the whole view)
         if float(np.median(np.linalg.norm(pts - view.centre, axis=1))) < NEAR_CAMERA_M:
             continue  # on the camera (a gripper, a lens hood)
-        if floor_z is not None and on_the_floor(inst, UP, floor_z, floor_band_m(floor_sigma)):
+        if floor_z is not None and on_the_floor(
+                inst, depth, view.K, valid, pose, floor_z, floor_band_m(floor_sigma)):
             continue
         rgb = robust_rgb(view.rgb, inst.mask) or [128.0, 128.0, 128.0]
         rows, cols = np.flatnonzero(inst.mask.any(1)), np.flatnonzero(inst.mask.any(0))
@@ -769,15 +689,11 @@ def _detected_there(view: View, u: Array, v: Array, px: float) -> bool:
 
 
 def see_through(o: MapObject) -> bool:
-    """Whether the depth sees through the object (see the module docstring): a keyframe detected
-    it after a keyframe's depth had seen it gone (``contradicted``), or several of its
+    """Whether the depth sees through the object (see the module docstring): several of its
     sightings, at least ``SEE_THROUGH_VIEWS`` and a third of them, see the depth inside its mask
     beyond its own points (``BEHIND_SHARE`` of the mask), or the mask's median depth beyond its
     box by more than half its size."""
-    if o.contradicted:
-        return True
-    if o.box is None:
-        return False
+    assert o.box is not None
     half = 0.5 * float(np.max(o.box.size))
     n = 0
     for s in o.sightings:
@@ -790,11 +706,9 @@ def see_through(o: MapObject) -> bool:
 
 def judge(o: MapObject, view: View) -> tuple[str, float] | None:
     """A keyframe's verdict on an object it did not detect: ("gone" | "in_place", share seen
-    through), or None when it does not judge it (out of view, too far or hidden). An object the
-    depth sees through (``see_through``) is judged by its detection alone: "gone" at
-    ``ABSENT_SHARE`` (so that one keyframe never strikes it) when the keyframe has its place in
-    view, unhidden, at a size the detector sees (``DETECT_MIN_PX``)."""
-    if o.box is None or not len(o.points):
+    through), or None when it does not judge it (out of view, too far or hidden, or an object the
+    depth sees through: ``see_through``)."""
+    if o.box is None or not len(o.points) or see_through(o):
         return None
     pts = o.points[o.box.contains(o.points, 0.01)]
     if len(pts) < JUDGE_MIN:
@@ -821,11 +735,6 @@ def judge(o: MapObject, view: View) -> tuple[str, float] | None:
         if o.sightings else 0.0
     if _detected_there(view, u[inside], v[inside], px):
         return None  # the keyframe detects something of its size there (another label)
-    if see_through(o):
-        hidden = float(np.mean(d < zs - tau)) if len(zs) else 1.0
-        if hidden >= 0.5 or px < DETECT_MIN_PX:
-            return None
-        return "gone", ABSENT_SHARE
     through = int(np.sum(d > zs + tau))
     place = int(np.sum(np.abs(d - zs) <= tau))
     judged = through + place
@@ -1114,9 +1023,8 @@ class ObjectMap:
         self.surface_ids: list[dict[str, Any]] = []
         self.next_surface_id = 1
         self.surfaces: list[Surface] = []
-        self.created: set[int] = set()  # the ids the latest update gave (``update``)
         self.cleared: list[Clearing] = []  # the places every update cleared, in their order
-        self.floor_z: float | None = None  # the floor of the latest update (box grounding)
+        self.floor_z: float | None = None  # the floor of the latest update
         self.floor_sigma = FLOOR_SIGMA_DEFAULT_M  # its height sigma (the floor band)
         # the keyframes (id, T_map_cam, intrinsics) the votes count views over
         # (``detection_votes``), set by ``finish``
@@ -1170,11 +1078,17 @@ class ObjectMap:
 
     # -- an update ------------------------------------------------------------------------------
 
+    def hear(self, client_labels: dict[int, str]) -> None:
+        """The objects' client labels (map.md §5 "Two labels"), by id: those of a state's records
+        (``service.labels.client_labels``). A listed object keeps its id until it is struck."""
+        by_id = self.by_id()
+        for oid, label in client_labels.items():
+            by_id[oid].client_label = label
+
     def update(self, views: list[View], floor_z: float | None,
                floor_sigma: float = FLOOR_SIGMA_DEFAULT_M,
                cameras: list[tuple[str, Array, Intrinsics, NDArray[np.bool_] | None]] | None
-               = None, scale_sigma_rel: float = 0.0,
-               asked: Sequence[str] = (), order: dict[str, int] | None = None,
+               = None, asked: Sequence[str] = (), order: dict[str, int] | None = None,
                recall: Callable[[str], View | None] | None = None,
                stop: Callable[[], bool] = lambda: False) -> list[Struck]:
         """Fold the new keyframes ``views`` into the objects, on the
@@ -1184,13 +1098,11 @@ class ObjectMap:
         ``recall``: a stored keyframe as a witness. ``cameras``: the map's keyframes that detect (as
         ``finish`` takes them), against which each object's box as the update leaves it is
         masked (map.md §5 "Ignored pixels"); without them, the masking ``finish`` stored and
-        the new views'. ``scale_sigma_rel`` and ``asked``, the client's labels:
-        ``MapObject.trust``'s. ``stop``: asked before each view; once true the rest is left out
-        and the objects are not to be saved."""
+        the new views'. ``asked``, the map's vocabulary: ``MapObject.trust``'s. ``stop``: asked
+        before each view; once true the rest is left out and the objects are not to be saved."""
         self.floor_z, self.floor_sigma = floor_z, floor_sigma
         self.objects = [o for o in self.objects if o.state != "struck"]
         created: set[int] = set()
-        self.created = created
         if not views:
             return []
         wanted = frozenset(normalize_label(lab) for lab in asked)
@@ -1234,12 +1146,7 @@ class ObjectMap:
                     created.add(o.id)
                 else:
                     o = by_id[oid]
-                now = rank(view.kid)
-                said = after_last([s for s in o.sightings if rank(s.kid) <= now], [
-                    e for e in stored(o) if rank(e.kid) < now] + events.get(o.id, []))
-                if said and said[-1].what == "gone":
-                    o.contradicted += 1  # its depth said gone, the detector sees it
-                self._add(o, ob, floor_z)
+                self._add(o, ob)
                 events.setdefault(o.id, []).append(Verdict("seen", 1.0, view.kid))
                 seen.add(o.id)
             for o in cands:
@@ -1247,7 +1154,7 @@ class ObjectMap:
                     verdict = judge(o, view)
                     if verdict is not None:
                         events.setdefault(o.id, []).append(Verdict(*verdict, view.kid))
-        self._merge(created, events, views, floor_z)
+        self._merge(created, events, views)
         struck: list[MapObject] = []
         places: list[Struck] = []
         dropped: set[int] = set()
@@ -1267,7 +1174,7 @@ class ObjectMap:
             gone = [e for e in ev if e.what == "gone"]
             place = sum(e.what == "in_place" for e in ev)
             o.misses += sum(e.what == "in_place" and e in new_ev for e in ev)
-            sure = o.published or o.named(viewed, scale_sigma_rel, wanted)
+            sure = o.published or o.named(viewed, wanted)
             if len(gone) > max(place, 1):  # one alone may see past glass or foliage
                 if not o.published and (len(viewed) < 2 or not sure):
                     dropped.add(o.id)  # a single or doubtful detection seen gone: never there
@@ -1298,7 +1205,7 @@ class ObjectMap:
                 o.state = "struck"
         return places
 
-    def _add(self, o: MapObject, ob: Observation, floor_z: float | None) -> None:
+    def _add(self, o: MapObject, ob: Observation) -> None:
         # a detection cut by the image border votes for its label with CUT_VOTE of its score:
         # the label of a whole view wins
         cut = CUT_VOTE if ob.sighting.truncated else 1.0
@@ -1310,18 +1217,18 @@ class ObjectMap:
         pts = _thin(ob.points).astype(np.float32)
         o.points = np.concatenate([o.points, pts])
         o.source = np.concatenate([o.source, np.full(len(pts), k, np.int32)])
-        self._shape(o, floor_z)  # the next keyframe of the update matches the box as it is now
+        self._shape(o)  # the next keyframe of the update matches the box as it is now
 
-    def _shape(self, o: MapObject, floor_z: float | None) -> None:
+    def _shape(self, o: MapObject) -> None:
         # only the largest sightings keep their points
         big = sorted(range(len(o.sightings)), key=lambda i: -o.sightings[i].pixels)
         keep = set(big[:SHAPING_SIGHTINGS])
         sel = np.isin(o.source, list(keep))
         o.points, o.source = o.points[sel], o.source[sel]
-        self._fit(o, floor_z)
+        self._fit(o)
 
     def _merge(self, created: set[int], events: dict[int, list[Verdict]],
-               views: list[View], floor_z: float | None) -> None:
+               views: list[View]) -> None:
         """Join each object this update ``created`` to the lower id it is one thing with
         (``one_thing``, else ``one_place``), the strongest pair first: a
         published id never goes. A keyframe that saw either has seen it (``events``); one that
@@ -1344,7 +1251,7 @@ class ObjectMap:
             by_id = self.by_id()
             a, b = by_id[-best[1]], by_id[-best[2]]
             log.debug("object %d %s is %d %s", b.id, b.label, a.id, a.label)
-            self._join(a, b, floor_z)
+            self._join(a, b)
             ev = [*events.get(a.id, []), *events.pop(b.id, [])]
             at = {order[e.kid]: e for e in ev if e.what == "seen"}
             for i in {order[e.kid] for e in ev} - set(at):
@@ -1353,7 +1260,7 @@ class ObjectMap:
                     at[i] = Verdict(*verdict, views[i].kid)
             events[a.id] = [at[i] for i in sorted(at)]
 
-    def _join(self, a: MapObject, b: MapObject, floor_z: float | None) -> None:
+    def _join(self, a: MapObject, b: MapObject) -> None:
         """Object ``b`` is ``a``: its sightings, points and votes are ``a``'s, its id goes."""
         a.source = np.concatenate([a.source, b.source + len(a.sightings)]).astype(np.int32)
         a.points = np.concatenate([a.points, b.points])
@@ -1361,27 +1268,8 @@ class ObjectMap:
         for mine, its in ((a.votes, b.votes), (a.others, b.others)):
             for k, v in its.items():
                 mine[k] = round(mine.get(k, 0.0) + v, 4)
-        a.contradicted += b.contradicted
         self.objects.remove(b)
-        self._shape(a, floor_z)
-
-    def _join_surfaces(self, floor_z: float | None) -> None:
-        """Join the pieces of one horizontal surface. A worktop runs out of every view and under
-        what stands on it, so its views name and place pieces of it: objects labelled as a
-        support surface (``surface_label``, no floor covering) that lie on the same measured
-        surface of the cloud (``Surface``, one connected plane) are one. Only an id this update
-        gave goes, into the lowest."""
-        for sf in self.surfaces:
-            on = [o for o in sorted(self.objects, key=lambda o: o.id)
-                  if o.box is not None and o.state != "struck" and surface_label(o.label)
-                  and o.label not in FLOOR_COVERINGS
-                  and abs(o.box.top - sf.height_m) <= SURFACE_MATCH_M
-                  and np.mean([sf.contains(p) for p in o.points[::PIECE_STRIDE, :2]])
-                  >= SURFACE_ON]
-            for o in on[1:]:
-                if o.id in self.created:
-                    on[0].published |= o.published
-                    self._join(on[0], o, floor_z)
+        self._shape(a)
 
     def _moves(self, struck: list[MapObject], created: set[int]) -> None:
         """A new object like one struck in this update (label, size, colour) is that object,
@@ -1397,7 +1285,7 @@ class ObjectMap:
                 continue
             best = None
             for n in fresh:
-                if n.id in used or n.box is None or not alike(n.label, old.label):
+                if n.id in used or n.box is None or not n.called() & old.called():
                     continue
                 if float(np.linalg.norm(n.box.centre - old.box.centre)) < MOVE_MIN_M:
                     continue
@@ -1423,7 +1311,7 @@ class ObjectMap:
             old.misses, old.since = 0, n.since
             self.objects.remove(n)
 
-    def _fit(self, o: MapObject, floor_z: float | None) -> None:
+    def _fit(self, o: MapObject) -> None:
         """The box of the sightings that agree on the centre."""
         idx = sorted(set(o.source.tolist()))
         if not idx:
@@ -1434,7 +1322,7 @@ class ObjectMap:
         tol = max(AGREE_MIN_M, AGREE_REL * float(np.median(dev)))
         agree = [i for i, d in zip(idx, dev, strict=True) if d <= tol]
         pts = o.points[np.isin(o.source, agree)]
-        o.box = fitted_box(pts, o.label, floor_z)
+        o.box = fitted_box(pts)
 
     def carve(self, struck: list[Struck], xyz: Array,
               shown: Callable[[list[str], Array], NDArray[np.bool_]] | None = None
@@ -1471,78 +1359,58 @@ class ObjectMap:
                 sf, list(observers or []), scale_sigma_rel, ref)
         self.surface_ids, self.next_surface_id = assign_surface_ids(
             self.surfaces, self.surface_ids, self.next_surface_id)
-        self._join_surfaces(ref)
-        for o in self.objects:
-            if o.label in FLOOR_COVERINGS and o.published and o.box is not None and \
-                    not any(s.area_m2 >= ROOM_FLOOR_M2 and abs(o.box.bottom - s.height_m)
-                            <= SUPPORT_TOL_M for s in self.surfaces):
-                o.published = False  # a rug on a worktop: a false detection
         live = self.live()
         for o in live:
-            self._fit(o, self.floor_z if floor_z is None else floor_z)
+            self._fit(o)
         for o in self.objects:  # views it lies mostly masked in: no view of it (map.md §5)
             o.masked = masked_by(o, self.cameras)
+        inside = innermost(live, self.surfaces)
         for o in live:
-            self._relate(o, live)
+            self._relate(o, live, inside)
         for o in live:  # on its box as it rests on its support
             o.masked = masked_by(o, self.cameras)
 
-    def _relate(self, o: MapObject, live: list[MapObject]) -> None:
+    def _relate(self, o: MapObject, live: list[MapObject],
+                inside: dict[int, MapObject]) -> None:
+        """What ``o`` rests on, and lies in (``inside``: ``innermost`` of the ``live`` objects)."""
         assert o.box is not None
-        box = o.box
-        inside: MapObject | None = None
-        size, least = float(np.prod(box.size)), math.inf
+        box, holder = o.box, inside.get(o.id)
+        reach = reach_down(o)
+        best_s = None
+        for s in sorted(self.surfaces, key=lambda s: -s.area_m2):
+            if holder is not None and holder.box is not None \
+                    and s.height_m <= holder.box.bottom + SUPPORT_TOL_M:
+                continue  # what the object it lies in stands on, not a shelf within it
+            gap = box.bottom - s.height_m
+            if -SUPPORT_TOL_M <= gap <= reach and s.contains(box.centre) and (
+                    best_s is None or abs(gap) < abs(best_s[1]) - SUPPORT_SAME_M):
+                best_s = (s, gap)  # the nearest in height, the largest when as near
+        best_o = None
+        area = float(box.size[0] * box.size[1])
         for p in live:
-            if p is o or p.box is None:
+            if p is o or p.box is None or p.box.top > box.top or \
+                    (holder is not None and inside.get(p.id) is not holder) or \
+                    float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area:
                 continue
-            vol = float(np.prod(p.box.size))
-            if size < vol < least and p.box.contains(box.centre[None], 0.01)[0] \
-                    and p.label in CONTAINERS:  # the label last: it takes the longest
-                inside, least = p, vol
-        support: tuple[str, int, float] | None = None
-        if inside is not None:
-            support = ("object", inside.id, 0.0)
-        else:
-            # an object whose height no sighting saw (seen from above) may stand on a support
-            # as far below its visible top part as SUPPORT_REACH_M
-            # (its height seen from the side: a support it rests on is not evidence here)
-            reach = SUPPORT_TOL_M if extent_seen(o, support=False)["z"] == "full" \
-                else SUPPORT_REACH_M
-            best_s = None
-            for s in sorted(self.surfaces, key=lambda s: -s.area_m2):
-                gap = box.bottom - s.height_m
-                if -SUPPORT_TOL_M <= gap <= reach and s.contains(box.centre) and (
-                        best_s is None or abs(gap) < abs(best_s[1]) - SUPPORT_SAME_M):
-                    best_s = (s, gap)  # the nearest in height, the largest when as near
-            best_o = None
-            area = float(box.size[0] * box.size[1])
-            for p in live:
-                if p is o or p.box is None or p.box.top > box.top or \
-                        float(p.box.size[0] * p.box.size[1]) < SUPPORT_AREA_RATIO * area:
-                    continue
-                gap = box.bottom - p.box.top
-                if -SUPPORT_TOL_M <= gap <= reach and p.box.footprint_contains(box.centre) and (
-                        best_o is None or abs(gap) < abs(best_o[1])) and \
-                        p.label not in FLOOR_COVERINGS:
-                    best_o = (p, gap)
-            if best_o is not None and (best_s is None or (
-                    abs(best_o[1]) + SUPPORT_PREFER_OBJECT_M < abs(best_s[1])
-                    and not surface_label(best_o[0].label))):
-                support = ("object", best_o[0].id, best_o[1])
-            elif best_s is not None:
-                support = ("surface", best_s[0].id, best_s[1])
-        o.supported_by = None
-        if support is not None:
-            kind, sid, gap = support
-            if gap != 0.0:
-                # the box rests on its support (a top-down view sees only its top)
-                level = next(s.height_m for s in self.surfaces if s.id == sid) \
-                    if kind == "surface" else next(p for p in live if p.id == sid).box.top
-                top = max(box.top, level + POINT_VOXEL_M)
-                box.centre[2] = (top + level) / 2
-                box.size[2] = top - level
-            o.supported_by = {"kind": kind, "id": sid}
-        o.inside_of = None if inside is None else {"id": inside.id}
+            gap = box.bottom - p.box.top
+            if -SUPPORT_TOL_M <= gap <= reach and p.box.footprint_contains(box.centre) and (
+                    best_o is None or abs(gap) < abs(best_o[1])):
+                best_o = (p, gap, p.box)
+        # an object that itself stands on the surface may lie between the two
+        between = best_o is not None and best_s is not None \
+            and best_o[2].bottom >= best_s[0].height_m - SUPPORT_SAME_M \
+            and abs(best_o[1]) + SUPPORT_SAME_M < abs(best_s[1])
+        o.supported_by, level = None, box.bottom
+        if best_s is not None and not between:
+            o.supported_by, level = {"kind": "surface", "id": best_s[0].id}, best_s[0].height_m
+        elif best_o is not None:
+            o.supported_by, level = {"kind": "object", "id": best_o[0].id}, best_o[2].top
+        elif holder is not None:
+            o.supported_by = {"kind": "object", "id": holder.id}
+        # the box rests on its support (a top-down view sees only its top)
+        top = max(box.top, level + POINT_VOXEL_M)
+        box.centre[2], box.size[2] = (top + level) / 2, top - level
+        o.inside_of = None if holder is None else {"id": holder.id}
 
     # -- records ---------------------------------------------------------------------------------
 
@@ -1555,7 +1423,8 @@ class ObjectMap:
             if not listed(o):
                 continue
             out.append({
-                "id": o.id, "label": o.label, "detected_as": o.detected_as(),
+                "id": o.id, "label": o.label, "client_label": o.client_label,
+                "detected_as": o.detected_as(),
                 "score": round(o.score, 4), "centre_m": o.box.centre.round(4).tolist(),
                 "size_m": o.box.size.round(4).tolist(), "yaw_deg": yaw_deg(o.box.yaw_deg),
                 "sigma_centre_m": round(sigma_centre(o), 4), "extent_seen": extent_seen(o),
@@ -1563,9 +1432,7 @@ class ObjectMap:
                 "detection_votes": detection_votes(o, self.cameras),
                 "state": o.state,
                 "moved_from_m": o.moved_from,
-                "supported_by": o.supported_by, "inside_of": o.inside_of,
-                "seen_from": sorted({(round(s.cam[0], 3), round(s.cam[1], 3))
-                                     for s in o.sightings})})
+                "supported_by": o.supported_by, "inside_of": o.inside_of})
         return {"objects": out, "surfaces": [s.body() for s in self.surfaces]}
 
 
@@ -1638,25 +1505,56 @@ def detection_votes(o: MapObject,
     return sorted(out, key=lambda e: (-e["share"], e["label"]))
 
 
-def relief(o: MapObject) -> str | None:
-    """``"open"``, ``"closed"`` or None (unknown) for the top of an object seen from above (see
-    ``RELIEF_MAX_M``): its points inside the footprint against those at its rim."""
-    if o.box is None or float(np.max(o.box.size[:2])) > RELIEF_MAX_M or \
-            sum(s.ray[2] <= -RELIEF_DOWN for s in o.sightings) < RELIEF_VIEWS:
-        return None
-    local = (np.asarray(o.points, np.float64) - o.box.centre) @ o.box.R
-    half = np.maximum(o.box.size[:2] / 2, 1e-6)
-    r = np.hypot(local[:, 0] / half[0], local[:, 1] / half[1])
-    inner, rim = local[r < RELIEF_INNER, 2], local[(r >= RELIEF_RIM) & (r <= 1.0), 2]
-    if len(inner) < RELIEF_MIN_POINTS or len(rim) < RELIEF_MIN_POINTS:
-        return None
-    step = max(RELIEF_M, RELIEF_SHARE * float(o.box.size[2]))
-    top = float(np.percentile(rim, 90))
-    if float(np.median(inner)) < top - step:
-        return "open"
-    if float(np.median(inner)) > float(np.median(rim)) + step:
-        return "closed"
-    return None
+def reach_down(o: MapObject) -> float:
+    """How far below an object's lowest seen points its foot may be: an object whose height no
+    sighting saw (seen from above) shows only its top part (its support is no evidence here)."""
+    return SUPPORT_TOL_M if extent_seen(o, support=False)["z"] == "full" else SUPPORT_REACH_M
+
+
+def innermost(live: list[MapObject], surfaces: list[Surface]) -> dict[int, MapObject]:
+    """The object that each of the ``live`` ones lies in (map.md §5 ``inside_of``), by its id; the
+    smallest of several. One lies in another when it fits in it and rests on it, or on something
+    that lies in it. It fits when at least half of its foot (``LOW_SHARE``) is within the other's
+    box seen from above, and its bottom lower than that box's top by more than ``INSIDE_M`` and no
+    lower than its bottom, give or take ``LEVEL_M``. It rests on what its foot is over and touches
+    (points within ``SUPPORT_TOL_M``) at its bottom, at its top or at one of the ``surfaces``
+    within its box. Of two that lie in each other so, the higher does."""
+    found = []
+    for o in live:
+        if o.box is not None and len(o.points):
+            z = o.points[:, 2]
+            found.append((o, o.box, o.points[z <= np.percentile(z, LOW_SHARE)],
+                          cKDTree(o.points)))
+    found.sort(key=lambda t: (t[1].bottom, t[0].id), reverse=True)
+    fits = np.zeros((len(found), len(found)), bool)
+    rests = fits.copy()
+    for i, (_, box, foot, _) in enumerate(found):
+        for j, (_, other, _, points) in enumerate(found):
+            if box.bottom < other.bottom - LEVEL_M:
+                continue
+            over, rim = other.footprint_contains(foot), other.top - INSIDE_M
+            gaps, _ = points.query(foot[over], distance_upper_bound=SUPPORT_TOL_M)
+            fits[i, j] = over.mean() >= 0.5 and box.bottom < rim
+            rests[i, j] = np.isfinite(gaps).any() and (
+                box.bottom - other.bottom <= SUPPORT_TOL_M or box.bottom >= rim
+                or any(abs(box.bottom - s.height_m) <= SUPPORT_TOL_M and s.height_m < rim
+                       and s.contains(box.centre) for s in surfaces))
+    lies = fits & rests
+    # not every object rests on itself: a misplaced image can put its foot outside its own box
+    while (more := fits & (rests | rests @ lies)).sum() > lies.sum():
+        lies = more
+    out: dict[int, int] = {}
+
+    def outermost(j: int) -> int:
+        while j in out:
+            j = out[j]
+        return j
+
+    for i in range(len(found)):  # from the highest down; never in itself, nor round in a circle
+        holders = [j for j in np.flatnonzero(lies[i]).tolist() if outermost(j) != i]
+        if holders:
+            out[i] = min(holders, key=lambda j: float(np.prod(found[j][1].size)))
+    return {found[i][0].id: found[j][0] for i, j in out.items()}
 
 
 def mean_rgb(o: MapObject) -> list[float]:
@@ -1675,10 +1573,8 @@ def sigma_centre(o: MapObject) -> float:
     """One sigma of the centre: each sighting's pose sigma and depth noise, over their number;
     while a box axis is seen only in part (each sighting sees another part of it), or where the
     centres seen from one place (within ``MATCH_CENTRE_M``) spread more than that noise (depths
-    that disagree), also that spread over their number. A masked view
-    (``MapObject.masked``, map.md §5 "Ignored pixels") is no view of it and counts in neither; an
-    object whose every sighting is masked keeps them all (no view would claim a sigma of 0)."""
-    s = [x for x in o.sightings if x.kid not in o.masked] or o.sightings
+    that disagree), also that spread over their number."""
+    s = o.views()
     if not s:
         return 0.0
     noise = float(np.sqrt(np.mean([x.sigma_pos_m ** 2 + (x.depth_rel * x.distance) ** 2
@@ -1777,21 +1673,23 @@ def regrid(dets: list[Detection], shape: tuple[int, int]) -> list[Detection]:
         m = _on_grid(d.mask.astype(np.uint8), shape, cv2.INTER_NEAREST) > 0
         sx, sy = shape[1] / d.mask.shape[1], shape[0] / d.mask.shape[0]
         b = d.box
-        out.append(Detection(d.label, d.score, d.source, m,
-                             (b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy)))
+        out.append(replace(d, mask=m, box=(b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy)))
     return out
 
 
 def fuse_objects(fm: FusedMap, frames: list[tuple[Keyframe, Path, Future[list[Detection]]]],
-                 closer: Closer, asked: Sequence[str] = ()) -> ObjectMap:
+                 closer: Closer, asked: Sequence[str] = (),
+                 client_labels: dict[int, str] | None = None) -> ObjectMap:
     """The objects of the new keyframes (``frames``: each with its image and its detections),
     fused into the map's in the order of addition: struck objects carved from the cloud, then the
     surfaces, the relations and each object's votes over the keyframes that see it. ``closer``
     looks closer at a keyframe looking down at its support (``segmentation.api.raised_regions``;
-    the backend's ``look_closer``); ``asked``: the client's labels."""
+    the backend's ``look_closer``); ``asked``: the map's vocabulary; ``client_labels``:
+    ``ObjectMap.hear``'s."""
     from oh_my_slam.mapping.fused_map import fusion_range_m
 
     om = ObjectMap.load(fm.root)
+    om.hear(client_labels or {})
     views = []
     for kf, path, found in frames:
         if fm.stop():  # cancelled: nothing of it is committed
@@ -1808,9 +1706,8 @@ def fuse_objects(fm: FusedMap, frames: list[tuple[Keyframe, Path, Future[list[De
                           MAP_DEPTH_REL, fusion_range_m(kf.depth)))
     # the map's one floor estimate (map.md §5): the objects' and the grid's
     floor, floor_sigma = fm.floor()
-    cameras = [(k.id, k.T, k.K, fm.ignore_of(k)) for k in fm.keyframes if k.contributes()]
-    struck = om.update(views, floor, floor_sigma, cameras=cameras,
-                       scale_sigma_rel=fm.scale_sigma_rel, asked=asked,
+    cameras = [(k.id, k.T, k.K, fm.ignore_of(k)) for k in fm.keyframes if not k.withheld]
+    struck = om.update(views, floor, floor_sigma, cameras=cameras, asked=asked,
                        order={k.id: k.order for k in fm.keyframes}, recall=fm.witness, stop=fm.stop)
     if fm.stop():
         return om

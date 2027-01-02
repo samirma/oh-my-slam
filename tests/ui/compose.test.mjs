@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { UPLOAD_CAP_BYTES, UpdateRun, activeJobs, adviceKeys, checkSummary, chooseCameras, frameNames, jobOutcome, multipart, nameProblem, parseHeight, parseLabels,
+import { UPLOAD_CAP_BYTES, UpdateRun, activeJobs, adviceKeys, checkSummary, chooseCameras, frameNames, jobOutcome, multipart, nameProblem, parseLabels,
   fitsOne, runLine, say, splitParts, updateRequest, writeOff } from '../../src/oh_my_slam/service/ui/js/compose.mjs';
 import { send } from '../../src/oh_my_slam/service/ui/js/api.mjs';
 import { isWrite, writes } from '../../src/oh_my_slam/service/ui/js/paths.mjs';
@@ -35,21 +35,18 @@ test('frame names are the files\', made unique', () => {
   assert.deepEqual(frameNames(['a.jpg', 'a.jpg', 'b']), ['a.jpg', 'a (2).jpg', 'b']);
 });
 
-test('labels and the camera height as typed', () => {
+test('labels as typed', () => {
   assert.deepEqual(parseLabels('mug, fire extinguisher\n mug\n'), { labels: ['mug', 'fire extinguisher'], problem: null });
   assert.equal(parseLabels('x'.repeat(65)).problem, 'labels_invalid');
   assert.equal(parseLabels(Array.from({ length: 65 }, (_, i) => `l${i}`).join(',')).problem, 'labels_invalid');
-  assert.deepEqual(parseHeight('', ''), { height: null, sigma: null, problem: null });
-  assert.deepEqual(parseHeight('0,45', '0.01'), { height: 0.45, sigma: 0.01, problem: null });
-  for (const [a, b] of [['0', ''], ['x', ''], ['1', '-1'], ['', '0.1'], ['1', 'x']]) assert.equal(parseHeight(a, b).problem, 'height_invalid', `${a}|${b}`);
 });
 
-test('the request: frames in order, cameras used only, the height on each frame', async () => {
+test('the request: frames in order, cameras used only', async () => {
   const cam = { fx: 1, fy: 1, cx: 1, cy: 1, width: 2, height: 2 };
-  const doc = updateRequest([{ name: 'a', cameraId: 'c1' }, { name: 'b', cameraId: 'old' }], { cameras: { c1: cam, c2: cam }, labels: ['mug'], height: 1.2, sigma: 0.05 });
+  const doc = updateRequest([{ name: 'a', cameraId: 'c1' }, { name: 'b', cameraId: 'old' }], { cameras: { c1: cam, c2: cam }, labels: ['mug'] });
   assert.deepEqual(doc, { cameras: { c1: cam },
-    frames: [{ name: 'a', image: 'image0', camera_id: 'c1', height_above_floor_m: 1.2, height_sigma_m: 0.05 },
-      { name: 'b', image: 'image1', camera_id: 'old', height_above_floor_m: 1.2, height_sigma_m: 0.05 }], labels: ['mug'] });
+    frames: [{ name: 'a', image: 'image0', camera_id: 'c1' },
+      { name: 'b', image: 'image1', camera_id: 'old' }], labels: ['mug'] });
   assert.deepEqual(updateRequest([{ name: 'a', cameraId: 'old' }]), { frames: [{ name: 'a', image: 'image0', camera_id: 'old' }] });
   const body = multipart(doc, [new Blob(['x']), new Blob(['yy'])]);
   assert.deepEqual([...body.keys()], ['request', 'image0', 'image1']);
@@ -174,6 +171,15 @@ test('what to try comes from the reasons, the most general first', () => {
     const [key] = adviceKeys([input(r)]);
     assert.ok(texts.advice[key], r);
   }
+});
+
+test('what to try comes from the failed checks too', () => {
+  const refused = (failed_checks) => ({ accepted: false, failed_checks });
+  const ended = (quality) => jobOutcome(job('j', 'rejected', { quality, inputs: [{ name: 'a', status: 'rejected', reason: 'blur' }] }), []).advice;
+  assert.deepEqual(ended(refused(['hard_limit'])), ['blur']);
+  assert.deepEqual(ended(refused(['max_displacement_m', 'max_rejected_share'])), ['blur', 'limits']);
+  assert.ok(texts.advice.limits);
+  assert.deepEqual(checkSummary(texts, { quality: refused(['max_displacement_m']), frames: [] }, { isNew: true }).advice, ['limits']);
 });
 
 test('a job that made no map says so; one of a map that exists does not', () => {

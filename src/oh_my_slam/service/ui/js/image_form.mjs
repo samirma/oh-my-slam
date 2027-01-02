@@ -1,12 +1,12 @@
 // What the update form (ui.md §12) and the form that locates an image (§13) share: a dialog whose
-// content outlives it, with images, their names, their orientation, one camera a size and a
-// camera height. What it computes is in images.mjs and compose.mjs.
+// content outlives it, with images, their names, their orientation and one camera a size. What
+// it computes is in images.mjs and compose.mjs.
 
 import * as fmt from './format.mjs';
-import { button, h, keptDetails } from './dom.mjs';
+import { button, h } from './dom.mjs';
 import { Modal, jobList, redraw } from './dialogs.mjs';
 import { cameraGroups, focalFrom35, fovFromFocal, imageInfo, knownCameras, proposeCamera, sizeSent } from './images.mjs';
-import { activeJobs, chooseCameras, frameNames, parseHeight, say } from './compose.mjs';
+import { activeJobs, chooseCameras, frameNames, say } from './compose.mjs';
 import { words } from './fields.mjs';
 
 const HEAD_BYTES = 256 * 1024; // enough for the headers of nearly every image
@@ -29,7 +29,7 @@ export class ImageForm {
     this.refused = []; // files that could not be added, with why
     this.upright = true;
     this.choices = new Map(); // camera group key -> choice (images.mjs proposeCamera)
-    this.text = { height: '', sigma: '' };
+    this.text = {}; // what is typed in the fields, by key
     this.edited();
   }
 
@@ -91,7 +91,7 @@ export class ImageForm {
   }
 
   // The images as they would be sent, and what keeps them from being sent: {frames, items, groups,
-  // cameras, height, sigma, problems (texts), ...}.
+  // cameras, problems (texts), ...}.
   gather() {
     const problems = [];
     const given = frameNames(this.items.map((i) => i.file.name));
@@ -108,15 +108,13 @@ export class ImageForm {
       if (!c || !c.chosen || gone(c)) this.choices.set(g.key, proposeCamera(g, known));
     }
     const chosen = chooseCameras(groups, this.choices);
-    const height = parseHeight(this.text.height, this.text.sigma);
     if (!this.items.length) problems.push(this.t('images_missing'));
     if (names.includes('')) problems.push(this.t('image_name_missing'));
     else if (new Set(names).size < names.length) problems.push(this.t('image_name_repeated'));
     for (const [key, why] of chosen.problems) problems.push(`${key.split('|')[0]}: ${this.t(why)}`);
-    if (height.problem) problems.push(this.t(height.problem));
     const idOf = new Map(groups.flatMap((g) => g.members.map((k) => [k, chosen.ids.get(g.key)])));
-    return { problems, given, names, turned, groups, height: height.height, sigma: height.sigma,
-      cameras: chosen.cameras, known, frames: names.map((name, k) => ({ name, cameraId: idOf.get(k) })) };
+    return { problems, given, names, turned, groups, cameras: chosen.cameras, known,
+      frames: names.map((name, k) => ({ name, cameraId: idOf.get(k) })) };
   }
 
   // The cameras the map holds.
@@ -190,11 +188,6 @@ export class ImageForm {
 
   imagePicker(props = {}) {
     return h('input', { type: 'file', accept: 'image/jpeg,image/png', 'data-key': 'form-images', ...props, onchange: async (e) => { await this.add([...e.target.files]); e.target.value = ''; } });
-  }
-
-  heightPart(title, help) {
-    return keptDetails('form-height-part', false, {}, title, h('p', { class: 'muted' }, help),
-      h('label', {}, this.t('height_label'), ' ', this.field('height', { inputmode: 'decimal' })), ' ', h('label', {}, this.t('sigma_label'), ' ', this.field('sigma', { inputmode: 'decimal' })));
   }
 
   // The files refused, and the turning of photos stored on their side.

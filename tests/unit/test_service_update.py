@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
-from oh_my_slam.mapping import register
+from oh_my_slam.mapping import adjust, register
 from oh_my_slam.service import schema, update
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
@@ -28,8 +28,7 @@ from oh_my_slam.service.update import Updater
 from tests.fakes.service import FakeBackend, FakeInference, multipart, plain, state
 from tests.synth.room import Room, base_pose, jpeg, render
 
-CAM = {"fx": 270.0, "fy": 270.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480,
-       "height_above_floor_m": 0.5, "height_sigma_m": 0.01}
+CAM = {"fx": 270.0, "fy": 270.0, "cx": 320.0, "cy": 240.0, "width": 640, "height": 480}
 _SHOTS: dict[tuple[float, ...], tuple[bytes, np.ndarray, np.ndarray]] = {}
 
 
@@ -121,9 +120,7 @@ def test_update_dry_run_locate_and_reads(robot: Robot) -> None:
     assert statuses(job["inputs"]) == [("registered", None)] * 5 == statuses(
         dry["frames"], "predicted_status", "predicted_reason")
     assert dry["quality"] == job["quality"] and job["quality"]["gauge_shift"] is None
-    assert job["quality"]["scale_check"]["frames"] == 5
-    assert (job["scale_source"], job["scale_sigma_rel"]) \
-        == (dry["scale_source"], dry["scale_sigma_rel"]) == ("camera_height", 0.03606)
+    assert job["scale_sigma_rel"] == dry["scale_sigma_rel"] == 0.65
 
     # a later update: one image is lost, one the map has under another name, one by its name
     new = robot.turn(2, 5)
@@ -142,15 +139,15 @@ def test_update_dry_run_locate_and_reads(robot: Robot) -> None:
     origin = _SHOTS[0.0, 0.0, 0.0][1]
     for name, i in zip(new, (5, 6), strict=True):
         T = np.array(job["inputs"][i - 5]["T_map_cam"])
-        truth = _SHOTS[15.0 * i, 0.1 * i, 0.0][1][:3, 3] - origin[:3, 3] + [0, 0, 0.5]
+        truth = _SHOTS[15.0 * i, 0.1 * i, 0.0][1][:3, 3] - origin[:3, 3]
         assert np.linalg.norm(T[:3, 3] - truth) < 0.03, name
 
     robot.shoot("q", 20.0, 0.2, 0.1)
     got = robot.post("locate", ["q", "f6"], "Locate")["frames"]
-    assert [f["status"] for f in got] == ["located"] * 2 and got[0]["height_consistent"]
+    assert [f["status"] for f in got] == ["located"] * 2
 
     summary = robot.get("/api/maps/m", "MapSummary")
-    assert summary["frames"] == 7 and abs(summary["floor_z_m"]) < 0.02
+    assert summary["frames"] == 7 and abs(summary["floor_z_m"] + 0.5) < 0.02
     lo, hi = summary["bounds_m"]["min"], summary["bounds_m"]["max"]
     assert 5.0 < hi[0] - lo[0] < 6.3 and 4.0 < hi[1] - lo[1] < 5.3
     robot.get("/api/maps/m/grid", "Grid")
@@ -179,6 +176,7 @@ def test_what_ties_to_nothing_or_cannot_be_used(robot: Robot) -> None:
     assert job["inputs"][0]["T_map_cam"] is not None and job["updated_at"] is None
     job = robot.update(["lost"])
     assert job["state"] == "rejected" and job["quality"]["failed_checks"] == ["hard_limit"]
+    assert job["scale_sigma_rel"] == 0.65  # the map's
     assert robot.get("/api/maps/m", "MapSummary")["updated_at"] == before
 
 
@@ -221,22 +219,33 @@ def test_what_is_ignored_near_a_plain_image_does_not_make_it_too_close(robot: Ro
                          frames=[*rows[:2], {**rows[2], **mask}], cameras={"cam": CAM})
         assert statuses(got["frames"], "predicted_status", "predicted_reason")[2] \
             == ("rejected", reason)
+        assert [f["plain"] for f in got["frames"]] == [False, False, reason == "plain"]
+        assert [f["too_close"] for f in got["frames"]] == [False, False, reason == "too_close"]
+        assert ["min_distance_m" in f or "scene_distance_m" in f for f in got["frames"]] \
+            == [False, False, reason == "too_close"]
 
 
-def test_a_height_that_contradicts_the_map_withholds_the_frame(robot: Robot) -> None:
-    robot.update(robot.turn(3), cameras={"cam": CAM})
-    points = robot.get("/api/maps/m", "MapSummary")["bounds_m"]
-    robot.shoot("high", 20.0, 0.2, 0.1)
-    frames = [{"name": "high", "image": "high", "camera_id": "cam",
-               "height_above_floor_m": 1.0, "height_sigma_m": 0.01}]
-    data, kind = multipart({"frames": frames}, {"high": robot.images["high"]})
-    r = robot.http.post("/api/maps/m/updates", content=data, headers={"content-type": kind})
-    job = robot.ended(r.json())
-    assert job["state"] == "committed" and job["quality"]["height_inconsistent"] == ["high"]
-    assert job["inputs"][0]["detail"] == "floor_not_judged"
-    assert job["quality"]["scale_check"]["median_ratio"] == pytest.approx(2.0, rel=0.03)
-    got = robot.get("/api/maps/m", "MapSummary")
-    assert got["frames"] == 4 and got["bounds_m"] == points
+@pytest.mark.parametrize("path", ["updates", "updates?dry_run=1", "locate"])
+def test_a_height_is_an_unknown_field(robot: Robot, path: str) -> None:
+    names = robot.turn(1)
+    robot.update(names, cameras={"cam": CAM})
+    sent: dict[str, Any] = {
+        "height_above_floor_m": {"cameras": {"new": {**CAM, "height_above_floor_m": 0.5}}},
+        "height_sigma_m": {"frames": [{"name": "a", "image": "f0", "camera_id": "cam",
+                                       "height_sigma_m": 0.01}]}}
+    if path != "locate":  # which has no ``accept_if``
+        sent["scale_from_heights"] = {"accept_if": {"scale_from_heights": True}}
+    for field, req in sent.items():
+        doc = robot.post(path, names, "ErrorBody", 400, **req)
+        assert doc["error"]["code"] == "invalid_request" and field in doc["error"]["message"]
+
+
+def test_a_job_that_places_nothing_on_a_new_map_has_no_scale(robot: Robot) -> None:
+    """api.md §4 ``scale_sigma_rel``: null while no input has a pose."""
+    robot.images["wall"] = plain(640, 480)
+    job = robot.update(["wall"], cameras={"cam": CAM})
+    assert job["quality"]["failed_checks"] == ["hard_limit"]
+    assert job["scale_sigma_rel"] is None
 
 
 def test_a_cancel_ends_a_job_while_the_model_works(robot: Robot, monkeypatch: pytest.MonkeyPatch
@@ -255,6 +264,7 @@ def test_a_cancel_ends_a_job_while_the_model_works(robot: Robot, monkeypatch: py
     robot.http.delete(f"/api/jobs/{job['job_id']}")
     job = robot.ended(job)
     assert job["state"] == "cancelled" and job["inputs"] is None and job["quality"] is None
+    assert job["scale_sigma_rel"] is None
     assert robot.http.get("/api/maps/m").status_code == 404
 
 
@@ -299,6 +309,58 @@ def test_a_cancel_while_the_answer_is_judged_says_nothing_of_the_images(
     assert job["state"] == "cancelled" and job["inputs"] is None and job["quality"] is None
 
 
+def test_cameras_that_the_model_puts_wrongly_come_to_where_they_were(robot: Robot) -> None:
+    """map.md §1, one scale, and §2: with the robot's arm in every picture, which the mask ignores,
+    in a first update, the next one and a locate; surer than the model is by itself."""
+    arm = np.zeros((480, 640), bool)
+    arm[330:, 180:460] = True
+    names, truth = [f"f{i}" for i in range(6)], {}
+    for i, n in enumerate(names):
+        robot.shoot(n, 6.0 * i, 0.15 * i, 0.1 * (i % 2))
+        image, T, z = _SHOTS[6.0 * i, 0.15 * i, 0.1 * (i % 2)]
+        rgb = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
+        assert rgb is not None
+        rgb[arm] = np.random.default_rng(1).integers(0, 255, (int(arm.sum()), 3), np.uint8)
+        truth[n], far = T[:3, 3], T.copy()
+        far[:3, 3] = truth["f0"] + (1.1 + 0.1 * (i % 2)) * (T[:3, 3] - truth["f0"])
+        robot.images[n] = robot.backend.add(cv2.imencode(".png", rgb)[1].tobytes(), far)
+        robot.backend.mono_depth[hashlib.sha256(robot.images[n]).hexdigest()] = z
+    cam = {"cam": {**CAM, "ignore_mask": "arm"}}
+    rows = robot.update(names[:4], cameras=cam, files={"arm": png(arm)})["inputs"]
+    later = robot.update(names[4:5])["inputs"]
+    found = robot.post("locate", names[5:], "Locate")["frames"]
+    got = np.array([row["T_map_cam"] for row in [*rows, *later, *found]])[:, :3, 3]
+    want = np.array([truth[n] - truth["f0"] for n in names])
+    size = np.linalg.norm(got[5]) / np.linalg.norm(want[5])
+    assert np.linalg.norm(got - size * want, axis=1).max() < 0.01
+    for row in [*rows, *later, *found]:
+        assert row["sigma_pos_m"] < 0.02 and row["sigma_rot_deg"] < 0.5
+    assert robot.get("/api/maps/m", "MapSummary")["frames"] == 5
+
+
+def test_a_cancel_ends_a_job_while_its_cameras_are_adjusted(robot: Robot,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    robot.update(robot.turn(3), cameras={"cam": CAM})
+    monkeypatch.setattr(adjust, "THREADS", 1)
+    asked, go, real = threading.Event(), threading.Event(), adjust._flow
+    pairs = []
+
+    def flow(*a: Any) -> Any:
+        pairs.append(a)
+        asked.set()
+        assert go.wait(20)
+        return real(*a)
+
+    monkeypatch.setattr(adjust, "_flow", flow)
+    job = robot.post("updates", robot.turn(2, 3), "Job", 202)
+    assert asked.wait(20)
+    robot.http.delete(f"/api/jobs/{job['job_id']}")
+    go.set()
+    job = robot.ended(job)
+    assert job["state"] == "cancelled" and job["inputs"] is None and len(pairs) == 1
+    assert robot.get("/api/maps/m", "MapSummary")["frames"] == 3
+
+
 def test_an_image_that_shares_nothing_has_no_place_though_the_model_gives_one(robot: Robot
                                                                               ) -> None:
     """map.md §1: in an update, its dry run and a locate, by itself or beside a good one."""
@@ -316,32 +378,25 @@ def test_an_image_that_shares_nothing_has_no_place_though_the_model_gives_one(ro
     assert statuses(robot.update(["n", *good])["inputs"]) == want
 
 
-@pytest.mark.parametrize("known", [True, False])
-def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.MonkeyPatch,
-                                            known: bool) -> None:
-    """api.md §4: within a second; map.md §4: with its quality only once all of it is known."""
+def test_a_cancel_ends_a_job_while_it_fuses(robot: Robot, monkeypatch: pytest.MonkeyPatch
+                                            ) -> None:
+    """api.md §4: within a second, with what the registration found."""
     fusing, go = threading.Event(), threading.Event()
-    heights = update.height_ratios
 
     def fuse_objects(*a: Any, **k: Any) -> None:
         fusing.set()
         assert go.wait(20)
 
     monkeypatch.setattr(update, "fuse_objects", fuse_objects)
-    monkeypatch.setattr(update, "height_ratios",
-                        lambda *a: heights(*a) if known else go.wait(20) and [])
     job = robot.post("updates", robot.turn(3), "Job", 202, cameras={"cam": CAM})
     assert fusing.wait(20)
-    time.sleep(1.0)  # the heights
     robot.http.delete(f"/api/jobs/{job['job_id']}")
     t = time.monotonic()
     job = robot.ended(job)
     assert time.monotonic() - t < 1.0 and job["state"] == "cancelled"
     go.set()
-    if known:
-        assert job["quality"]["scale_check"]["frames"] == 3 and len(job["inputs"]) == 3
-    else:
-        assert job["quality"] is None and len(job["inputs"]) == 3
+    assert job["quality"]["rejected_share"] == 0.0 and len(job["inputs"]) == 3
+    assert job["scale_sigma_rel"] == 0.65
     assert robot.http.get("/api/maps/m").status_code == 404
 
 
@@ -359,28 +414,6 @@ def test_a_job_shows_its_end_once_it_is_complete(robot: Robot, monkeypatch: pyte
     monkeypatch.setattr(robot.store, "commit", committed)
     assert robot.update(robot.turn(3), cameras={"cam": CAM})["state"] == "committed"
     assert seen == ["registering"]
-
-
-def test_a_cancel_ends_a_job_whose_heights_failed(robot: Robot, monkeypatch: pytest.MonkeyPatch
-                                                   ) -> None:
-    fusing, go, asked = threading.Event(), threading.Event(), threading.Event()
-
-    def fuse_objects(*a: Any, **k: Any) -> None:
-        fusing.set()
-        assert go.wait(20)
-
-    def fail(*a: Any) -> None:
-        asked.set()
-        raise RuntimeError("no answer")
-
-    monkeypatch.setattr(update, "fuse_objects", fuse_objects)
-    monkeypatch.setattr(update, "height_ratios", fail)
-    job = robot.post("updates", robot.turn(3), "Job", 202, cameras={"cam": CAM})
-    assert fusing.wait(20) and asked.wait(20)
-    robot.http.delete(f"/api/jobs/{job['job_id']}")
-    job = robot.ended(job)
-    go.set()
-    assert job["state"] == "cancelled" and job["error"] is None
 
 
 def test_an_image_with_few_features_is_placed_by_what_it_matches(

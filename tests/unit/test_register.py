@@ -1,5 +1,5 @@
 """``mapping.register`` on a multi-view model that knows the true poses: which images an update
-and a locate place, why the others are not, and what a camera height does (map.md §1, §2,
+and a locate place, why the others are not, and the frame and size of a new map (map.md §1, §2,
 api.md §4, §6)."""
 
 from __future__ import annotations
@@ -20,8 +20,7 @@ from oh_my_slam.mapping import register as reg
 from oh_my_slam.mapping.fused_map import FusedMap
 from oh_my_slam.mapping.matching import features, verified
 from oh_my_slam.reconstruction.multiview import Answer
-from tests.fakes.service import pose
-from tests.synth.room import Room, base_pose, render
+from tests.synth.room import Room, base_pose, look, render
 
 K = Intrinsics(135.0, 135.0, 160.0, 120.0, 320, 240, "given")
 UNIT = 0.4
@@ -31,7 +30,8 @@ ROOM = Room()
 class Model:
     """Answers from the truth: ``poses`` (by file) and the room's own depth. ``loose``: files whose
     two passes disagree; ``unsure``: by how many degrees they do for a file; ``blind``: files the
-    monocular model sees no depth in; ``seen``: another pose the model takes a file to be at."""
+    monocular model sees no depth in; ``seen``: another pose the model takes a file to be at;
+    ``lens``: the focal length it finds, over the true one."""
 
     def __init__(self) -> None:
         self.poses: dict[Path, NDArray[np.float64]] = {}
@@ -42,6 +42,7 @@ class Model:
         self.seen: dict[Path, NDArray[np.float64]] = {}
         self.calls: list[list[Path]] = []
         self.metres = 1.0  # the monocular model's error
+        self.lens = 1.0
 
     def stop(self) -> bool:
         return False
@@ -55,7 +56,7 @@ class Model:
             before = T.copy()
             moved = 0.1 * (i + 1) if p in self.loose else np.radians(self.unsure.get(p, 0.0))
             before[:3, :3] = before[:3, :3] @ cv2.Rodrigues(np.array([0.0, moved, 0.0]))[0]
-            out.append(Answer(before, T, K.fx / 2, self.depth[p] / UNIT))
+            out.append(Answer(before, T, K.fx / 2 * self.lens, self.depth[p] / UNIT))
         return out
 
     def single(self, photo: reg.Photo, up: bool = False) -> reg.Single:
@@ -69,26 +70,22 @@ def model() -> Model:
     return Model()
 
 
-def photo(m: Model, tmp: Path, name: str, T: NDArray[np.float64], height: float | None = None,
-          sigma: float | None = None, scale: float = 1.0,
+def photo(m: Model, tmp: Path, name: str, T: NDArray[np.float64], scale: float = 1.0,
           ignore: NDArray[np.bool_] | None = None) -> reg.Photo:
     rgb, z = render(ROOM, T, K, supersample=1)
     path = tmp / f"{name}.jpg"
     m.poses[path], m.depth[path] = T, z[::2, ::2].astype(np.float32) * scale
-    return reg.Photo(name, "cam", path, rgb, K, features(rgb, ignore), ignore, height,
-                     sigma)
+    return reg.Photo(name, "cam", path, rgb, K, features(rgb, ignore), ignore)
 
 
-def turn(m: Model, tmp: Path, n: int, start: int = 0, prefix: str = "a", **k: float
-         ) -> list[reg.Photo]:
-    return [photo(m, tmp, f"{prefix}{i}", base_pose(12.0 * i, 0.1 * i, 0.0, height=0.5), **k)
+def turn(m: Model, tmp: Path, n: int, start: int = 0, prefix: str = "a") -> list[reg.Photo]:
+    return [photo(m, tmp, f"{prefix}{i}", base_pose(12.0 * i, 0.1 * i, 0.0, height=0.5))
             for i in range(start, start + n)]
 
 
 def add(fm: FusedMap, got: reg.Registration) -> None:
     """The commit of an update, without its files."""
-    fm.scale_source, fm.scale_sigma_rel = got.scale_source, got.scale_sigma_rel
-    fm.on_floor = got.on_floor
+    fm.scale_sigma_rel = got.scale_sigma_rel
     for p in got.placed.values():
         if p.keyframe is not None:
             fm.add(p.keyframe)
@@ -96,94 +93,48 @@ def add(fm: FusedMap, got: reg.Registration) -> None:
 
 
 def off(got: reg.Registration, name: str, m: Model, tmp: Path, first: str = "a0") -> float:
-    """How far (m) an image is from its true place in the frame of the first image's floor
-    point."""
+    """How far (m) an image is from its true place in the frame of the first image's centre."""
     k = got.placed[name].keyframe
     assert k is not None
-    origin = np.linalg.inv(base_pose(0.0, *m.poses[tmp / f"{first}.jpg"][:2, 3], height=0.5))
-    level = base_pose(0.0, 0.0, 0.0, height=0.5)
-    T = level @ origin @ m.poses[tmp / f"{name}.jpg"]
-    return float(np.linalg.norm(k.T[:3, 3] - T[:3, 3]))
+    moved = m.poses[tmp / f"{name}.jpg"][:3, 3] - m.poses[tmp / f"{first}.jpg"][:3, 3]
+    return float(np.linalg.norm(k.T[:3, 3] - moved))
 
 
-def test_a_first_update_with_heights(model: Model, tmp_path: Path) -> None:
-    photos = turn(model, tmp_path, 5, height=0.5, sigma=0.01)
-    lost = photo(model, tmp_path, "a5", base_pose(60, 0.5, 0, height=0.5), 0.5, 0.01)
+def test_a_first_update(model: Model, tmp_path: Path) -> None:
+    """map.md §1: the first image by name is where the frame begins, at its height too; the size is
+    the monocular model's."""
+    photos = turn(model, tmp_path, 5)
+    lost = photo(model, tmp_path, "a5", base_pose(60, 0.5, 0, height=0.5))
     model.loose.add(lost.path)
-    model.metres = 0.8
     got = reg.register(FusedMap(tmp_path), [lost, *reversed(photos)], model)
-    assert got.scale_source == "camera_height" and got.on_floor
-    assert got.scale_sigma_rel == pytest.approx(np.hypot(0.03, 0.02), abs=1e-4)
-    assert got.placed["a5"].reason == "no_overlap"
+    assert got.scale_sigma_rel == 0.65 and got.placed["a5"].reason == "no_overlap"
+    first = got.placed["a0"].keyframe
+    assert first is not None and np.allclose(first.T[:3, 3], 0.0)
     assert max(off(got, p.name, model, tmp_path) for p in photos) < 0.02
-    assert np.allclose(got.placed["a0"].keyframe.T[:2, 3], 0.0)  # type: ignore[union-attr]
-    # the sent heights over those of the monocular model
-    ratios = reg.height_ratios(got, model)
-    assert len(ratios) == 5 and np.median(ratios) == pytest.approx(1.25, rel=0.02)
-
-
-def test_a_first_update_without_heights_takes_the_models_metres(model: Model, tmp_path: Path
-                                                                ) -> None:
     model.metres = 0.8
-    got = reg.register(FusedMap(tmp_path), turn(model, tmp_path, 4), model)
-    assert (got.scale_source, got.scale_sigma_rel) == ("monocular", 0.65) and not got.on_floor
-    a, b = (got.placed[n].keyframe for n in ("a0", "a3"))
-    assert a is not None and b is not None and np.allclose(a.T[:3, 3], 0.0)
+    b = reg.register(FusedMap(tmp_path), photos, model).placed["a3"].keyframe
+    assert b is not None
     moved = model.poses[tmp_path / "a3.jpg"][:3, 3] - model.poses[tmp_path / "a0.jpg"][:3, 3]
     assert np.linalg.norm(b.T[:3, 3]) == pytest.approx(0.8 * np.linalg.norm(moved), rel=0.02)
 
 
-def test_a_height_sent_without_its_sigma_has_the_default(model: Model, tmp_path: Path) -> None:
-    got = reg.register(FusedMap(tmp_path), turn(model, tmp_path, 3, height=0.5), model)
-    assert got.scale_source == "camera_height"
-    assert got.scale_sigma_rel == pytest.approx(np.hypot(0.03, 0.02 / 0.5), abs=1e-4)
-
-
-@pytest.mark.parametrize(("right", "sent"), [(1, 0.65), (1, 1.0), (0, 1.0)])
-def test_a_wrong_height_is_told_by_the_others(model: Model, tmp_path: Path, right: int, sent: float
-                                              ) -> None:
-    """map.md §1 "Scale": also when the others look up and show no floor. Alone with a wrong
-    height, the image that shows it gives no metres."""
-    photos = [photo(model, tmp_path, f"a{i}", base_pose(12.0 * i, 0.1 * i, 0, height=0.5,
-                                                        pitch_deg=50.0 if i < 4 - right else -10.0),
-                    0.5 if i < 4 else sent, 0.01) for i in range(5)]
-    got = reg.register(FusedMap(tmp_path), photos, model)
-    assert got.scale_source == ("camera_height" if right else "monocular")
-    kfs = [got.placed[p.name].keyframe for p in photos]
-    assert [k.height_wrong for k in kfs if k is not None] == [False] * 4 + [bool(right)]
-    assert kfs[0] is not None and kfs[4] is not None
-    moved = model.poses[photos[4].path][:3, 3] - model.poses[photos[0].path][:3, 3]
-    assert np.linalg.norm(kfs[4].T[:3, 3] - kfs[0].T[:3, 3]) \
-        == pytest.approx(np.linalg.norm(moved), rel=0.03)
-
-
-def test_the_heights_of_every_call_fix_the_metres(model: Model, tmp_path: Path,
-                                                  monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §1 "Scale": those of the images the update registers, whichever call holds them."""
+def test_the_images_of_every_call_fix_the_size(model: Model, tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §1, Scale: here only the images of the second call have a monocular depth."""
     monkeypatch.setattr(reg, "MAX_IMAGES", 12)
     model.metres = 0.8
     photos = [photo(model, tmp_path, f"a{i}", base_pose(8.0 * i, 0.05 * i, 0, height=0.5))
               for i in range(20)]
-    for p in photos[13:]:
-        p.height_m, p.height_sigma_m = 0.5, 0.01
+    model.blind = {p.path for p in photos[:13]}
     got = reg.register(FusedMap(tmp_path), photos, model)
-    assert got.scale_source == "camera_height" and not got.on_floor  # a0 has no height
     ends = [got.placed[n].keyframe for n in ("a0", "a19")]
     moved = model.poses[photos[19].path][:3, 3] - model.poses[photos[0].path][:3, 3]
     assert ends[0] is not None and ends[1] is not None and np.allclose(ends[0].T[:3, 3], 0)
-    assert np.linalg.norm(ends[1].T[:3, 3]) == pytest.approx(np.linalg.norm(moved), rel=0.03)
+    assert np.linalg.norm(ends[1].T[:3, 3]) == pytest.approx(0.8 * np.linalg.norm(moved), rel=0.03)
     # the depth and the sigma of the first call come into the same metres
     truth, depth = model.depth[photos[0].path], ends[0].depth
-    assert depth is not None and np.median(depth / truth) == pytest.approx(1.0, rel=0.03)
-    scene = np.median([np.median(model.depth[p.path]) for p in photos])
-    assert ends[0].sigma_pos_m == pytest.approx(at.SIGMA_SHIFT * scene, rel=0.15)
-
-
-def test_the_height_of_a_rejected_image_gives_no_metres(model: Model, tmp_path: Path) -> None:
-    photos = turn(model, tmp_path, 3)
-    again = photo(model, tmp_path, "b", model.poses[photos[1].path], 0.5, 0.01)
-    got = reg.register(FusedMap(tmp_path), [*photos, again], model)
-    assert got.placed["b"].reason == "duplicate" and got.scale_source == "monocular"
+    assert depth is not None and np.median(depth / truth) == pytest.approx(0.8, rel=0.03)
+    assert ends[0].sigma_pos_m == pytest.approx(reg.adjust.LEAST * np.median(depth), rel=0.05)
 
 
 def test_the_depth_of_ignored_pixels_changes_nothing(model: Model, tmp_path: Path) -> None:
@@ -214,9 +165,23 @@ def test_the_first_image_by_name_starts_the_map_alone_or_not(model: Model, tmp_p
     assert [got.placed[p.name].reason for p in photos] == [None] + ["no_overlap"] * 3
 
 
+def test_an_image_whose_monocular_depth_is_wrong_does_not_fix_the_size(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    photos = turn(model, tmp_path, 3)
+    single = model.single
+
+    def wrong(p: reg.Photo, up: bool = False) -> reg.Single:
+        got = single(p, up)
+        return replace(got, depth=got.depth * 3) if p is photos[0] else got
+
+    monkeypatch.setattr(model, "single", wrong)
+    got = reg.register(FusedMap(tmp_path), photos, model)
+    assert max(off(got, p.name, model, tmp_path) for p in photos) < 0.02
+
+
 def test_an_image_without_monocular_depth_gives_no_metres(model: Model, tmp_path: Path) -> None:
     model.metres = 0.8
-    photos = turn(model, tmp_path, 3)
+    photos = line(model, tmp_path, 3)
     model.blind = {photos[1].path}
     got = reg.register(FusedMap(tmp_path), photos, model)
     far = got.placed["a2"].keyframe
@@ -226,11 +191,12 @@ def test_an_image_without_monocular_depth_gives_no_metres(model: Model, tmp_path
     model.blind = {p.path for p in photos}  # none at all: the answer's own unit stays
     got = reg.register(FusedMap(tmp_path), photos, model)
     far = got.placed["a2"].keyframe
-    assert far is not None and got.scale_source == "monocular"
+    assert far is not None
     assert np.linalg.norm(far.T[:3, 3]) == pytest.approx(np.linalg.norm(moved) / UNIT, rel=0.02)
 
 
-def test_an_image_too_near_the_scene_gives_way(model: Model, tmp_path: Path) -> None:
+def test_an_image_too_near_the_scene_gives_way(model: Model, tmp_path: Path,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
     near = photo(model, tmp_path, "a", base_pose(0, 0, 0, height=0.5), scale=0.05)
     model.loose.add(near.path)
     got = reg.register(FusedMap(tmp_path), [near, *turn(model, tmp_path, 3)], model)
@@ -238,11 +204,14 @@ def test_an_image_too_near_the_scene_gives_way(model: Model, tmp_path: Path) -> 
     assert all(got.placed[f"a{i}"].reason is None for i in range(3))
     # alone it makes no map
     none = reg.register(FusedMap(tmp_path), [near], model)
-    assert none.placed["a"].reason == "too_close" and none.scale_source == "monocular"
+    assert none.placed["a"].reason == "too_close" and none.scale_sigma_rel == 0.65
     # beside a first image that is not, it alone is left out
     model.loose.clear()
-    beside = photo(model, tmp_path, "b", base_pose(5, 0, 0, height=0.5), scale=0.05)
-    two = reg.register(FusedMap(tmp_path), [*turn(model, tmp_path, 1), beside], model)
+    two_of = [*turn(model, tmp_path, 1),
+              photo(model, tmp_path, "b", look(0.0, (2.95, 0.0, 1.0)))]  # at the wall
+    with monkeypatch.context() as m:
+        tie(m, model, two_of, [(0, 1)])
+        two = reg.register(FusedMap(tmp_path), two_of, model)
     assert two.placed["a0"].reason is None and two.placed["b"].reason == "too_close"
     # held together with others it is confirmed
     model.loose.clear()
@@ -252,34 +221,18 @@ def test_an_image_too_near_the_scene_gives_way(model: Model, tmp_path: Path) -> 
 
 def test_a_later_update(model: Model, tmp_path: Path) -> None:
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     stored = [k.T.copy() for k in fm.keyframes]
-    new = turn(model, tmp_path, 3, 4, height=0.5, sigma=0.01)
+    new = turn(model, tmp_path, 3, 4)
     lost = photo(model, tmp_path, "b", base_pose(180, 0, 0, height=0.5))
-    wrong = photo(model, tmp_path, "c", base_pose(30, 0.2, 0.1, height=0.5), 0.9, 0.01)
-    unsure = photo(model, tmp_path, "d", base_pose(33, 0.1, 0.2, height=0.5), 0.9)
     model.loose.add(lost.path)
-    got = reg.register(fm, [*new, lost, wrong, unsure], model)
-    assert got.scale_source == "camera_height"
+    fm.scale_sigma_rel = 0.04  # the map's own, whatever a new map's would be
+    model.metres = 2.0  # and its size
+    got = reg.register(fm, [*new, lost], model)
+    assert got.scale_sigma_rel == 0.04
     assert max(off(got, p.name, model, tmp_path) for p in new) < 0.03
     assert got.placed["b"].reason == "no_overlap"
-    c, d = got.placed["c"].keyframe, got.placed["d"].keyframe
-    assert c is not None and d is not None
-    assert c.height_wrong and c.floor_unjudged and not c.contributes()
-    assert not d.height_wrong and d.floor_unjudged  # its height came without a sigma
     assert all(np.array_equal(a, k.T) for a, k in zip(stored, fm.keyframes, strict=True))
-
-
-def test_a_height_says_nothing_on_a_map_without_heights(model: Model, tmp_path: Path) -> None:
-    """map.md §1, §2, api.md §6: on a ``monocular`` map it neither withholds content nor judges a
-    locate."""
-    fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
-    wrong = photo(model, tmp_path, "b", base_pose(30, 0.2, 0.1, height=0.5), 0.9, 0.01)
-    k = reg.register(fm, [wrong], model).placed["b"].keyframe
-    assert k is not None and k.contributes()
-    got = reg.locate(fm, wrong, model)
-    assert got is not None and got.height_consistent is None
 
 
 def test_how_far_old_images_disagree_is_kept(model: Model, tmp_path: Path) -> None:
@@ -383,7 +336,7 @@ def test_each_part_of_an_answer_goes_onto_the_map_by_its_own_old_images(
 
 def test_the_newest_old_images_that_agree_give_the_place(model: Model, tmp_path: Path) -> None:
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 5, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 5), model))
     model.poses |= {fm.image_path(k): model.poses[tmp_path / f"{k.name}.jpg"]
                     for k in fm.keyframes}
     for k in fm.keyframes[3:]:
@@ -525,7 +478,8 @@ def test_an_image_like_one_that_is_not_placed_is_no_duplicate(
     """a1 is too near the scene, a2 holds together with it alone, a3 shows what a2 does."""
     photos = turn(model, tmp_path, 3)
     photos.append(photo(model, tmp_path, "a3", model.poses[photos[2].path]))
-    model.depth[photos[1].path] = model.depth[photos[1].path] * 0.01
+    photos[1] = photo(model, tmp_path, "a1", look(0.0, (2.95, 0.0, 1.0)))  # at the wall
+    assert np.median(model.depth[photos[1].path]) < 0.1
     tie(monkeypatch, model, photos, [(0, 1), (1, 2), (2, 3)])
     monkeypatch.setattr(reg, "CONFIRMED_BY", 3)
     got = reg.register(FusedMap(tmp_path), photos, model).placed
@@ -564,10 +518,13 @@ def test_an_image_with_few_features_is_held_by_what_it_matches(
 @pytest.mark.parametrize(("moved_m", "turned_deg", "reason"), [
     (0.01, 1.0, "duplicate"), (0.05, 0.0, None), (0.0, 2.5, None)])
 def test_a_duplicate_stands_in_the_same_place(model: Model, tmp_path: Path, moved_m: float,
-                                              turned_deg: float, reason: str | None) -> None:
-    """api.md §4: the same picture from elsewhere (rooms alike) is none."""
+                                              turned_deg: float, reason: str | None,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.md §4: the same picture from elsewhere (rooms alike) is none. What the pictures
+    themselves say of their places, here that they are one, is not asked."""
+    monkeypatch.setattr(reg.adjust, "adjust", lambda *a: None)
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 3, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 3), model))
     again = photo(model, tmp_path, "b", model.poses[tmp_path / "a1.jpg"])
     T = model.poses[again.path].copy()
     T[:3, 3] += [0.0, moved_m, 0.0]
@@ -614,7 +571,7 @@ def test_images_share_details_where_many_matches_lie_near_the_answer(
 def test_cameras_that_the_answer_puts_too_near_each_other(model: Model, tmp_path: Path) -> None:
     """The model's camera positions have 0.6 of the size of its depths, in a first update and in
     the next one."""
-    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.55 * i, height=0.5), 0.5, 0.01)
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.55 * i, height=0.5))
               for i in range(5)]
     for p in photos:
         model.seen[p.path] = model.poses[p.path].copy()
@@ -627,11 +584,236 @@ def test_cameras_that_the_answer_puts_too_near_each_other(model: Model, tmp_path
         assert off(got, p.name, model, tmp_path) < 0.05
 
 
+def test_cameras_that_a_later_answer_puts_too_far_apart(model: Model, tmp_path: Path) -> None:
+    """map.md §1, one scale: the map's cameras say how far apart the new ones are, in an update and
+    in a locate."""
+    where = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5), (0.25, 0.7), (0.7, 0.25)]
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, *xy, height=0.5))
+              for i, xy in enumerate(where)]
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, photos[:4], model))
+    for p in photos:
+        model.seen[p.path] = model.poses[p.path].copy()
+        model.seen[p.path][:3, 3] *= 1.4
+    model.lens = 0.86
+    got = reg.register(fm, photos[4:], model)
+    assert max(off(got, p.name, model, tmp_path) for p in photos[4:]) < 0.03
+    k, found = got.placed["a4"].keyframe, reg.locate(fm, photos[4], model)
+    assert k is not None and found is not None and np.allclose(found.T, k.T, atol=0.02)
+
+
+def wrong_lens(model: Model, photos: list[reg.Photo]) -> None:
+    """The model takes the lens for 0.86 of what it is, and every camera after the first for 1.2
+    times as far from it as it is, and turned by 2 degrees."""
+    model.lens = 0.86
+    first = model.poses[photos[0].path]
+    for p in photos[1:]:
+        T = model.poses[p.path].copy()
+        T[:3, 3] = first[:3, 3] + 1.2 * (T[:3, 3] - first[:3, 3])
+        T[:3, :3] = T[:3, :3] @ cv2.Rodrigues(np.array([0.0, 0.035, 0.0]))[0]
+        model.seen[p.path] = T
+
+
+def line(model: Model, tmp: Path, n: int) -> list[reg.Photo]:
+    return [photo(model, tmp, f"a{i}", base_pose(6.0 * i, 0.15 * i, 0.1 * (i % 2), height=0.5))
+            for i in range(n)]
+
+
+def test_a_wrong_lens_of_the_model_leaves_every_camera_in_one_scale(model: Model, tmp_path: Path
+                                                                     ) -> None:
+    """map.md §1, Scale: in a first update, in the next one and in a locate, which give one place;
+    what the map holds stays as it is."""
+    photos = line(model, tmp_path, 6)
+    fm = FusedMap(tmp_path)
+    wrong_lens(model, photos)
+    add(fm, reg.register(fm, photos[:4], model))
+    far = [model.poses[p.path][:3, 3] - model.poses[photos[0].path][:3, 3] for p in photos]
+    size = np.linalg.norm(fm.keyframes[3].T[:3, 3]) / np.linalg.norm(far[3])
+    assert size == pytest.approx(1.0, abs=0.05)
+    stored = [(k.T.copy(), fm.depth_of(k).copy()) for k in fm.keyframes]
+    got = reg.register(fm, photos[4:], model)
+    for p, d in zip(photos[4:], far[4:], strict=True):
+        k, there = got.placed[p.name].keyframe, reg.locate(fm, p, model)
+        assert k is not None and there is not None
+        assert np.linalg.norm(k.T[:3, 3] - size * d) < 0.012
+        assert np.allclose(there.T[:3, 3], k.T[:3, 3], atol=0.01)
+        assert k.depth is not None
+        assert np.median(k.depth / model.depth[p.path]) == pytest.approx(size, rel=0.015)
+    for k, (T, z) in zip(fm.keyframes, stored, strict=True):
+        assert np.array_equal(k.T, T) and np.array_equal(fm.depth_of(k), z)
+
+
+def test_what_matches_do_not_bear_out_stays_as_the_model_has_it(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also when no two images match at all, in a first update, the next one and a locate."""
+    photos = line(model, tmp_path, 5)
+    wrong_lens(model, photos)
+
+    def places() -> list[np.ndarray]:
+        fm = FusedMap(tmp_path)
+        first = reg.register(fm, photos[:3], model)
+        add(fm, first)
+        there = reg.locate(fm, photos[4], model)
+        assert there is not None
+        later = reg.register(fm, photos[3:], model).placed.values()
+        new = [p.keyframe for p in later if p.keyframe is not None]
+        assert len(fm.keyframes) == 3 and len(new) == 2
+        return [there.T, *(x for k in [*fm.keyframes, *new] for x in (k.T, fm.depth_of(k)))]
+
+    with monkeypatch.context() as m:
+        m.setattr(reg.adjust, "adjust", lambda *a: None)
+        today = places()
+    moved = [np.array_equal(a, b) for a, b in zip(places(), today, strict=True)]
+    assert not all(moved[1:7]) and not any([moved[0], *moved[7:]])
+    for p in photos:  # bare walls
+        p.rgb = np.full_like(p.rgb, 128)
+    assert all(np.array_equal(a, b) for a, b in zip(places(), today, strict=True))
+
+
+def test_a_call_is_moved_whole_or_not_at_all(model: Model, tmp_path: Path,
+                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two halves of the map disagree, and each places one of the new images."""
+    fm = FusedMap(tmp_path)
+    photos = line(model, tmp_path, 6)
+    add(fm, reg.register(fm, photos[:4], model))
+    for k in fm.keyframes[2:]:
+        k.T[2, 3] += 1.0
+    stored = {fm.image_path(k): i for i, k in enumerate(fm.keyframes)} | {
+        p.path: i for i, p in enumerate(photos[4:], 4)}
+    half = {0: 0, 1: 0, 2: 1, 3: 1, 4: 0, 5: 1}
+    monkeypatch.setattr(reg, "_along", lambda fm, held, new, models: list(held))
+    monkeypatch.setattr(reg.at, "ties", lambda views, *limits: np.array(
+        [[a != b and half[stored[a]] == half[stored[b]] for b in model.calls[-1]]
+         for a in model.calls[-1]]))
+    monkeypatch.setattr(reg, "_doubt", lambda *a: None)
+    asked: list[int] = []
+    model.lens = 0.9
+
+    def adjust(works: int) -> Any:
+        def moved(pictures: Any, answer: Any, views: Any, held: int, stop: Any) -> Any:
+            asked.append(held)
+            for p, found in zip(pictures, answer, strict=True):
+                assert p.K.fx == K.fx and np.exp(found.lens_off) == pytest.approx(0.9)
+            out = [replace(v, T=v.T.copy()) for v in views]
+            for v in out[held:]:
+                v.T[0, 3] += 0.5
+            return (out, np.ones((len(out), 2))) if len(asked) <= works else None
+        return moved
+
+    def centres() -> list[np.ndarray]:
+        asked.clear()
+        got = reg.register(fm, photos[4:], model).placed
+        return [k.T[:3, 3] for p in photos[4:] if (k := got[p.name].keyframe) is not None]
+
+    monkeypatch.setattr(reg.adjust, "adjust", adjust(0))
+    today = centres()
+    assert len(today) == 2 and abs(today[0][2] - today[1][2]) > 0.8
+    monkeypatch.setattr(reg.adjust, "adjust", adjust(1))
+    assert np.array_equal(centres(), today) and asked == [2, 2]
+    monkeypatch.setattr(reg.adjust, "adjust", adjust(2))
+    assert np.allclose(np.subtract(centres(), today), [0.5, 0.0, 0.0])
+
+
+def move_by(monkeypatch: pytest.MonkeyPatch, moved: np.ndarray, sigma: float = 1.0) -> None:
+    """Every adjustment moves the new images by ``moved``, to one sigma of ``sigma``."""
+    monkeypatch.setattr(reg.adjust, "adjust", lambda p, answer, views, held, stop: (
+        [*views[:held], *(replace(v, T=moved @ v.T) for v in views[held:])],
+        np.full((len(views), 2), sigma)))
+
+
+def test_an_adjusted_image_is_no_surer_than_the_old_ones_that_place_it(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """api.md §4: "no surer than it"; than half of them, in an update and in a locate."""
+    photos = line(model, tmp_path, 4)
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, photos[:3], model))
+    for k, m, deg in zip(fm.keyframes, (0.4, 0.02, 0.2), (0.02, 0.3, 0.4), strict=True):
+        k.sigma_pos_m, k.sigma_rot_deg = m, deg
+    for sigma, want in ((0.01, (0.2, 0.3)), (0.5, (0.5, 0.5))):
+        move_by(monkeypatch, np.eye(4), sigma)
+        k, found = (reg.register(fm, photos[3:], model).placed["a3"].keyframe,
+                    reg.locate(fm, photos[3], model))
+        assert k is not None and (k.sigma_pos_m, k.sigma_rot_deg) == want
+        assert found is not None and (found.sigma_pos_m, found.sigma_rot_deg) == want
+
+
+def test_only_images_that_hold_together_are_prepared(model: Model, tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    photos = [*line(model, tmp_path, 3), photo(model, tmp_path, "b", base_pose(180, height=0.5))]
+    asked, real = [], reg.adjust.picture
+    monkeypatch.setattr(reg.adjust, "picture", lambda *a: (asked.append(1), real(*a))[1])
+    got = reg.register(FusedMap(tmp_path), photos, model)
+    assert got.placed["b"].keyframe is None and len(asked) == 3
+
+
+def test_a_place_moved_to_the_stated_lens_is_no_second_one(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The map's images disagree a little, within the limits of one place; that the photo then
+    moves by more than these makes no rival of where it was."""
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
+    query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1, height=0.5))
+    about, turned = np.eye(4), np.eye(4)
+    about[:3, 3] = model.poses[query.path][:3, 3]
+    turned[:3, :3] = cv2.Rodrigues(np.array([0.0, 0.0, np.radians(4.0)]))[0]
+    for k in fm.keyframes[2:]:
+        path = fm.image_path(k)
+        model.seen[path] = about @ turned @ np.linalg.inv(about) @ model.poses[path]
+    moved = np.eye(4)
+    move_by(monkeypatch, moved)
+    here = reg.locate(fm, query, model)
+    moved[0, 3] = 0.3
+    there = reg.locate(fm, query, model)
+    assert here is not None and there is not None and here.rivals == there.rivals == []
+    assert np.allclose(there.T[:3, 3] - here.T[:3, 3], [0.3, 0.0, 0.0])
+
+
+def test_the_robot_s_body_does_not_move_the_cameras(model: Model, tmp_path: Path) -> None:
+    """map.md §2: ignored pixels, of new images and of the map's, take no part in the matches."""
+    ignore = np.zeros((240, 320), bool)
+    ignore[170:, 60:260] = True
+    r = np.random.default_rng(3)
+    got = []
+    for dressed in (False, True):
+        photos = line(model, tmp_path, 5)
+        wrong_lens(model, photos)
+        for p in photos:
+            p.ignore = ignore
+            p.feats = features(p.rgb, ignore)
+            if dressed:
+                p.rgb = np.where(ignore[..., None], r.integers(0, 255, p.rgb.shape, np.uint8), p.rgb)
+        fm = FusedMap(tmp_path)
+        add(fm, reg.register(fm, photos[:3], model))
+        later = reg.register(fm, photos[3:], model).placed.values()
+        got.append([k.T for k in [*fm.keyframes, *(p.keyframe for p in later)] if k is not None])
+    assert len(got[0]) == 5 and np.array_equal(*got)
+
+
+def test_the_sigma_of_an_image_grows_with_what_the_map_does_not_say_of_it(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One camera on the map does not say how far the others are from it, and their places are not
+    adjusted."""
+    monkeypatch.setattr(reg.adjust, "adjust", lambda *a: None)
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, y, height=0.5))
+              for i, y in enumerate((0.0, 0.2, 0.7))]
+    fm = FusedMap(tmp_path)
+    add(fm, reg.register(fm, photos[:1], model))
+    model.lens = 0.86
+    got = reg.register(fm, photos[1:], model).placed
+    near, far = (got[n].keyframe for n in ("a1", "a2"))
+    found = reg.locate(fm, photos[2], model)
+    assert near is not None and far is not None and found is not None
+    unsure = at.TRAVEL_PER_LENS * np.log(0.86)
+    assert far.sigma_pos_m ** 2 - near.sigma_pos_m ** 2 \
+        == pytest.approx(unsure ** 2 * (0.7 ** 2 - 0.2 ** 2), rel=0.02)
+    assert found.sigma_pos_m == pytest.approx(far.sigma_pos_m, rel=0.02)
+
+
 def test_two_images_that_lie_wrong_do_not_move_the_right_ones(model: Model, tmp_path: Path) -> None:
     """The answer puts two photos of one place too near the four others, which it puts right."""
-    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.3 * i, height=0.5), 0.5, 0.01)
+    photos = [photo(model, tmp_path, f"a{i}", base_pose(0.0, 0.0, 0.3 * i, height=0.5))
               for i in range(4)]
-    far = [photo(model, tmp_path, f"b{i}", base_pose(0.0, 0.1 * i, 2.0, height=0.5), 0.5, 0.01)
+    far = [photo(model, tmp_path, f"b{i}", base_pose(0.0, 0.1 * i, 2.0, height=0.5))
            for i in range(2)]
     for p in far:
         model.seen[p.path] = model.poses[p.path].copy()
@@ -793,37 +975,20 @@ def test_the_images_that_show_the_same_go_along(model: Model, tmp_path: Path) ->
 
 def test_locate(model: Model, tmp_path: Path) -> None:
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 5, height=0.5, sigma=0.01), model))
-    query = photo(model, tmp_path, "q", base_pose(20, 0.2, 0.1, height=0.5), 0.5)
+    add(fm, reg.register(fm, turn(model, tmp_path, 5), model))
+    query = photo(model, tmp_path, "q", base_pose(20, 0.2, 0.1, height=0.5))
     got = reg.locate(fm, query, model)
-    assert got is not None and got.height_consistent and got.rivals == []
+    assert got is not None and got.rivals == []
     moved = model.poses[query.path][:3, 3] - model.poses[tmp_path / "a0.jpg"][:3, 3]
-    assert np.linalg.norm(got.T[:3, 3] - moved - [0, 0, 0.5]) < 0.02
-    # a height that does not fit, and none
-    query.height_m = 1.5
-    got = reg.locate(fm, query, model)
-    assert got is not None and got.height_consistent is False
-    assert got.sigma_pos_m == pytest.approx(1.0, abs=0.03)
-    query.height_m = None
-    got = reg.locate(fm, query, model)
-    assert got is not None and got.height_consistent is None
+    assert np.linalg.norm(got.T[:3, 3] - moved) < 0.02
     model.loose.add(query.path)
     assert reg.locate(fm, query, model) is None
-
-
-def test_a_height_sent_without_its_sigma_takes_the_map_s(model: Model, tmp_path: Path) -> None:
-    """api.md §6: 0.4 m off is within three sigmas of 0.2 m."""
-    fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 5, height=0.5, sigma=0.2), model))
-    query = photo(model, tmp_path, "q", base_pose(20, 0.2, 0.1, height=0.5), 0.9)
-    got = reg.locate(fm, query, model)
-    assert got is not None and got.height_consistent and got.sigma_pos_m > 0.35
 
 
 def test_another_place_that_fits_is_a_rival(model: Model, tmp_path: Path) -> None:
     """Four images of the map, of which the model takes two to stand 2 m higher and farther."""
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     there = np.eye(4)
     there[:3, 3] = [3.0, 0.0, 1.0]
     for k in fm.keyframes[2:]:
@@ -877,7 +1042,7 @@ def test_a_place_of_images_that_tie_to_the_photo_through_others_only_counts(
 def two_places(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FusedMap:
     """A map all of whose images go along, the oldest two of which say another place, 1 m higher."""
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 11, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 11), model))
     monkeypatch.setattr(reg, "OLD_MIN", 11)
     monkeypatch.setattr(reg, "OLD_MAX", 11)
     up = np.eye(4)
@@ -885,17 +1050,6 @@ def two_places(model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     for k in fm.keyframes[:2]:
         model.seen[fm.image_path(k)] = up @ model.poses[fm.image_path(k)]
     return fm
-
-
-def test_a_place_at_the_wrong_height_comes_after_the_others(two_places: FusedMap, model: Model,
-                                                            tmp_path: Path) -> None:
-    query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1, height=0.5))
-    got = reg.locate(two_places, query, model)
-    assert got is not None and got.T[2, 3] == pytest.approx(0.5, abs=0.05)
-    query.height_m = 1.5  # nine images say 0.5 m, two say 1.5 m
-    got = reg.locate(two_places, query, model)
-    assert got is not None and got.T[2, 3] == pytest.approx(1.5, abs=0.05)
-    assert got.height_consistent and [round(m, 1) for m, _, _ in got.rivals] == [1.0]
 
 
 @pytest.mark.parametrize(("best", "listed"), [(8, True), (9, False)])
@@ -908,10 +1062,13 @@ def test_a_rival_has_a_quarter_of_the_best_place_s_support(two_places: FusedMap,
     assert got is not None and [r[2] for r in got.rivals] == ([2 / 8] if listed else [])
 
 
-def test_a_place_within_the_ambiguity_limits_is_no_rival(model: Model, tmp_path: Path) -> None:
-    """Two images of the map say the photo is turned 4 degrees otherwise, in the same place."""
+def test_a_place_within_the_ambiguity_limits_is_no_rival(
+        model: Model, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two images of the map say the photo is turned 4 degrees otherwise, in the same place; then 8
+    degrees: a rival as far from the place that is reported, unless that is where the photo itself
+    says it was taken (api.md §6)."""
     fm = FusedMap(tmp_path)
-    add(fm, reg.register(fm, turn(model, tmp_path, 4, height=0.5, sigma=0.01), model))
+    add(fm, reg.register(fm, turn(model, tmp_path, 4), model))
     query = photo(model, tmp_path, "q", base_pose(15, 0.1, 0.1, height=0.5))
     about, turned = np.eye(4), np.eye(4)
     about[:3, 3] = model.poses[query.path][:3, 3]
@@ -926,19 +1083,12 @@ def test_a_place_within_the_ambiguity_limits_is_no_rival(model: Model, tmp_path:
         path = fm.image_path(k)
         model.seen[path] = about @ turned @ np.linalg.inv(about) @ model.poses[path]
     got = reg.locate(fm, query, model)
-    assert got is not None and [round(deg) for _, deg, _ in got.rivals] == [8]
-
-
-@pytest.mark.parametrize(("surface", "sent", "shows", "contradicts"), [
-    (0.5, 0.5, True, False), (0.2, 0.5, False, False),  # the floor; a thing that stands on it
-    (0.5, 1.0, True, True), (0.9, 0.5, True, True)])  # a wrong height; a floor too deep
-def test_which_floor_contradicts_a_sent_height(surface: float, sent: float, shows: bool,
-                                               contradicts: bool) -> None:
-    """A camera 0.5 m above the map's floor that shows one level surface before a far wall."""
-    small = K.resized(160, 120)
-    down = np.maximum((np.arange(120) + 0.5 - small.cy) / small.fy, 1e-6)
-    depth = np.repeat(np.minimum(surface / down, 4.0)[:, None], 160, 1).astype(np.float32)
-    k = reg.Keyframe("", "a", "cam", K, pose(0, 0, 0, z=0.5), 0.02, 1.2, small, 0.0, sent, None,
-                     depth=depth)
-    assert reg._withhold(k, 0.0) is shows
-    assert k.floor_unjudged is contradicts and not k.height_wrong
+    assert got is not None and got.rivals == []
+    moved = np.eye(4)
+    move_by(monkeypatch, moved)
+    for x in (0.0, 0.3):
+        moved[0, 3] = x
+        got = reg.locate(fm, query, model)
+        assert got is not None
+        [(m, deg, _)] = got.rivals
+        assert m == pytest.approx(x, abs=0.01) and round(deg) == 8

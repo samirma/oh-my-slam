@@ -5,6 +5,7 @@ priors, devices) and how its output becomes the protocol response (units, masks,
 
 from __future__ import annotations
 
+import copy
 import math
 import types
 from collections.abc import Iterator
@@ -102,12 +103,19 @@ class _GeoCalib:
             backbone=lambda data: self._seen("backbone", data, {"features": "hl"}),
             ll_enc=lambda data: {"features": "ll"},
             perspective_decoder=lambda data: self._seen("decoder", data, {
-                "up_field": Tensor(np.ones((1, 2, 4, 4), np.float32), self.device),
+                "up_field": self._drawn(1, 2, 4, 4),
                 "latitude_field": Tensor(np.zeros((1, 1, 4, 4), np.float32), self.device)}))
         _GeoCalib.last = self
 
     def _seen(self, what: str, data: Any, out: Any) -> Any:
         self.calls.append((what, data))
+        return out
+
+    def _drawn(self, *shape: int) -> Tensor:
+        """As GeoCalib's decoder, whose factorisation starts from random numbers."""
+        import torch
+
+        out: Tensor = torch.rand(*shape, device=self.device)
         return out
 
     def to(self, device: Device) -> _GeoCalib:
@@ -209,6 +217,18 @@ def test_geocalib_runs_its_network_on_the_device_and_the_refinement_after_on_the
     assert res.vfov_deg == pytest.approx(math.degrees(2 * math.atan(480 / (2 * 500.0))))
 
 
+def test_the_same_image_gets_the_same_up_each_time(geocalib: gg.GeoCalibGravity,
+                                                   torch: types.ModuleType) -> None:
+    model = _GeoCalib.last
+    model.result = _calibration([480.0], [0.0, -1.0, 0.0])
+    image = np.zeros((48, 64, 3), np.uint8)
+    geocalib.estimate_array(image, None)
+    torch.rand(3)  # what another model draws in between
+    geocalib.estimate_array(image, None)
+    first, again = _called(model, "lm")
+    assert np.array_equal(first["up_field"].a, again["up_field"].a)
+
+
 def test_geocalib_without_prior_single_focal_and_missing_uncertainties(
         geocalib: gg.GeoCalibGravity, tmp_path: Path) -> None:
     path = _image(tmp_path / "s.png", 320, 240)  # small: read as it is
@@ -227,6 +247,24 @@ def test_geocalib_without_prior_single_focal_and_missing_uncertainties(
 # YOLOE
 
 
+class _Head:
+    """The network's last layer, which tells its hooks what it gives: with our weights, of one image,
+    a column for every candidate (its box, its score under each label, its mask's coefficients),
+    and the masks' prototypes; beside them what training needs."""
+
+    def __init__(self) -> None:
+        self.hooks: list[Any] = []
+
+    def register_forward_hook(self, hook: Any) -> None:
+        self.hooks.append(hook)
+
+    def give(self, scores: np.ndarray) -> None:
+        box, mask = np.full((4, len(scores)), 7.0), np.full((32, len(scores)), 0.5)
+        said = np.concatenate([box, scores.T, mask]).astype(np.float32)
+        for hook in self.hooks:
+            hook(self, None, ((Tensor(said[None], "mps"), "prototypes"), {}))
+
+
 class _YOLOE:
     last: _YOLOE
 
@@ -234,22 +272,35 @@ class _YOLOE:
         self.weights, self.device = weights, None
         self.events: list[tuple[Any, ...]] = []
         self.result: Any = None
+        self.scores: Any = None  # of the candidates under each label
+        self.kept: list[int] = []  # the candidates that are the detections of ``result``
+        self.predictor = types.SimpleNamespace()
         self.model = self  # the network (``YOLOEModel``): its get_text_pe keeps the encoder
+        self.head = _Head()
         _YOLOE.last = self
+
+    def __getitem__(self, i: int) -> _Head:
+        assert i == -1
+        return self.head
 
     def to(self, device: str) -> None:
         self.device = device
 
-    def get_text_pe(self, names: list[str], cache_clip_model: bool = False) -> tuple[str, ...]:
+    def get_text_pe(self, names: list[str], cache_clip_model: bool = False) -> Tensor:
         assert cache_clip_model  # the text encoder stays resident (inference.md)
         self.events.append(("text_pe", tuple(names)))
-        return ("pe", *names)
+        return Tensor(np.array([[[float(len(n))] for n in names]], np.float32), "mps")
 
     def set_classes(self, names: list[str], pe: Any) -> None:
-        self.events.append(("set_classes", tuple(names), pe))
+        self.events.append(("set_classes", tuple(names), pe.a[0, :, 0].tolist()))
 
     def predict(self, img: np.ndarray, **kwargs: Any) -> list[Any]:
         self.events.append(("predict", img, kwargs))
+        if self.scores is not None:
+            copy.deepcopy(self.head).give(self.scores)  # the library runs a copy of the network
+            if self.predictor._feats is not None:  # the values (1 x n x 1 x candidates) of those kept
+                (values,) = self.predictor._feats
+                self.result.feats = Tensor(values.a[0, :, 0].T[self.kept], "mps")
         return [self.result]
 
 
@@ -298,13 +349,14 @@ def test_yoloe_warmup_sets_a_vocabulary_and_runs_once(yoloe: sy.YoloeSegmenter) 
     model.result = _result(None, [], [], [])
     yoloe.warmup()
     assert model.events[:2] == [("text_pe", ("chair", "table")),
-                                ("set_classes", ("chair", "table"), ("pe", "chair", "table"))]
+                                ("set_classes", ("chair", "table"), [5.0, 5.0])]
     _, img, kwargs = model.events[2]
     assert img.shape == (320, 320, 3) and img.dtype == np.uint8 and not img.any()
     assert kwargs == {"imgsz": 320, "conf": 0.5, "device": "mps", "verbose": False}
 
 
-def test_yoloe_text_embeddings_are_cached_per_vocabulary(yoloe: sy.YoloeSegmenter) -> None:
+def test_yoloe_embeds_each_label_once(yoloe: sy.YoloeSegmenter, monkeypatch: pytest.MonkeyPatch
+                                      ) -> None:
     model = _YOLOE.last
     model.result = _result(None, [], [], [])
     rgb = np.zeros((8, 8, 3), np.uint8)
@@ -314,15 +366,37 @@ def test_yoloe_text_embeddings_are_cached_per_vocabulary(yoloe: sy.YoloeSegmente
         assert yoloe.detect_array(rgb, labels, 0.1, 0.5, 64) == []
         return [e for e in model.events[n:] if e[0] != "predict"]
 
-    assert vocabulary_events(["cup"]) == [("text_pe", ("cup",)),
-                                          ("set_classes", ("cup",), ("pe", "cup"))]
+    assert vocabulary_events(["cup"]) == [("text_pe", ("cup",)), ("set_classes", ("cup",), [3.0])]
     assert vocabulary_events(["cup"]) == []  # the active vocabulary: nothing to do
-    assert vocabulary_events(["bed"])[0] == ("text_pe", ("bed",))
-    # back to a known vocabulary: its embeddings are reused, not computed again
-    assert vocabulary_events(["cup"]) == [("set_classes", ("cup",), ("pe", "cup"))]
-    for k in range(20):  # the cache is bounded: it starts afresh beyond 16 vocabularies
-        vocabulary_events([f"thing{k}"])
-    assert len(yoloe._pe_cache) <= 17 and ("cup",) not in yoloe._pe_cache
+    # a vocabulary costs its new labels alone, in whatever order the known ones come
+    assert vocabulary_events(["table", "cup", "chairs"]) == [
+        ("text_pe", ("table", "chairs")), ("set_classes", ("table", "cup", "chairs"), [5.0, 3.0, 6.0])]
+    assert vocabulary_events(["cup"]) == [("set_classes", ("cup",), [3.0])]
+    monkeypatch.setattr(sy, "MAX_CACHED_LABELS", 2)  # beyond it the cache starts afresh
+    assert vocabulary_events(["table"])[0] == ("text_pe", ("table",))
+    assert list(yoloe._embedded) == ["table"]
+
+
+def test_yoloe_scores_every_detection_under_the_labels_asked_for(yoloe: sy.YoloeSegmenter) -> None:
+    """Also under a label that it is not detected as, however low, and beside candidates that have
+    its very score, detected or not."""
+    model = _YOLOE.last
+    rgb = np.zeros((10, 10, 3), np.uint8)
+    names = ["cup", "bowl", "egg"]
+    # four candidates, three labels; the detections are some of the candidates, best first
+    model.scores = np.array([[0.1, 0.8, 0.9], [0.5, 0.001, 0.3], [0.1, 0.8, 0.2], [0.2, 0.8, 0.4]],
+                            np.float32)
+    model.kept = [3, 2, 1]
+    masks = np.ones((3, 10, 10), np.float32)
+    model.result = _result(masks, [[0, 0, 9, 9]] * 3, [0.8, 0.8, 0.5], [1, 1, 0])
+    got = yoloe.detect_array(rgb, names, 0.05, 0.6, 64, scored=["egg", "cup"])
+    assert [d["scores"] for d in got] == [
+        {"egg": pytest.approx(0.4), "cup": pytest.approx(0.2)},
+        {"egg": pytest.approx(0.2), "cup": pytest.approx(0.1)},
+        {"egg": pytest.approx(0.3), "cup": pytest.approx(0.5)}]
+    # a request without them asks the library for nothing more
+    assert [d["scores"] for d in yoloe.detect_array(rgb, names, 0.05, 0.6, 64)] == [{}] * 3
+    assert model.predictor._feats is None
 
 
 def test_yoloe_detections_on_the_image_grid(yoloe: sy.YoloeSegmenter) -> None:
@@ -372,13 +446,16 @@ def test_yoloe_response_masks_are_rle_on_the_request_grid(yoloe: sy.YoloeSegment
     masks = np.zeros((1, 600, 800), np.float32)
     masks[0, 100:300, 200:500] = 1.0
     model.result = _result(masks, [[200, 100, 500, 300]], [0.7], [0])
+    model.kept = [0]
+    model.scores = np.array([[0.7]], np.float32)
     res = p.SegmentResponse.model_validate(yoloe.run(p.SegmentRequest(
-        image_path=str(path), labels=["sofa"], max_side=800, imgsz=640)))
+        image_path=str(path), labels=["sofa"], max_side=800, imgsz=640, scored=["sofa"])))
     assert (res.width, res.height) == (800, 600)
     _, img, kwargs = model.events[-1]
     assert img.shape == (600, 800, 3) and kwargs["imgsz"] == 640
     (inst,) = res.instances
     assert inst.label == "sofa" and inst.box_xyxy == [200.0, 100.0, 500.0, 300.0]
+    assert inst.scores == {"sofa": pytest.approx(0.7)}
     np.testing.assert_array_equal(rle.decode(inst.mask), masks[0] > 0.5)
 
 

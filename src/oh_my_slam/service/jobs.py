@@ -59,7 +59,6 @@ class Job:
     updated_at: str | None = None  # the map's, which its commit made (map.md §2)
     inputs: list[dict[str, Any]] | None = None
     quality: dict[str, Any] | None = None
-    scale_source: str | None = None
     scale_sigma_rel: float | None = None
     timings_s: dict[str, float] = field(default_factory=dict)
     error: dict[str, Any] | None = None
@@ -101,7 +100,7 @@ class Job:
             "progress": self.progress, "eta_s": self.eta_s, "created_at": utc(self.created),
             "updated_at": self.updated_at,
             "ended_at": None if self.ended is None else utc(self.ended), "inputs": self.inputs,
-            "quality": self.quality, "scale_source": self.scale_source,
+            "quality": self.quality,
             "scale_sigma_rel": self.scale_sigma_rel, "timings_s": self.timings_s,
             "error": self.error,
             **({"focal_warnings": self.focal_warnings} if self.focal_warnings else {}),
@@ -118,8 +117,8 @@ class Job:
         if not same_major(d):
             raise ValueError(f"a job of schema {d.get('schema')!r}")
         return Job(d["job_id"], d["map"], d["created"], d["state"], d["progress"], d["eta_s"],
-                   d["updated_at"], d["inputs"], d["quality"], d["scale_source"],
-                   d["scale_sigma_rel"], d["timings_s"], d["error"], d["ended"], d["frames"],
+                   d["updated_at"], d["inputs"], d["quality"], d["scale_sigma_rel"],
+                   d["timings_s"], d["error"], d["ended"], d["frames"],
                    focal_warnings=d.get("focal_warnings", []))
 
 

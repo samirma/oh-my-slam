@@ -3,6 +3,9 @@
 # 'label = prompt, prompt, ...' shows the detector these wordings for 'label': the first one it
 # scores far higher (COCO's class names), or the label and other names of the same thing (the best
 # one names it). 'tv' is COCO's name for TVs and monitors. See detect.py, Vocabulary.
+# '= prompt, prompt, ...' shows wordings that stand for no label: what the detector finds as one of
+# them is taken from the labels, and reported only when a client asks for that label itself.
+= wall, floor, ceiling, facade, roof, grass, sidewalk, crosswalk, road
 person
 chair = chair, office chair, swivel chair
 armchair
@@ -210,16 +213,11 @@ ceiling light = ceiling light, track light, light fixture, track lighting
 spotlight
 sign
 exit sign
-wall
-floor
-ceiling
 beam
 arch
 balcony
 awning
 balustrade
-facade
-roof
 chimney
 gate
 fence
@@ -251,7 +249,6 @@ planter
 tree
 bush
 hedge
-grass
 flower bed
 palm tree
 fountain
@@ -267,9 +264,6 @@ window shutter
 shutter
 stairs
 steps
-sidewalk
-crosswalk
-road
 pole = pole, metal pole, post
 wire
 antenna

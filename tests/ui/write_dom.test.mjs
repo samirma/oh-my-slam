@@ -114,7 +114,6 @@ test('after a create that committed, New map starts empty; after a rejected one 
     jobs();
     await type('form-name', name);
     await type('form-labels', 'mug');
-    await type('form-height', '1.2');
     await key('form-images').fire('change', { target: { files: [png('a.png')] } });
     await flush();
     click('form-send');
@@ -122,18 +121,18 @@ test('after a create that committed, New map starts empty; after a rejected one 
     sent.at(-1).resolve({ job_id: name, map: name, state: 'queued' });
     await flush();
   };
-  const content = () => [...['name', 'labels', 'height'].map((k) => key(`form-${k}`).value), app.form.items.length];
+  const content = () => [...['name', 'labels'].map((k) => key(`form-${k}`).value), app.form.items.length];
   await create('one');
   app.onJob({ job_id: 'one', map: 'one', state: 'rejected', inputs: [{ name: 'a.png', status: 'rejected', reason: 'no_overlap' }], quality: { accepted: false, failed_checks: ['hard_limit'] } });
   app.openForm(true);
-  assert.deepEqual(content(), ['one', 'mug', '1.2', 1]);
+  assert.deepEqual(content(), ['one', 'mug', 1]);
   assert.match(app.form.el.status.textContent, /No map one was created/);
   click('form-close');
   app.form.clear();
   await create('two');
   app.onJob({ job_id: 'two', map: 'two', state: 'committed', updated_at: AT(1), inputs: [{ status: 'registered' }] });
   app.openForm(true);
-  assert.deepEqual(content(), ['', '', '', 0]);
+  assert.deepEqual(content(), ['', '', 0]);
   assert.doesNotMatch(app.form.el.status.textContent, /two/);
 });
 
@@ -283,7 +282,7 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
   assert.match(status.textContent, /Sending the images/);
   sent[0].o.onProgress(10, 10);
   assert.match(status.textContent, /checking the images/);
-  sent[0].resolve({ predicted_s: { registration: 1, fusion: 0 }, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: false, failed_checks: ['hard_limit'] },
+  sent[0].resolve({ predicted_s: { registration: 1, fusion: 0 }, scale_sigma_rel: 0.6, quality: { accepted: false, failed_checks: ['hard_limit'] },
     frames: [{ name: 'a.png', predicted_status: 'rejected', predicted_reason: 'no_overlap' }] });
   await flush();
   assert.match(body.textContent, /would be rejected and no map created/);
@@ -300,7 +299,7 @@ test('the check sends a dry run, shows each image\'s prediction, and is outdated
   await flush();
   click('form-check');
   await flush();
-  sent.at(-1).resolve({ predicted_s: {}, scale_source: 'monocular', scale_sigma_rel: 0.6, quality: { accepted: true, failed_checks: [] }, frames: [{ name: 'a.png', predicted_status: 'registered', predicted_reason: null, prediction_uncertain: true }] });
+  sent.at(-1).resolve({ predicted_s: {}, scale_sigma_rel: 0.6, quality: { accepted: true, failed_checks: [] }, frames: [{ name: 'a.png', predicted_status: 'registered', predicted_reason: null, prediction_uncertain: true }] });
   await flush();
   assert.match(status.textContent, /would be accepted.*update may end otherwise/); // in the fixed footer
   assert.match(result.textContent, /update may end otherwise/);
@@ -415,7 +414,6 @@ test('an image is located in the map, once and only when asked; its camera is dr
   const { app, sent, key, type, click } = p;
   assert.equal(key('form-send').disabled, true); // no image yet
   await choose(p, png('c.png'));
-  await type('form-height', '1.2');
   await type('form-name-0', 'hall');
   assert.equal(sent.length, 0);
   assert.equal(app.activeBody, null); // the job list is not needed: nothing is added
@@ -424,7 +422,7 @@ test('an image is located in the map, once and only when asked; its camera is dr
   await flush();
   assert.deepEqual(sent.map((c) => [c.method, c.path]), [['POST', '/api/maps/room/locate']]);
   const doc = requestOf(sent[0]);
-  assert.deepEqual([Object.keys(doc).sort(), doc.frames.length, doc.frames[0].name, doc.frames[0].height_above_floor_m], [['cameras', 'frames'], 1, 'hall', 1.2]);
+  assert.deepEqual([Object.keys(doc).sort(), doc.frames.length, doc.frames[0].name], [['cameras', 'frames'], 1, 'hall']);
   assert.equal(key('form-close').disabled, true); // held while it runs
   sent[0].resolve(answer('hall'));
   await flush();
@@ -510,6 +508,39 @@ test('with the option on: update_map, the active-job confirmation; the job\'s co
   assert.deepEqual([pose.T[0][3], pose.at, app.locateForm.items.length, app.locateForm.adding], [9, AT(3), 0, false]);
   app.renderNotice();
   assert.match(document.getElementById('notice').textContent, /a\.png was added to the map\./);
+});
+
+test('an input image is stale by a later update of its map alone; the job list tells it only while its camera can be seen', () => {
+  const { app } = page();
+  delete app.syncPollers;
+  let polled = [];
+  app.polls = { sync: (want) => { polled = [...want.keys()]; } };
+  Object.assign(app.state, { map: 'room', view: 'plan' });
+  app.last.on = false; // the last cameras ask for the job list too
+  app.reads.reset('room');
+  app.onSummary({ map: 'room', updated_at: AT(2) });
+  app.located = new LocatedImages({ map: 'room', images: [{ name: 'a.png', camera: {} }], body: answer('a.png') });
+  const job = (id, map, state, at) => app.onJob({ job_id: id, map, state, updated_at: at, inputs: [] });
+  const told = () => [app.reads.updated, app.located.items[0].mark(app.reads).stale];
+  app.showJob('elsewhere'); // the list of all maps' jobs opens one of another map
+  assert.ok(app.jobIds.includes('elsewhere'));
+  job('elsewhere', 'hall', 'committed', AT(9));
+  assert.deepEqual(told(), [null, false]);
+  job('new', 'room', 'committed', AT(4));
+  assert.deepEqual(told(), [AT(4), true]);
+  job('running', 'room', 'registering', null);
+  job('old', 'room', 'committed', AT(3));
+  assert.deepEqual(told(), [AT(4), true]);
+  // the map changed once more: by an update or by a label
+  const asked = (view, capabilities) => {
+    app.state.view = view;
+    app.health = { ...app.health, capabilities };
+    app.syncPollers();
+    return polled.includes('jobs');
+  };
+  app.onSummary({ map: 'room', updated_at: AT(5) });
+  assert.deepEqual([asked('plan', ['O1', 'O3-jobs']), asked('3d', ['O1', 'O3']), asked('service', ['O1', 'O3-jobs']), asked('plan', ['O1'])],
+    [true, true, false, false]);
 });
 
 test('the job that adds an image empties its form whatever is drawn by then, unless the form was changed since', async () => {

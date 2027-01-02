@@ -65,7 +65,7 @@ def test_new_images_take_the_metres_and_the_frame_of_the_old_ones() -> None:
     assert fit.onto.size == pytest.approx(UNIT, abs=1e-6)
     for i in (4, 5):
         assert np.allclose(fit.onto.pose(views[i].T), POSES[i], atol=1e-6)
-    assert fit.sigma_pos_m == pytest.approx(at.SIGMA_SHIFT * 2.0) and fit.spread_m < 1e-6
+    assert fit.sigma_pos_m == pytest.approx([at.SIGMA_SHIFT * 2.0] * 6) and fit.spread_m < 1e-6
     assert fit.sigma_rot_deg == pytest.approx(at.SIGMA_DEG)
 
 
@@ -75,12 +75,122 @@ def test_the_sigmas_are_at_least_those_of_the_old_images_and_grow_as_they_disagr
     for o in old:
         o.sigma_pos_m, o.sigma_rot_deg = 0.4, 5.0
     [fit] = at.fits(views, old, at.ties(views))
-    assert (fit.sigma_pos_m, fit.sigma_rot_deg) == (0.4, 5.0)
+    assert fit.sigma_pos_m.tolist() == [0.4] * 6 and fit.sigma_rot_deg == 5.0
     apart = {i: POSES[i] + np.array([[0, 0, 0, d]] + [[0] * 4] * 3)
              for i, d in enumerate((0.05, -0.05, 0.05, -0.05))}
     [fit] = at.fits(views, olds(4, apart), at.ties(views))
     assert fit.spread_m == pytest.approx(0.05, abs=1e-3)
-    assert fit.sigma_pos_m == pytest.approx(math.hypot(at.SIGMA_SHIFT * 2.0, 0.05), abs=1e-3)
+    assert fit.sigma_pos_m[4] == pytest.approx(math.hypot(at.SIGMA_SHIFT * 2.0, 0.05), abs=1e-3)
+
+
+ABOVE = [pose(0.0, *at_) for at_ in ((0.0, 0.0), (0.8, 0.0), (0.0, 0.8), (0.8, 0.8), (0.4, 1.2))]
+
+
+def spread_views(lens_off: float, by: float = 1.4) -> list[at.View]:
+    """The cameras ``ABOVE``, ``by`` times as far apart along the map's x, by a model that takes
+    the lens for one with a focal length ``lens_off`` (ln) longer."""
+    views = [view(T) for T in ABOVE]
+    for v in views:
+        v.lens_off = lens_off
+        for T in (v.before, v.T):
+            T[0, 3] *= by
+    return views
+
+
+def above(n: int) -> list[at.Old]:
+    return [at.Old(T, np.full((48, 64), 2.0, np.float32), 0.0, 1.0) for T in ABOVE[:n]]
+
+
+@pytest.mark.parametrize("by", [1.4, 1 / 1.4])
+def test_the_known_cameras_correct_how_far_the_new_ones_travelled(by: float) -> None:
+    views = spread_views(-0.15, by)
+    [fit] = at.fits(views, above(4), at.ties(views))
+    assert fit.old == [0, 1, 2, 3]
+    assert np.allclose(fit.onto.pose(views[4].T), ABOVE[4], atol=0.03)
+    assert np.allclose(fit.onto.travel, np.diag([1 / by, 1.0, 1.0]), atol=0.04)  # x alone
+
+
+def test_the_same_answer_with_the_right_lens_contradicts_the_map() -> None:
+    views = spread_views(0.0)
+    fits = at.fits(views, above(4), at.ties(views))
+    assert [f.old for f in fits] == [[0, 2], [1, 3]]
+    assert all(np.array_equal(f.onto.travel, np.eye(3)) for f in fits)
+
+
+def test_a_right_answer_is_not_corrected_though_the_lens_is_off() -> None:
+    """Nor where one old camera has a wrong place on the map: it says something else than the
+    others would of it."""
+    for wrong in ([0.0, 0.0, 0.0], [0.05, 0.05, 0.0], [0.0, -0.05, 0.05]):
+        views, old = spread_views(-0.15, 1.0), above(4)
+        old[1].T = ABOVE[1].copy()
+        old[1].T[:3, 3] += wrong
+        [fit] = at.fits(views, old, at.ties(views))
+        assert np.array_equal(fit.onto.travel, np.eye(3))
+        assert np.allclose(fit.onto.pose(views[4].T), ABOVE[4], atol=0.01)
+
+
+@pytest.mark.parametrize(("by", "corrected"), [(1.05, False), (1.1, False), (1.15, True)])
+def test_an_answer_is_corrected_where_that_mends_a_fifth_of_the_error(by: float,
+                                                                      corrected: bool) -> None:
+    """One old camera lies 10 cm wrong on the map. Correcting the answer leaves 1.56, 0.94 and
+    0.61 of what the squares of the old cameras' errors sum up to."""
+    views, old = spread_views(-0.15, by), above(4)
+    old[1].T = ABOVE[1].copy()
+    old[1].T[0, 3] -= 0.1
+    [fit] = at.fits(views, old, at.ties(views))
+    assert np.array_equal(fit.onto.travel, np.eye(3)) != corrected
+
+
+def test_old_cameras_far_apart_may_differ_by_a_share_of_their_distance() -> None:
+    """0.12 m over 2 m is right, though it is much for what lies 0.5 m before them."""
+    far = [pose(0.0, x, y) for x in (0.0, 2.0) for y in (0.0, 2.0)]
+    views = [view(T, depth_m=0.5) for T in far]
+    for v in views:
+        for T in (v.before, v.T):
+            T[:3, 3] *= 1.06
+    old = [at.Old(T, np.full((48, 64), 0.5, np.float32), 0.0, 1.0) for T in far]
+    [fit] = at.fits(views, old, at.ties(views))
+    assert fit.old == [0, 1, 2, 3]
+
+
+def test_a_wrong_old_camera_contradicts_a_right_answer_as_with_the_right_lens() -> None:
+    views, old = spread_views(-0.15, 1.0), above(4)
+    old[1].T = ABOVE[1].copy()
+    old[1].T[0, 3] += 0.25  # farther along the way to it than AGREE_SHIFT allows
+    first, second = at.fits(views, old, at.ties(views))
+    assert (first.old, second.old) == ([0, 2, 3], [1]) and first.new == {4}
+
+
+def test_two_old_cameras_do_not_show_that_the_answer_is_off() -> None:
+    views = spread_views(-0.15, 1.08)
+    [fit] = at.fits(views, above(2), at.ties(views))
+    assert fit.old == [0, 1] and np.array_equal(fit.onto.travel, np.eye(3))
+
+
+def test_the_sigma_leaves_no_more_open_than_the_old_cameras_do() -> None:
+    """The wider they stand, the less a travel that is off could have escaped them."""
+    sigma = at.SIGMA_SHIFT * 2.0
+    views = spread_views(-0.15, 1.0)
+    [fit] = at.fits(views, above(4), at.ties(views))
+    known = np.array([T[:3, 3] for T in ABOVE])
+    away = known - known[:4].mean(0)
+    off = sigma / np.linalg.norm(away[:4])
+    x = away[:4]
+    left = np.linalg.pinv(np.eye(3) * (sigma / off) ** 2 + x.T @ x)
+    assert fit.sigma_pos_m[4] == pytest.approx(sigma * math.sqrt(1 + away[4] @ left @ away[4]))
+    assert sigma < fit.sigma_pos_m[4] < 1.3 * sigma
+
+
+def test_a_place_that_the_known_cameras_do_not_tell_is_said_to_be_unsure() -> None:
+    """One old image says nothing of how far the others are from it."""
+    sigma = at.SIGMA_SHIFT * 2.0
+    for lens_off, off in ((0.0, 0.0), (0.1, 0.3), (-0.1, 0.3)):
+        views = spread_views(lens_off)
+        [fit] = at.fits(views, above(1), at.ties(views))
+        far = [np.linalg.norm(v.T[:3, 3] - views[0].T[:3, 3]) * UNIT for v in views]
+        assert fit.sigma_pos_m == pytest.approx([math.hypot(sigma, off * m) for m in far])
+        assert np.allclose(fit.onto.pose(views[1].T)[:3, 3] - ABOVE[0][:3, 3],
+                           (views[1].T - views[0].T)[:3, 3] * UNIT)
 
 
 def test_an_old_image_turned_otherwise_is_another_fit() -> None:
@@ -222,52 +332,32 @@ def floor_view(T: np.ndarray) -> at.View:
     return got
 
 
-def test_heights_give_the_level_and_the_metres() -> None:
+def test_without_a_level_surface_up_is_what_the_images_show() -> None:
     T = [pose(20.0 * i, 0.2 * i, 0, z=0.5, tilt_deg=25) for i in range(4)]
-    views = [floor_view(t) for t in T]
-    ups = [t[2, :3] for t in T]
-    got = at.level(views, ups, [0.5] * 4, UNIT)
-    assert got.size == pytest.approx(UNIT, rel=0.01) and got.shown == (0, 1, 2, 3)
-    assert got.floor == pytest.approx(0.0, abs=0.02) and got.up @ [0, 0, 1] > 0.9999
-    # one wrong height does not count
-    got = at.level(views, ups, [0.5] * 3 + [0.7], UNIT)
-    assert got.size == pytest.approx(UNIT, rel=0.01) and 3 not in got.shown
-    # no height, and a floor that is all ignored
-    assert at.level(views, ups, [None] * 4, UNIT).size is None
-    for v in views:
-        v.depth[:] = 0.0
-    assert at.level(views, ups, [0.5] * 4, UNIT).size is None
-
-
-def test_heights_that_no_floor_fits_give_no_metres() -> None:
-    """map.md §1: the metres are then the images' own."""
-    T = [pose(20.0 * i, 0.2 * i, 0, z=0.5, tilt_deg=25) for i in range(2)]
     views, ups = [floor_view(t) for t in T], [t[2, :3] for t in T]
-    assert at.level(views, ups, [0.5, 5.0], UNIT).size is None  # they contradict each other
-    # the one camera with a height shows no floor
-    wall = view(pose(0, 0, 0, z=0.5))
-    assert at.level([wall, views[1]], [T[1][2, :3] * 0 + [0, -1, 0], ups[1]], [0.5, None],
-                    UNIT).size is None
-
-
-@pytest.mark.parametrize("sent", [0.65, 1.0])
-def test_a_wrong_height_does_not_count_though_its_image_shows_the_floor(sent: float) -> None:
-    """map.md §1 "Scale": all the heights say which one is wrong, those of images that show no
-    floor too."""
-    level, down = pose(0, 0, 0, z=0.5), pose(0, 0, 0, z=0.5, tilt_deg=25)
-    walls, floor = [view(level)] * 3, floor_view(down)
-    ups = [level[2, :3]] * 3 + [down[2, :3]] * 2
-    got = at.level([*walls, floor, floor], ups, [0.5] * 4 + [sent], UNIT)
-    assert got.size == pytest.approx(UNIT, rel=0.01) and got.shown == (3,)
-    # nor does it alone give the metres
-    assert at.level([*walls, floor], ups[:4], [0.5] * 3 + [sent], UNIT).size is None
+    assert at.level(views, ups) @ [0, 0, 1] > 0.9999
+    for v in views:  # the floor is all ignored
+        v.depth[:] = 0.0
+    assert np.allclose(at.level(views, ups), [0, 0, 1])
 
 
 def test_the_level_surfaces_refine_the_up_direction() -> None:
     T = [pose(20.0 * i, 0.2 * i, 0, z=0.5, tilt_deg=25) for i in range(4)]
     lean = np.array([math.sin(math.radians(4)), 0.0, math.cos(math.radians(4))])
-    got = at.level([floor_view(t) for t in T], [t[:3, :3].T @ lean for t in T], [None] * 4, UNIT)
-    assert got.up @ [0, 0, 1] > math.cos(math.radians(0.2))
+    up = at.level([floor_view(t) for t in T], [t[:3, :3].T @ lean for t in T])
+    assert up @ [0, 0, 1] > math.cos(math.radians(0.2))
+
+
+def test_the_up_directions_bear_out_a_surface_though_they_are_far_apart() -> None:
+    """The up of each image is 25 deg off, to a side of its own: the floor is between them."""
+    T = [pose(0.0, 0.1 * i, 0, z=0.5, tilt_deg=25) for i in range(4)]
+    ups = []
+    for i, t in enumerate(T):
+        a, off = math.radians(90 * i), math.radians(25)
+        lean = [math.sin(off) * math.cos(a), math.sin(off) * math.sin(a), math.cos(off)]
+        ups.append(t[:3, :3].T @ lean)
+    up = at.level([floor_view(t) for t in T], ups)
+    assert up @ [0, 0, 1] > math.cos(math.radians(0.2))
 
 
 def test_a_slope_is_not_taken_for_level() -> None:
@@ -275,47 +365,46 @@ def test_a_slope_is_not_taken_for_level() -> None:
     T = [pose(0.0, 0.1 * i, 0, z=0.5, tilt_deg=25) for i in range(3)]
     views = [floor_view(t) for t in T]
     lean = np.array([math.sin(math.radians(15)), 0.0, math.cos(math.radians(15))])
-    got = at.level(views, [t[:3, :3].T @ lean for t in T], [None] * 3, UNIT)
-    assert np.allclose(got.up, lean, atol=1e-6)
+    up = at.level(views, [t[:3, :3].T @ lean for t in T])
+    assert np.allclose(up, lean, atol=1e-6)
 
 
-def test_the_surfaces_count_more_where_the_images_disagree_on_up() -> None:
-    """Images that look straight down at a table: the up directions they show are far off, each
-    another way."""
-    T = [pose(20.0 * i, 0.1 * i, 0.05 * i, z=0.4, tilt_deg=85) for i in range(5)]
-    wrong = [np.array([math.sin(a), 0.7 * (i % 2), math.cos(a)])
-             for i, a in enumerate(np.radians([85, 35, 60, -40, -30]))]
-    ups = [t[:3, :3].T @ (w / np.linalg.norm(w)) for t, w in zip(T, wrong, strict=True)]
-    assert at.mean_up([w / np.linalg.norm(w) for w in wrong])[2] < math.cos(math.radians(26))
-    got = at.level([floor_view(t) for t in T], ups, [0.4] * 5, UNIT)
-    assert got.up @ [0, 0, 1] > 0.9999
-    assert got.size == pytest.approx(UNIT, rel=0.02) and got.shown == (0, 1, 2, 3, 4)
+@pytest.mark.parametrize("down", [4, 12])
+def test_images_that_look_straight_down_do_not_turn_the_map(down: int) -> None:
+    """map.md §1, Up: of these images, which see nothing but a table
+    top, the up direction is that of the image's top edge, 85 deg off, and it is the same for all
+    of them; of the three others it is 20 deg off. In whatever order they come."""
+    tilts = [85.0] * down + [60.0] * 3
+    T = [pose(0.0, 0.03 * i, 0.02 * (i % 3), z=0.4, tilt_deg=t) for i, t in enumerate(tilts)]
+    ups = [np.array([0.0, -1.0, 0.0]) if t == 85.0 else
+           cv2.Rodrigues(np.radians([0.0, 0.0, 20.0]))[0] @ x[2, :3]
+           for x, t in zip(T, tilts, strict=True)]
+    for order in (range(len(T)), range(len(T))[::-1]):
+        for frame in (np.eye(4), T[0], T[-1]):  # an answer's frame is that of its first image
+            views = [floor_view(T[i]) for i in order]
+            for v in views:
+                inv = np.linalg.inv(frame)
+                v.T[:3, 3] = inv[:3, :3] @ v.T[:3, 3]
+                v.T[:3, :3] = inv[:3, :3] @ v.T[:3, :3]
+            up = at.level(views, [ups[i] for i in order])
+            assert up @ frame[:3, :3].T @ [0, 0, 1] > math.cos(math.radians(1.0))
 
 
-def test_a_floor_lies_below_every_camera() -> None:
-    """A table top is most of what the high camera shows, and its height fits it as well as the
-    floor: only the other camera, which stands lower than the top, tells the two apart."""
-    high = pose(0, 0, 0, z=1.5, tilt_deg=25)
-    top = floor_view(pose(0, 0, 0, z=0.5, tilt_deg=25))  # the top 0.5 m below: z 1.0
-    top.T = view(high).T
-    low = pose(0, 0.3, 0, z=0.5, tilt_deg=25)
-    got = at.level([top, top, top, floor_view(high), floor_view(low)],
-                   [high[2, :3]] * 4 + [low[2, :3]], [1.5, 1.5, 1.5, 1.5, None],
-                   UNIT)
-    assert got.floor == pytest.approx(0.0, abs=0.02) and got.size == pytest.approx(UNIT, rel=0.02)
-
-
-@pytest.mark.parametrize(("own", "floor"), [(UNIT, 0.0), (3 * UNIT, 1.0)])
-def test_the_monocular_metres_tell_two_levels_apart_under_one_height(own: float, floor: float
-                                                                     ) -> None:
-    """api.md §3: the floor is what the robot stands on, the room's floor or a table top on it.
-    Cameras 1.5 m above the one and 0.5 m above the other, all of one height, fit both."""
-    high = pose(0, 0, 0, z=1.5, tilt_deg=25)
-    top = floor_view(pose(0, 0, 0, z=0.5, tilt_deg=25))
-    top.T = view(high).T
-    got = at.level([top, top, floor_view(high)], [high[2, :3]] * 3, [1.5] * 3, own)
-    assert got.floor == pytest.approx(floor / UNIT, abs=0.04)
-    assert got.size == pytest.approx(own, rel=0.02)
+def test_a_wall_is_not_level_though_it_fills_the_images() -> None:
+    """Seven of eight images show most of a wall, and one image takes the wall for level: the others do not bear it out."""
+    T = [pose(5.0 * i, 0, 0, z=0.5, tilt_deg=10) for i in range(8)]
+    views = []
+    for i, t in enumerate(T):
+        v, wall = floor_view(t), i < 7
+        if wall:  # at x 1, above the floor of the last image alone
+            rows, cols = np.mgrid[0:48, 0:64] + 0.5
+            ray = np.stack([(cols - 32) / 60.0, (rows - 24) / 60.0, np.ones_like(rows)], -1) \
+                @ t[:3, :3].T
+            v.depth = np.minimum(v.depth, 1.0 / ray[..., 0] / UNIT).astype(np.float32)
+        views.append(v)
+    ups = [t[2, :3] for t in T]
+    ups[0] = T[0][:3, :3].T @ [-1.0, 0.0, 0.0]
+    assert at.level(views, ups) @ [0, 0, 1] > 0.999
 
 
 def test_an_old_image_without_depth_ties_nothing() -> None:
@@ -327,8 +416,9 @@ def test_an_old_image_without_depth_ties_nothing() -> None:
 
 
 def test_the_first_camera_heads_along_x() -> None:
-    T = at.first_pose(pose(70, 0, 0, tilt_deg=20)[2, :3], 0.4)
-    assert np.allclose(T, pose(0, 0, 0, z=0.4, tilt_deg=20), atol=1e-9)
-    down = at.first_pose(np.array([0.0, 0.0, -1.0]), 0.0)  # straight down: the top edge
+    T = at.first_pose(pose(70, 0, 0, tilt_deg=20)[2, :3])
+    assert np.allclose(T, pose(0, 0, 0, z=0.0, tilt_deg=20), atol=1e-9)
+    assert np.allclose(at.first_pose(1.001 * T[2, :3]), T, atol=1e-9)  # a model's is about 1 long
+    down = at.first_pose(np.array([0.0, 0.0, -1.0]))  # straight down: the top edge
     assert np.allclose(down[:3, :3] @ [0, -1, 0], [1, 0, 0]) and np.isclose(np.linalg.det(down), 1)
-    assert math.isclose(down[2, 3], 0.0)
+    assert not T[:3, 3].any() and not down[:3, 3].any()  # map.md §1: z = 0 at its centre

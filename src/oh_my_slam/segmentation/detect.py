@@ -1,6 +1,6 @@
-"""Instance detection: the segment endpoint (a fine and a coarse pass) → background / min-score /
-size filters on the caller's grid → fusion of the passes → cross-label de-duplication → stable
-ordering. Also owns the vocabulary and label rules.
+"""Instance detection: the segment endpoint (a fine and a coarse pass) → min-score / size filters
+on the caller's grid → fusion of the passes → cross-label de-duplication → stable ordering. Also
+owns the vocabulary and the label rules.
 
 Grid-independent: what the detector is shown never depends on the caller's grid (1024 px for a
 single image, 768 px for map keyframes); only the masks are resampled onto it. The same image
@@ -71,118 +71,7 @@ COARSE_MIN_SHARE = 0.05
 # higher-scoring detection of the other pass by PASS_IOU is that detection.
 PASS_IOU = 0.5
 
-# Prompted so that YOLOE does not assign wall/floor pixels to real objects, never reported.
-BACKGROUND_LABELS = frozenset(
-    {"wall", "floor", "ceiling", "road", "sidewalk", "grass", "facade", "roof", "crosswalk"}
-)
-
-# Screens are landscape rectangles: a 16:9 screen seen head-on is 1.78 times as wide as it is
-# tall, and its box is narrower than MIN_SCREEN_ASPECT of its height only when it is seen within
-# about 16° of edge-on, where no screen shows. A narrower 'tv' is another dark rectangle: a
-# picture frame leaning edge-on on a shelf (examples/camera p10_mid and p11_mid: 0.19 and 0.25,
-# where the 11 monitors the examples' detections hold measure 0.71-5.0). Such a detection is
-# dropped, unless the image's left or right border cuts its box (a screen partly out of view).
-SCREENS = frozenset({"tv", "computer monitor"})
-MIN_SCREEN_ASPECT = 0.5
-
-
-def edge_on_screen(label: str, box: tuple[float, float, float, float], width: float) -> bool:
-    """Whether a detection labelled ``label`` with ``box`` (x0, y0, x1, y1) in an image ``width``
-    pixels wide is a screen too narrow to be one (``MIN_SCREEN_ASPECT``) and not cut by the
-    image's left or right border."""
-    x0, y0, x1, y1 = box
-    return (label in SCREENS and x1 - x0 < MIN_SCREEN_ASPECT * (y1 - y0)
-            and x0 > 1.0 and x1 < width - 1.0)
-
-# Labels that may name the same physical object (used for identity across frames and merging).
-COMPATIBLE_GROUPS: tuple[frozenset[str], ...] = (
-    frozenset({"sofa", "couch", "loveseat", "armchair"}),
-    frozenset({"chair", "armchair", "stool", "bar stool", "high chair"}),
-    frozenset({"dining table", "coffee table", "side table", "desk", "table", "kitchen island",
-               "counter", "bar counter", "nightstand"}),
-    frozenset({"television", "tv", "computer monitor", "monitor", "screen"}),
-    frozenset({"potted plant", "plant", "flowerpot", "planter", "vase", "flower", "bush"}),
-    frozenset({"lamp", "floor lamp", "table lamp", "pendant lamp", "chandelier", "ceiling light",
-               "wall lamp", "spotlight"}),
-    frozenset({"street light", "lamppost", "pole", "traffic light"}),
-    frozenset({"cabinet", "cupboard", "wardrobe", "chest of drawers", "bookcase", "shelf",
-               "tv stand", "display case", "file cabinet", "drawer"}),
-    frozenset({"cup", "mug", "glass", "wine glass"}),
-    frozenset({"bottle", "wine bottle"}),
-    frozenset({"book", "magazine", "newspaper"}),
-    frozenset({"painting", "picture frame", "poster", "mirror"}),
-    frozenset({"rug", "carpet"}),
-    frozenset({"cushion", "pillow"}),
-    frozenset({"window", "shop window", "window shutter", "shutter"}),
-    frozenset({"car", "taxi", "van"}),
-    frozenset({"cell phone", "remote control", "tablet computer"}),
-)
-
-
 DOOR_LABEL = "door"  # an object of this label is a leaf of the passage near it (map.md §6)
-
-# Floor grounding (``segmentation.obb.ground_upright``). When a floor plane is known, the box of a
-# floor-standing class whose visible bottom floats at most the class's gap (metres) above the floor
-# is extended down to it: its lower part is occluded (a chair behind a table, a door behind a
-# kitchen island) or too thin to be seen (a table's legs). Everything else keeps its
-# visible-surface box.
-_FLOOR_GAP = 0.8
-# Classes that also stand on furniture or hang on walls (a plant on a counter, a wall shelf): only
-# a bottom trimmed off at the floor contact (depth edges, occlusion by the floor's clutter) is
-# closed.
-_CONTACT_GAP = 0.15
-FLOOR_STANDING: dict[str, float] = {
-    **{k: _FLOOR_GAP for k in (
-        "chair", "armchair", "stool", "bar stool", "high chair", "bench", "sofa", "ottoman", "bed",
-        "crib", "dining table", "coffee table", "side table", "desk", "table", "cabinet",
-        "cupboard", "wardrobe", "chest of drawers", "bookcase", "tv stand", "nightstand",
-        "floor lamp", "trash can", "recycling bin", "refrigerator",
-        "freezer", "dishwasher", "washing machine", "dryer", "oven", "stove", "piano",
-        "kitchen island", "counter", "bar counter", "display case", "vending machine",
-        "water dispenser", "coat rack", "fire hydrant", "bollard", "mailbox", "bicycle",
-        "motorcycle", "scooter", "car", "taxi", "bus", "truck", "van", "street light",
-        "lamppost", "traffic light", "stroller", "wheelchair", "file cabinet", "toilet",
-        "bathtub", "fireplace", "column", "pillar", "door", "doorway", "gate", "tree",
-        "palm tree", "bush", "hedge", "fence",
-    )},
-    **{k: _CONTACT_GAP for k in (
-        "shelf", "potted plant", "planter", "suitcase", "fan", "radiator",
-    )},
-    "person": 1.2,
-    "dog": 0.5,
-    "cat": 0.5,
-    "horse": 1.0,
-}
-# Classes whose visible part is often just their top surface (a table seen from above): grounded
-# whatever the visible height. For the other classes the visible part must span at least
-# GROUND_MIN_VISIBLE of the grounded height (the gap at most 4x the evidence), so a box is never
-# extrapolated to the floor from a sliver (a picture on a book cover detected as a person); a
-# chair whose backrest shows above a table (~0.25 of its height) is still grounded.
-TOP_SURFACE = frozenset({
-    "dining table", "coffee table", "side table", "desk", "table", "kitchen island", "counter",
-    "bar counter", "nightstand", "tv stand", "bed", "crib", "bench", "ottoman",
-})
-GROUND_MIN_VISIBLE = 0.2
-# Horizontal surfaces that run out of the view and under the items resting on them (a counter top
-# around a book lying on it, a rug under a chair): the detector splits one such surface into
-# several instances of the same kind around those items. Instances of these classes with
-# compatible labels that touch in one image with continuous depth are pieces of one surface
-# (joined by ``mapping.map_objects.ObjectMap._join_surfaces``). Other classes that touch side
-# by side (two cabinets, books on a shelf, chairs in a row) are usually separate objects.
-SURFACES = TOP_SURFACE | frozenset({"rug", "carpet", "window sill"})
-
-
-def surface_label(label: str) -> bool:
-    """Whether a label names a horizontal surface (``SURFACES``)."""
-    return normalize_label(label) in SURFACES
-
-
-def grounding(label: str) -> tuple[float, float]:
-    """(largest gap to the floor that is closed, smallest visible share of the grounded height)
-    for a class; (0, 0) for classes that are never grounded."""
-    lab = normalize_label(label)
-    gap = FLOOR_STANDING.get(lab, 0.0)
-    return gap, (0.0 if lab in TOP_SURFACE or gap == 0.0 else GROUND_MIN_VISIBLE)
 
 
 def normalize_label(label: str) -> str:
@@ -204,7 +93,7 @@ def normalize_label(label: str) -> str:
 # stays the name of the object, the prompt is the wording the detector knows. The concept TVs and
 # monitors share in the detector's training data (COCO's 'tv') is the label 'tv'; like
 # 'television' (ainex's black bin), it has its confusions: a dark picture frame seen edge-on in
-# two examples/camera frames (0.51, 0.71; dropped, MIN_SCREEN_ASPECT). 'wall switch' is not
+# two examples/camera frames (0.51, 0.71). 'wall switch' is not
 # used: it names ainex's light switch (a 'power outlet' in 9 frames with 'light switch') but also
 # the plates of its door handles. Scores are independent per prompt (neither the vocabulary's
 # size nor the other prompts change them). A label may have several wordings, other names of the
@@ -213,10 +102,11 @@ def normalize_label(label: str) -> str:
 
 
 @cache
-def _vocabulary() -> dict[str, tuple[str, ...]]:
+def _wordings() -> dict[str, tuple[str, ...]]:
     """The wordings the detector is shown for each label, in file order (the first line of a
     label wins): the label itself, or the prompts of a ``label = prompt, prompt`` line, the best
-    first."""
+    first; under "" those that stand for no label (``= prompt, prompt``: the wall and the floor
+    around the objects, so that no label is given to their pixels)."""
     text = (resources.files("oh_my_slam.segmentation") / "data" / "default_labels.txt").read_text()
     out: dict[str, tuple[str, ...]] = {}
     for line in text.splitlines():
@@ -229,23 +119,27 @@ def _vocabulary() -> dict[str, tuple[str, ...]]:
     return out
 
 
+@cache
+def _vocabulary() -> dict[str, tuple[str, ...]]:
+    """The default labels, each with its wordings."""
+    return {label: words for label, words in _wordings().items() if label}
+
+
 def default_vocabulary() -> tuple[str, ...]:
     """The labels detections are reported with (the scene's ontology)."""
     return tuple(_vocabulary())
 
 
 def default_prompts() -> tuple[str, ...]:
-    """What the detector is shown for the labels of ``default_vocabulary``, in its order: each
-    label's wordings."""
-    return tuple(w for words in _vocabulary().values() for w in words)
+    """What the detector is shown by default (``_wordings``), in file order."""
+    return tuple(w for words in _wordings().values() for w in words)
 
 
 def extra_labels(labels: Sequence[str] = ()) -> tuple[str, ...]:
-    """A map's label vocabulary (map.md §5) beyond the defaults: each label trimmed,
-    those the defaults hold (as a label or its first prompt) or that repeat one before it, compared
-    case-insensitively (``normalize_label``), left out. Another wording of a default label is a
-    label of its own once a client asks for it (``label_of``)."""
-    known = {normalize_label(k) for k in _vocabulary()} | {w[0] for w in _vocabulary().values()}
+    """A map's label vocabulary (map.md §5) beyond the defaults: each label trimmed, those equal
+    (``normalize_label``) to a default label or to one before it left out. A wording of a default
+    label is a label of its own once a client asks for it (``label_of``)."""
+    known = set(_vocabulary())
     out: list[str] = []
     for lab in labels:
         key = normalize_label(lab)
@@ -288,90 +182,27 @@ def own_prompts(labels: Sequence[str]) -> list[str]:
     return out
 
 
+def wordings(label: str, shown: Sequence[str]) -> list[str]:
+    """Those of the prompts ``shown`` that stand for a label: a default label's own, else the label
+    itself."""
+    words = {normalize_label(w)
+             for w in _vocabulary().get(normalize_label(label), (label,))}
+    return [w for w in shown if normalize_label(w) in words]
+
+
 @cache
 def _labels_of_prompts() -> dict[str, str]:
-    return {w: label for label, words in _vocabulary().items() for w in words}
+    return {w: label for label, words in _wordings().items() for w in words}
 
 
 def label_of(name: str, labels: Sequence[str] = ()) -> str:
     """The label of a class the detector reports: the label whose prompt it is, else the name
-    itself (normalised). A wording that is one of the client's own ``labels`` (``extra_labels``)
-    stays the client's label."""
+    itself (normalised); "" for a wording that stands for none. A wording that is one of the
+    client's own ``labels`` (``extra_labels``) stays the client's label."""
     name = normalize_label(name)
     if name in {normalize_label(lab) for lab in extra_labels(labels)}:
         return name
     return _labels_of_prompts().get(name, name)
-
-
-@dataclass(frozen=True)
-class Typical:
-    """A class's typical shape (``data/label_sizes.txt``): the range of its box's largest side,
-    the most its smallest side measures (a flat class; None: any), whether its top is open."""
-
-    lo: float
-    hi: float
-    thin: float | None = None
-    open: bool = False
-
-
-@cache
-def _typical() -> dict[str, Typical]:
-    text = (resources.files("oh_my_slam.segmentation") / "data" / "label_sizes.txt").read_text()
-    out: dict[str, Typical] = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            label, _, spec = line.partition(":")
-            lo, hi, *flags = spec.split()
-            thin = next((float(f[5:]) for f in flags if f.startswith("thin=")), None)
-            out[normalize_label(label)] = Typical(float(lo), float(hi), thin, "open" in flags)
-    return out
-
-
-# How well a measured box fits a class (``label_fit``): 1 within its typical shape, else the
-# factor by which it misses, to the power FIT_POWER, inverted (a box 1.5 times too large: 0.44;
-# a mug's 10 cm rim as a satellite dish of 30 cm at least: 0.11). A box whose sides are not all
-# seen whole may be up to PARTIAL_SLACK times smaller than the object (cut by the image border).
-# The relief measured from depth (``"open"``: a top lower inside than at its rim, a bowl, a plate;
-# ``"closed"``: higher inside, an apple) that contradicts the class's counts SHAPE_MISS.
-FIT_POWER = 2.0
-PARTIAL_SLACK = 2.0
-SHAPE_MISS = 0.3
-
-
-def label_fit(label: str, size_m: tuple[float, float, float], whole: bool,
-              relief: str | None = None) -> float:
-    """How well an object whose box measures ``size_m`` (any order; ``whole``: its horizontal
-    sides were seen across) with ``relief`` (``"open"``, ``"closed"`` or None: unknown) fits a
-    ``label``, in (0, 1]; a class without a typical shape fits any."""
-    t = _typical().get(normalize_label(label))
-    if t is None:
-        return 1.0
-    big, small = max(size_m), min(size_m)
-    lo = t.lo if whole else t.lo / PARTIAL_SLACK
-    miss = max(lo / max(big, 1e-6), big / t.hi, 1.0)
-    if t.thin is not None:
-        miss *= max(small / t.thin, 1.0)
-    fit = miss ** -FIT_POWER
-    if relief is not None and (relief == "open") != t.open:
-        fit *= SHAPE_MISS
-    return float(fit)
-
-
-def size_fit(label: str, side_m: float, whole: bool, slack: float = 1.0) -> float:
-    """``label_fit`` of the box's largest side alone, for a map whose scale may be off by the
-    factor ``slack`` either way: how thick a flat thing measures says more about the depth's noise
-    (and a laptop stands open)."""
-    t = _typical().get(normalize_label(label))
-    if t is None:
-        return 1.0
-    lo = t.lo if whole else t.lo / PARTIAL_SLACK
-    return float(max(lo / max(side_m, 1e-6) / slack, side_m / t.hi / slack, 1.0) ** -FIT_POWER)
-
-
-def compatible(a: str, b: str) -> bool:
-    a, b = normalize_label(a), normalize_label(b)
-    return a == b or any(a in g and b in g for g in COMPATIBLE_GROUPS)
 
 
 @dataclass
@@ -381,7 +212,8 @@ class Detection:
     source: str
     mask: NDArray[np.bool_]
     box: tuple[float, float, float, float]
-    # the other labels the detector scores this candidate as (``label_scores``): label -> score
+    # the labels the detector scores this candidate as, besides its own (``label_scores``) or of
+    # those asked for (``detect``: ``scored``, normalised): label -> score
     alternatives: dict[str, float] = field(default_factory=dict)
 
     @property
@@ -424,7 +256,8 @@ def _overlapping(a: Detection, b: Detection, iou: float) -> bool:
 
 
 def dedupe(dets: list[Detection], iou: float = DEDUPE_IOU) -> list[Detection]:
-    """Greedy cross-label suppression by mask IoU (the higher-priority detection wins)."""
+    """Greedy cross-label suppression by mask IoU (the higher-priority detection wins), in the order
+    of ``priority``."""
     kept: list[Detection] = []
     for d in sorted(dets, key=priority):
         if not any(_overlapping(d, k, iou) for k in kept):
@@ -472,6 +305,7 @@ def detect(
     min_area_px: int = MIN_AREA_PX,
     labels: Sequence[str] = (),
     defaults: bool = True,
+    scored: Sequence[str] = (),
 ) -> list[Detection]:
     """Detections scoring at least ``min_score``, with masks and boxes on the ``max_side`` grid
     (the reconstruction's grid of the image; ``min_area_px`` counts its pixels). The detector's
@@ -479,34 +313,37 @@ def detect(
     gets the same detections of an image. The server is asked for everything above ``floor``
     (between 0 and ``min_score``), so the request — and the detections it returns — do not depend
     on ``min_score``. ``labels``: the map's vocabulary beyond the defaults (``prompts``);
-    without ``defaults`` the detector is shown ``labels`` alone (``own_prompts``)."""
+    without ``defaults`` the detector is shown ``labels`` alone (``own_prompts``). Each comes with
+    its scores under those of the labels that are ``scored`` (``Detection.alternatives``)."""
     if not 0.0 <= floor <= max(min_score, 0.0):
         raise ValueError(f"the detection floor {floor} must lie between 0 and min_score "
                          f"{min_score}")
     return _detect(image_path, min_score, floor, max_side, client or connect(), min_area_px,
-                   prompts(labels) if defaults else own_prompts(labels), labels)
+                   prompts(labels) if defaults else own_prompts(labels), labels, scored)
 
 
 def _detect(image_path: Path, min_score: float, floor: float, max_side: int,
             client: InferenceClient, min_area_px: int, shown: list[str],
-            labels: Sequence[str]) -> list[Detection]:
+            labels: Sequence[str], scored: Sequence[str]) -> list[Detection]:
     w, h = upright_size(Path(image_path))
     grid = size_at_max_side(w, h, max_side)
     fine = _detect_pass(image_path, DETECT_SIDE, min_score, floor, grid, client, min_area_px,
-                        shown, labels)
+                        shown, labels, scored)
     if max(w, h) <= COARSE_SIDE:
-        return order(dedupe(fine))
+        return dedupe(fine)
     large = max(min_area_px, COARSE_MIN_SHARE * grid[0] * grid[1])
     coarse = _detect_pass(image_path, COARSE_SIDE, min_score, floor, grid, client, large, shown,
-                          labels)
-    return order(dedupe(fuse_passes([fine, coarse])))
+                          labels, scored)
+    return dedupe(fuse_passes([fine, coarse]))
 
 
 def _detect_pass(image_path: Path, side: int, min_score: float, floor: float,
                  grid: tuple[int, int], client: InferenceClient, min_area_px: float,
-                 shown: list[str], labels: Sequence[str]) -> list[Detection]:
+                 shown: list[str], labels: Sequence[str], scored: Sequence[str]
+                 ) -> list[Detection]:
     """One pass: the image at ``side`` px shown to the detector with the prompts ``shown``
     (``labels``: the client's own), masks resampled onto ``grid`` (width, height)."""
+    prompts_of = {normalize_label(lab): wordings(lab, shown) for lab in scored}
     res = client.segment_image(
         p.SegmentRequest(
             image_path=str(Path(image_path).resolve()),
@@ -515,16 +352,15 @@ def _detect_pass(image_path: Path, side: int, min_score: float, floor: float,
             imgsz=DETECT_SIDE,
             # the model keeps scores strictly above its threshold, which must not be negative
             conf=max(floor - 1e-6, 0.0),
+            scored=sorted({w for words in prompts_of.values() for w in words}),
         )
     )
     dets: list[Detection] = []
     for inst in res.instances:
         label = label_of(inst.label, labels)
-        if label in BACKGROUND_LABELS:
-            continue
         score = float(np.clip(inst.score, 0.0, 1.0))
         b = inst.box_xyxy
-        if score < min_score or edge_on_screen(label, (b[0], b[1], b[2], b[3]), res.width):
+        if not label or score < min_score:
             continue
         raw = rle.decode(inst.mask)
         mask = resample_mask(raw, grid)
@@ -533,7 +369,9 @@ def _detect_pass(image_path: Path, side: int, min_score: float, floor: float,
         sx, sy = grid[0] / raw.shape[1], grid[1] / raw.shape[0]
         dets.append(Detection(label, score, inst.source, mask,
                               (float(b[0]) * sx, float(b[1]) * sy, float(b[2]) * sx,
-                               float(b[3]) * sy)))
+                               float(b[3]) * sy),
+                              {lab: max(inst.scores[w] for w in words)
+                               for lab, words in prompts_of.items()}))
     return dets
 
 
@@ -573,7 +411,7 @@ def detect_regions(image_path: Path, boxes: list[tuple[int, int, int, int]],
             for inst in res.instances:
                 label = label_of(inst.label, labels)
                 score = float(np.clip(inst.score, 0.0, 1.0))
-                if label in BACKGROUND_LABELS or score < min_score:
+                if not label or score < min_score:
                     continue
                 full = np.zeros((h, w), bool)
                 full[cy0:cy1, cx0:cx1] = resample_mask(rle.decode(inst.mask),
@@ -586,7 +424,7 @@ def detect_regions(image_path: Path, boxes: list[tuple[int, int, int, int]],
                 dets.append(Detection(label, score, inst.source, mask, (
                     (cx0 + b[0] * fx) / sx, (cy0 + b[1] * fy) / sy,
                     (cx0 + b[2] * fx) / sx, (cy0 + b[3] * fy) / sy)))
-            out.append(order(dedupe(dets)))
+            out.append(dedupe(dets))
     return out
 
 
@@ -611,7 +449,7 @@ def label_scores(image_path: Path, dets: list[Detection], grid: tuple[int, int],
     cands = []
     for inst in res.instances:
         label = label_of(inst.label, labels)
-        if label not in BACKGROUND_LABELS:
+        if label:
             cands.append((label, float(np.clip(inst.score, 0.0, 1.0)),
                           resample_mask(rle.decode(inst.mask), grid)))
     out = []

@@ -1,4 +1,6 @@
-"""What the service does not read of an earlier one's data (map.md §2 "Map state", api.md §4): a map
+"""What the service reads and does not read of an earlier one's data (map.md §1, §2 "Map state",
+api.md §4): a map made since oms/4.0 is read, updated and located in, without the camera heights it
+may hold and without what they kept out of it; a map
 written under another major schema version, or damaged, answers the typed error
 ``map_unreadable`` to every use, is logged at the start, stays listed as it is on disk and can be
 deleted; a job of another major is gone."""
@@ -19,15 +21,16 @@ from oh_my_slam.service.analyse import Analyser
 from oh_my_slam.service.store import Store
 from oh_my_slam.service.timings import Timings
 from oh_my_slam.service.update import Updater
-from tests.fakes.service import commit, multipart, state, textured
+from tests.fakes.service import commit, listed_objects, multipart, state, textured, written_by
 from tests.unit.test_service_nav import CAM320, Nav, _png, nav  # noqa: F401
+from tests.unit.test_service_update import CAM, Robot, robot, statuses  # noqa: F401
 
 OLD, NEWEST = "2026-01-02T03:04:05.000Z", "2026-01-03T03:04:05.678Z"
 FRAME = {"name": "a", "camera_id": "cam", "internal": "f000001", "T_map_cam": np.eye(4).tolist(),
          "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1, "pose_state": "fused",
          "contributes": True}
 RECORD = {"job_id": "job1", "frames": [FRAME], "objects": 0, "floor_z_m": 0.0,
-          "floor_sigma_m": 0.02, "labels": [], "scale_source": "camera_height", "scale_sigma_rel": 0.01,
+          "floor_sigma_m": 0.02, "labels": [], "scale_sigma_rel": 0.01,
           "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}}
 
 
@@ -148,3 +151,64 @@ def test_a_damaged_map_is_kept_and_unreadable(nav: Nav, damage: str) -> None:  #
         assert rows[0]["frames"] == 0 and rows[0]["created_at"] == rows[0]["updated_at"]
     assert nav.http.delete("/api/maps/old").status_code < 300
     assert store.names() == {"other"}
+
+
+@pytest.fixture
+def of_4(robot: Robot, monkeypatch: pytest.MonkeyPatch) -> Robot:  # noqa: F811
+    """A map as a service of oms/4.0 left it: its camera and frames with their heights, its true
+    metres from them, its third frame's content withheld, no client label."""
+    listed_objects(monkeypatch, robot.backend)
+    robot.backend.objects = [{"id": 1, "label": "mug", "center": [1.0, 0.0, 0.1],
+                              "size": [0.1, 0.1, 0.1]}]
+    robot.update(robot.turn(3), cameras={"cam": CAM}, labels=["Red Mug"])
+    here = state(robot.store).dir
+    rec = json.loads((here / "state.json").read_text())
+    del rec["label_choice"]
+    rec.update(scale_source="camera_height", scale_sigma_rel=0.03)
+    rec["cameras"]["cam"].update(height_above_floor_m=0.5, height_sigma_m=0.02)
+    for f, contributes in zip(rec["frames"], (True, True, False), strict=True):
+        f.update(height_above_floor_m=0.5, contributes=contributes)
+    (here / "state.json").write_text(json.dumps(rec))
+    mapper = json.loads((here / "mapper/state.json").read_text())
+    mapper.update(scale_source="camera_height", scale_sigma_rel=0.03)
+    for k, unjudged in zip(mapper["keyframes"], (False, False, True), strict=True):
+        del k["withheld"]
+        k.update(height_above_floor_m=0.5, height_wrong=False, floor_unjudged=unjudged)
+    (here / "mapper/state.json").write_text(json.dumps(mapper))
+    shutil.rmtree(here / "derived")
+    written_by(robot.store, "m", "oms/4.0")
+    robot.derived.forget(here.name)
+    return robot
+
+
+def test_a_map_of_4_is_read_with_its_own_scale_and_without_its_heights(of_4: Robot) -> None:
+    summary = of_4.get("/api/maps/m", "MapSummary")
+    assert (summary["schema"], summary["scale_sigma_rel"]) == (schema.SCHEMA_VERSION, 0.03)
+    assert summary["cameras"] == {"cam": CAM} and summary["labels"] == ["Red Mug"]
+    assert "scale_source" not in summary
+    (o,) = of_4.get("/api/maps/m/objects", "Objects")["objects"]
+    assert (o["label"], o["client_label"]) == ("mug", None)
+    # the frame withheld gives the grid nothing but the place where its camera stood
+    assert of_4.get("/api/maps/m/grid", "Grid")["scale_sigma_rel"] == 0.03
+    with of_4.store.reading("m") as now:
+        dv = of_4.derived.get(now)
+    assert (len(dv.volume().frames), len(dv.stands)) == (2, 3)
+
+
+def test_a_map_of_4_is_updated_and_located_in(of_4: Robot) -> None:
+    before = state(of_4.store).record
+    # its camera's heights are not compared: the same camera without them is the same one
+    got = of_4.post("locate", of_4.turn(1, 3), "Locate", cameras={"cam": CAM})
+    assert got["frames"][0]["status"] == "located" and got["scale_sigma_rel"] == 0.03
+    other = {**CAM, "fx": 300.0}
+    assert of_4.post("locate", ["f3"], "ErrorBody", 409, cameras={"cam": other})["error"][
+        "code"] == "camera_conflict"
+    job = of_4.update(["f3"], cameras={"cam": CAM})
+    assert job["state"] == "committed" and statuses(job["inputs"]) == [("registered", None)]
+    assert job["scale_sigma_rel"] == 0.03
+    now = state(of_4.store)
+    assert now.record["frames"][:3] == before["frames"]  # what is placed stays, as it was
+    assert [k["withheld"] for k in json.loads((now.mapper / "state.json").read_text())[
+        "keyframes"]] == [False, False, True, False]
+    assert now.record["schema"] == schema.SCHEMA_VERSION
+    assert of_4.get("/api/maps/m", "MapSummary")["cameras"] == {"cam": CAM}
