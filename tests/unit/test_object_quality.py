@@ -1,60 +1,12 @@
-"""Object quality: floor grounding only where the evidence supports it, and no support in an
-object's mask."""
+"""No support in an object's mask (``segmentation.api.trim_support``)."""
 
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from oh_my_slam.core.types import Intrinsics, Pose
-from oh_my_slam.segmentation.api import fit_object_obb
-from oh_my_slam.segmentation.obb import OBB
 
-UP = np.array([0.0, 0.0, 1.0])
 K = Intrinsics(260.0, 260.0, 160.0, 120.0, 320, 240)
-
-
-def slab(rng: np.random.Generator, size: tuple[float, float, float],
-         center: tuple[float, float, float], n: int = 3000) -> np.ndarray:
-    """Points filling a box (a visible surface patch when one side is thin)."""
-    return rng.uniform(-0.5, 0.5, (n, 3)) * np.asarray(size) + np.asarray(center)
-
-
-def bottom(b: OBB) -> float:
-    return float(b.center[2] - b.size[2] / 2)
-
-
-# --- floor grounding (segmentation) --------------------------------------------------------------
-
-
-def test_grounding_only_where_the_evidence_supports_it() -> None:
-    rng = np.random.default_rng(0)
-    floor = 0.0
-    # a chair's backrest showing 0.3 m above a table: its lower part is hidden -> grounded
-    b = fit_object_obb(slab(rng, (0.45, 0.05, 0.3), (0, 0, 0.65)), "chair", UP, floor)
-    assert bottom(b) == pytest.approx(floor, abs=1e-6) and b.size[2] == pytest.approx(0.8, abs=0.03)
-    # a table seen from above shows only its top: grounded whatever the top's thickness
-    b = fit_object_obb(slab(rng, (1.0, 0.6, 0.04), (0, 0, 0.73)), "dining table", UP, floor)
-    assert bottom(b) == pytest.approx(floor, abs=1e-6)
-    # a 5 cm print lying on a 0.9 m counter, detected as a person: never extended to the floor
-    b = fit_object_obb(slab(rng, (0.3, 0.2, 0.05), (0, 0, 0.93)), "person", UP, floor)
-    assert b.size[2] < 0.1 and bottom(b) > 0.85
-    # ... nor a tiny fragment of a floor-standing class
-    b = fit_object_obb(slab(rng, (0.08, 0.05, 0.06), (0, 0, 0.5)), "chair", UP, floor)
-    assert b.size[2] < 0.1
-    # a plant on a table is not closed down to the floor; one trimmed at the floor contact is
-    b = fit_object_obb(slab(rng, (0.3, 0.3, 0.4), (0, 0, 0.95)), "potted plant", UP, floor)
-    assert bottom(b) > 0.7
-    b = fit_object_obb(slab(rng, (0.3, 0.3, 0.4), (0, 0, 0.3)), "potted plant", UP, floor)
-    assert bottom(b) == pytest.approx(floor, abs=1e-6)
-    # a door whose lower 0.4 m the keyframes that detected it never saw (behind a kitchen island)
-    b = fit_object_obb(slab(rng, (0.85, 0.05, 1.5), (0, 0, 1.15)), "door", UP, floor)
-    assert bottom(b) == pytest.approx(floor, abs=1e-6) and b.size[2] == pytest.approx(1.9, abs=0.05)
-    # classes that are not floor-standing keep their visible box; no floor, no grounding
-    b = fit_object_obb(slab(rng, (0.07, 0.07, 0.25), (0, 0, 0.3)), "bottle", UP, floor)
-    assert bottom(b) > 0.15
-    b = fit_object_obb(slab(rng, (0.45, 0.05, 0.3), (0, 0, 0.65)), "chair", UP, None)
-    assert b.size[2] == pytest.approx(0.3, abs=0.03)
 
 
 def test_support_bled_onto_is_trimmed_from_a_mask() -> None:
@@ -112,6 +64,3 @@ def test_support_bled_onto_is_trimmed_from_a_mask() -> None:
     # a flat keyboard: nothing stands above its bottom band
     kb = instance(base, depth, "keyboard")
     assert trim_support(kb, depth, K, np.ones(depth.shape, bool), pose) is kb
-
-
-# --- point counts --------------------------------------------------------------------------------

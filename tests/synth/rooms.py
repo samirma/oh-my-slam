@@ -104,12 +104,12 @@ TOP = (0.55, 1.0)  # the raised top's half extents in x and y (1.1 m x 2 m), its
 TOP_DROP = 1.1  # the room floor lies this far below it
 
 
-def raised_top() -> Scene:
-    """A worktop 1.1 m x 2 m whose top is z 0 (where a robot on it puts its priors' origin), in
-    a room whose floor lies 1.1 m below (map.md §6 "Drops")."""
+def raised_top(drop: float = TOP_DROP) -> Scene:
+    """A worktop 1.1 m x 2 m whose top is z 0, in a room whose floor lies ``drop`` below (map.md
+    §6 "Drops")."""
     s = Scene()
-    s.add((-4.0, -4.0, -TOP_DROP - 0.05), (4.0, 4.0, -TOP_DROP))  # the room floor
-    s.add((-TOP[0], -TOP[1], -TOP_DROP), (TOP[0], TOP[1], 0.0))  # the worktop
+    s.add((-4.0, -4.0, -drop - 0.05), (4.0, 4.0, -drop))  # the room floor
+    s.add((-TOP[0], -TOP[1], -drop), (TOP[0], TOP[1], 0.0))  # the worktop
     return s
 
 

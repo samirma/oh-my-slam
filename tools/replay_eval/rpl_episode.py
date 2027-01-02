@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from rpl_floorplan import TruthObject, find_house
+from rpl_floorplan import TruthObject, find_house, resting
 from rpl_geometry import (
     R_LINK_OPT,
     Arr,
@@ -66,10 +66,7 @@ class Frame:
     camera_id: str = ""
     truth: Arr | None = None  # T_world_cam
     truth_source: str = ""
-    height_m: float | None = None
-    # v2 layout: the sidecar's depth image (sent with analyses only) and height sigma
-    depth_path: Path | None = None
-    height_sigma_m: float | None = None
+    depth_path: Path | None = None  # v2 layout: the sidecar's depth image (sent with analyses only)
 
     @property
     def has_pose(self) -> bool:
@@ -223,11 +220,24 @@ class Episode:
             if self.worktop_z is not None and 0.0 <= pos[2] - self.worktop_z <= 0.3:
                 support = self.worktop_z
             label = re.sub(r"[\d_\-.]+$", "", name) or name
-            size = body.get("size")
+            size, quat = body.get("size"), body.get(keys["quat"])
             out.append(TruthObject(name, label, pos, support_z=support,
                                    size=None if size is None else np.asarray(size, dtype=float),
-                                   origin=str(layout["object_origin"])))
+                                   origin=str(layout["object_origin"]),
+                                   R=None if quat is None
+                                   else quat_to_R(quat, keys["quat_order"])))
+        resting(out)
         return out
+
+    @property
+    def worktop(self) -> TruthObject | None:
+        """The worktop's top as a thin thing that hides the floor below it, when the truth gives
+        its extent."""
+        if self.worktop_z is None or self.worktop_bounds is None:
+            return None
+        lo, hi = self.worktop_bounds
+        return TruthObject("worktop", "worktop", np.array([*(lo + hi) / 2.0, self.worktop_z - 0.01]),
+                           size=np.array([*(hi - lo), 0.01]), origin="base")
 
 
 def worktop_bounds(worktop: Any, keys: dict[str, Any]) -> Arr | None:
@@ -599,7 +609,7 @@ def _best_shift(ep: Episode, frames: list[Frame], T_ws: Arr,
 
 
 def assign_truth(ep: Episode, layout: dict[str, Any]) -> None:
-    """Truth pose and height above the floor of every frame (module docstring)."""
+    """Truth pose of every frame (module docstring)."""
     windows = frame_windows(ep, layout)
     link = layout["rotation_body"].get(ep.kind)
     for run in sorted({s.run for s in ep.sets.values()}):
@@ -640,8 +650,6 @@ def assign_truth(ep: Episode, layout: dict[str, Any]) -> None:
             f.truth = make_T((T_ws @ f.pose)[:3, :3], pos)
             f.truth_source = src
             f.truth_t = t
-            if ep.kind in layout["floor_robots"]:
-                f.height_m = float(f.pose[2, 3])
     if link:
         orient(ep, link, layout)
 
@@ -711,12 +719,8 @@ def is_v2(root: Path, layout: dict[str, Any]) -> bool:
         not any(runs.glob(f"*/*/{layout['files']['views']}"))
 
 
-def load_episode(root: Path, layout: dict[str, Any]) -> Episode:
-    if is_v2(root, layout):
-        from rpl_episode_v2 import load_v2
-
-        return load_v2(root, layout)
-    warnings: list[str] = []
+def truth_episode(root: Path, layout: dict[str, Any]) -> Episode:
+    """The episode as its ``truth.jsonl`` tells it, without its images."""
     keys = layout["truth"]
     lines = read_jsonl(root / layout["files"]["truth"])
     metas = [x for x in lines if x.get(keys["kind"]) == keys["kind_meta"]]
@@ -733,31 +737,40 @@ def load_episode(root: Path, layout: dict[str, Any]) -> Episode:
     spec = robots[robot]
     worktop = hello.get(keys["worktop"])
     floor_z = hello.get(keys["floor_z"])
-    sets = read_sets(root, layout, warnings)
-    calibration = read_calibration(root, layout)
-    if calibration is None:
-        warnings.append(f"no {layout['files']['calibration']} states intrinsics: the robots "
-                        "table and EXIF give the camera")
-    cameras = assign_cameras(sets, spec, warnings, None if calibration is None
-                             else calibration[0])
-    ep = Episode(
+    return Episode(
         id=root.name, root=root, robot=robot, kind=str(spec["kind"]),
         camera_name=str(spec["camera"]), scene=str(hello.get(keys["scene"], "")),
         floor_z=None if floor_z is None else float(floor_z),
         worktop_z=float(worktop[keys["worktop_z"]])
         if isinstance(worktop, dict) and keys["worktop_z"] in worktop else None,
-        meta=meta, sets=sets, events=plan_events(sets, layout),
-        cameras=cameras, track=read_track(lines, str(spec["camera"]), keys),
+        meta=meta, sets={}, events=[], cameras={},
+        track=read_track(lines, str(spec["camera"]), keys),
         objects_lines=[x for x in lines if x.get(keys["kind"]) == keys["kind_objects"]],
-        start_poses={}, warnings=warnings, passed=read_verdict(root, layout),
+        start_poses={}, warnings=[], passed=read_verdict(root, layout),
         placement=str(meta.get(keys["meta_placement"]) or ""),
         worktop_bounds=worktop_bounds(worktop, keys), worktop_issue=worktop_issue(worktop, keys))
-    ep.meta = {**meta, "calibration": None if calibration is None else calibration[1]}
+
+
+def load_episode(root: Path, layout: dict[str, Any]) -> Episode:
+    if is_v2(root, layout):
+        from rpl_episode_v2 import load_v2
+
+        return load_v2(root, layout)
+    ep = truth_episode(root, layout)
+    ep.sets = read_sets(root, layout, ep.warnings)
+    calibration = read_calibration(root, layout)
+    if calibration is None:
+        ep.warnings.append(f"no {layout['files']['calibration']} states intrinsics: the robots "
+                           "table and EXIF give the camera")
+    ep.cameras = assign_cameras(ep.sets, layout["robots"][ep.robot], ep.warnings,
+                                None if calibration is None else calibration[0])
+    ep.events = plan_events(ep.sets, layout)
+    ep.meta = {**ep.meta, "calibration": None if calibration is None else calibration[1]}
     assign_truth(ep, layout)
     return ep
 
 
-def _log_summary(path: Path) -> dict[str, Any]:
+def log_summary(path: Path) -> dict[str, Any]:
     """Line count and keys of a JSONL log, never its values."""
     lines = [x for x in path.read_text().splitlines() if x.strip()]
     parsed = []
@@ -833,7 +846,7 @@ def dump_layout(root: Path, layout: dict[str, Any]) -> dict[str, Any]:
         sets.append(entry)
     out["sets"] = sets
     req = root / layout["files"]["requests"]
-    out["requests_log"] = _log_summary(req) if req.is_file() else None
+    out["requests_log"] = log_summary(req) if req.is_file() else None
     meta = root / layout["files"]["meta"]
     out["meta_json_keys"] = _keys([json.loads(meta.read_text())]) if meta.is_file() else None
     out["verdict_passed"] = read_verdict(root, layout)

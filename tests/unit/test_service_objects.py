@@ -8,7 +8,8 @@ from __future__ import annotations
 import copy
 import functools
 import hashlib
-from collections.abc import Iterator
+import json
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,8 @@ import numpy as np
 import pytest
 from starlette.testclient import TestClient
 
+from oh_my_slam.mapping import adjust, navgrid
+from oh_my_slam.service import nav, objects
 from oh_my_slam.service.app import Service, create_app
 from oh_my_slam.service.derived import Derived
 from oh_my_slam.service.jobs import Jobs
@@ -86,7 +89,14 @@ def _replaced(label: str) -> TableScene:
     return TableScene(items=items)
 
 
-SCENES = {"full": TableScene, "taken": _without_apple, "no box": _without_box,
+def _box_moved() -> TableScene:
+    """The box elsewhere on the table, detected as a tin."""
+    items = default_items()
+    items[1] = Item("tin", [((0.2, 0.5, TOP), (0.4, 0.65, TOP + 0.12))], (200, 40, 40))
+    return TableScene(items=items)
+
+
+SCENES = {"full": TableScene, "box moved": _box_moved, "taken": _without_apple, "no box": _without_box,
           "vase": lambda: _replaced("vase"), "unknown": lambda: _replaced(UNDETECTED)}
 
 
@@ -118,28 +128,26 @@ def test_objects_of_a_map(client: Client) -> None:
     assert "objects" in job["timings_s"]
     assert client.get("/api/maps/t", "MapSummary")["objects"] == 4
     doc = client.get("/api/maps/t/objects", "Objects")
-    assert doc["updated_at"] == job["updated_at"] and doc["scale_source"] == "monocular"
+    assert doc["updated_at"] == job["updated_at"] and doc["scale_sigma_rel"] == 0.65
     o = labels(doc)
     assert set(o) == {"table", "box", "basket", "apple"}
     hs = sorted(s["height_m"] for s in doc["surfaces"])
     assert hs[0] == pytest.approx(0.0, abs=0.01) and hs[1] == pytest.approx(TOP, abs=0.01)
     # every surface with its height and outline sigmas (map.md §5), never 0; the outline's holds
-    # the 65 % a map without a camera height does not know of its metres
+    # the 65 % that a map does not know of its metres
     for sf in doc["surfaces"]:
         size = np.ptp(np.array(sf["polygon_m"]), axis=0).max()
         assert 0 < sf["sigma_height_m"] < 0.65 and 0.3 * size < sf["sigma_polygon_m"] < 4.0
-    assert o["apple"]["inside_of"]["id"] == o["basket"]["id"]
     assert o["box"]["supported_by"]["kind"] == "surface"
     assert o["box"]["mean_rgb"] == pytest.approx([200, 40, 40], abs=6)
     assert all(x["region"] is not None for x in doc["objects"])
-    assert "seen_from" not in doc["objects"][0]
     # one floor estimate per state (map.md §5): the record's, which the grid answers as is
     rec = record(client.service.store, "t")
     grid = client.get("/api/maps/t/grid", "Grid")
     assert rec["floor_z_m"] == pytest.approx(0.0, abs=0.01) and rec["floor_sigma_m"] >= 0
     assert (grid["floor_z_m"], grid["floor_sigma_m"]) == (rec["floor_z_m"], rec["floor_sigma_m"])
     # computed before the commit took effect: the read loads it
-    assert (state(client.service.store, "t").derived / "objects.json").exists()
+    assert (state(client.service.store, "t").derived / objects.CACHE).exists()
     assert client.get("/api/maps/t/objects", "Objects") == doc
     assert client.get("/api/health", "Health")["timings"]["objects_read"]["count"] >= 1
     # the cloud's points carry the objects' ids
@@ -163,6 +171,46 @@ def test_objects_of_a_map(client: Client) -> None:
     assert client.update("t", fr, files)["state"] == "committed"
     assert "apple" not in labels(client.get("/api/maps/t/objects", "Objects"))
     assert client.get("/api/maps/t", "MapSummary")["objects"] == 3
+
+
+def test_the_region_of_an_object_between_two_by_the_newest_image_that_detected_it(
+        client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    """map.md §5 ``region``, also on a map made before 4.1: its object records then named the
+    cameras (``seen_from``), in no order of time, and its answer was kept by older rules."""
+    client.update("t", *frames(client, "full", [EYES[0], *EYES[1:4:2]], "a"), cameras={"cam": CAM})
+    apple = labels(client.get("/api/maps/t/objects", "Objects"))["apple"]
+    x = apple["centre_m"][0]
+    now = state(client.service.store, "t")
+    stood = [f["T_map_cam"][0][3] < x for f in now.record["frames"]]  # on its left
+    assert stood[-2:] == [False, True]
+
+    def region(x0: float, x1: float) -> navgrid.Region:
+        return navgrid.Region(np.zeros((1, 1), bool), 1.0, np.zeros(2),
+                              [[x0, -9], [x1, -9], [x1, 9], [x0, 9]], 1.0)
+
+    rooms = navgrid.Features([region(-9, x - 0.02), region(x + 0.02, 9)], [], [], np.zeros((1, 1)))
+    monkeypatch.setattr(nav, "grid_answer", lambda *_: nav.GridAnswer({}, rooms, [4, 5]))
+    path = now.dir / "objects.json"
+    old = json.loads(path.read_text())
+    for o in old["objects"]:
+        o["seen_from"] = [[-1.0, 0.0], [2.0, 0.0]]
+    path.write_text(json.dumps(old))
+    (now.derived / "objects.json").write_text("{}")
+
+    def read(change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        path = now.mapper / "objects.json"
+        kept = json.loads(path.read_text())
+        [change(o) for o in kept["objects"] if o["id"] == apple["id"]]
+        path.write_text(json.dumps(kept))
+        (now.derived / objects.CACHE).unlink(missing_ok=True)
+        assert client.service.derived is not None
+        client.service.derived.forget(now.id)
+        return labels(client.get("/api/maps/t/objects", "Objects"))["apple"]
+
+    # the newest image, however its detections are ordered; not one that shows it masked
+    assert read(lambda o: o["sightings"].sort(key=lambda s: s["cam"][0])) == {**apple, "region": 4}
+    newest = now.record["frames"][-1]["internal"]
+    assert read(lambda o: o["masked"].append(newest))["region"] == 5
 
 
 def _left_of(client: Client, box: dict[str, Any], kept: Path | None = None) -> tuple[int, int]:
@@ -218,14 +266,16 @@ def test_what_is_seen_gone_stays_out_of_the_cloud_and_the_grid(client: Client, t
 
 
 @pytest.mark.parametrize("thing", ["vase", "unknown"])
-def test_what_a_later_image_shows_in_a_cleared_place_stays(client: Client, tmp_path: Path,
-                                                           thing: str) -> None:
+def test_what_a_later_image_shows_in_a_cleared_place_stays(
+        client: Client, tmp_path: Path, thing: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """map.md §3, §5: one image sees the box gone, the next ones show a lower thing in its
     place. It stays in the cloud and in the grid, whatever updates the images come in, and in
     what is built again."""
     import shutil
 
-
+    # the images stand at the very same places whatever updates they come in, not at some tenths of
+    # a millimetre from them: the two maps are compared cell by cell
+    monkeypatch.setattr(adjust, "adjust", lambda *a: None)
     place = {"centre_m": (THING[0] + THING[1]) / 2, "size_m": THING[1] - THING[0]}
     held = {}
     for name, parts in {"one": [(0, 1, 2)], "two": [(0,), (1, 2)]}.items():
@@ -336,8 +386,7 @@ def test_birdseye_of_the_current_state(client: Client) -> None:
     meta = client.get("/api/maps/t/birdseye", "Birdseye")
     summary = client.get("/api/maps/t", "MapSummary")  # the map's scale (map.md §8)
     assert (meta["map"], meta["updated_at"]) == ("t", summary["updated_at"])
-    assert (meta["scale_source"], meta["scale_sigma_rel"]) == (summary["scale_source"],
-                                                               summary["scale_sigma_rel"])
+    assert meta["scale_sigma_rel"] == summary["scale_sigma_rel"]
     r = client.http.get("/api/maps/t/birdseye.png")
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"
     assert "server-timing" in r.headers
@@ -346,8 +395,7 @@ def test_birdseye_of_the_current_state(client: Client) -> None:
     text = img.text  # type: ignore[attr-defined]
     assert json.loads(text["pixel_to_map"]) == meta["pixel_to_map"]
     assert text["updated_at"] == meta["updated_at"] and text["map"] == "t"
-    assert text["scale_source"] == meta["scale_source"]  # C2: the PNG's own scale
-    assert json.loads(text["scale_sigma_rel"]) == meta["scale_sigma_rel"]
+    assert json.loads(text["scale_sigma_rel"]) == meta["scale_sigma_rel"]  # C2: the PNG's own
     def drawn(meta: dict[str, Any], png: bytes, o: dict[str, Any]) -> bool:
         """Whether the object's colour is drawn around its centre's pixel."""
         A = np.asarray(meta["pixel_to_map"])

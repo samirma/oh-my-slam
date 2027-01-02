@@ -1,5 +1,5 @@
 """What the images of an update bring to a map, through the HTTP API on rendered images: ignored
-pixels, sent heights, labels, the job's report and its lines in the service log (map.md §2-§5,
+pixels, labels, the job's report and its lines in the service log (map.md §2-§5,
 api.md §4, §6)."""
 
 from __future__ import annotations
@@ -16,13 +16,11 @@ import numpy as np
 import pytest
 
 from oh_my_slam.core.log import ContextFilter, log_context
-from oh_my_slam.mapping import map_objects, navgrid
 from oh_my_slam.mapping.fused_map import FusedMap
 from oh_my_slam.segmentation.detect import default_vocabulary
 from oh_my_slam.service.app import CAPABILITIES
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job, job_summary
-from oh_my_slam.service.nav import observers
 from tests.fakes.service import listed_objects, multipart, plain, state
 from tests.unit.test_service_update import CAM, Robot, robot, statuses
 
@@ -113,68 +111,6 @@ def test_a_frame_s_own_mask_joins_its_camera_s(robot: Robot) -> None:
     seen = {k.name: fm.depth_of(k) > 0 for k in fm.keyframes}
     assert not any(d[:15].any() for d in seen.values())
     assert not seen["f0"][95:].any() and seen["f1"][95:].any()
-
-
-def test_a_wrong_height_withholds_the_content_and_not_the_stand(
-        robot: Robot, monkeypatch: pytest.MonkeyPatch) -> None:
-    """map.md §2 "Content withheld", §6 "Free by rule": an image whose floor is not where its
-    height says gives no point, object or floor seen, but its camera stood where it stands."""
-    seen: list[str] = []
-    real = map_objects.observe
-    monkeypatch.setattr(map_objects, "observe",
-                        lambda view, *a: (seen.append(view.kid), real(view, *a))[1])
-    robot.update(robot.turn(3), cameras={"cam": CAM})
-    robot.shoot("far", 0.0, -1.2)
-    job = robot.ended(send(robot, [frame("far", height_above_floor_m=1.0, height_sigma_m=0.01)]))
-    row = job["inputs"][0]
-    assert (row["status"], row["detail"]) == ("registered", "floor_not_judged")
-    rec = {f["name"]: f for f in state(robot.store).record["frames"]}
-    assert not rec["far"]["contributes"] and rec["f0"]["contributes"]
-    assert len(observers(list(rec.values()))) == 3  # nor does it count for a passage's sigmas
-    assert seen == [rec[n]["internal"] for n in ("f0", "f1", "f2")]
-    grid = robot.get("/api/maps/m/grid", "Grid")
-    at = cell(grid, row["T_map_cam"])
-    assert layer(grid, "state")[at] == 1 and layer(grid, "floor_observed")[at] == 2
-
-
-def test_only_cameras_that_give_evidence_keep_their_place(robot: Robot,
-                                                          monkeypatch: pytest.MonkeyPatch
-                                                          ) -> None:
-    """map.md §3: the place where a contributing camera stood outweighs a later surface; that of a
-    withheld image does not count."""
-    seen: list[int] = []
-    real = navgrid.stood_places
-    monkeypatch.setattr(navgrid, "stood_places",
-                        lambda stands, z: (seen.append(len(stands)), real(stands, z))[1])
-    robot.update(robot.turn(3), cameras={"cam": CAM})
-    robot.shoot("far", 0.0, -1.2)
-    robot.ended(send(robot, [frame("far", height_above_floor_m=1.0, height_sigma_m=0.01)]))
-    assert seen == [3, 3] and len(state(robot.store).record["frames"]) == 4
-
-
-def test_a_locate_is_no_surer_than_its_height(robot: Robot) -> None:
-    """api.md §6: a place off the expected camera height has at least that sigma, whether the
-    height's own sigma excuses it or not, and ``height_consistent`` says which."""
-    robot.update(robot.turn(4), cameras={"cam": CAM})
-    robot.shoot("q", 20.0, 0.2, 0.1)
-
-    def at(height: float, sigma: float | None = None) -> dict[str, Any]:
-        more = {} if sigma is None else {"height_sigma_m": sigma}
-        got = send(robot, [frame("q", height_above_floor_m=height, **more)], "locate", 200)
-        out: dict[str, Any] = got["frames"][0]
-        assert out["status"] == "located"
-        return out
-
-    good, loose, off = at(0.5), at(0.8, 0.2), at(1.5)
-    assert good["height_consistent"] and loose["height_consistent"]
-    assert off["height_consistent"] is False
-    assert good["sigma_pos_m"] < 0.1
-    assert loose["sigma_pos_m"] == pytest.approx(0.3, abs=0.03)
-    assert off["sigma_pos_m"] == pytest.approx(1.0, abs=0.03)
-    # a request's camera brings its sigma as it brings its height
-    cam = {**CAM, "height_above_floor_m": 0.8, "height_sigma_m": 0.2}
-    got = send(robot, [frame("q", camera_id="new")], "locate", 200, cameras={"new": cam})
-    assert got["frames"][0]["height_consistent"] is True
 
 
 def test_a_locate_without_the_inference_server_is_refused(robot: Robot) -> None:
@@ -349,5 +285,5 @@ def test_the_service_log_holds_job_and_locate_summaries(robot: Robot, lines: lis
 
 def test_health_lists_the_capabilities(robot: Robot) -> None:
     assert CAPABILITIES == ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10",
-                            "O11", "O12"]
+                            "O11", "O12", "O13"]
     assert robot.get("/api/health", "Health")["capabilities"] == CAPABILITIES

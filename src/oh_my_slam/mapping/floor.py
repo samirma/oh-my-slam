@@ -1,5 +1,5 @@
 """The floor among horizontal planes (map.md §5, §6): the planes below a camera or a map, the
-one the robot stands on, its height's spread, and the floor a single image shows."""
+map's floor, its height's spread, and the floor a single image shows."""
 
 from __future__ import annotations
 
@@ -17,9 +17,6 @@ from oh_my_slam.reconstruction.pointcloud import pixel_points
 
 Array = NDArray[np.float64]
 
-DEFAULT_HEIGHT_SIGMA_M = 0.02  # of a camera height sent without its sigma (README)
-K_SIGMA = 3.0
-SCALE_RANGE = (0.2, 5.0)  # what one image's metres may be off by (``own_floor_plane``)
 EDGE_REL = 0.06  # a depth sample whose 3x3 neighbourhood spans more than this is a depth edge
 FLOOR_BINS = 50
 FLOOR_PEAK_SHARE = 0.25
@@ -44,15 +41,13 @@ FLOOR_MIN_SHARE = 0.02
 FLOOR_CANDIDATES = 8  # the most supported height peaks tried as planes
 FLOOR_NEAR_M = 1.0  # the floor's spread is measured within this (horizontally) of a camera
 MAP_FLOOR_SHARE = 0.5  # the map's floor planes hold this share of the best one's points
-# without a camera height, the map's floor lies at most this far below the nearest large
-# plane (``standing_floor``): between furniture, at most about 0.95 m above its floor, and a
-# storey, at least about 2.7 m, for the monocular scale's error either way (README "The floor")
-FURNITURE_STEP_M = 1.6
+# the map's floor lies at most this far below the nearest large plane (``standing_floor``): between
+# furniture, at most about 0.95 m above its floor, and a storey, at least about 2.7 m, for the
+# error of a map's size either way (README "The floor")
+FLOOR_STEP_M = 1.6
 FLOOR_STAND_OUT = 1.5  # a plane of a later pass is this many times denser than its neighbours
 FLOOR_SLICE_M = 0.04  # ... in a layer at least this thick on either side (two voxels of a cloud)
 MIN_CAMERA_HEIGHT = 0.05
-FLOOR_DEPTH_SIGMA_REL = 0.01  # a depth image's relative sigma at the floor
-FLOOR_JUDGED_REL = 0.30  # a floor shown farther than this from the sent height contradicts it
 
 
 def edge_free(depth: NDArray[np.float32]) -> NDArray[np.bool_]:
@@ -88,22 +83,22 @@ def large_planes(p: Array, sampled_share: float) -> list[tuple[Array, float, int
 
 
 def standing_floor(q: Array) -> float | None:
-    """How far below the lowest camera (the origin of the points ``q``, z up) the surface the
-    cameras' carrier stands on lies, on a map without a camera height (map.md §6): the lowest large
-    horizontal plane at most ``FURNITURE_STEP_M`` below the nearest one (the room floor under a
-    table, never a river below a square). The planes are looked for again among the points more than
-    that step above the nearest one found, so that a far surface does not hide a nearer one by its
-    number of points; what is left there is mostly walls, so such a plane counts only when it stands
-    out (``_stands_out``). A plane's level says how it lies to the others and its points are at it,
-    so each pass takes points away; its distance is the answer. None without a plane."""
+    """How far below the lowest camera (the origin of the points ``q``, z up) a map's floor lies
+    (map.md §6): the lowest large horizontal plane at most ``FLOOR_STEP_M`` below the nearest one
+    (the room floor under a table, never a river below a square). The planes are looked for again
+    among the points more than that step above the nearest one found, so that a far surface does not
+    hide a nearer one by its number of points; what is left there is mostly walls, so such a plane
+    counts only when it stands out (``_stands_out``). A plane's level says how it lies to the others
+    and its points are at it, so each pass takes points away; its distance is the answer. None
+    without a plane."""
     found: list[tuple[float, float]] = []  # level, distance
     rest = q
     while planes := large_planes(rest, MAP_FLOOR_SHARE):
         found += [(lv, d) for nrm, d, _, lv, _ in planes
                   if rest is q or _stands_out(q, nrm, d, lv)]
-        rest = rest[rest[:, 2] > FURNITURE_STEP_M - min(g[3] for g in planes)]
+        rest = rest[rest[:, 2] > FLOOR_STEP_M - min(g[3] for g in planes)]
     nearest = min((lv for lv, _ in found), default=0.0)
-    return max((d for lv, d in found if lv <= nearest + FURNITURE_STEP_M), default=None)
+    return max((d for lv, d in found if lv <= nearest + FLOOR_STEP_M), default=None)
 
 
 def _stands_out(q: Array, normal: Array, distance: float, level: float) -> bool:
@@ -209,65 +204,9 @@ def lowest_layer(z: NDArray[Any], below: float) -> float | None:
     return float(np.median(near))
 
 
-def own_floor_plane(depth: NDArray[np.float32], K_grid: Intrinsics, R: Array,
-                    expected: float | None, band_m: float) -> tuple[float, Array] | None:
-    """A frame's own floor plane, among the large horizontal planes
-    below the camera in its depth levelled by its rotation ``R``: the planes that hold
-    ``FLOOR_MIN_SHARE`` of the frame's points (``large_planes``; a sliver is none, however near the
-    height it lies). With an ``expected`` camera height:
-
-    * the one nearest it among those within ``band_m`` of it (``floor_band``: the sent
-      height's sigma band, a monocular depth's scale bound): a robot on a worktop that also
-      sees wider counters below takes the worktop;
-    * when none is near, the widest whose height is plausible for it (the scale it implies
-      within ``SCALE_RANGE``): a monocular depth's metres are the model's (0.3-3.5 x the truth
-      on the client's low camera), so the floor is where the widest plane is, not at the sent
-      height.
-
-    Without an expected height, the lowest. As its distance to the camera and its unit normal
-    (z up) in the levelled frame. None without one: no measurable floor plane."""
-    ok = edge_free(depth)
-    if not ok.any():
-        return None
-    pts, _ = pixel_points(depth, K_grid, ok)
-    planes = [(d, nrm) for nrm, d, _, _, _ in large_planes(pts @ R.T, 0.0)]
-    if expected is None:
-        return max(planes, key=lambda hn: hn[0], default=None)
-    near = [hn for hn in planes if abs(hn[0] - expected) <= band_m]
-    if near:
-        return min(near, key=lambda hn: abs(hn[0] - expected))
-    return next((hn for hn in planes
-                 if SCALE_RANGE[0] <= expected / hn[0] <= SCALE_RANGE[1]), None)
-
-
-def floor_band(kind: str, height_m: float, height_sigma_m: float | None) -> float:
-    """How near its expected camera height ``height_m`` a frame's own floor plane is looked for
-    before the widest one is taken (``own_floor_plane``): ``K_SIGMA`` x sqrt(height_sigma² +
-    (``FLOOR_DEPTH_SIGMA_REL`` H)²), the height sigma ``DEFAULT_HEIGHT_SIGMA_M`` when none is
-    sent; for a monocular depth (``kind`` not ``sensor``) at least ``FLOOR_JUDGED_REL`` x the
-    height."""
-    hs = height_sigma_m if height_sigma_m else DEFAULT_HEIGHT_SIGMA_M
-    bound = K_SIGMA * math.hypot(hs, FLOOR_DEPTH_SIGMA_REL * height_m)
-    return bound if kind == "sensor" else max(bound, FLOOR_JUDGED_REL * height_m)
-
-
-def own_floor(depth: NDArray[np.float32], K_grid: Intrinsics, R: Array, expected: float | None,
-              band_m: float) -> float | None:
-    """A frame's own camera height above its floor: the distance of
-    ``own_floor_plane``. None without a measurable floor plane."""
-    got = own_floor_plane(depth, K_grid, R, expected, band_m)
-    return None if got is None else got[0]
-
-
-def floor_share(depth: NDArray[np.float32], K_grid: Intrinsics, R: Array, height: float,
-                normal: Array) -> float:
-    """The share of a frame's valid depth pixels (finite and positive: depth edges included) on
-    its floor plane (``own_floor_plane``: ``height`` and ``normal``): their distance to the
-    plane is within ``FLOOR_PLANE_TOL_REL`` × ``height``, the tolerance the plane was fitted
-    with. 0 without a valid pixel."""
-    ok = np.isfinite(depth) & (depth > 0)
-    if not ok.any():
-        return 0.0
-    pts, _ = pixel_points(depth, K_grid, ok)
-    near = np.abs((pts @ R.T) @ normal + height) < FLOOR_PLANE_TOL_REL * height
-    return float(near.mean())
+def own_floor(depth: NDArray[np.float32], K_grid: Intrinsics, R: Array) -> float | None:
+    """How far below its camera the floor lies that one image shows: the lowest of the large
+    horizontal planes (``large_planes``) in its depth, levelled by its rotation ``R``. None when it
+    shows none."""
+    pts, _ = pixel_points(depth, K_grid, edge_free(depth))
+    return max((d for _, d, _, _, _ in large_planes(pts @ R.T, 0.0)), default=None)

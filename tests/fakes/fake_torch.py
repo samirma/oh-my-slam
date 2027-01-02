@@ -101,7 +101,7 @@ class Tensor:
         return int(self.a.size)
 
     def __getitem__(self, index: Any) -> Tensor:
-        return self._new(self.a[index])
+        return self._new(self.a[index.a if isinstance(index, Tensor) else index])
 
     def __gt__(self, other: Any) -> Tensor:
         return self._new(self.a > (other.a if isinstance(other, Tensor) else other))
@@ -122,6 +122,10 @@ def make_torch(mps_available: bool = False, cuda_available: bool = False) -> typ
     """A fresh fake ``torch``; ``torch.calls`` records the device-level calls in order."""
     calls: list[tuple[Any, ...]] = []
     state = {"inference_mode": False}
+    drawn = {"from": np.random.default_rng(0)}
+
+    def manual_seed(seed: int) -> None:
+        drawn["from"] = np.random.default_rng(seed)
 
     @contextmanager
     def inference_mode() -> Iterator[None]:
@@ -136,13 +140,16 @@ def make_torch(mps_available: bool = False, cuda_available: bool = False) -> typ
         yield
 
     def rand(*shape: int, device: str | Device = "cpu") -> Tensor:
-        return Tensor(np.random.default_rng(0).random(shape, dtype=np.float32), device)
+        return Tensor(drawn["from"].random(shape, dtype=np.float32), device)
 
     def tensor(data: Any, device: str | Device = "cpu") -> Tensor:
         return Tensor(np.asarray(data), device)
 
     def normalize(t: Tensor, dim: int = -1) -> Tensor:
         return t._new(t.a / np.linalg.norm(t.a, axis=dim, keepdims=True))
+
+    def cat(tensors: list[Tensor], dim: int = 0) -> Tensor:
+        return tensors[0]._new(np.concatenate([t.a for t in tensors], dim))
 
     # the MPS memory in bytes the allocator reports; ``empty_cache`` brings what is in use down to
     # ``freed_to`` when it is set (what a failed job's tensors held)
@@ -164,7 +171,8 @@ def make_torch(mps_available: bool = False, cuda_available: bool = False) -> typ
                        mps=_module("torch.backends.mps", is_available=lambda: mps_available))
     functional = _module("torch.nn.functional", normalize=normalize)
     return _module("torch", Tensor=Tensor, device=Device, from_numpy=lambda a: Tensor(a),
-                   tensor=tensor, rand=rand, inference_mode=inference_mode, no_grad=no_grad, mps=mps,
+                   tensor=tensor, rand=rand, manual_seed=manual_seed, cat=cat,
+                   inference_mode=inference_mode, no_grad=no_grad, mps=mps,
                    backends=backends, nn=_module("torch.nn", functional=functional),
                    cuda=_module("torch.cuda", is_available=lambda: cuda_available),
                    calls=calls, state=state, memory=memory)

@@ -18,12 +18,27 @@ export class MapReads {
   reset(map) {
     this.map = map;
     this.current = null; // the latest updated_at any answer about the map gave
+    this.updated = null; // the latest one an update made: the write of a label makes one too
+    this.listed = null; // the one known when the last job list was asked for: every update until then is in `updated`
     this.slots = new Map(); // read name -> {path, state, body, at (its updated_at), asked, error}
   }
 
   // An answer about `map` gave this `updated_at` (null: none).
   saw(map, at) {
     if (map !== null && map === this.map && later(at, this.current)) this.current = at;
+  }
+
+  // A job of `map` gave this `updated_at` (null: it has not committed). It says nothing of a map
+  // that is not known to have a state: that of a deleted map's job is not one.
+  sawUpdate(map, at) {
+    if (map !== this.map || this.current === null) return;
+    if (later(at, this.updated)) this.updated = at;
+    this.saw(map, at);
+  }
+
+  // Whether the map has changed by what may be an update: a job list tells.
+  get unlisted() {
+    return later(this.current, this.listed);
   }
 
   // Whether what was read at `at` is no longer the map's current state.

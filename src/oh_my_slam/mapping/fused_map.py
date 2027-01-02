@@ -24,15 +24,13 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 from oh_my_slam.core.atomic import atomic_write_json
-from oh_my_slam.core.constants import FLOOR_BAND_SIGMAS, FLOOR_SIGMA_DEFAULT_M, MAP_DEPTH_REL
+from oh_my_slam.core.constants import FLOOR_SIGMA_DEFAULT_M, MAP_DEPTH_REL
 from oh_my_slam.core.geometry import voxel_keys
 from oh_my_slam.core.types import Intrinsics
 from oh_my_slam.mapping.floor import (
-    MAP_FLOOR_SHARE,
     edge_free,
     floor_spread,
     kept_floor,
-    large_planes,
     lowest_layer,
     near_cameras,
     standing_floor,
@@ -85,12 +83,9 @@ class Keyframe:
     sigma_rot_deg: float
     K_grid: Intrinsics  # of its depth grid
     solve_m: float  # how far the images it was placed with disagree on where (m)
-    height_m: float | None = None  # the camera height sent with it, and its sigma
-    height_sigma_m: float | None = None
-    # what withholds its content (map.md §2 "Content withheld"): its height is wrong for its
-    # place, the floor it shows contradicts the map's scale
-    height_wrong: bool = False
-    floor_unjudged: bool = False
+    # in a map of oms/4 whose camera heights gave its metres: a height sent with the image
+    # contradicted it, and nothing but its place is in the map
+    withheld: bool = False
     order: int = 0  # its place in the order of addition: the cloud's and the objects'
     # its files, read or written once (``FusedMap``): the depth in metres, 0 where ignored; and
     # until it is written, the image the job has of it
@@ -99,10 +94,6 @@ class Keyframe:
     rgb: NDArray[np.uint8] | None = field(default=None, repr=False)
     ignore: NDArray[np.bool_] | None = field(default=None, repr=False)
     path: Path | None = None
-
-    def contributes(self) -> bool:
-        """Whether it gives points, grid evidence and objects (map.md §2)."""
-        return not (self.height_wrong or self.floor_unjudged)
 
     @property
     def centre(self) -> Array:
@@ -116,11 +107,15 @@ class Keyframe:
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Keyframe:
-        return Keyframe(**{**d, "K": Intrinsics.from_dict(d["K"]),
+        known = {f.name for f in fields(Keyframe)}
+        return Keyframe(**{**{k: v for k, v in d.items() if k in known},
+                           "withheld": any(d.get(k) for k in WITHHELD),
+                           "K": Intrinsics.from_dict(d["K"]),
                            "K_grid": Intrinsics.from_dict(d["K_grid"]),
                            "T": np.asarray(d["T"], np.float64)})
 
 
+WITHHELD = ("withheld", "height_wrong", "floor_unjudged")  # the last two in the maps of oms/4
 KF_FILES = ("feats", "depth", "rgb", "ignore", "path")
 
 
@@ -253,8 +248,7 @@ class FusedMap:
         self.keyframes: list[Keyframe] = []
         self.next_id = 0
         self.cloud = Cloud()
-        self.scale_source, self.scale_sigma_rel = "", 0.0  # fixed by its first update
-        self.on_floor = False  # a camera height put z 0 on the floor (map.md §1)
+        self.scale_sigma_rel = 0.0  # fixed by its first update
         self.floor_z: float | None = None  # as last estimated (``floor``)
         self.floor_was: float | None = None  # as loaded
         # asked between two keyframes: the job is cancelled, what is left is skipped
@@ -268,8 +262,7 @@ class FusedMap:
         m = FusedMap(root)
         d = json.loads((root / STATE_JSON).read_text())
         m.keyframes = [Keyframe.from_json(k) for k in d["keyframes"]]
-        m.next_id, m.on_floor = d["next_id"], d["on_floor"]
-        m.scale_source, m.scale_sigma_rel = d["scale_source"], d["scale_sigma_rel"]
+        m.next_id, m.scale_sigma_rel = d["next_id"], d["scale_sigma_rel"]
         m.floor_z = m.floor_was = d["floor_z_m"]
         m.cloud = Cloud.load(root / CLOUD_NPZ)
         return m
@@ -289,8 +282,7 @@ class FusedMap:
         self.cloud.save(self.root / CLOUD_NPZ)
         atomic_write_json(self.root / STATE_JSON, {
             "keyframes": [k.to_json() for k in self.keyframes], "next_id": self.next_id,
-            "scale_source": self.scale_source, "scale_sigma_rel": self.scale_sigma_rel,
-            "on_floor": self.on_floor, "floor_z_m": self.floor_z})
+            "scale_sigma_rel": self.scale_sigma_rel, "floor_z_m": self.floor_z})
 
     def _file(self, k: Keyframe, what: str) -> Path:
         return self.root / KF_DIR / f"{k.id}.{what}"
@@ -331,14 +323,13 @@ class FusedMap:
 
     def add(self, k: Keyframe) -> None:
         """Take in a placed image with its files (``Keyframe``), the last in the order of
-        addition, and fuse its depth when it gives content."""
+        addition, and fuse its depth."""
         k.id = f"k{self.next_id:06d}"
         self.next_id += 1
         k.order = max((o.order + 1 for o in self.keyframes), default=0)
         self.keyframes.append(k)
         self._new.append(k)
-        if k.contributes():
-            self._fuse(k)
+        self._fuse(k)
 
     def _fuse(self, k: Keyframe) -> None:
         assert k.depth is not None and k.rgb is not None
@@ -433,7 +424,7 @@ class FusedMap:
             last = np.full(len(xyz), -1)  # the place of the last keyframe that shows each point
             first = min((at[kid] for kid in kids), default=0)
             for k in self.keyframes if len(xyz) else ():
-                if at[k.id] <= first or not k.contributes() \
+                if at[k.id] <= first or k.withheld \
                         or not Observer(k.T, k.K, 0.0).sees(xyz):
                     continue
                 if k.id not in samples:
@@ -474,43 +465,18 @@ class FusedMap:
         return z, sig
 
     def _floor_estimate(self) -> tuple[float | None, float]:
-        """A map's floor estimate by the rules of map.md §6, before the one it had
-        is kept (``floor``). The floor is the surface the robot stands on, among the large
-        horizontal planes of the cloud below every camera (``large_planes``):
-
-        * a camera height fixed z 0 (``on_floor``): the floor that height defines (map.md §1),
-          refined to the observed plane nearest it when that lies within
-          ``FLOOR_BAND_SIGMAS`` of its own points' spread (``floor_sigma_m``);
-        * otherwise the lowest at most ``FURNITURE_STEP_M`` below the nearest
-          (``standing_floor``); without a plane, the lowest dense layer.
-
-        The planes are those holding ``MAP_FLOOR_SHARE`` of the best one's sampled points, at
-        their distance below the lowest camera, and (map.md §2: one definition of a large plane)
-        ``FLOOR_MIN_SHARE`` of all the cloud's points."""
+        """The map's floor by the rule of map.md §6, before the one it had is kept (``floor``): the
+        lowest of the large horizontal planes of the cloud below every camera at most
+        ``FLOOR_STEP_M`` below the nearest one (``standing_floor``); without a plane, the lowest
+        dense layer."""
         pts = self.cloud.points()
         centres = np.array([k.centre for k in self.keyframes]).reshape(-1, 3)
         below = float(centres[:, 2].min()) if len(centres) else 0.0
-        floor = None
-        # the heights of the points under the robot, which the floor's spread is taken over
-        # (map.md §6, Floor)
-        spread = self._floor_points()[:, 2]
-        if self.on_floor:
-            floor = 0.0
-            if len(pts):
-                # the observed plane nearest the height's floor, accepted within
-                # FLOOR_BAND_SIGMAS of its own points' spread (map.md §6)
-                planes = [below - p[1] for p in large_planes(
-                    pts - np.array([0.0, 0.0, below]), MAP_FLOOR_SHARE)]
-                if planes:
-                    z = min(planes, key=abs)
-                    if abs(z) <= FLOOR_BAND_SIGMAS * floor_spread(spread, z):
-                        floor = z
-        elif len(pts):
-            h = standing_floor(pts - np.array([0.0, 0.0, below]))
-            floor = lowest_layer(pts[:, 2], below) if h is None else below - h
+        h = standing_floor(pts - np.array([0.0, 0.0, below]))
+        floor = lowest_layer(pts[:, 2], below) if h is None else below - h
         if floor is None:
             return None, FLOOR_SIGMA_DEFAULT_M
-        return floor, floor_spread(spread, floor)
+        return floor, floor_spread(self._floor_points()[:, 2], floor)
 
     def _floor_points(self) -> NDArray[np.float64]:
         """The cloud's points the floor's spread is taken on (``floor_spread``, map.md §6,

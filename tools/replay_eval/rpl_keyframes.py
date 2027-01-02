@@ -51,8 +51,8 @@ class Ledger:
         self.rows += new
         self.updates.append([r["name"] for r in new])
         self.latest = str(job["updated_at"])
-        return {"updated_at": self.latest, "scale_source": job.get("scale_source"),
-                "scale_sigma_rel": job.get("scale_sigma_rel"), "frames": list(self.rows)}
+        return {"updated_at": self.latest, "scale_sigma_rel": job.get("scale_sigma_rel"),
+                "frames": list(self.rows)}
 
     def before_update(self) -> None:
         """frame.shift, before an update is sent: images of the earlier ones located."""

@@ -2,7 +2,7 @@
 
 The map service of the robot-guide skill: it builds and keeps a map of a scene from a robot's camera
 frames, with objects and uncertainties, and serves it over HTTP (`server.sh`). `high_level_spec.md`
-and `specs/` hold the requirements (API schema `specs/api.schema.json`, oms/4.x); this file records
+and `specs/` hold the requirements (API schema `specs/api.schema.json`, oms/5.x); this file records
 what the spec defers to it: defaults, thresholds, encodings, limits, the reference captures' file
 names, and the measured decisions behind the mapping pipeline.
 
@@ -45,14 +45,14 @@ LoopMap, which places the images, is installed by hand (*LoopMap*).
 
 ## The service (`server.sh`, `oh_my_slam.service`)
 
-The HTTP API of `specs/api.md` (schema oms/4.0) for the robot-guide skill. Implemented so far
+The HTTP API of `specs/api.md` (schema oms/5.0) for the robot-guide skill. Implemented so far
 (`/api/health → capabilities`): **O1** (anchored map frame), **O2** (the map's
 state, replaced whole by each commit: *Map state*, below), **O3-jobs**
 (asynchronous jobs: 202, then poll, and cancel; no provisional phase or lanes), **O4** (per-input
 status), **O5** (locate with uncertainty), **O6** (navigation grid, points near a place),
 **O7** (frame analysis: *Frame analysis*, below),
-**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run), **O11** (the operator console at `/ui/` and its reads: *Operator console*, below) and **O12** (*Places*, below), with the service plumbing
-they need.
+**O8** (object records, support surfaces and relations), **O9** (quality report and `accept_if` gate), **O10** (dry run), **O11** (the operator console at `/ui/` and its reads: *Operator console*, below), **O12** (*Places*, below) and **O13** (*The client's label*, below), with
+the service plumbing they need.
 
 ```sh
 ./server.sh                                    # 0.0.0.0:9091, data ~/oh-my-slam-data/
@@ -93,7 +93,8 @@ they need.
   `/birdseye` (O1), `GET /api/maps/{name}/grid` and `/points` (O6), `/objects` (O8), `POST
   /api/maps/{name}/locate` (O5; with `update_map` also the update's groups), `DELETE
   /api/maps/{name}` (O2, *Map state*), `GET /api/maps/{name}/places` with `PUT` and `DELETE
-  /api/maps/{name}/places/{id}` (O12, *Places*), `POST /api/frames/analyse` (O7, *Frame analysis*),
+  /api/maps/{name}/places/{id}` (O12, *Places*), `PUT /api/maps/{name}/objects/{id}/label` (O13,
+  *The client's label*), `POST /api/frames/analyse` (O7, *Frame analysis*),
   and the operator reads `GET /api/maps` and `GET /api/jobs` (O11, *Operator console*): every
   endpoint of api.md §2, with the groups it names there. `routes.ENDPOINTS` defines them once, each
   with its groups (`Endpoint.groups`, empty for base): the router, `/api/openapi.json` (OpenAPI 3.1,
@@ -101,14 +102,14 @@ they need.
   groups or `base`) and SKILL.md's *Groups* column all derive from it; a test checks the groups
   against api.md §2's table.
 * **Bodies.** Every request body is validated against `api.schema.json` (the package copy,
-  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/4.0; a test checks
+  `src/oh_my_slam/service/api.schema.json`, equals `specs/api.schema.json`, oms/5.0; a test checks
   it), and the tests validate every response body against it. Errors are `ErrorBody`
   (`{schema, error: {code, message, retryable, details}}`); `details.field` names the failing
   field, a missing or unknown one itself (`frames[0].image`). An unknown route or method is
   `invalid_request` with HTTP 404 or 405.
 * **Schema versions** (the rules: high_level_spec.md §7; what each version changed: *Schema
   versions*, below). Every body names `schema.SCHEMA_VERSION`
-  (oms/4.0), which `SchemaVersion` holds to the oms/4 line (`^oms/4\.[0-9]+$`; a test checks
+  (oms/5.0), which `SchemaVersion` holds to the oms/5 line (`^oms/5\.[0-9]+$`; a test checks
   it). A minor only adds fields or enum values, or changes no schema shape; any other removal or
   renaming of a field raises the major version.
 * **Uploads.** A request body is at most 512 MiB (`routes.UPLOAD_CAP_BYTES`); the data disk must
@@ -172,6 +173,7 @@ it; one with no file before it (§1, Pruning) is of `high_level_spec.md`.
 | oms/3.3 | Places (O12): `GET /api/maps/{name}/places`, `PUT` and `DELETE /api/maps/{name}/places/{id}`; the errors `map_replaced` and `place_not_found` | api.md §12, §9; map.md §2 |
 | oms/3.4 | No new shape: when both frames of a pair carry depth, every reading of its matches takes the depth confirmation, and one that explains clearly fewer of them than another is dropped; `rotation_pairs` and `rotation_inconsistent` follow | map.md §1, §4 |
 | oms/4.0 | Removed: every pose, motion and mount in a request, and the depth image of an update's and a locate's frame, with all that rested on them (statuses, reasons, details, checks, quality fields, scale sources, the motion stereo of frame analysis). Only a frame analysis takes a depth image, with its own `depth_scale_m`; a camera has none. The images alone place a frame, and one they do not place is `rejected`. The first update fixes the map's scale: `quality.scale_ratio_vs_prev`, `quality.rebuilt` and `gauge_shift.scale_ratio` are removed. `rotation_inconsistent` is removed as a `reason` and a failed check: where images contradict each other, the newer ones win. Frame analysis answers in the level camera frame, with `T_level_cam`, and at its own scale, not the map's; a detection's id is of its answer alone, never a map object's; a range scan without a known floor is all `unseen`. `camera_id` of a job's input and the two sigmas of a support surface are required. A place stays where it was written. A passage's `kind` loses the value `narrow`, not produced since oms/2.2. Maps and jobs of earlier versions are not read. An unknown query parameter and an empty `name` or `camera_id` of a locate's frame are `invalid_request`. | high_level_spec.md §3–§5; api.md §1, §3, §4, §6, §7, §12; map.md §1, §2, §4, §5, §6 |
+| oms/5.0 | Removed: the height of a camera above the floor in every request, with all that rested on it (`height_above_floor_m`, `height_sigma_m`, locate's `height_consistent`, `scale_check`, `quality.height_inconsistent`, an input's `detail`), and `scale_source` but in a frame analysis, where it loses `camera_height`: a new map's size is always the service's own estimate, and `scale_sigma_rel` says how well it is known. On a new map z = 0 is no longer the floor: subtract `floor_z_m`. Maps made since oms/4.0 are still read, and keep their frame, scale and `scale_sigma_rel`; where z = 0 came from a height, `floor_z_m` may move at the next update. Added: `candidates` of each entry of a frame analysis's `matches`, up to 3 objects by their score for that label, whatever they were labelled; the client's label of an object (O13), `PUT /api/maps/{name}/objects/{id}/label` with the error `object_not_found`, answered as its `client_label`, which counts wherever `label` does and is part of the map's vocabulary. Changed meaning: `inside_of` goes by where the two objects are, whatever they are, no longer by a container's shape, so it may name a flat thing with a rim. No new shape: a limit for the map's up direction; one rule for the floor of every map; an object between several regions, such as a door, belongs to the one its newest image was taken from; a rejected image has the first reason of one order | high_level_spec.md §3, §4; api.md §3, §4, §6, §7, §9, §13; map.md §1, §2, §4, §5, §6; ui.md §3 |
 
 ### Removed features
 
@@ -188,6 +190,20 @@ No row of the client contract (high_level_spec.md §2) needs these, so they were
   updating a map;
 * the examples `street2.mp4` and `restaurant.jpg`;
 * OpenLABEL output, and one colour per object across all artefacts.
+
+### Advice to a client
+
+* **`no_overlap` after a stretch without a pose**, such as a bare corridor: go back to what the map
+  holds, and send images that overlap from there on.
+* **`focal_warnings`:** check the calibration of the camera it names. Without a warning nothing is
+  confirmed.
+* **A free cell with `floor_observed` 0** was seen through, above a floor that nobody saw: a low
+  obstacle or a step may be there, so look before driving over it.
+* **Free in the grid** means free at the map's floor, `floor_z_m`. A robot that stands on something
+  higher, such as a table, must not take it as safe to drive, and the edge of what it stands on may
+  not be marked as a drop.
+* **Glass panes:** do not take a space for free, or a surface for near, by the map alone where a window
+  or a glass door may be (*Known limitations*).
 
 ### Map state (O2)
 
@@ -218,11 +234,16 @@ whole. Nothing numbers it, and no earlier state can be read or brought back.
   queued or registering: it never cancels a job. Only this request deletes a map.
 * **Ids.** Object and surface ids are never reused in a map's life: their counters are part of
   the mapper map (`objects.json` `next_id`, `next_surface_id`) that each update clones.
-* **Unreadable maps.** A map written under another major schema version than the service's
-  (its `map.json` or state names it), or whose files are missing or damaged, keeps its files:
+* **Unreadable maps.** A map written before oms/4.0 (its `map.json` or state names the version), or
+  whose files are missing or damaged, keeps its files:
   listed, deletable, and `map_unreadable` (410, not retryable) to every read, update, dry run,
   locate and frame analysis. Nothing converts it: its photos, sent again after its deletion, make a
   new map. The service log names each such map at the start (`map <name> was not read`).
+* **Maps of oms/4** (`schema.readable`) are read, updated and located in, with their own frame, scale
+  and `scale_sigma_rel`. The heights that their cameras may hold are neither answered nor compared
+  (`State.cameras`), an image whose content was withheld gives nothing but its place
+  (`Keyframe.withheld`), and an objects answer kept by older rules is computed anew. Their jobs are
+  not read: `job_not_found`.
 
 ### Places (O12)
 
@@ -248,6 +269,21 @@ until the first write: commits leave it, and a deletion removes it with the map'
   the same thread. A thread that never leaves Python code holds the interpreter, and the limit then
   fails: write 0.28 s, delete 0.25 s, read 0.25 s (a map summary, 0.001 s alone, takes 0.11 s).
 
+### The client's label (O13)
+
+`service.objects.write_label` (api.md §13; map.md §2, Client labels; §5, Two labels).
+
+* **A commit that is no update.** The object's record in the state's `objects.json` gets the label, and
+  the new state is derived as after an update. The vocabulary (`labels.vocabulary`), the grid's
+  passages and regions and the objects' `region` follow at once. `state.json` keeps the last update's
+  `label_choice`, the vocabulary its labels were chosen from, so no `label` changes before the next
+  update, and `job_updated_at`, the instant that update committed.
+* **Nothing is lost.** A commit names the state it was made from (`Store.commit`, `base`). When the map
+  has another one by then, it is refused, and a write or a job does its part again on that one. A job
+  takes over the client labels as it starts to fuse (`ObjectMap.hear`) and again right before each
+  try to commit.
+* **Body.** At most `BODY_CAP_BYTES`, as a place.
+
 ### Update jobs (minimal until O3)
 
 `POST /api/maps/{name}/updates` validates the request synchronously (schema; every part present;
@@ -272,9 +308,8 @@ submit or start.
 just before its commit, `Job.checkpoint`), committing nothing. The long steps look for a cancel
 themselves: the matching before each pair of images (`Models.stop`), a LoopMap call twice a second,
 and the fusion ten times a second (`Updater._fuse`); what still runs then is dropped once done, and
-a service told to stop meanwhile ends after it. A job cancelled while it fuses has its `inputs`,
-and its `quality` (map.md §4) once the camera heights are compared, which the models are asked
-for after the first look for objects; until then `quality` is null. A cancel that arrives once the job has passed its last
+a service told to stop meanwhile ends after it. A job cancelled while it fuses has its `inputs` and
+its `quality`. A cancel that arrives once the job has passed its last
 checkpoint, or after it ended, changes nothing: the job ends as it would have.
 
 **Cameras** are known to a map once the job that brought them commits: a job records its
@@ -304,7 +339,7 @@ the new state. A rejected or failed job leaves the map as it was.
   mostly on them, by the same share, is no view of it. LoopMap sees the ignored pixels while it
   finds the poses (*Known limitations*).
 * **The map frame** (`placement.first_pose`). The first usable image in name order fixes it, with
-  the up direction of *Scale* below. A camera within about 6° of straight down or up
+  the up direction of *Up and scale* below; its camera is the origin. A camera within about 6° of straight down or up
   (`HEADING_MIN` = 0.1) has no heading of its own: the image's top or bottom edge gives it. Poses
   are stored in this frame and never change.
 
@@ -354,8 +389,74 @@ One way for an update, a dry run and a locate (`mapping.register`; the geometry 
    newest, in request order. An answer has one unit: its metres are the median of those that the old
    images give within 10 % of the first set's. The stored cameras stay. Every other image is
    `no_overlap`.
+
+   **How far the cameras travelled.** Where LoopMap takes the lens for another than it is, its depths
+   have the map's size but its cameras stand too far apart, or too near each other. Above a table,
+   where it takes the focal length for 5 to 18 % too short, old and new cameras stood up to 1.5 times
+   too far apart, more so sideways than along the view, also with images from clearly different
+   heights in the call. The map knows how far apart its own cameras are, so the old images show it:
+   the answer is corrected when that puts each old camera nearer its place as the others have it
+   (`_shows_travel_off`, leaving out one at a time), by a fifth of the squared error at least
+   (`TRAVEL_SHOWN`). It takes 3 old images; one that alone lies wrong on the map does not show it.
+   The answer's positions are then spread or drawn together in each direction by least squares over
+   the old images (`_travel`, `Similarity.travel`), against no change: a travel may be off by 3 times
+   what the lens is off (`TRAVEL_PER_LENS`, ln, one sigma), and by nothing where the lens is right.
+   Only then do old images agree (above) when a common factor within that sigma explains their
+   distance. What they leave open goes into `sigma_pos_m`: all of it with a single one; where they do
+   not show it, as much as could have escaped them.
+   *Measured* on 24 later calls onto 14 maps from above a table (2 to 4 new images, 3 or 4 old ones),
+   against all images of each map adjusted together on dense matches (0.2-0.6 px): the distances
+   between the new images were 1.24 times too long on average and 1.51 at worst, and are 1.10
+   and 1.22. Both constants were chosen on these calls and on made-up answers. In made-up rooms, with
+   a right answer and an image 3 m beyond 4 old ones that stand within 1 m, its median error is 0.05 m
+   whether the lens is right or 12 % off, but its `sigma_pos_m` overstates that: 0.08 m with the right
+   lens and 0.3 m from 3 % on (0.12-0.13 m at 1 m beyond). Not measured in real rooms.
 5. **A first update** has no old images: those that hold together with the first one are placed. One
    that is `too_close` gives way to the next.
+6. **The stated lens** (`register._cured`, `mapping.adjust`). LoopMap estimates the lens itself, and what
+   it is off by goes into the cameras' places. The steps above are then only the start: the images of
+   the call are found in each other spot by spot, and moved to where the lens that the request states
+   sees those spots together.
+   * *The same spots in two images* (`_match`). Images are matched at 640 pixels at most (`SIDE`), with
+     their light evened out. Each is taken with the 8 that show most of it, 12 % at least. One is
+     carried into the other by LoopMap's own poses, depths and lenses, and optical flow (OpenCV's DIS)
+     goes the rest of the way. A spot counts when the flow back leads to the same pixel (1 px), the two
+     images look alike around it (correlation 0.8 in 21 x 21 px), and no ignored pixel is near in the
+     one or under it in the other. It counts across its texture, not along a straight edge.
+   * *Cameras and spots together* (`_solve`). Least squares over the cameras and the depths of the spots,
+     the lenses fixed, a wild match counting little. The map's images do not move. The depths of each
+     image are held together near what they were, to 3 % (`DEPTHS`): beside two or more images of the
+     map that hardly matters, and where there are fewer it alone gives the size. Then all is done once
+     more from the result, with the stated lenses.
+   * *The depths* (`_bent`). Last, each new image's depth is multiplied by a factor and a tilt, as its spots
+     say, each as far as they are surer of it than the depth's own 3 %: wholly where they are much
+     surer, by half where they are as sure. How sure they are counts the cameras' own sigmas and a lens
+     centre that is one pixel off (`CENTRE_PX`, at the matched size), which between cameras that see a
+     thing from 1 to 3 degrees apart makes a right depth look 2 to 6 % wrong.
+   * *Whether it is taken* (`holds`). For the whole call or not at all: in rooms wrong matches can agree
+     with each other, and one image moved wrongly is worse than all left as they were. Of every new image
+     97 % of the matches must lie within 2 px of where the adjusted cameras see them, these by 0.35 px
+     at most (RMS, at the matched size), and they must fix its place to 1.5 % of the scene's median depth
+     and its turn to 0.6°, half of LoopMap's own sigmas (`SURER`; the size of a first update, which no
+     image knows, aside): with few matches nothing is left to disagree, and an adjustment hardly surer
+     than the answer that it replaces is not worth taking. The 0.35 px
+     (`OFF_PX`) decide in the end: in a room wrong matches that agreed lay at 0.44 px, and right ones of
+     noisy images lie at 0.42 to 0.58. Otherwise the places of the steps above stand, *How far the
+     cameras travelled* included; the first image that fails ends it.
+
+   *Measured* on 72 calls from above tables with known camera places (M3 Pro, 2027-01-01), by the worst
+   camera of each call (rooms: *Known limitations*):
+
+   | | before: median, worst | adjusted: median, worst | distances, over the true ones |
+   | --- | --- | --- | --- |
+   | 23 first updates | 21.8, 31.6 mm | 0.9, 1.2 mm | |
+   | 49 later ones | 18.5, 45.9 mm | 1.1, 2.4 mm | 0.99-1.02 (0.86-1.36 before) |
+
+   No call got worse. Images located one at a time on such a map came from 4.8 to 1.0 mm and from 1.4°
+   to 0.4° (medians), none more than 5 mm worse. The points of the map are 2.2 mm off after a first
+   update and 2.9 mm after later ones (medians; 39 and 33 mm before). All that the service itself does to place such a call then takes 1 to 7 s, in rooms
+   too. For 32 images in a made-up room the adjustment alone takes 8 to 11 s, and 4 to 7 s where it is
+   not taken. The same answer gives the same places, bit for bit.
 
 Measured on 29 updates of a robot's rooms (229 images, M3 Pro, 2026-12-29), against the true camera
 poses: direction 0.6° (median) and 2.7° (worst), position 0.04 m (median), 0.07 m (p90) and 0.13 m
@@ -364,35 +465,30 @@ poses: direction 0.6° (median) and 2.7° (worst), position 0.04 m (median), 0.0
 depth sensor saw. LoopMap's depth is the main cause, not the poses: the depths of these images, laid
 at the true poses, give 21 %, at the map's 16 %. Some of these walls the sensor never saw.
 
-**Scale** (`placement.level`, `register._fix`), from all the images that a first update registers,
-once every call has answered. The up direction is that of the level surfaces near the mean up that
-GeoCalib sees in the images: within 10°, or as far as the images' own ups lie from their mean
-(median), up to 45° (`LEVEL_TILT_DEG`). GeoCalib is right to a few degrees in rooms, but 44 to 90°
-off, each time another way, in images that look straight down at a table. One such image alone keeps
-that wrong up. The floor is the level below every camera
-above which all cameras stand at the height sent for them, with one size for all, that holds the most
-points. When all have one height, each level fits with a size of its own (a table top, and the
-room's floor below it), so the points count the less the farther that size is from the monocular
-model's metres: by a normal curve over its logarithm, of the measured sigma, 0.65
-(`MONOCULAR_SIGMA_REL`). The size gives the metres (`camera_height`): the median over the images that
-show the floor (2 % of their points on it), without those more than 10 % off what the heights of all
-the images say together; when none is left, the heights give no metres. On the answers of the 29
-updates above it was off by 1.0 % (median) and 3.1 % (worst), and two gave no floor; no worse with
-monocular metres 2.7 times too small or too large. In the one recording from a table the floor was
-the table top, within 0.5 cm, and the depths 0.99 to 1.11 of the true ones. `scale_sigma_rel` is
-0.03 (`HEIGHTS_SIGMA_REL`) with the relative sigma of the height known best, in quadrature; a height
-sent without a sigma, or with 0, has 0.02 m (`DEFAULT_HEIGHT_SIGMA_M`). Without a height, or without
-a floor, the metres are those of the monocular depth model over the same images (`monocular`), with
-`scale_sigma_rel` 0.65 (*Monocular scale sigma*).
+**Up and scale** (`placement.level`, `register._own_size`), from all the images that a first update
+registers, once every call has answered.
+* **Up.** GeoCalib sees an up direction in each image. It is right to a few degrees in rooms, but 44 to
+  90° off, each time another way, in images that look straight down at a table, so it only chooses
+  among the directions that the surfaces of LoopMap's depth face. Each counts by the surfaces that face
+  it within 10° (`LEVEL_COS`), the less the farther the images' ups lie from it. An up counts nothing
+  from twice the mean angle between the images' ups on, that angle taken as at least 7°
+  (`LEVEL_TILT_DEG`). The one that counts most is taken, and is the median of the surfaces facing it.
+  Without such surfaces it is the image's up that lies nearest to the others.
+  *Measured* on 5 recordings of an arm's camera (8 to 11 images, 0.3-0.5 m above a worktop), with the
+  names in both orders, against the plane that holds most of the points (73-93 % of them): 0.15-0.36°.
+* **Scale.** The metres are those of the monocular depth model over the same images: each image's size
+  is the median of its depth there over LoopMap's, the map's the median of these.
+  `scale_sigma_rel` is 0.65 (*Monocular scale sigma*).
 
 **Pose sigmas** (`SIGMA_SHIFT`, `SIGMA_DEG`). 3 % of the scene's median depth and 1.2°, as measured
-above; larger by how much the agreeing old images disagree on their own poses, and never below the
-sigmas of those. All sigmas are 3-D RMS.
-
-**Content withheld** (map.md §2; `register._withhold`). A sent height contradicts a frame's place at
-more than 3 sigmas (`height_inconsistent`), and the floor it shows at more than 30 % of the height
-(`FLOOR_JUDGED_REL`; `floor_not_judged`). The floor it shows is the level surface nearest the map's
-floor; one more than that limit above the map's floor is a thing on it.
+above; larger by how much the agreeing old images disagree on their own poses, the position's also by
+how far the image is from them where the lens that LoopMap found is off (*How far the cameras
+travelled*), and never below the sigmas of those. An image that *The stated lens* moves has the sigmas
+that its matches leave it, together with 0.5 % of its own median depth and 0.4° for what no match tells
+(`LEAST`, `LEAST_DEG`; most of it is the map's frame, which cameras close together fix), and is never
+surer than the median of the map's images that it goes along with. Measured on 385 adjusted images of
+recordings of tables, the errors are 0.3 to 0.6 of the position's sigma and 0.8 to 1.1 of the turn's;
+on made-up, exact pictures they are about 0.1 of them. All sigmas are 3-D RMS.
 
 **Duplicates** (`register._equal`, `matching.shows_same`). Within 0.02 m and 2° of a frame of the
 same camera, and showing the same: one image turned onto the other by their matches, blurred, differs
@@ -418,13 +514,15 @@ later view replaces a surface of the same colour up to 20 % behind it.
 
 `inputs[]` has one entry per frame, in request order: `registered` with `T_map_cam`,
 `sigma_pos_m` and `sigma_rot_deg`, or `rejected` with a reason; with `too_close`, `min_distance_m` (0.30) and `scene_distance_m`. A frame
-that passes the checks and gets no pose is `few_features` when it has that few, else `no_overlap`.
+that passes the checks and gets no pose is `few_features` when it has that few, else `no_overlap`. An
+image has one reason, the first that applies in the order of api.md §4; the dry run's `plain` and
+`too_close` are true exactly when that one is it.
 
 | Reason | When (`mapping.checks`, `service.update`) |
 | --- | --- |
 | `unusable_image` | The image does not decode as an 8-bit JPEG/PNG, or is not its camera's size. |
 | `duplicate` | A name the map or the request already holds, whatever the image; or a view the map or another image of the job already gives (*Duplicates*, above). |
-| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that fails a check, or that nothing ties to the map nor to 2 other images. |
+| `too_close` | Median scene depth < 0.30 m (`checks.TOO_CLOSE_M`), in LoopMap's depth (as *The stated lens* leaves it) for a placed frame unless it holds together with 2 other images or more (`CONFIRMED_BY`), in the monocular model's for one that fails a check, or that nothing ties to the map nor to 2 other images. |
 | `plain` | Texture < 0.01: the share of pixels with an intensity gradient above 4 grey levels per pixel (Sobel/8) at 512 px, over the pixels whose 3 × 3 Sobel kernel reads no ignored pixel (map.md §2). Bare walls 0.0003-0.0024; the 128 reference frames ≥ 0.0395. |
 | `blur` | Sharpness < 0.035: variance of the Laplacian at ≤ 1024 px over that at a quarter of the size. Reference frames ≥ 0.12; a Gaussian blur of σ ≥ 1.2 px < 0.035. |
 | `few_features` | Fewer than 60 of the SIFT keypoints that are matched (`register.FEW_FEATURES`), and no image it holds together with shares 15 verified matches with it (`matching.MIN_MATCHES`), in an update and in a locate. On the recorded run LoopMap placed images with fewer keypoints up to 9° off and was sure of them; those with such matches were within 0.7°. |
@@ -456,37 +554,36 @@ only when given:
   stored with its state (`state.json` `labels`): the base state's, then each new label it does not
   hold yet, equal when their Unicode case-folded forms are equal after trimming, `_` read as a space
   and whitespace runs collapsed (`segmentation.detect.normalize_label`), trimmed, first spelling
-  kept (`update.map_labels`), never the defaults. Every detection of a job (each frame's, the closer
+  kept (`labels.distinct`); one equal to a default is kept too. The client labels of the map's objects belong to it too
+  (`labels.vocabulary`). Every detection of a job (each frame's, the closer
   looks and their label scores) prompts with the defaults (`default_labels.txt`) followed by the
-  vocabulary's labels the defaults do not hold, as label or prompt (`segmentation.detect.prompts`,
-  `extra_labels`). A label gets no other treatment: its own text is its prompt, and a detection
+  vocabulary's labels that no default prompt equals (`segmentation.detect.prompts`). A label gets no other treatment: its own text is its prompt, and a detection
   under it reports it normalised (lower case, single spaces). A default label may have several
   wordings (`stove = stove, cooktop, gas stove, …`), the best of which names it; a wording that a
-  client gives as a label stays the client's label (`detect.label_of`). *Measured* (2026-12-23) on
+  client gives as a label stays the client's label (`detect.label_of`), `mouse` and `microwave` too,
+  which are the wordings of the defaults `computer mouse` and `microwave oven`. *Measured* (2026-12-23) on
   hand-labelled photos of `camera` and `ainex-captures`, given each main object's place in the
   photo: the right name leads the detector's mean scores for 49 of 71 objects with the wordings and
   the 16 added labels, 43 before (`office_sequence`, not tuned on: 13 of 18, 11 before), so the
   detector itself, not the mapper, bounds the names at about 70 % of the main objects; all 1 700
   names of Objects365, LVIS and Open Images at once name fewer. The inference server takes the
-  prompts with each request (`SegmentRequest.labels`, its text embeddings cached per prompt set).
-  `GET /api/maps/{name}` reports the map's vocabulary in `labels` (without the defaults), a dry run
+  prompts with each request (`SegmentRequest.labels`, the text embeddings of up to 4096 labels cached: `MAX_CACHED_LABELS`).
+  `GET /api/maps/{name}` reports the map's vocabulary in `labels` (a default only when a client gave it), a dry run
   in `labels` the merged one it would use (`segmentation.detect.vocabulary`: the default labels,
   then the others).
 * **Label scores and the label choice** (map.md §5). The objects read
-  (`service.labels.with_label_scores`) takes each record's label by the label choice
-  (`chosen_label`) from its `detection_votes` shares. `E` is the record's own label (the one of
+  (`service.objects.compute`) takes each record's label by the label choice
+  (`labels.chosen_label`) from its `detection_votes` shares. `E` is the record's own label (the one of
   most *evidence*, the detection scores of the sightings detected as it plus the scores the detector
-  gave the others under it, times `label_fit`, a specific label beating a generic one from
-  `SPECIFIC_SHARE` of its evidence, `map_objects.MapObject.label`), `L` the best-share label
+  gave the others under it, `map_objects.MapObject.label`), `L` the best-share label
   (the first of the highest share, as the votes list them). A label with no share (share 0 or no
-  entry) is never chosen: when `E` has none, `E` becomes `L`, on every map. On a map whose stored
-  vocabulary holds client labels (a client label is one equal, `normalize_label`, to a label of that
-  stored vocabulary, also when it equals a default: `egg`, `bowl`): if `E` is a client label it is
-  chosen; else the client label of the highest share within `CLIENT_LABEL_MARGIN` = 0.15 of `L`'s
-  share (`L` itself when it is one); else `E`. 0.15 is about one view's vote of an object seen from
-  seven views (a robot's pass): a client label wins when it trails by about one view, never against
-  a default two views ahead. A record without votes keeps its label. `detected_as`, `score` and
-  `detection_votes` are unchanged. On such a map every record then carries `label_scores`: its label
+  entry) is never chosen: when `E` has none, `E` becomes `L`, on every map. A vocabulary label is one
+  equal (`normalize_label`) to a label of the vocabulary at the map's last update, also when it equals
+  a default (`egg`, `bowl`): if `E` is one it is chosen; else the vocabulary label of the highest share
+  within `VOCABULARY_LABEL_MARGIN` = 0.15 of `L`'s share (`L` itself when it is one); else `E`. 0.15 is
+  about one view's vote of an object seen from seven views (a robot's pass): a vocabulary label wins
+  when it trails by about one view, never against a default two views ahead. A record without votes keeps its label. `detected_as`, `score` and
+  `detection_votes` are unchanged. On a map with a vocabulary every record then carries `label_scores`: its label
   first (so its score is above 0 whenever it has votes), the other labels with a share by share
   (ties by label, as the votes list them), at most 3, each its `detection_votes` share.
 
@@ -498,13 +595,48 @@ once the update's frames are placed):
   masks on a grid of 640 px on the long side. Those of a placed frame that gives content are
   brought onto the keyframe's depth grid. Each detection is lifted
   on the keyframe's fused depth into the map frame (`lift_on_grid`, without the support its mask
-  bled onto, without the floor named as an object: a floor-standing class with more than 75 % of its
-  points within the floor band of the map's floor, max(0.06 m, 3 × `floor_sigma_m`), the grid's
-  (below; map.md §5). An object on any other support keeps its detection whatever its height, and no
-  support surface becomes an object).
+  bled onto). An object on any other support than the floor keeps its detection whatever its height,
+  and no support surface becomes an object.
+* **The floor named as an object** (`segmentation.api.on_the_floor`) is dropped, by its depth alone,
+  whatever the label. It is a detection with more than 75 % of its points within the floor band of
+  the map's floor, max(0.06 m, 3 × `floor_sigma_m`), the grid's (below; map.md §5), of whose mask at
+  most 8 % rises from the floor. The floor is looked for among the other pixels within the band and
+  within 40 px of the mask: the plane with the most of them within 4 mm of it, half of the least
+  rise (`core.geometry.ransac_plane`), fitted again, twice, to those within 8 mm, the least rise. A
+  least-squares plane of them all does not serve: the walls of a box are within the band too, and
+  often most of what is around a thing in it. What rises is above 8 mm and above 5 times the noise,
+  which is how far those within 8 mm lie off the plane; taken from those within 4 mm only, the noise
+  of a floor that waves in the depth came out too small, and the floor was kept as an object. Both
+  are means over 3 × 3 pixels, of the mask's own or of the others within the band, so that nothing
+  beside the mask counts for it. With next to no floor around the mask, or when the plane found is
+  too steep for a floor (`FLOOR_MIN_UP`: a wall with more pixels there than the floor), such a
+  detection is taken for the floor. Measured on the monocular depth of recorded images, things by
+  their exact masks, floor and table top by patches cut from them (*before*: the least-squares
+  plane, fitted again without the quarter farthest off it):
+
+  | Kept as an object | Before | Now |
+  | --- | --- | --- |
+  | Drumstick in a box | 9 of 60 | 59 of 60 |
+  | Marshmallow in a box | 30 of 45 | 44 of 45 |
+  | Marshmallow on the table | 33 of 33 | 33 of 33 |
+  | The boxes themselves | 134 of 150 | 134 of 150 |
+  | Patches of a bare table top | 0 of 363 | 0 of 363 |
+  | The same, with the up direction 5° off | 1 of 363 | 1 of 363 |
+  | The same, 10° off, in the images where a floor is still found | 21 of 204 | 21 of 204 |
+  | Patches of other bare level surfaces in rooms | 0 of 80 | 0 of 80 |
+
+  Now, a flat body laid over the patches of the table top is told from it in none of 363 cases at a
+  height of 6 mm, in 249 at 8 mm and in 362 at 1 cm. Over those in rooms (82: two more that lie on
+  cables and on a window frame, and so are not bare) it is told up to 1.5 m away in 45 of 48 at 8 mm
+  and in all at 1 cm, from there to 3 m in 21 of 34 at 8 mm and in 30 at 1 cm. On a made-up floor
+  with smooth waves in the depth (standard deviation 10, 15 and 20 mm) the bare floor is dropped in
+  20, 19 and 11 of 20 cases (before: in all), and a body of 1 cm on open floor with a depth noise of
+  1.5 % is kept in 58 of 60 (before: in all; fitted again only once: 48). The test takes 22 ms for a
+  detection in the band (before: 9 ms).
 * **Association, incremental.** Only the new keyframes are folded in, in request order. A
   detection goes to the object it overlaps (points within the object's box grown by 5 cm, or the
-  object's within its own; for compatible labels also the nearness of the centres; for other
+  object's within its own; for a label that the object goes by, `MapObject.called`: the model's, those it
+  was detected as and the client's, also the nearness of the centres; for other
   labels both ways at 0.7) and the box is refitted at once; else it starts an object whose id is
   never reused.
 * **Merge** (`map_objects.one_thing`, `ObjectMap._merge`). A detector that names a thing
@@ -521,12 +653,6 @@ once the update's frames are placed):
   each hold `PLACE_ANY` (0.7) of the other's points, within 5 cm and a quarter of the smaller
   one's side, are one, whatever their names and colours and although a view detected both: two
   things cannot fill one place, and an item on another holds little of it.
-* **One worktop, one object** (`ObjectMap._join_surfaces`, once the state's surfaces are
-  known). A worktop runs out of every view and under what stands on it, so its views name pieces
-  of it (a desk, a bed, a counter). Objects named as a support surface (`detect.SURFACES`, no
-  floor covering) whose tops lie within 5 cm of one measured surface, with at least 0.2 of their
-  points inside its outline, are one. Two tables pushed together at one height, which the cloud
-  holds as one plane, are therefore one object. Only an id given in this update goes.
 * **Latest wins.** A keyframe that has an object in view, within the range its depth is fused to
   (`View.range_m`, *Fusion range*), and does not detect it judges it on its depth: samples seen
   through by more than max(4 cm, 4 % of the depth) against samples in place (hidden ones and the
@@ -543,9 +669,9 @@ once the update's frames are placed):
   grid's volume, those its depth has a surface in). The grid's volume is cleared by each witness
   right after that witness's own frame. *Measured* on `office_sequence`, photos 1-9, then 10-13 one
   per update (2026-12-27): the cup is `struck` by the update of photo 13 (witnesses 12 and 13), with
-  no cloud point and no occupied voxel left in its box above the sill. A new object of a compatible
-  label, similar size (×1.6) and colour (60 sRGB) appearing in the same update, and not seen gone in
-  it too, is that object moved: `moved`, `moved_from_m`. An object is listed from two detections, or
+  no cloud point and no occupied voxel left in its box above the sill. A new object that has a
+  label in common (`MapObject.called`), similar size (×1.6) and colour (60 sRGB) appearing in the
+  same update, and not seen gone in it too, is that object moved: `moved`, `moved_from_m`. An object is listed from two detections, or
   one within that range that no later keyframe contradicted by seeing its place, in place or gone,
   without detecting it, and only once its name is trusted. One detection beyond that range has no
   surface in the cloud and no second view: it waits for one (nor is an object seen gone moved to
@@ -557,11 +683,8 @@ once the update's frames are placed):
 * **Trusted names** (`MapObject.trust`). Detections are kept from a score of 0.2, and two weak
   views agreed on a wrong name as easily as on a right one, so an object is listed only once one
   view scored its label `TRUSTED_SCORE` (0.5), or at least `AGREED_VIEWS` (3) all gave it that
-  name, none any other, and the best scored `AGREED_SCORE` (0.35; `MapObject.named`), times how
-  well the box's longest side fits the
-  label (`detect.size_fit` on `label_sizes.txt`, loosened by the map's `scale_sigma_rel`: a
-  "person" of 0.26 m is the picture on a book's cover). Until then it is kept, unlisted, and a
-  later view can list it. A label the client asked for needs two views and no such score. The
+  name, none any other, and the best scored `AGREED_SCORE` (0.35; `MapObject.named`). Until then it is
+  kept, unlisted, and a later view can list it. A label the client asked for needs two views and no such score. The
   cost is real objects the detector is never sure of (framed pictures at 0.3-0.5 on `camera`):
   from 0.3 to 0.5 the threshold takes `camera`'s share of right names from 0.55 to 0.61 and its
   main objects found from 0.52 to 0.41, `ainex-captures`' from 0.41 to 0.54 and from 0.72 to 0.69.
@@ -583,19 +706,16 @@ once the update's frames are placed):
   frames whose depth gives grid evidence). There one frame's surface only counts against the free
   rays (`OCC_RATIO`). Evidence that agrees within the tolerance accumulates. Frames are integrated
   in the order of addition; the histogram of flat heights that proposes a floor is not reduced.
-* **See-through objects.** The depth looks past glass and foliage, and per detection it
-  shows no sign of it (the depth inside a globe's or a window's mask matched its own points within
-  1-7 % on `office_sequence`). So an object is treated as see-through by its history: a keyframe
-  detected it after another keyframe's depth had seen it gone. It is then judged by its detection
-  only (a keyframe that has its place in view, unhidden, at ≥ 200 px and does not detect it), and
-  no keyframe judges any object on depth where one of its detections of a comparable size (≤ 4×)
-  covers the object's place. On `office_sequence` (640 px in 4 + 4, 1280 px in 13 and 4 + 9) only
-  the cup is struck; the glass globe, the tree behind the window and the window panes stay.
+* **See-through objects** (`map_objects.see_through`). The depth looks past glass, wire and foliage. An
+  object is see-through, whatever its label, when 2 of its sightings or more, and a third of them
+  (`SEE_THROUGH_VIEWS`), show it: 30 % of the depth inside its mask (`BEHIND_SHARE`) lies beyond its
+  own points, or the median depth of the mask lies beyond its box by more than half its size. No
+  keyframe judges it on depth, so it is never `struck` (*Known limitations*). Nor does a keyframe judge
+  any object on depth where one of its detections of a comparable size (≤ 4×) covers the object's place.
 * **Fragments.** A detection cut by the image border that has half its points within an
   object's box grown by 5 cm is that object, whatever its label (an apple's edge seen as an
   orange), and votes for its label with a quarter of its score; one cut detection alone is not
-  listed until another view confirms it. Round produce the detector confuses (apple, orange,
-  tomato, peach, lemon, pear, onion, potato) is associated together.
+  listed until another view confirms it.
 * **Views from above** (`segmentation.regions`, `segmentation.api.look_closer`, called from
   `map_objects.fuse_objects`). A keyframe whose optical axis is within 45° of straight
   down and whose depth has a dominant support (30 % of its samples within ±1 cm of one height)
@@ -615,20 +735,7 @@ once the update's frames are placed):
 * **Labels.** An object's label is the one with the most **evidence**: the scores of the
   sightings detected as it (`votes`; a cut view counts a quarter) plus the scores the detector
   gave its other sightings under it (`others`, from the label scores), summed over the views.
-  Each label's evidence is weighted by how well the object fits the class
-  (`segmentation.detect.label_fit`, `data/label_sizes.txt`):
-  * the largest side of the box against the class's typical range (the lower bound halved
-    while its sides were not all seen across), and the smallest side against a flat class's
-    thickness (a mirror, an envelope, a mouse); a box that misses by a factor f counts 1/f²;
-  * the relief its depth shows from above (`map_objects.relief`, objects up to 0.6 m
-    seen by a ray within 45° of down). The top inside 40 % of the half-footprint against the
-    rim from 60 %: lower by max(1 cm, a quarter of the height) is `open` (a bowl, a plate, a
-    cup), higher by as much is `closed` (an apple, a mouse). A class of the other kind counts
-    0.3.
-
-  A class without a typical shape fits any box. Generic labels (`ball`, `food`, `fruit`,
-  `vegetable`, `toy`, `container`) match any label and never outweigh a specific one that has a
-  quarter of their evidence. `detected_as` lists the labels detected, most votes first, and the
+  No rule weighs a label by the object's size or shape. `detected_as` lists the labels detected, most votes first, and the
   label chosen first when only the label scores gave it. The vocabulary has the simulated
   kitchens' items (lettuce, spatula, ladle, salt and pepper shakers, sponge, spray bottle,
   credit card, besides the produce and tableware it had).
@@ -653,7 +760,7 @@ once the update's frames are placed):
 * **Surfaces.** Horizontal planes of the fused cloud's up-facing points (normals within 25° of
   up, turned to the cameras: no object sides, walls or ceiling): 5 cm cells whose points concentrate (50 %
   of ±10 cm) in a ±2 cm slab at a height many cells share; connected areas of at least 0.06 m²
-  with a core (no lines of wall cells), up to the highest camera. `height_m` is the median of
+  (`SURFACE_MIN_AREA_M2`) with a core (no lines of wall cells), up to the highest camera. `height_m` is the median of
   their points; ids are stable (same height within 4 cm and overlapping extent).
 * **Surface sigmas** (map.md §5; `map_objects.surface_sigmas`). The *observers* are the state's
   registered keyframes whose image holds the surface's outline or centre in front of the camera (all
@@ -672,18 +779,28 @@ once the update's frames are placed):
     distance of a vertex from the scale origin (the map origin), the last term the 5 cm contour
     cell's discretisation (`SURFACE_CELL_M` / √12 per axis): the largest vertex 2-D RMS. `area_m2`
     has no sigma of its own.
-* **Relations.** `supported_by`: the surface or object top within 5 cm of the box's bottom under
-  its centre — the surface when both fit unless the object's top is nearer by 1 cm and it is no
-  table-like top; of surfaces as near, the largest; a support object is at least as large as the
-  object and no floor covering (a rug or carpet is listed only on a room-sized surface). The box
-  as fitted then rests on its support: an object seen only from above (its height `partial`)
-  finds its support up to 30 cm below its top part and its height is completed down to it. `inside_of`: the centre within the box of a
-  larger container (bowl, box, basket, drawer, cup...), which also supports it.
+* **Relations** go by the boxes and points of the objects, whatever they are. `supported_by`: the surface
+  within `SUPPORT_TOL_M` (8 cm) of the box's bottom under its centre (of surfaces as near, the
+  largest), else the object whose top is, one at least as large; but the object when it stands on that
+  surface itself and its top is nearer by 1 cm; else the object that it lies in. The box as fitted then
+  rests on its support: an object seen only from above (its height `partial`) finds its support up to
+  30 cm below its top part and its height is completed down to it.
+  * *8 cm.* A map's metres may read twice too long (*Monocular scale sigma*), and its depth errors with
+    them. On 331 synthetic things in bowls and boxes, 5, 6, 7, 8 and 10 cm find 224, 236, 239, 255 and
+    266 of them, with one wrong one each.
+  * `inside_of` (`map_objects.innermost`): the smallest object that it lies in. An object lies in another
+    when it fits in it and rests on it, or on something that lies in it. It fits when at least half of
+    its foot, the lowest tenth of its points (`LOW_SHARE`), is within the other's box seen from above,
+    and its bottom is lower than the other's top by more than `INSIDE_M`, 1.5 cm, and at most 5 mm
+    (`LEVEL_M`) lower than the other's bottom: by the noise a bottle can read lower than the tray it
+    stands in. It rests on what its foot is over and touches (`SUPPORT_TOL_M`) at the bottom, at the
+    top (no more than `INSIDE_M` below it) or at a surface within the box; what touches it farther up
+    its side it only leans on. Of two that lie in each other by this, the higher lies in the lower.
 * **Region** is the grid's (`nav.object_regions`, the default grid), set when the read's answer is
   computed. The objects labelled `door` give the grid's passages of kind `door` their leaves; the
   points read carries each object's id in `object_id`.
 * **Per state.** The records are committed with the state (`objects.json`); the answer with
-  regions is computed before the commit takes effect and kept (`derived/objects.json`): a read
+  regions is computed before the commit takes effect and kept (`derived/objects.5.0.json`): a read
   loads it.
 
 * **Synthetic worktop** (an arm's view from above at 640 × 360, depth noise 1 % + 3 mm): the worktop
@@ -703,9 +820,10 @@ inference server.
   through other old ones, is a place. The one reported is the one an update would take. `support` is
   the number of its old images over the largest one's. Another place farther than 0.10 m or 5° with
   a support of 0.25 or more is a rival. Only places of the images asked about can be one.
-* **Camera height** (api.md §6, `register._height_off`). A place more than three sigmas off the
-  expected height comes after every other, and the difference is the least position sigma.
-* **Time.** About 4 s for a frame, most of it LoopMap's (*Known limitations*).
+  Only what was another place in LoopMap's answer, before *The stated lens* moved the one reported, and
+  is one from the place reported too, is a rival; its distance is that from the latter.
+* **Time.** About 4 s for a frame, most of it LoopMap's (*Known limitations*); *The stated lens* adds
+  less than 1 s.
 
 ### Navigation grid and points (O6)
 
@@ -787,15 +905,11 @@ inference server.
   `floor_observed` 3 over 1 over 2 over 0), `height_m` the highest of its drop cells' surfaces.
 * **The floor: one estimate per state** (map.md §5). `floor_z_m` and `floor_sigma_m` are the
   state's, estimated once at commit, before the objects are fused, which use the same
-  two (`FusedMap.floor`, `_floor_estimate`): the surface the robot stands on, among the large
-  horizontal planes of the fused cloud below every keyframe camera.
-  * **When a camera height fixed z = 0** (map.md §1): z 0 (the floor that height
-    defines), refined to the observed plane nearest it when that lies within 3 × its
-    own points' spread of z 0 (`FLOOR_BAND_SIGMAS`; `floor_sigma_m` that spread), else 0.
-  * **Otherwise** (`floor.standing_floor`) the lowest plane at most the furniture step,
-    `FURNITURE_STEP_M` = 1.6 m, below the nearest one; without a plane, the lowest dense layer. The
-    planes are looked for again among the points more than that step above the nearest one found,
-    until there is none, each time with the shares below taken of those points. Such a later plane
+  two (`FusedMap.floor`): among the large horizontal planes of the fused cloud below every keyframe
+  camera (`floor.standing_floor`),
+  * the lowest one at most the floor step, `FLOOR_STEP_M` = 1.6 m, below the nearest one; without a
+    plane, the lowest dense layer. The planes are looked for again among the points more than that
+    step above the nearest one found, until there is none, each time with the shares below taken of those points. Such a later plane
     counts only when it stands out (`_stands_out`): the layer about it, ±4 % of its depth and at
     least ±2 voxels (4 cm), holds at least `FLOOR_STAND_OUT` = 1.5 times the points of the layer as
     thick just above it, and of the one just below. How planes lie to each other is read from their
@@ -803,13 +917,14 @@ inference server.
     floor's height stays the plane's distance below the lowest camera.
     * *Why.* The lowest plane alone is no rule: a square that looks down on a river beside it would
       have its floor on the water, 10 m down. The nearest alone is none either: over a table or a
-      worktop that is the furniture, not the room floor.
+      worktop that is the furniture, not the room floor. A robot that stands on the worktop gets the
+      room floor too, when the images show enough of it.
     * *The constant.* What a camera looks down on and does not stand on is furniture, at most about
       0.95 m above its floor (a worktop); the next level down past a balcony or a landing is a
       storey, at least about 2.7 m. 1.6 m is their geometric mean, 1.7 × from each. The monocular
-      scale's sigma is larger (0.65 in ln, a factor of 1.9), so a map scaled wrong can still take
+      scale's sigma is larger (0.65 in ln, a factor of 1.9), so a map of a wrong size can still take
       furniture for the floor (depth read too long) or the lower storey (too short, from 1.7 ×); the
-      limits below say from which error. The two heights are assumptions, not measurements.
+      limits below say from which error. Both, 0.95 and 2.7 m, are assumptions, not measurements.
     * *Measured* (2026-12-27, the floor estimated again on stored maps, commit by commit): a square
       1.1 m below the cameras, beside a river 11 m below them, keeps its floor through four commits.
       The search takes 0.02–0.19 s a commit (0.19 s for 4.2 million points).
@@ -826,7 +941,7 @@ inference server.
       not always stand out itself. A layer thinner than ±2 voxels can hold one voxel layer of a wall
       between two gaps and stand out by that alone. On 110 squares over a river that holds up to 40
       times their points the floor was right, to about 0.3 m, in 107.
-    * *What it cannot decide* (a camera height settles all of these):
+    * *What it cannot decide*:
       * Furniture, when its top is a large plane more than 1.6 m above the floor in the map's
         metres: it is then the nearest plane and the floor is out. That can happen from a scale
         error of 1.6 m over its height: 1.7 × for a worktop of 0.95 m, 1.33 × for a dresser of
@@ -848,8 +963,7 @@ inference server.
       * A ground that holds no large plane (a climbing street) is no candidate, so a level
         surface far below it is the floor. While the images show only the far surface, it is the
         floor, until an update shows a nearer one.
-      * Among cameras on several levels only planes below the lowest camera count. A robot on a
-        worktop that sees the room floor gets the room floor.
+      * Among cameras on several levels only planes below the lowest camera count.
       * A tilted far surface seen alone can read up to 0.5 m off, and a steep downhill street
         0.2–0.3 m.
     * *Not used:* the camera's height above a plane, whose limit would have to hold a person's
@@ -858,8 +972,8 @@ inference server.
       previous state's floor, which would hold a wrong one and make the estimate depend
       on the order of the updates.
 
-  The planes are those of the whole cloud (without a camera height, also of its part more than the
-  step above a plane found, above) holding ≥ 50 % of the best one's points counted on the 5000-point
+  The planes are those of the whole cloud (and of its part more than the step above a plane found,
+  above) holding ≥ 50 % of the best one's points counted on the 5000-point
   sample they are fitted on (`MAP_FLOOR_SHARE`, `floor.large_planes`), at their distance
   below the lowest camera. Each must also hold `FLOOR_MIN_SHARE` (2 %) of all the cloud's points,
   counted on all the points on it.
@@ -871,13 +985,13 @@ inference server.
   `FLOOR_SPREAD_M` = 0.12 m of the floor's level, under the robot (within `FLOOR_NEAR_M` = 1.0 m, horizontally, of a keyframe camera:
   walls and counters away from it at the floor's level do not count, while the floor's level is
   chosen on the whole cloud); 0.02 m (`FLOOR_SIGMA_DEFAULT_M`) with fewer than 200 such points. A
-  map without a floor has `floor_z_m` null, and its grid an assumed one: the highest of the volume's
-  flat layers of enough points below the cameras, else on a `camera_height` map what the sent heights say, else 1 m
-  below the lowest camera (`derived.DEFAULT_CAMERA_HEIGHT_M`).
+  map without a floor has `floor_z_m` null, and its grid an assumed one: the lowest of the volume's
+  flat layers of enough points below the cameras, else
+  1 m below the lowest camera (`derived.DEFAULT_CAMERA_HEIGHT_M`).
 * **Stands** (map.md §6, Where the robot stood is free). The cell under every keyframe camera (and
   the disc of `footprint_radius_m`) is free whatever was seen; so is its blind disc: radius `h /
-  tan(depression)` of the bottom row's centre ray at camera height `h` — its pose above the floor,
-  or on a `camera_height` map the height sent for the frame when larger — (0 when that ray looks < 2° below
+  tan(depression)` of the bottom row's centre ray at camera height `h`, that of its pose above
+  the floor (0 when that ray looks < 2° below
   the horizon; at most 2 m). A disc cell stays occupied only when its highest surface in the band
   lies more than 0.10 m above the camera's lowest line of sight there (`h (1 − d / radius)`: a wall,
   a jamb, a table leg the camera could see), and only the cells the camera cell reaches without
@@ -963,7 +1077,7 @@ inference server.
   occupied cells within one cell of it. *Common* (both jambs, fully correlated): σ_p², the mean of
   the observers' committed `sigma_pos_m`² over 3. *Scale*: s² a aᵀ, s the map's `scale_sigma_rel`
   and a the jamb's offset from the map origin (rank one, correlated between the jambs). The
-  observers are the state's registered frames whose content is not withheld; the depth noise is 5 %
+  observers are the state's registered frames; the depth noise is 5 %
   (`MAP_DEPTH_REL`). `sigma_jambs_m` is the larger jamb √trace; `sigma_centre_m` √trace of (Σ₁₁ +
   Σ₂₂ + Σ₁₂ + Σ₂₁) / 4; `sigma_width_m` √(uᵀ(Σ₁₁ + Σ₂₂ − Σ₁₂ − Σ₂₁)u), u along the gap from jamb to
   jamb: the common part cancels, the scale's gives s × the jamb distance.
@@ -973,9 +1087,9 @@ inference server.
   `frontier` names it (null otherwise), and `normal_deg` points toward the unobserved side.
   Without such a frontier (the far side seen and closed) it is no passage. The narrowest-chord
   search never ends a chord on an unknown cell: where nothing was seen there is no jamb.
-* **Door objects** (map.md §5, §6). `door`, `doorway` and `gate` are labels like any other. The label
-  that counts here is the one the objects read gives (`service.labels.chosen_label`), compared as
-  labels are (`normalize_label`); the objects labelled `door`, whatever their shape, are the leaves
+* **Door objects** (map.md §5, §6). `door`, `doorway` and `gate` are labels like any other. Two
+  labels count here, the one the objects read gives (`service.labels.chosen_label`) and the client's,
+  compared as labels are (`normalize_label`); the objects with `door` as either, whatever their shape, are the leaves
   of the passages near them and say where to look for one.
 * **Regions.** The chords are cut out of the free cells; each connected part of ≥ 0.25 m² is a
   region (a chord whose two sides stay connected is dropped). `polygon_m` its outer boundary,
@@ -986,10 +1100,11 @@ inference server.
 * **Ids.** `maps/<name>/ids.json` registers every region, passage and frontier answered; a new one
   takes the id of the registered one of its kind whose centre lies within 0.75 m (regions, area
   within a factor 2), 0.3 m (passages) or 0.5 m (frontiers), else the next id.
-* **Objects.** `nav.object_regions` is the hook the objects read (O8) calls: the region an
-  object's footprint overlaps most; one overlapping none but on a region's boundary, the region
-  its footprint plus one cell overlaps most; else the region of the cameras that saw it, else
-  null.
+* **Objects.** The objects read (O8) asks `nav.object_regions` for each object's `region`
+  (`navgrid.object_region`), by its footprint and the outlines of the default grid's regions alone,
+  not by their cells. The stands come from the map's own detections (`MapObject.views`, without
+  those that lie mostly on ignored pixels), when the answer is computed: a map made with oms/4.0
+  has them too, and its first objects read computes its answer anew.
 * **Points.** The fused cloud in the map frame (with its object ids and colours) inside the box,
   one point per `voxel_m` voxel (`core.geometry.voxel_downsample_indices`), then, above
   `max_points`, the budget grid of `core.geometry.budget_voxel_indices` (`truncated: true`).
@@ -1024,46 +1139,24 @@ It is an update's own code on one frame, kept nowhere.
   (`placement.first_pose`, the rule that also fixes a map's frame). `T_level_cam` is that rotation.
   A request with `map` reads the map's camera and labels from its current state, held until the
   answer ends (*Map state*); the `Analysis` body has no `updated_at`.
-* **Scale.** `depth` (σ 0.01, `DEPTH_SIGMA_REL`) with a depth image; else `camera_height` when the
-  camera gives `height_above_floor_m` and the frame shows a measurable floor plane: the depth is
-  scaled by that height over the camera's height above its own floor plane
-  (`analysis.height_factor`; σ = `height_sigma_m`, default 0.02 m, over the height, at least 0.002);
-  else `monocular` (σ 0.65, `MONOCULAR_SIGMA_REL`). A camera height with no floor plane in view
-  cannot scale the frame: it is `monocular`. The map's own scale is not used: an analysis has no
+* **Scale.** `depth` (σ 0.01, `DEPTH_SIGMA_REL`) with a depth image; else `monocular` (σ 0.65,
+  `MONOCULAR_SIGMA_REL`), the model's own metres. The map's own scale is not used: an analysis has no
   place in the map, so nothing ties its depth to the map's.
-* **Floor.** The frame's own floor (`floor.own_floor`: of the horizontal planes with real support,
-  the one near the camera's height within the same `floor_band` as the scale and the scale check, of
-  the depth's kind and `height_sigma_m`, else the widest plausible), the lowest one without a
-  height; without such a plane, the camera's height below it; else unknown: no object is grounded on
-  it or dropped as the floor, and every beam of the range scan is `unseen`. A floor guessed at a
-  fixed height would show a robot obstacles and free floor that no measurement supports.
-* **Scale check** (api.md §7). With the camera's `height_above_floor_m`, the response's
-  `scale_check` is measured on the frame's raw depth: the depth image's, else the monocular model's
-  own metres, taken before `height_factor` rescales it (`analysis.checked`). The floor plane is that
-  of the scale (`floor.own_floor_plane`), so both agree on which plane is the floor.
-  `floor_inlier_share` is the share of the frame's valid depth pixels (finite and above 0: depth
-  edges included, ignored pixels already out) whose distance to that plane (its fitted normal, not
-  exactly level) is within `FLOOR_PLANE_TOL_REL` = 2 % of the plane's height, the tolerance the
-  plane was fitted with (`floor.floor_share`). The values are rounded to 4 decimals. A depth image
-  with no value is none: the source is then `monocular`. It is not produced when the sent height is
-  not above the floor (<= 0, ignored as for the scale). `floor_tilt_deg` is the angle between that
-  plane's normal, in the raw depth, and the gravity GeoCalib sees in the image, before that plane
-  refines it, rounded to 3 decimals, null without the plane. Only a plane within `FLOOR_TILT_DEG` =
-  10° of that gravity is a floor plane at all, so a depth tilted further shows none. Against the
-  refined up axis the angle would be about 0 whatever the depth's tilt.
+* **Floor.** The frame's own (`floor.own_floor`): the lowest of the large horizontal planes that its
+  depth shows; without one unknown: no object is dropped as the floor, and every beam of the range scan
+  is `unseen`. A floor guessed at a fixed height would show a robot obstacles and free floor that no
+  measurement supports.
 * **A tilted depth.** A monocular depth's floor can lean from the camera's true up axis: on 15
   frames of a humanoid's head camera (2026-11-15; 0.37 m high, 18.7° down) by 2.9–8.1°, median 5.2°,
   against the robot's own up axis. The estimated gravity is refined by that same floor, so the level
-  camera frame leans with the depth and the floor stays out of the obstacle band. `floor_tilt_deg`
-  shows the lean only together with the gravity estimate's own error.
+  camera frame leans with the depth and the floor stays out of the obstacle band.
 * **The error of up** is in no sigma (high_level_spec.md §9): one photo's gravity is off by a median
   of 1.6–3.6° per set of example photos and by up to 37°, too far from a normal distribution for one
   sigma to describe it. At 3 m, 3° move a surface by 0.16 m in height.
 * **Objects.** The detections are lifted and filtered as a keyframe's (`map_objects.observe`:
   exclusive masks, no support fringe, no floor named as an object, nothing nearer than 12 cm, no
-  mask over 40 % of the image), boxed as a sighting is (`fit_object_obb`, floor-standing classes
-  grounded on the floor); a box under 3 cm (`MIN_OBJECT_M`) is no object. The detector is asked from
-  `request_floor(min_score)` (0.5 from the default threshold up, 0.05 below it), overlaps are
+  mask over 40 % of the image), boxed as a sighting is (`map_objects.fitted_box`); a box under 3 cm
+  (`MIN_OBJECT_M`) is no object. The detector is asked from `request_floor(min_score)` (0.5 from the default threshold up, 0.05 below it), overlaps are
   resolved among everything it returns, and only then are the objects below `min_score` dropped: an
   object never depends on the threshold. The closer look and the label scores of a map update
   (`look_closer`) are not run: one detector call per frame. `sigma_centre_m` and `extent_seen` are a
@@ -1080,11 +1173,17 @@ It is an update's own code on one frame, kept nowhere.
   equal ones once, a label equal to a default one in the wording the detector knows for it
   (`detect.own_prompts`: `computer mouse` is shown as `mouse`). The background prompts (`wall`,
   `floor`, …) are then not shown, and a detection named as one is never reported. A detection's
-  `label` is the first client label equal to its label or to the prompt it was detected as
-  (`analyse.client_form`), in the client's form (trimmed), else the label as the map reports it.
+  `label` is the first client label equal to its label (`analyse.client_form`), in the client's
+  form (trimmed), else the label as the map reports it.
   `matches` compares by map.md §5 equality on those labels; `labels` (an empty list too) adds
   `objects` and `matches` to the answer. `labels_only` without labels, or with an empty list, is
   `invalid_request` (`details.field: "labels_only"`).
+* **Candidates** (`matches[].candidates`). The detector scores every candidate box under every prompt of
+  the pass and passes on only the best; its head keeps the other scores of the boxes that it selects
+  (`seg_yoloe._keep_candidates`), and the detection call returns those under the client's labels.
+  They are thus on the scale of an object's `score`, and also below every threshold: a returned
+  object is a candidate of a label from any score above 0 on. No second pass is run. What labels
+  cost is their text embedding, once per label (`MAX_CACHED_LABELS`, 4096 of them are kept).
 * **Points.** Every pixel with a valid depth that is no flying pixel (the cloud's edge rule) and
   not ignored, with the id of the object whose points it was lifted into (the pixels a mask
   loses in lifting stay 0) and its colour; one point per `voxel_m` voxel (the first), all of
@@ -1132,18 +1231,16 @@ It is an update's own code on one frame, kept nowhere.
 * **Measured** (2026-11-13, M3 Pro, heavy lock held, a scratch service on the resident inference
   server, `examples/ainex-captures` at 640×480 with the camera inline, no depth image: monocular
   depth, gravity and detection): 1.33–1.70 s per frame with objects, masks, points, range scan and
-  depth (median 1.4 s; upload and validation 1–2 ms). The first request with a new prompt list took
-  3.4 s (labels alone) to 6.5 s (the service's first request, the defaults with three labels): the
-  detector embeds a prompt list once and keeps the embeddings of 16 lists
-  (`server/models/seg_yoloe.py`), so a client that changes its `labels` on every request pays that
-  each time. The C12 target is 3 s under load.
+  depth (median 1.4 s; upload and validation 1–2 ms). The first request with new labels took 3.4 s
+  (labels alone) to 6.5 s (the service's first request, the defaults with three labels): the
+  detector embeds each label once (`server/models/seg_yoloe.py`), so only labels it has not seen
+  cost that. The C12 target is 3 s under load.
 
 ### Monocular scale sigma
 
 `MONOCULAR_SIGMA_REL` = **0.65**: one sigma of the natural logarithm of the monocular depth's scale
 (MoGe-2 ViT-L as the service runs it, given field of view), measured against truth on 2026-11-13 (M3
-Pro). It is what `scale_sigma_rel` says of a map or an analysis whose metres come from the images
-alone:
+Pro). It is what `scale_sigma_rel` says of a new map, and of an analysis without a depth image:
 
 * **Data.** 93 frames with a known camera height: 55 keyframes of the client's maps (a 640 × 480
   camera 0.355–0.37 m above a kitchen floor, pitched 10–35° down) and 38 frames of
@@ -1160,8 +1257,12 @@ alone:
   by a scene's frames, so averaging them does not reduce it: the sigma never shrinks with the
   number of frames (map.md §1).
 * **Limits.** One rendered kitchen, one camera, one height: nothing measured at eye level or on
-  a real camera. A client that needs metric distances on such views sends the camera's
-  `height_above_floor_m` (scale `camera_height`, about 8 % for 0.03 m at 0.355 m).
+  a real camera.
+* **On whole maps** as they are made now, the true size over the map's was 0.48-0.52 with an arm's
+  camera over a plain wooden worktop, 0.76-0.93 over a granite one, and 0.71-1.22 in rooms. So
+  distances come out from 18 % too short to 2.1 times too long. The least sigma of which every one of
+  them is within three is 0.36; the RMS of the errors at the ends of these ranges is 0.62. With so few
+  scenes, all of one kind of worktop off the same way, the constant stays at 0.65.
 
 ### Derived data
 
@@ -1199,8 +1300,8 @@ its footprint outlined in its display `color` with its id. No camera is drawn, a
 that of the cloud and the footprints. `GET /api/maps/{name}/birdseye` [`Birdseye`] gives `width`,
 `height` and `pixel_to_map`, which maps a pixel's centre, by its column and row indices `(u, v)`, to
 map `(x, y) = A (u, v, 1)`. The PNG's text metadata records the same `map`, `updated_at`,
-`pixel_to_map` and its inverse `map_to_pixel`, the map's `scale_source` and `scale_sigma_rel` (a
-JSON number or `null`; C2: every metric output carries its scale), plus `Description`,
+`pixel_to_map` and its inverse `map_to_pixel`, the map's `scale_sigma_rel` (a
+JSON number; C2: every metric output carries its scale), plus `Description`,
 `metres_per_pixel` and a `legend`. Both are drawn once per state and kept (`derived/birdseye.png`,
 `birdseye.json`); files kept from an earlier drawing (`service.birdseye.DRAWING`) are drawn again.
 
@@ -1302,8 +1403,7 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
 * **Job list.** Reading it deletes no job: a job past its keep time is left out of the list
   until the next submit removes it.
 * **Uncertainty beside its estimate** (ui.md §3-§6). A panel writes `centre_m ± sigma_centre_m`,
-  `floor_z_m ± floor_sigma_m`, `height_above_floor_m ± height_sigma_m` and
-  `scale_source ± scale_sigma_rel` (`fields.mjs` `SIGMA_OF`); a located camera's position and height
+  `floor_z_m ± floor_sigma_m` and the like (`fields.mjs` `SIGMA_OF`); a located camera's position and height
   carry `± sigma_pos_m` and its heading, pitch and roll `± sigma_rot_deg`. The status bar's floor
   height carries the default grid's `floor_sigma_m` once that grid is read (the summary has none).
 * **Camera frustums** (ui.md §15), in both views: 0.25 m deep. Their lines are solid, dashed when
@@ -1332,8 +1432,6 @@ runner (`tests/ui/*.test.mjs`, started by `tests/unit/test_service_console.py`, 
   * EXIF focal length: `fx = f35 / 36 × the longer side`, as the evaluator; a guess starts at 60°.
     The camera id is `console-<W>x<H>-<hash of its values>`: the same lens gets the same id, another
     one another id, and `camera_conflict` cannot arise from the form.
-  * A height is sent on each frame, never on the camera: the registry keeps a camera for good, and
-    the height belongs to these photos.
   * Upright copies are JPEGs of quality 0.95 made by the browser, without EXIF.
 * **Browser tests** (ui.md §11): `tests/browser/test_console_browser.py` (marker `browser`), through
   Playwright with Edge, else Chrome, else Playwright's Chromium, against the service with its
@@ -1393,7 +1491,7 @@ The state's `mapper/` is the mapper's folder:
 
 | Path | Contents |
 |---|---|
-| `state.json` | The keyframes (pose, sigmas, sent height, what is withheld), the scale and the floor. |
+| `state.json` | The keyframes (pose, sigmas), the scale and the floor. |
 | `kf/<id>.jpg`, `kf/<id>.depth.npy`, `kf/<id>.ignore.png`, `kf/<id>.npz` | Per keyframe: its canonical image, depth grid, ignored pixels and features. |
 | `cloud.npz` | The map cloud. |
 | `objects.json` | Object state (evidence, votes, ids). |
@@ -1412,7 +1510,7 @@ answers immediately, even while the models load. It serves these models:
 
 | Model | Role |
 |---|---|
-| MoGe-2 ViT-L normal | Metric point map, depth and validity, intrinsics: frame analysis, and the metres of a map without a camera height. Its normal head is not loaded: nothing reads its normals, and the other outputs are the same without it. |
+| MoGe-2 ViT-L normal | Metric point map, depth and validity, intrinsics: frame analysis, and the metres of a new map. Its normal head is not loaded: nothing reads its normals, and the other outputs are the same without it. |
 | GeoCalib (pinhole) | Gravity direction with uncertainty. |
 | YOLOE-26x-seg with the MobileCLIP2-B text encoder | Open-vocabulary instance masks over `segmentation/data/default_labels.txt`, a curated list of LVIS and COCO nouns. |
 | LoopMap, in a process of its own | Poses and depth of a few images together (*LoopMap*). |
@@ -1473,8 +1571,9 @@ only, **the outputs (poses, depth, so the maps built with it) included**.
   (`client.REQUEST_TIMEOUT_S`); the job fails with it.
 * *Focal lengths* (`service.focal_check`, api.md §4 `focal_warnings`): LoopMap's own estimate per
   view against the one sent, both in the terms of the camera's `fx` as sent, over at least 8 views (`MIN_VIEWS`) that agree within 3 %
-  (`MAX_MAD_REL`), warns from 8 % (`MIN_DEVIATION`). A lens that is off places and
-  rejects no image differently.
+  (`MAX_MAD_REL`), warns from 8 % (`MIN_DEVIATION`). The warning places and rejects no
+  image differently; how far each call's lens is off counts in *How far the cameras travelled* and
+  *The stated lens*.
 
 ### Ownership
 
@@ -1555,8 +1654,11 @@ commit and with nothing else.
   (`tools/replay_eval/README.md`).
 * `grid.drops` is measured by the replay on episodes whose robot stands on a worktop whose hello
   block gives its extent (`worktop.bounds`); the reference run reports it `not_measured`
-  (`tools/replay_eval/README.md`). `analysis.label_match` is measured by the replay only: keyframes
-  are analysed with the truth labels of the objects in view.
+  (`tools/replay_eval/README.md`). `analysis.label_match`, `analysis.label_candidates` and
+  `analysis.labels_latency` are measured by the replay only: keyframes are analysed with the truth
+  labels of the objects in view, and without them.
+* `frame.up` is measured by the replay, on its episodes and on the recordings of `--up-recordings`.
+  Heights that a recording holds are never sent.
 * **What the targets measure without poses in the requests.**
   * `gate.warping_rejected` (1.0) and `gate.others_accepted` (0.9): an update warps by the poses
     its job answers. A warping update is rejected by `max_rejected_share` or the hard limit only:
@@ -1567,8 +1669,8 @@ commit and with nothing else.
   * A metric that compares the map with the truth uses a transform fitted on the answered poses,
     once the registered cameras span 0.5 m (evaluation.md). An episode that never spans it (one
     image, only turns on the spot) does not measure them.
-  * The missed targets are listed in *Known limitations*. None is lowered. The replay of the robot's
-    episodes has not run with LoopMap yet, so whether the targets that need the
+  * The missed targets are listed in *Known limitations*. None is lowered. The replay with the
+    simulator's truth has not run with LoopMap yet, so whether the targets that need the
     simulator's truth (`grid.*`, `passages.*`, `objects.*`, `scale.*`, `locate.*`) are met is not known.
 * **Machines.** Both evaluators take `--machine NAME`: `serving` (the default) is the serving
   machine where targets are measured (high_level_spec.md §10); any other name (an M4 Max, a CUDA
@@ -1676,26 +1778,57 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
 
 ## Known limitations
 
-* **Not measured yet with LoopMap**: the replay of the robot's episodes (*The evaluators*).
+* **Not measured yet with LoopMap**: the targets that need the simulator's truth (*The evaluators*).
+  50 of the robot's recordings (813 images, 128 updates) were sent through oms/4.0 and oms/5.0, and the
+  cameras compared with the true ones after one factor per map. Both placed the same 682 images in the
+  same time. Above tables the cameras were 11.8 mm (4.0) and 0.9 mm (5.0) off in the middle, and the
+  size of later updates 12.5 % and less than 0.1 % off their map's; in rooms 11.9 and 9.8 mm, and 5 %
+  with both. In no recording was 5.0 worse by more than 5 mm and a fifth in the middle, in 20 it was
+  better by that much.
 * **Ceilings.** The 3-D view opens at full height, so from above the ceiling hides the rooms; the
   console's *Clip* slider takes it off.
-* **Targets that are missed** (`examples/targets.json`; M3 Pro, 2026-12-30, with the example maps):
+* **Targets that are missed** (`examples/targets.json`; M3 Pro, 2027-01-02, with the example maps; the last three rows from earlier runs):
 
   | Target | Asked | Measured |
   | --- | --- | --- |
-  | `locate.latency_idle` | ≤ 2.0 s | 4.9 s |
-  | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s beside an update of up to 12 images, 35 s beside one of 40, 2.7 × idle; a dry run of 5 images 11.5 s alone |
-  | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 4.9 s |
+  | `locate.latency_idle` | ≤ 2.0 s | 5.2 s |
+  | `interactive.latency_under_load` | ≤ 3.0 s and ≤ 2 × idle | a locate up to about 15 s beside an update of up to 12 images, 36 s beside one of 40, 2.9 × idle; a dry run of 5 images 11.5 s alone |
+  | `operator.console_load`, its `locate_s` | ≤ 2.0 s | 5.3 s |
   | `reads.latency` | ≤ 0.5 s | 1.6 s |
-  | `jobs.eta_accuracy` | ≥ 80 % | 37 % |
-  | `grid.camera_cells_free` | 100 % | 9.7 % |
-  | `objects.centre_error` | ≤ 0.10 m | 0.13 m |
-  | `objects.label_agreement` | ≥ 95 % | 77 % |
+  | `jobs.eta_accuracy` | ≥ 80 % | 43 % |
+  | `grid.camera_cells_free` | 100 % | 9.6 % |
+  | `features.region_set` | 100 % | 99.9 %: 1 of 1224. Of the two rules it checks, only the one for frontiers can miss: a free spot too small for a region, behind a thin obstacle, borders none (map.md §6), but the check counts any frontier within two cells of a region |
+  | `objects.centre_error` | ≤ 0.10 m | 0.14 m |
+  | `objects.label_agreement` | ≥ 95 % | 73 % |
   | `update.sigma_containment` | ≥ 99 % | 96.5-99.3 % |
+  | `scale.error_by_direction`, its `error` | ≤ 0.10 | from 0.18 too short to 1.1 too long (*Monocular scale sigma*): the images alone do not say how large a scene is. The other part, within 3 × `scale_sigma_rel`, is met |
   | `gate.warping_rejected` | 1.0 | not met: a warping update goes in as the newest state (*The evaluators*) |
 
   A locate is that slow because it waits for LoopMap: its own call, and under load the
   update's call in hand, which takes 33 s (47 s at worst) with 32 images. Nothing works around it.
+* **What lies in another** (`inside_of`). In synthetic scenes (bowls and boxes 14 to 30 cm wide and 5 to
+  12 cm deep, 25° to 80° down) 255 of 331 things were found in theirs and one in a wrong one. The
+  others are mostly things whose foot no camera saw, behind the side of a deep container: they get no
+  `inside_of` and are said to rest on what the container stands on. A thing beside the round one it
+  seems to lie in, at the corner of its box, may be said to lie in it, and so may one that stands under
+  a table within 8 cm of a leg: a leg and the side of a container look the same to the rule.
+* **Flat things on the floor** (a rug, a sheet of paper, a key, the flat inside of a tray seen
+  without its rim) are objects whatever their height (map.md §5), but those that the depth does not
+  tell from the floor are missed (*The floor named as an object*): nearly all below 8 mm; at 8 mm
+  three of ten on a table and four of ten on a floor 1.5 to 3 m away, where one of nine is missed at
+  1 cm. So is a low thing when more of what is around it within the floor band is a wall (of a room
+  or of a box, seen from low down), or the level tops of other things, than the floor.
+  Bare floor may still be listed where the depth bends it up by 1 to 3 cm, or where a detection of
+  it takes in things standing on it that were not detected themselves: of the 13 detections of the
+  table top itself in recordings from above it, 2 were kept and one made an object (measured with
+  the former least-squares plane).
+* **A table whose legs were hardly seen** has a box that ends above the floor, and `supported_by` is
+  null.
+* **A see-through object that was taken away** stays in the map: the images that no longer show it cannot
+  be told from those that look through it.
+* **A long worktop** may be listed as several objects, one for each part that the images show.
+* **Glass panes.** They are not reliably detected, and the geometry behind one is not reliable: the
+  scene beyond a pane may appear on the pane itself, in the points and in the grid.
 * **Places that look alike.** Images that agree on a wrong place, in twin rooms or along a repeating
   wall or floor, are not told from right ones: nothing looks for repeated texture, and a locate knows
   only the rivals among the images it asked about.
@@ -1716,10 +1849,45 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   `office_sequence`, and by 0.5° and 1.5° in the robot's rooms. There this measure is itself 0.7° and
   1.8° off the truth, 13° at worst, so single large values say little.
 * **A camera on an arm** that looks straight down at a table is placed less exactly. In the one
-  recording of one, 6 images with their camera heights, the directions were 3.0° (median) and 5.0°
+  recording of one, 6 images, the directions were 3.0° (median) and 5.0°
   (worst) off, the turn between two images up to 6.9°, and the positions 1.5 cm and 6.4 cm, up to 3.1
   times their `sigma_pos_m`. A point of the table lies 3 cm (median) and 7 cm (p90) apart in two
-  images. With one image, or without heights, the level or the size can be far off (*Scale*).
+  images. The size can be off by twice (*Monocular scale sigma*).
+* **Where the stated lens cures nothing** (*How images are placed*, step 6) the cameras stand as LoopMap
+  and the map's own cameras have them, and their distances can be off.
+  * It acts on clear images of well-textured scenes. With noise of 2 grey levels 9 of 12 first updates
+    and 17 of 30 later ones still passed; with noise of 4 and JPEG quality 85, with strong blur, or with
+    half the texture or less, every call was left as it was. A later update that is left so on a map
+    whose first one was adjusted can have an image up to 15 mm farther off than without any adjustment.
+  * Rooms mostly are. Of 80 calls in a simulated house none was adjusted, all 3 in a bathroom were:
+    their worst cameras came from 3 to 1, from 27 to 23 and from 93 to 60 mm.
+    There is no other evidence for rooms. In the house the worst camera of a call was 27 mm off in the
+    middle in a first update and 43 mm in a later one, 0.46 m at most.
+  * In 43 later updates from above a table without the adjustment the cameras stood 1.12 times as far
+    apart as the map's first update had them (median; 1.26 at worst), 15 mm off in the middle and 51 mm
+    at worst, all within 3 times their `sigma_pos_m`. Images all from one height and close together
+    (cameras within 0.15 m) came out up to 1.5 times too wide or 0.7 times too narrow.
+* **What is wrong in a map stays.** No update moves a camera that the map holds, so a map made without
+  the adjustment keeps its warp, and new images are fitted to it: an old camera 20 mm wrong doubled the
+  error of the new ones without the adjustment. On tables mapped without the adjustment, 50 of 50
+  later updates were left as they were, and of 179 images located one at a time 29 were adjusted; for
+  6 of these the things on the map, itself 20 to 30 mm off, fit 5 to 11 mm worse. In the house one
+  located image in ten was adjusted; on a map whose cameras are some 5 cm off, 7 came out better and
+  5 worse by more than 5 mm, 11 mm at most. An image taken from nearly where an old one was can get a
+  worse depth: the worst of 88 went from 0.4 to 8 % off.
+* **A stated lens that is itself wrong** is followed. Above a table a focal length 1, 2, 3 or 5 % off
+  leaves cameras up to 6, 11, 9 or 13 mm off, and a centre 5 pixels off 5 mm (8 mm for an image located
+  alone). Distortion that the request does not state leaves them up to 10 mm off at k1 = -0.02, with
+  depths up to 7 % off; 7 of 30 later updates were then not adjusted although the map's first one was,
+  and 6 of these stood 33 to 72 mm off instead of 16 to 30. At -0.05 a first update was left as it was.
+  Only `focal_warnings` says that LoopMap sees another lens, from 8 % on. The sigmas do not cover a
+  focal length 2 % or more off, or distortion that is not stated.
+* **A stated lens that bends outwards** (k1 > 0) is not always undone. Of four surveys from above a table
+  bent to k1 = +0.05, two stood 5 mm off and two less than 1 mm; at +0.15 two stood 13 and 50 mm off and
+  two 1 mm at most; at -0.05 all four less than 1 mm. Where it failed, `sigma_pos_m` was 14 to 18 mm
+  instead of 2 to 4.
+* **On a wall or a floor that repeats** an answer that is off by nearly half of what it repeats by is
+  moved on to the next repeat, as all matches agree there: 200 mm off became 290 in a made-up scene.
 * **Walls.** 22 % of the points at wall height lie more than 10 cm from the true wall (*How images
   are placed*), mostly by LoopMap's depth.
 * **A right image can be refused** (`no_overlap`): when the old images that go along show nothing of
@@ -1739,11 +1907,19 @@ Without an angle in the names, the evaluator measures no pose accuracy on `camer
   them: in 1 of 253 made-up scenes with a misplaced group of 2 or 3 by more than 3 sigma.
 * **An earlier image as the duplicate of a later one**, where it is on the map by that one alone, and
   in rare cases of several equal images that depend on each other (*Duplicates*).
-* **No `quality` in a job cancelled early in its fusion**: it ends within a second, and the comparison
-  with the sent camera heights is not known yet.
-* **Two floors under cameras of one height.** Only the monocular model's metres tell a table top from
-  the room's floor below it (*Scale*). When they are far off and most of what is seen is the other
-  level, the map is on the wrong floor and in the wrong metres. Images from two heights settle it.
+* **A robot on a table.** The map's floor is the room's when the images show enough of it within 1.6 m
+  below the table's top, in the map's own metres; else it is the top. It can change from the one to
+  the other with an update. A map's metres may read 0.8 to 2.1 times the true ones, so the limits act
+  at other heights than they say. In a made-up room with a top 0.92 m above the floor, maps of 0.8, 1.0,
+  1.3 and 1.6 times the true size take the room's floor: the whole top is an obstacle, what lies on it
+  is not told from it in the grid, and its edge is no drop. One of 2.1 times takes the top: it is free, a
+  5 cm thing on it an obstacle and the floor past its edge a drop. The 1.6 m change it at 1.7 times
+  there. Where the images show the top alone, it is the floor at each size, and the thing on it an
+  obstacle at 1.6 times and more.
+* **Small things on the floor** are no obstacle in the grid when they lie within the floor band, 0.06 m
+  or more in the map's own metres: at least 7.5 cm in truth on a map that reads 0.8 times the true
+  size, and 3 cm on one that reads 2.1 times. In the same room a 5 cm thing on the floor was none at 0.8, one
+  at 1.6, and between them one or the other by the depth's noise.
 * **The robot's own body** in the image, and any ignored pixel, is seen by LoopMap as the rest is,
   so it can influence the poses (how much is not measured). Its depth is dropped afterwards.
 * **The sky** gets a depth from LoopMap and is fused where that is within the fusion range.

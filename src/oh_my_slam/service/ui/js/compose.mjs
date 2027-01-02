@@ -3,7 +3,7 @@
 // and why not, the checks of what the operator typed, the update request and its parts, the
 // run of an update sent in one or several requests, and the plain words of its outcome.
 
-import { cameraOf, typed } from './images.mjs';
+import { cameraOf } from './images.mjs';
 import { JOB_ACTIVE, has, listOf, words } from './fields.mjs';
 
 // The service's cap of one request's body (routes.UPLOAD_CAP_BYTES), and what the form keeps free
@@ -83,14 +83,6 @@ export function parseLabels(text) {
   return { labels, problem: bad ? 'labels_invalid' : null };
 }
 
-// The camera height typed and its sigma: {height, sigma, problem}; null values when left empty.
-export function parseHeight(heightText, sigmaText) {
-  const blank = (t) => String(t ?? '').trim() === '';
-  const height = typed(heightText), sigma = typed(sigmaText);
-  const bad = (!blank(heightText) && !(height > 0)) || (!blank(sigmaText) && (sigma === null || sigma < 0)) || (height === null && !blank(sigmaText));
-  return { height, sigma, problem: bad ? 'height_invalid' : null };
-}
-
 // -- the request ----------------------------------------------------------------------------------
 
 // The cameras of the groups by their choices: {ids: group key -> camera id, cameras: id -> Camera
@@ -110,25 +102,21 @@ export function chooseCameras(groups, choices) {
 }
 
 // The UpdateRequest (api.md §3-§4) of `frames` {name, cameraId}, in request order, frame i with
-// the image part `image<i>`. The camera height goes on each frame, never on the camera, so
-// it applies with a camera the map knows too and redefines none.
-export function updateRequest(frames, { cameras = {}, labels = [], height = null, sigma = null } = {}) {
+// the image part `image<i>`.
+export function updateRequest(frames, { cameras = {}, labels = [] } = {}) {
   const used = new Set(frames.map((f) => f.cameraId));
   const sent = Object.fromEntries(Object.entries(cameras).filter(([id]) => used.has(id)));
   return {
     ...(Object.keys(sent).length ? { cameras: sent } : {}),
-    frames: frames.map((f, i) => ({
-      name: f.name, image: `image${i}`, camera_id: f.cameraId,
-      ...(height === null ? {} : { height_above_floor_m: height, ...(sigma === null ? {} : { height_sigma_m: sigma }) }),
-    })),
+    frames: frames.map((f, i) => ({ name: f.name, image: `image${i}`, camera_id: f.cameraId })),
     ...(labels.length ? { labels } : {}),
   };
 }
 
 // The LocateRequest (api.md §6) of `frames`, made as an update's; with `update` they are also added
 // to the map (ui.md §13).
-export function locateRequest(frames, { cameras, height, sigma, update }) {
-  return { ...updateRequest(frames, { cameras, height, sigma }), ...(update ? { update_map: true } : {}) };
+export function locateRequest(frames, { cameras, update }) {
+  return { ...updateRequest(frames, { cameras }), ...(update ? { update_map: true } : {}) };
 }
 
 // The multipart body (api.md §1) of a request and its images' Blobs, in frame order.
@@ -250,7 +238,7 @@ export class UpdateRun {
 // The inputs a dry run predicts (api.md §4 DryRunFrame), as input statuses, for the same words as
 // a job's.
 export function predictedInputs(dry) {
-  return listOf(dry, 'frames').map((f) => ({ ...f, status: f.predicted_status, reason: f.predicted_reason, detail: null }));
+  return listOf(dry, 'frames').map((f) => ({ ...f, status: f.predicted_status, reason: f.predicted_reason }));
 }
 
 // What a dry run predicts for an image, as one short line of the form (ui.md §12); the jobs view
@@ -268,15 +256,16 @@ export function statusCounts(inputs) {
   return [...n].map(([k, v]) => `${v} ${k}`).join(', ');
 }
 
-// What to try when frames were not used: keys of the texts file's `advice`, the most general
-// first. `inputs` are input statuses.
-export function adviceKeys(inputs) {
+// What to try when frames were not used, or a check refused the update: keys of the texts file's
+// `advice`, the most general first. `inputs` are input statuses, `quality` the quality report.
+export function adviceKeys(inputs, quality = null) {
   const reasons = new Set(inputs.filter((i) => i.status !== 'registered').map((i) => i.reason));
   const out = [];
   for (const [reason, key] of [['no_overlap', 'overlap'], ['few_features', 'texture'], ['plain', 'texture'], ['blur', 'blur'], ['too_close', 'too_close'],
     ['duplicate', 'duplicate'], ['unusable_image', 'unusable']]) {
     if (reasons.has(reason) && !out.includes(key)) out.push(key);
   }
+  if (listOf(quality, 'failed_checks').some((c) => c.startsWith('max_'))) out.push('limits');
   return out;
 }
 
@@ -285,7 +274,7 @@ export function adviceKeys(inputs) {
 export function jobOutcome(job, maps) {
   if (!job || !['rejected', 'cancelled', 'failed'].includes(job.state)) return null;
   const noMap = Array.isArray(maps) && !maps.some((m) => m.name === job.map);
-  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs')) : [];
+  const advice = job.state === 'rejected' ? adviceKeys(listOf(job, 'inputs'), job.quality) : [];
   return { noMap, advice };
 }
 
@@ -303,7 +292,7 @@ export function checkSummary(texts, dry, { isNew }) {
     uncertain: count ? say(texts, 'check_uncertain', { count }) : null,
     lines: [say(texts, accepted ? 'check_accepted' : isNew ? 'check_refused_new' : 'check_refused', { placed, of: inputs.length }),
       ...failed.map((c) => words(texts, 'failed_checks', c))],
-    advice: adviceKeys(inputs),
+    advice: adviceKeys(inputs, dry.quality),
     rows: inputs.map((i) => ({ name: i.name, status: i.status, text: predictedLine(texts, i) })),
   };
 }

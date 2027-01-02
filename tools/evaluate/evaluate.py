@@ -24,12 +24,10 @@ import platform
 import re
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
 import time
-import zlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,13 +37,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "replay_eval"))
 
 import numpy as np
 import requests
-from rpl_api import Api, ApiError, Log, Part
+from rpl_api import Api, ApiError, Log, Part, without_heights
 from rpl_console import PARAMETERS as CONSOLE
 from rpl_console import Consoles, parameters
-from rpl_floorplan import poly_distance
-from rpl_geometry import umeyama
+from rpl_geometry import mat4, optical_yaw_deg, umeyama, wrap_deg
+from rpl_images import exif_focal35, image_size, png_pixels
 from rpl_keyframes import Ledger, held
-from rpl_metrics import fusion_per_frame, grid_id_matches, layer
+from rpl_metrics import (
+    camera_disc,
+    cell_centres,
+    fusion_per_frame,
+    grid_id_matches,
+    layer,
+    region_set,
+)
 from rpl_reads import AtomicReads, commits, content, one_entry_each
 from rpl_targets import DEFAULT_TARGETS, Targets, compare, judge, reduce
 from rpl_validate import DEFAULT_SCHEMA, Validator
@@ -113,7 +118,7 @@ NOT_MEASURED = {
     "update.sigma_tightness": TRUTH,
     "update.sigma_tightness_bound": TRUTH,
     "update.sigma_containment": TRUTH,
-    "scale.error_camera_height": TRUTH, "inputs.reason_agreement": TRUTH,
+    "inputs.reason_agreement": TRUTH,
     "scale.error_by_direction": TRUTH + " (truth positions in four directions)",
     "grid.drops": TRUTH + " (a worktop episode's extent of the drop)",
     "gate.warping_rejected": TRUTH + " (warping updates)", "gate.others_accepted": TRUTH,
@@ -124,7 +129,10 @@ NOT_MEASURED = {
     "grid.band_occupied": TRUTH + " (floor plan)", "grid.floor_height": TRUTH,
     "objects.support_height": TRUTH, "objects.relations": TRUTH,
     "analysis.range_scan_error": TRUTH + " (floor-plan walls)",
+    "frame.up": TRUTH + " (up recordings)",
     "analysis.label_match": TRUTH + " (the truth objects in view and their centres)",
+    "analysis.label_candidates": TRUTH + " (the truth objects in view and their centres)",
+    "analysis.labels_latency": TRUTH + " (the labels of the truth objects in view)",
     "fusion.intermediate_interval": "needs O3 (commits while fusing)",
 }
 
@@ -189,18 +197,6 @@ def camera_name(name: str) -> tuple[int, int, str]:
     return int(m["n"]), int(m["p"]), m["tilt"]
 
 
-def wrap_deg(a: float) -> float:
-    """``a`` in [-180, 180)."""
-    return (a + 180.0) % 360.0 - 180.0
-
-
-def map_yaw_deg(T: Any) -> float:
-    """The heading of a camera in the map frame (gravity-aligned, z up): the yaw of its optical
-    axis, counter-clockwise (to the left) from +x."""
-    z = np.asarray(T, dtype=float)[:3, 2]
-    return math.degrees(math.atan2(z[1], z[0]))
-
-
 def headings(frames: dict[str, Any], heading: Callable[[str], float],
              pairs: list[tuple[str, str]]) -> dict[str, Any] | None:
     """Turning in place against the headings of the file names (evaluation.md "Reference
@@ -209,7 +205,7 @@ def headings(frames: dict[str, Any], heading: Callable[[str], float],
     of their differences, and each keyframe's error the wrapped residual. ``same_heading``: the
     wrapped map-yaw difference of each pair of frames commanded to the same heading, both
     keyframes (None when one is not). None without keyframes."""
-    yaw = {r["name"]: map_yaw_deg(r["T_map_cam"]) for r in frames["frames"]}
+    yaw = {r["name"]: optical_yaw_deg(mat4(r["T_map_cam"])) for r in frames["frames"]}
     if not yaw:
         return None
     diff = np.radians([yaw[n] - heading(n) for n in yaw])
@@ -254,67 +250,14 @@ def default_captures(examples: Path = EXAMPLES) -> list[Capture]:
                     distortion=list(CAMERA_LENS_OPENCV), parse=camera_name)]
 
 
-def jpeg_info(data: bytes) -> tuple[int, int, float | None]:
-    """(width, height, 35 mm-equivalent focal length or None) of a JPEG, or of a PNG (no
-    focal length), from its headers."""
-    if data[:8] == b"\x89PNG\r\n\x1a\n":
-        w, h = struct.unpack(">II", data[16:24])
-        return int(w), int(h), None
-    if data[:2] != b"\xff\xd8":
-        raise ValueError("not a JPEG or PNG image")
-    i, f35, size = 2, None, None
-    while i + 4 <= len(data) and size is None:
-        if data[i] != 0xFF:
-            raise ValueError("malformed JPEG")
-        marker = data[i + 1]
-        length = struct.unpack(">H", data[i + 2:i + 4])[0]
-        seg = data[i + 4:i + 2 + length]
-        if marker == 0xE1 and seg[:6] == b"Exif\x00\x00":
-            f35 = exif_focal35(seg[6:])
-        elif marker in (0xC0, 0xC1, 0xC2):
-            h, w = struct.unpack(">HH", seg[1:5])
-            size = (int(w), int(h))
-        i += 2 + length
-    if size is None:
-        raise ValueError("JPEG without a frame header")
-    return size[0], size[1], f35
-
-
-def exif_focal35(tiff: bytes) -> float | None:
-    """EXIF FocalLengthIn35mmFilm (tag 0xA405 of the Exif IFD), or None."""
-    if len(tiff) < 8 or tiff[:2] not in (b"II", b"MM"):
-        return None
-    e = "<" if tiff[:2] == b"II" else ">"
-
-    def entries(off: int) -> Iterator[tuple[int, int, int]]:
-        if off + 2 > len(tiff):
-            return
-        n = struct.unpack(e + "H", tiff[off:off + 2])[0]
-        for k in range(n):
-            p = off + 2 + 12 * k
-            if p + 12 > len(tiff):
-                return
-            tag, typ, _ = struct.unpack(e + "HHI", tiff[p:p + 8])
-            val = struct.unpack(e + ("H" if typ == 3 else "I"), tiff[p + 8:p + (10 if typ == 3
-                                                                                else 12)])[0]
-            yield tag, typ, val
-
-    ifd0 = struct.unpack(e + "I", tiff[4:8])[0]
-    exif = next((v for t, _, v in entries(ifd0) if t == 0x8769), None)
-    if exif is None:
-        return None
-    f35 = next((v for t, _, v in entries(exif) if t == 0xA405), None)
-    return float(f35) if f35 else None
-
-
 def camera_of(c: Capture, first: bytes, overrides: dict[str, Any]) -> dict[str, Any]:
     """The API camera of a capture: --cameras override, else its fx, else the EXIF 35 mm focal
     length (fx = f35 / 36 x the long side), else its field of view; with its OpenCV distortion
     when it has one."""
     if c.key in overrides:
         return dict(overrides[c.key])
-    w, h, f35 = jpeg_info(first)
-    fx = c.fx
+    w, h = image_size(first)
+    fx, f35 = c.fx, exif_focal35(first)
     if fx is None and f35:
         fx = f35 / 36.0 * max(w, h)
     if fx is None:
@@ -382,47 +325,16 @@ def object_ids(a: dict[str, Any], b: dict[str, Any], s: Samples) -> None:
             s.add("objects.id_stability", any(p["id"] == o["id"] for p in same))
 
 
-def region_set(grid: dict[str, Any], objs: dict[str, Any] | None, s: Samples) -> None:
-    cell = float(grid["cell_m"])
-    polys = [np.asarray(r["polygon_m"], dtype=float) for r in grid["regions"]]
-    for fr in grid["frontiers"]:
-        c = np.asarray([fr["centre_m"]], dtype=float)
-        if any(float(poly_distance(c, p)[0]) <= 2 * cell for p in polys):
-            s.add("features.region_set", fr["region"] is not None)
-    for o in present(objs) if objs else []:
-        c = np.asarray([o["centre_m"][:2]], dtype=float)
-        if any(float(poly_distance(c, p)[0]) <= cell for p in polys):
-            s.add("features.region_set", o["region"] is not None)
-
-
 def camera_cells(grid: dict[str, Any], frames: dict[str, Any], cams: dict[str, Any],
                  s: Samples) -> None:
     """grid.camera_cells_free: each keyframe camera's cell and its near blind disc on the floor
     (from its height above floor_z_m and its lower field-of-view edge) are free. Cells over a
     truth drop are excluded by the replay evaluator; the reference captures carry no truth, so
     none is known here and no cell is excluded."""
-    state = layer(grid, "state")
-    rows, cols = state.shape
-    cell = float(grid["cell_m"])
-    ox, oy = (float(v) for v in grid["origin_m"])
-    fz = float(grid["floor_z_m"])
-    gx, gy = np.meshgrid(ox + (np.arange(cols) + 0.5) * cell, oy + (np.arange(rows) + 0.5) * cell)
+    state, centres = layer(grid, "state"), cell_centres(grid)
     for r in frames["frames"]:
-        T = np.asarray(r["T_map_cam"])
-        p = T[:3, 3]
-        cam = cams.get(r["camera_id"])
-        radius = 0.0
-        if cam is not None:
-            d = T[:3, :3] @ np.array([0.0, (cam["height"] - 1 - cam["cy"]) / cam["fy"], 1.0])
-            if d[2] < -1e-6 and (fz - p[2]) / d[2] > 0:
-                radius = float((fz - p[2]) / d[2] * math.hypot(d[0], d[1]))
-        c, rr = math.floor((p[0] - ox) / cell), math.floor((p[1] - oy) / cell)
-        if not (0 <= c < cols and 0 <= rr < rows):
-            s.add("grid.camera_cells_free", False)
-            continue
-        disc = np.hypot(gx - p[0], gy - p[1]) <= max(0.0, radius - cell)
-        disc[rr, c] = True
-        s.add("grid.camera_cells_free", bool((state[disc] == 1).all()))
+        at = camera_disc(grid, centres, mat4(r["T_map_cam"]), cams.get(r["camera_id"]))
+        s.add("grid.camera_cells_free", at is not None and bool((state[at[1]] == 1).all()))
 
 
 OUTLINE_REACH_PX = 2  # how far from a footprint's edge its outline may be drawn
@@ -467,37 +379,6 @@ def birdseye_agrees(meta: dict[str, Any], objs: dict[str, Any], png: bytes) -> b
         if found < OUTLINE_MIN_SHARE * total:
             return False
     return True
-
-
-def png_pixels(data: bytes) -> Any:
-    """The pixels (rows x columns x RGB) of an 8-bit RGB PNG without interlacing, as the
-    service writes the bird's-eye image; ValueError for any other file."""
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("not a PNG")
-    chunks: dict[bytes, bytes] = {}
-    at = 8
-    while at + 8 <= len(data):
-        n, kind = struct.unpack(">I4s", data[at:at + 8])
-        chunks[kind] = chunks.get(kind, b"") + data[at + 8:at + 8 + n]
-        at += n + 12
-    try:
-        w, h, *form = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
-        raw = np.frombuffer(zlib.decompress(chunks[b"IDAT"]), np.uint8).reshape(h, 1 + 3 * w)
-    except (KeyError, struct.error, zlib.error) as exc:
-        raise ValueError(f"a damaged PNG: {exc!r}") from exc
-    if form != [8, 2, 0, 0, 0] or raw[:, 0].max(initial=0) > 4:
-        raise ValueError(f"not an 8-bit RGB PNG without interlacing: {form}")
-    kinds, x = raw[:, :1], raw[:, 1:].reshape(h, w, 3)
-    out = np.zeros((h + 1, w + 1, 3), np.int16)  # a row above and a column to the left of zeros
-    for d in range(h + w - 1):  # a pixel needs its left, upper and upper left ones: by diagonals
-        r = np.arange(max(0, d - w + 1), min(h, d + 1))
-        c = d - r
-        left, up, corner = out[r + 1, c], out[r, c + 1], out[r, c]
-        dl, du, dc = abs(up - corner), abs(left - corner), abs(left + up - 2 * corner)
-        paeth = np.where((dl <= du) & (dl <= dc), left, np.where(du <= dc, up, corner))
-        guess = np.choose(kinds[r], [np.zeros_like(left), left, up, (left + up) // 2, paeth])
-        out[r + 1, c + 1] = (x[r, c] + guess) & 255
-    return out[1:, 1:].astype(np.uint8)
 
 
 def align(a: dict[str, Any], b: dict[str, Any]) -> Any:
@@ -838,7 +719,8 @@ class Runner:
                 "cell_m": self.opt.cell_m, "z_min": lo, "z_max": hi})
             self.s.add("reads.latency", sec)
             self.grids.append(grid)
-            region_set(grid, objs, self.s)
+            for ok in region_set(grid, present(objs) if objs else []):
+                self.s.add("features.region_set", ok)
             camera_cells(grid, self.frames[-1], {"cam": self.cam}, self.s)
         if "O1" in self.caps and objs is not None:
             meta, _ = self.api.call("GET", self.path + "/birdseye", "GET birdseye", "Birdseye")
@@ -1046,7 +928,8 @@ def replay_requests(api: Api, folder: Path, prefix: str, opt: Options, s: Sample
         t0 = time.monotonic()
         try:
             body, sec = api.call(r["method"], path, r["route"], r["schema"], params=r["params"],
-                                 body=r["body"], parts=parts, ok=tuple(r["ok"]))
+                                 body=without_heights(r["body"]), parts=parts,
+                                 ok=tuple(r["ok"]))
         except ApiError as e:
             errors.append(f"{r['route']}: {e}")
             continue

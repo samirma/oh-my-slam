@@ -287,8 +287,10 @@ def test_detect_asks_the_detector_on_a_grid(tmp_path: Path, monkeypatch: pytest.
     assert seen["grid"] == (64, 48) and seen["min_score"] == be.MAP_MIN_SCORE
     assert seen["defaults"] is True and seen["labels"] == ()
     # frame analysis: its own threshold, and the labels alone with labels_only (api.md §7)
-    assert be.InferenceBackend().detect(tmp_path / "a.jpg", (64, 48), ["cup"], 0.5, False) == ["d"]
-    assert (seen["labels"], seen["min_score"], seen["defaults"]) == (["cup"], 0.5, False)
+    assert be.InferenceBackend().detect(tmp_path / "a.jpg", (64, 48), ["cup", "egg"], 0.5, False,
+                                        ["egg"]) == ["d"]
+    assert (seen["labels"], seen["min_score"], seen["defaults"], seen["scored"]) == (
+        ["cup", "egg"], 0.5, False, ["egg"])
 
     def boom() -> Any:
         raise ServerUnavailableError("down")

@@ -182,13 +182,14 @@ def test_a_frame_gets_its_answer_in_its_level_camera_frame_and_changes_nothing(
     assert box["mean_rgb"] == pytest.approx([200, 40, 40], abs=3)
     assert box["centre_m"] == pytest.approx(L[:3, :3] @ BOX + L[:3, 3], abs=0.03)
     assert "state" not in box and "detection_votes" not in box
-    # the table stands on the floor the depth shows, the camera's height below it
-    assert table["centre_m"][2] - table["size_m"][2] / 2 == pytest.approx(-T[2, 3], abs=0.02)
+    # the table's top where the depth shows it, below the camera
+    assert table["centre_m"][2] + table["size_m"][2] / 2 == pytest.approx(TOP - T[2, 3], abs=0.03)
     # the best object per client label, in request order (equal labels name the same object)
     apple = got["Apple"]["id"]
-    assert doc["matches"] == [{"label": "Apple", "object_id": apple, "score": 0.9},
-                              {"label": "cup", "object_id": None, "score": None},
-                              {"label": "apple", "object_id": apple, "score": 0.9}]
+    best = {"object_id": apple, "score": 0.9, "candidates": [{"object_id": apple, "score": 0.9}]}
+    assert doc["matches"] == [{"label": "Apple", **best},
+                              {"label": "cup", "object_id": None, "score": None, "candidates": []},
+                              {"label": "apple", **best}]
     # the points, one per 2 cm voxel, the objects' carrying their ids
     xyz, ids, rgb = (decode(doc["points"][k]) for k in ("xyz", "object_id", "rgb"))
     assert xyz.dtype == np.float32 and ids.dtype == np.uint32 and rgb.dtype == np.uint8
@@ -227,7 +228,7 @@ def test_a_frame_gets_its_answer_in_its_level_camera_frame_and_changes_nothing(
     assert t["count"] == count + 1 and t["source"] == "measured"
 
 
-def test_the_map_gives_the_camera_with_its_mask_and_its_height(
+def test_the_map_gives_the_camera_with_its_mask(
         an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
     img, dep, T, _ = shot
     doc = an.analyse({"image": "i", "depth": "d", "camera_id": "wrist", "map": "t",
@@ -240,23 +241,10 @@ def test_the_map_gives_the_camera_with_its_mask_and_its_height(
                                                      np.asarray(Image.open(io.BytesIO(dep)))[:BOTTOM])
     for o in doc["objects"]:
         assert not rle.decode(o["mask"])[BOTTOM:].any() and o["bbox_px"][3] <= BOTTOM
-    assert "scale_check" not in doc  # this camera has no height
     # an inline camera with a map: the map lends its labels alone
     an.analyse({"image": "i", "depth": "d", "camera": CAM, "map": "t", "outputs": ["objects"]},
                {"i": img, "d": dep})
     assert an.backend.prompted[-1] == ["Red Mug"]
-
-
-def test_a_camera_of_a_map_brings_its_stored_height(
-        an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
-    img, dep, T, _ = shot
-    fr, files = frames(an, "full", EYES[:1], "h")
-    job = an.update("tall", fr, files, cameras={"cam": {
-        **CAM, "height_above_floor_m": float(EYES[0][2])}})
-    assert job["state"] == "committed"
-    doc = an.analyse({"image": "i", "depth": "d", "camera_id": "cam", "map": "tall",
-                      "outputs": ["depth"]}, {"i": img, "d": dep})
-    assert doc["scale_check"]["sent_height_m"] == pytest.approx(EYES[0][2])
 
 
 def test_the_depth_is_in_millimetres_whatever_the_sent_one_s_scale(
@@ -295,36 +283,22 @@ def test_points_and_beams_as_asked_without_objects(
 
 def test_the_scale_of_a_monocular_depth(
         an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]]) -> None:
-    """api.md §7: a sent camera height scales it where its floor plane is measurable, else the
-    model's metres are the answer's."""
+    """api.md §7: the model's metres are the answer's, the floor its own plane."""
     img, dep, T, _ = shot
     z, eye, L = metres(dep), T[:3, 3], room_to_map(T)
     an.backend.mono_depth[hashlib.sha256(img).hexdigest()] = z * 0.8  # the model's metres
     truth = L[:3, :3] @ BOX + L[:3, 3]
     req = {"image": "i", "outputs": ["objects", "range_scan", "depth", "depth_sigma"],
-           "camera": {**CAM, "height_above_floor_m": float(eye[2])}}
+           "camera": CAM}
     doc = an.analyse(req, {"i": img})
-    assert doc["scale_source"] == "camera_height"
-    assert doc["scale_sigma_rel"] == pytest.approx(0.02 / eye[2], abs=1e-5)
-    box = {o["label"]: o for o in doc["objects"]}["box"]
-    assert box["centre_m"] == pytest.approx(truth, abs=0.03)
-    assert box["centre_cam_m"] == pytest.approx((BOX - eye) @ T[:3, :3], abs=0.03)
-    assert np.abs(decode(doc["depth"]) * 0.001 - z).max() < 0.03  # at the height's scale
-    hits = beam_points(doc, T, "obstacle")
-    assert len(hits) > 40 and all(on_a_surface(p) for p in hits)
-    # the camera's own height sigma
-    doc = an.analyse({**req, "camera": {**req["camera"], "height_sigma_m": 0.05}}, {"i": img})
-    assert doc["scale_sigma_rel"] == pytest.approx(0.05 / eye[2], abs=1e-5)
-    # without a height (one below the floor is none): the model's metres, the floor its own plane
-    for cam in (CAM, {**CAM, "height_above_floor_m": -1.0}):
-        doc = an.analyse({**req, "camera": cam}, {"i": img})
-        assert (doc["scale_source"], doc["scale_sigma_rel"]) == ("monocular", 0.65)
-        assert "scale_check" not in doc
+    assert (doc["scale_source"], doc["scale_sigma_rel"]) == ("monocular", 0.65)
     got = {o["label"]: o for o in doc["objects"]}
     assert got["box"]["centre_m"] == pytest.approx(0.8 * truth, abs=0.03)
-    assert got["table"]["centre_m"][2] - got["table"]["size_m"][2] / 2 == pytest.approx(
-        -0.8 * eye[2], abs=0.02)
+    assert got["table"]["centre_m"][2] + got["table"]["size_m"][2] / 2 == pytest.approx(
+        0.8 * (TOP - eye[2]), abs=0.03)
     assert np.abs(decode(doc["depth"]) * 0.001 - 0.8 * z).max() < 0.02
+    hits = beam_points(doc, T, "obstacle")
+    assert len(hits) > 40
     # each pixel's sigma: the scale's with the depth's own, none where the depth has none
     sigma, depth = decode(doc["depth_sigma"]), decode(doc["depth"])
     assert sigma.dtype == np.uint16 and set(np.unique(sigma[depth > 0])) == {
@@ -346,69 +320,21 @@ def test_a_depth_image_without_a_value_and_a_frame_that_sees_no_floor(an: An) ->
     patch = np.zeros((480, 640), bool)
     patch[200:280, 280:360] = True
     an.backend.other_detections = [Detection("book", 0.9, "test", patch, (280.0, 200.0, 360.0, 280.0))]
-    doc = an.analyse({"image": "i", "depth": "d", "camera": {**cam, "height_above_floor_m": 0.9},
+    doc = an.analyse({"image": "i", "depth": "d", "camera": cam,
                       "outputs": ALL, "voxel_m": 0.05}, {"i": img, "d": empty})
-    # the depth image holds nothing: the monocular depth; no floor plane in it: no height scale
+    # the depth image holds nothing: the monocular depth
     assert doc["scale_source"] == "monocular"
-    assert doc["scale_check"] == {"sent_height_m": 0.9, "model_height_m": None, "ratio": None,
-                                  "floor_inlier_share": 0.0, "depth_source": "monocular",
-                                  "floor_tilt_deg": None}
     out = decode(doc["depth"])
     assert out.shape == (600, 800) and (out == 2000).all()
-    # a wall 2 m ahead: the camera's height puts the floor under it, so the wall is an obstacle
-    kinds = {b["bearing_deg"]: b for b in doc["range_scan"]}
-    assert kinds[0.0]["kind"] == "obstacle" and kinds[0.0]["range_m"] == pytest.approx(2.0, abs=0.01)
-    assert kinds[180.0]["kind"] == "unseen"
+    # a wall 2 m ahead and no floor: nothing says where the floor is, so every beam is unseen
+    assert len(doc["range_scan"]) == 360 and all(
+        b == {**b, "kind": "unseen", "range_m": None, "support": 0} for b in doc["range_scan"])
     (book,) = doc["objects"]
     assert book["label"] == "book" and book["centre_cam_m"] == pytest.approx([0.0, 0.0, 2.0], abs=0.02)
     assert book["bbox_px"] == [350.0, 250.0, 450.0, 350.0]  # in the image's pixels
     assert rle.decode(book["mask"]).shape == (600, 800)
     ids = decode(doc["points"]["object_id"])
     assert set(ids.tolist()) == {0, 1_000_000}
-    # without a height nothing says where the floor is: every beam is unseen, the objects stay
-    doc = an.analyse({"image": "i", "camera": cam, "outputs": ["range_scan", "objects"]},
-                     {"i": img})
-    assert len(doc["range_scan"]) == 360 and all(
-        b == {**b, "kind": "unseen", "range_m": None, "support": 0} for b in doc["range_scan"])
-    assert [o["label"] for o in doc["objects"]] == ["book"]
-
-
-@pytest.mark.parametrize("sensor", [True, False])
-def test_the_scale_check_measures_the_sent_height_and_the_images_gravity(
-        an: An, shot: tuple[bytes, bytes, np.ndarray, list[Detection]], sensor: bool) -> None:
-    """api.md §7 ``scale_check``: the frame's own floor plane in its raw depth (the sensor's
-    metres, or the model's before the sent height rescales them) against the sent height, and
-    against the gravity of the image alone; the outputs stand on the floor plane."""
-    img, dep, T, _ = shot
-    z, eye = metres(dep), float(T[2, 3])
-    k = 1.0 if sensor else 0.8
-    an.backend.mono_depth[hashlib.sha256(img).hexdigest()] = z * 0.8
-    req, files = {"image": "i", "outputs": ["depth"]}, {"i": img}
-    if sensor:
-        req, files = {**req, "depth": "d"}, {"i": img, "d": dep}
-
-    def check(height: float) -> tuple[dict[str, Any], dict[str, Any]]:
-        doc = an.analyse({**req, "camera": {**CAM, "height_above_floor_m": height}}, files)
-        return doc, doc["scale_check"]
-
-    doc, sc = check(eye)
-    assert sc["depth_source"] == ("sensor" if sensor else "monocular")
-    assert sc["sent_height_m"] == pytest.approx(eye, abs=1e-4)
-    assert sc["model_height_m"] == pytest.approx(k * eye, abs=0.02)
-    assert sc["ratio"] == pytest.approx(1.0 / k, abs=0.04)
-    assert 0.1 < sc["floor_inlier_share"] < 0.9 and sc["floor_tilt_deg"] < 0.5
-    assert np.abs(decode(doc["depth"]) * 0.001 - z).max() < 0.03
-    # the image alone says another up, 4 degrees off
-    up = T[:3, :3].T @ np.array([0.0, 0.0, 1.0])
-    an.backend.image_up = tilted(up, 4.0)
-    doc, sc = check(eye)
-    assert sc["floor_tilt_deg"] == pytest.approx(4.0, abs=0.3)
-    assert np.allclose(doc["T_level_cam"], room_to_map(T) @ T, atol=0.01)
-    # a wrong sent height: the ratio says by how much; a depth image's metres stay
-    if sensor:
-        doc, sc = check(2 * eye)
-        assert sc["ratio"] == pytest.approx(2.0, abs=0.04)
-        assert np.abs(decode(doc["depth"]) * 0.001 - z).max() < 0.02
 
 
 # -- labels, matches, masks ----------------------------------------------------------------------
@@ -419,13 +345,15 @@ def test_labels_prompt_the_detector_and_name_the_best_match(
     img, dep, T, dets = shot
     by = {d.label: d for d in dets}
 
-    def named(label: str, to: str, score: float) -> Detection:
+    def named(label: str, to: str, score: float, **under: float) -> Detection:
         d = by[label]
-        return Detection(to, score, d.source, d.mask, d.box)
+        return Detection(to, score, d.source, d.mask, d.box, under)
 
     sha = hashlib.sha256(img).hexdigest()
-    an.backend.detections[sha] = [named("table", "table", 0.6), named("box", "cup", 0.8),
-                                  named("basket", "cup", 0.8), named("apple", "computer mouse", 0.4)]
+    an.backend.detections[sha] = [
+        named("table", "table", 0.6, Cup=0.7, mouse=0.02), named("box", "cup", 0.8, Red_Mug=1e-7),
+        named("basket", "cup", 0.8, mouse=0.03, Red_Mug=0.3),
+        named("apple", "mouse", 0.4, Cup=0.9)]
     try:
         req = {"image": "i", "depth": "d", "camera": CAM,
                "outputs": ["points"], "labels": ["Cup", "mouse", "Red_Mug", "TABLE"]}
@@ -433,23 +361,30 @@ def test_labels_prompt_the_detector_and_name_the_best_match(
         # labels imply objects and matches; the defaults are prompted with them
         assert an.backend.prompted[-1] == ["Cup", "mouse", "Red_Mug", "TABLE"]
         assert an.backend.asked[-1] == (0.5, True)
+        assert an.backend.scored[-1] == ["Cup", "mouse", "Red_Mug", "TABLE"]
         got = [(o["id"], o["label"], o["score"]) for o in doc["objects"]]
         assert got == [(1_000_000, "Cup", 0.8), (1_000_001, "Cup", 0.8), (1_000_002, "TABLE", 0.6)]
         assert doc["matches"] == [  # two cups of one score: the lower id
-            {"label": "Cup", "object_id": 1_000_000, "score": 0.8},
-            {"label": "mouse", "object_id": None, "score": None},
-            {"label": "Red_Mug", "object_id": None, "score": None},
-            {"label": "TABLE", "object_id": 1_000_002, "score": 0.6}]
+            {"label": "Cup", "object_id": 1_000_000, "score": 0.8, "candidates": [
+                {"object_id": 1_000_000, "score": 0.8}, {"object_id": 1_000_001, "score": 0.8},
+                {"object_id": 1_000_002, "score": 0.7}]},
+            {"label": "mouse", "object_id": None, "score": None, "candidates": [
+                {"object_id": 1_000_000, "score": 0.03}, {"object_id": 1_000_002, "score": 0.02}]},
+            {"label": "Red_Mug", "object_id": None, "score": None, "candidates": [
+                {"object_id": 1_000_000, "score": 0.3}, {"object_id": 1_000_001, "score": 1e-7}]},
+            {"label": "TABLE", "object_id": 1_000_002, "score": 0.6, "candidates": [
+                {"object_id": 1_000_002, "score": 0.6}]}]
         assert set(decode(doc["points"]["object_id"]).tolist()) == {0, 1_000_000, 1_000_001,
                                                                     1_000_002}
-        # a lower threshold: everything the detector scores from its floor, and the object
-        # detected as the prompt "mouse" takes the client's wording
+        # a lower threshold: everything the detector scores from its floor
         doc = an.analyse({**req, "min_score": 0.3, "labels_only": True}, {"i": img, "d": dep})
         assert an.backend.asked[-1] == (0.05, False)  # the labels alone
         assert [(o["label"], o["score"]) for o in doc["objects"]] == [
             ("Cup", 0.8), ("Cup", 0.8), ("TABLE", 0.6), ("mouse", 0.4)]
-        assert doc["matches"][1] == {"label": "mouse", "object_id": doc["objects"][3]["id"],
-                                     "score": 0.4}
+        assert doc["matches"][1] == {"label": "mouse", "object_id": 1_000_003, "score": 0.4,
+                                     "candidates": [{"object_id": 1_000_003, "score": 0.4},
+                                                    {"object_id": 1_000_000, "score": 0.03},
+                                                    {"object_id": 1_000_002, "score": 0.02}]}
         # the threshold drops what scores below it, whatever the detector's floor returned
         doc = an.analyse({**req, "min_score": 0.45, "outputs": ["objects"]}, {"i": img, "d": dep})
         assert an.backend.asked[-1] == (0.05, True)
@@ -457,7 +392,8 @@ def test_labels_prompt_the_detector_and_name_the_best_match(
         # a higher one: the best cup is the best that is returned
         doc = an.analyse({**req, "min_score": 0.7, "labels": ["table"]}, {"i": img, "d": dep})
         assert [o["label"] for o in doc["objects"]] == ["cup", "cup"]
-        assert doc["matches"] == [{"label": "table", "object_id": None, "score": None}]
+        assert doc["matches"] == [
+            {"label": "table", "object_id": None, "score": None, "candidates": []}]
         # the map's vocabulary joins the prompts, but not with labels_only
         both = {**req, "camera_id": "cam", "map": "t"}
         del both["camera"]
@@ -475,15 +411,21 @@ def test_labels_prompt_the_detector_and_name_the_best_match(
 
 def test_client_form_and_matches() -> None:
     assert analyse.client_form("red mug", [" x ", "Red_Mug", "RED MUG"]) == "Red_Mug"
-    assert analyse.client_form("computer mouse", ["Mouse"]) == "Mouse"  # its prompt's wording
-    assert analyse.client_form("computer mouse", ["Computer Mouse", "mouse"]) == "Computer Mouse"
+    # a wording of a default label is another label (map.md §5)
+    assert analyse.client_form("computer mouse", ["Mouse"]) == "computer mouse"
+    assert analyse.client_form("computer mouse", ["mouse", "Computer_Mouse"]) == "Computer_Mouse"
     assert analyse.client_form("chair", ["table"]) == "chair"
     objs = [{"id": 7, "label": "Cup", "score": 0.6}, {"id": 3, "label": "cup", "score": 0.9},
             {"id": 2, "label": "CUP", "score": 0.9}, {"id": 1, "label": "bowl", "score": 1.0}]
-    assert analyse.matches(["cup", "Bowl", "plate"], objs) == [
-        {"label": "cup", "object_id": 2, "score": 0.9},
-        {"label": "Bowl", "object_id": 1, "score": 1.0},
-        {"label": "plate", "object_id": None, "score": None}]
+    # an object's score for its own label is its score; the best three of the others for each
+    none = {"cup": 0.0, "bowl": 0.0, "plate": 0.0}
+    got = analyse.matches(["cup", "Bowl", "plate"], objs, {
+        7: {**none, "cup": 0.6123, "plate": 0.2}, 3: {**none, "plate": 0.3},
+        2: {**none, "plate": 0.2, "bowl": 0.1}, 1: {**none, "plate": 0.9, "cup": 0.7}})
+    assert [(m["label"], m["object_id"], m["score"]) for m in got] == [
+        ("cup", 2, 0.9), ("Bowl", 1, 1.0), ("plate", None, None)]
+    assert [[(c["object_id"], c["score"]) for c in m["candidates"]] for m in got] == [
+        [(2, 0.9), (3, 0.9), (1, 0.7)], [(1, 1.0), (2, 0.1)], [(1, 0.9), (3, 0.3), (2, 0.2)]]
 
 
 # -- cameras and ignored pixels ------------------------------------------------------------------
@@ -537,25 +479,22 @@ def test_the_models_see_the_image_unaltered_on_its_ignored_pixels(
     sent, never filled on the ignored pixels (a filled robot body reads as a near surface whose
     depth bleeds past the mask and moves the floor fit); the outputs drop those pixels after
     inference. The fake's depth answers only the bytes as sent: a filled image would get its
-    flat 2 m, no floor, and no camera-height scale."""
+    flat 2 m."""
     img, dep, T, _ = shot
-    z, eye = metres(dep), T[:3, 3]
-    an.backend.mono_depth[hashlib.sha256(img).hexdigest()] = z * 0.8
+    z = metres(dep) * 0.8
+    an.backend.mono_depth[hashlib.sha256(img).hexdigest()] = z
     body = np.zeros((480, 640), np.uint8)
     body[BOTTOM:] = 255
     body[200:BOTTOM, 260:380] = 255  # an arm across the floor
     req = {"image": "i", "outputs": ["range_scan", "depth", "objects"], "ignore_mask": "fm",
-           "camera": {**CAM, "height_above_floor_m": float(eye[2])}}
+           "camera": CAM}
     an.backend.received.clear()
     doc = an.analyse(req, {"i": img, "fm": png(body)})
     assert len(an.backend.received) == 2 and all(b == img for b in an.backend.received)
-    assert doc["scale_source"] == "camera_height"  # the floor fit on the model's own depth
     out = decode(doc["depth"]) * 0.001
     assert not out[body > 0].any() and np.abs(out[body == 0] - z[body == 0]).max() < 0.03
     plain = an.analyse({k: v for k, v in req.items() if k != "ignore_mask"}, {"i": img})
-    # the same model depth; the scale only as the floor pixels left differ
-    assert np.allclose(decode(plain["depth"])[body == 0], decode(doc["depth"])[body == 0],
-                       rtol=0.01)
+    assert np.array_equal(decode(plain["depth"])[body == 0], decode(doc["depth"])[body == 0])
     # a camera that is not its canonical pinhole: rectified, not filled
     cam = {**CAM, "cx": 300.0}
     an.backend.received.clear()
@@ -847,21 +786,9 @@ def _floor_and_wall() -> tuple[np.ndarray, np.ndarray]:
     return scene.depth(T, K, 640, 480), T
 
 
-def test_a_monocular_depth_s_scale() -> None:
-    z, T = _floor_and_wall()
-    R = T[:3, :3]
-    # onto a camera height: the height over the camera's height above its own floor
-    assert analysis.height_factor(z * 0.8, K_TABLE, R, 1.0) == pytest.approx(1.25, abs=0.01)
-    assert analysis.height_factor(z, K_TABLE, R, None) is None
-    assert analysis.height_factor(z, K_TABLE, R, 0.04) is None
-    assert analysis.height_factor(z, K_TABLE, R, 0.1) is None  # a tenth of its floor's: no scale
-    assert analysis.height_factor(np.full_like(z, 2.0), K_TABLE, np.eye(3), 1.0) is None
-    # the floor of the frame: the plane nearest the height, the lowest without one
-    assert analysis.own_floor_z(z, K_TABLE, T, 1.0, "sensor") == pytest.approx(0.0, abs=0.01)
-    assert analysis.own_floor_z(z, K_TABLE, T, None, "sensor") == pytest.approx(0.0, abs=0.01)
-    assert analysis.own_floor_z(np.full_like(z, 2.0), K_TABLE, np.eye(4), None,
-                               "mono") is None
-    assert np.allclose(analysis.gravity_pose([0.0, -1.0, 0.0])[:3, :3] @ [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+def test_the_pose_of_an_up_direction() -> None:
+    assert np.allclose(analysis.gravity_pose([0.0, -1.0, 0.0])[:3, :3] @ [0.0, 0.0, 1.0],
+                       [1.0, 0.0, 0.0])
 
 
 def test_the_colours_of_an_answer_are_those_of_its_ranks() -> None:
@@ -894,8 +821,8 @@ def test_objects_of_a_view_are_boxed_and_filtered() -> None:
     seen = analysis.objects(View("frame", T, 0.0, K_TABLE, z, rgb, dets), 0.0, 0.02, 0.3)
     assert [(s.id, s.label) for s in seen] == [(1_000_000, "poster"), (1_000_001, "door"),
                                                (1_000_002, "clock")]
-    door = seen[1].box  # with a floor, the door stands on it
-    assert door.bottom == pytest.approx(0.0, abs=0.01) and door.size[2] > 0.6
+    door = seen[1].box  # as far down as it was seen, whatever its label
+    assert door.bottom == pytest.approx(0.6, abs=0.02)
     # its points carry the ids; thinning keeps one per voxel
     pts = analysis.frame_points(View("frame", T, 0.0, K_TABLE, z, rgb, dets), seen)
     assert set(pts.object_id.tolist()) == {0, 1_000_000, 1_000_001, 1_000_002}

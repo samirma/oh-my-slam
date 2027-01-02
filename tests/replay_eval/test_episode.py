@@ -46,7 +46,6 @@ def test_base_episode(tmp_path: Path) -> None:
     # file-name times are UTC; the base body's quat is turned 90° from its heading and its
     # odometry over-counts by 8 %: the start pose and the times come from the odometry fit
     check_truth(ep, syn)
-    assert all(f.height_m == pytest.approx(0.5) for f in ep.all_frames())
     assert np.allclose(ep.start_poses["r1"], syn.start["r1"], atol=1e-9)
     assert np.allclose(ep.start_poses["r2"], syn.start["r2"], atol=1e-9)  # yaw 180°
     assert ep.odom_scale == {"r1": pytest.approx(1 / synth.ODOM_SCALE),
@@ -95,7 +94,6 @@ def test_humanoid_and_arm(tmp_path: Path) -> None:
     assert ep.kind == "arm" and ep.sets["r1/pp"].variant == "arm"
     assert ep.sets["r1/pp"].frames[0].file.endswith("-approach.jpg")
     assert [e.op for e in ep.events] == ["update", "locate"]
-    assert all(f.height_m is None for f in ep.all_frames())
     assert {f.truth_source for f in ep.all_frames()} == {"views position"}
     for f in ep.all_frames():  # the fallback has no gripper_end: positions only
         assert np.allclose(f.truth[:3, 3], arm.truth[f.name][:3, 3], atol=1e-6)

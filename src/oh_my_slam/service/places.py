@@ -17,7 +17,7 @@ from typing import Any
 from oh_my_slam.core.atomic import json_payload_bytes
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.routes import MAP_NAME
-from oh_my_slam.service.store import NAME, State, Store, commit_instant
+from oh_my_slam.service.store import NAME, State, Store, commit_instant, map_replaced
 
 PLACES = "places.txt"
 MAX_PLACES = 1000  # of a map
@@ -68,7 +68,7 @@ class Places:
         with self._writes, self._reading(name) as (state, stored):
             created = state.record["created_at"]
             if created != meant:
-                raise _replaced(name, meant, created)
+                raise map_replaced("place", name, meant, created)
             old = json.loads(stored[place_id]) if place_id in stored else {}
             if not old and len(stored) >= MAX_PLACES:
                 raise invalid("id", f"map {name!r} holds {MAX_PLACES} places, the most it may: "
@@ -79,7 +79,7 @@ class Places:
             stored[place_id] = json_payload_bytes(out).rstrip(b"\n")
             present = self._put(name, meant, stored)
             if present is not None:
-                raise _replaced(name, meant, present)
+                raise map_replaced("place", name, meant, present)
         return out
 
     def delete(self, name: str, place_id: str) -> None:
@@ -93,9 +93,3 @@ class Places:
     def _put(self, name: str, created_at: str, stored: dict[str, bytes]) -> str | None:
         data = b"".join(k.encode() + b"\t" + v + b"\n" for k, v in stored.items())
         return self.store.put(name, created_at, PLACES, data)
-
-
-def _replaced(name: str, meant: str, present: str) -> ApiError:
-    return ApiError("map_replaced", f"the place is meant for a map {name!r} made at {meant}, "
-                    f"but the map of that name was made at {present}: positions of another "
-                    "map are void in it", {"map": name, "created_at": present})

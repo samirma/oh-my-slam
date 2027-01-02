@@ -21,12 +21,14 @@ from rpl_targets import Targets
 from . import synth
 from .fake_server import Sim
 
+BY_ID = {d.id: d for d in rm.DEFS}
+
 
 @pytest.fixture
 def world(tmp_path: Path) -> tuple[Episode, synth.Synth, fp.FloorPlan, fp.Raster]:
     syn = synth.build(tmp_path)
     ep = load_episode(syn.root, load_layout(None))
-    plan = fp.load_house(synth.house(), ["Bowl"], 0.0)
+    plan = fp.load_house(synth.house(), 0.0)
     return ep, syn, plan, fp.rasterise(plan)
 
 
@@ -248,6 +250,52 @@ def test_objects_and_scans_edge_cases(world: Any) -> None:
     assert "objects.relations" not in s.values and "analysis.range_scan_error" not in s.values
 
 
+def test_relations_name_objects_by_their_place(world: Any) -> None:
+    """objects.relations (evaluation.md): what the rules of map.md section 5 give for the truth's
+    objects, null included, and the object that one names is told by its place, whatever its label."""
+    ep, syn, _, _ = world
+    names = syn.names["r1/start"]
+    truth = [fp.TruthObject("shelf", "Shelf", np.array([2.0, 2.5, 0.4]), support_z=0.0,
+                            size=np.array([1.0, 0.4, 0.8])),
+             fp.TruthObject("bowl", "Bowl", np.array([2.3, 2.5, 0.83]), parent="shelf",
+                            size=np.array([0.2, 0.2, 0.06])),
+             fp.TruthObject("apple", "Apple", np.array([2.3, 2.5, 0.86]), parent="bowl",
+                            size=np.array([0.08, 0.08, 0.08]))]
+
+    def obj(k: int, label: str, t: fp.TruthObject, sup: Any, ins: Any) -> dict[str, Any]:
+        return {"id": k, "label": label, "centre_m": ANCHOR.to_map(t.centre).tolist(),
+                "size_m": [0.1, 0.1, 0.1], "supported_by": sup, "inside_of": ins, "region": None}
+
+    def shares(shelf: Any, bowl: Any, apple: Any, objs: list[fp.TruthObject] = truth) -> Any:
+        rec = record(["O8"], frames={AT[1]: {"frames": rows(ep, names)}}, objects={AT[1]: {
+            "objects": [obj(1, "shelf", truth[0], *shelf), obj(2, "tray", truth[1], *bowl),
+                        obj(3, "bowl", truth[1], *bowl), obj(4, "apple", truth[2], *apple)]}},
+                     jobs=[job(names)])
+        return measure(rec, ep, objs=objs).values["objects.relations"]
+
+    floor, on_shelf, in_tray = {"kind": "surface", "id": 1}, {"kind": "object", "id": 1}, {"id": 2}
+    on_tray = {"kind": "object", "id": 2}
+    right = ((floor, None), (on_shelf, None), (on_tray, in_tray))
+    assert shares(*right) == [1.0] * 6  # the tray at the bowl's place
+    # inside something, where the truth has nothing
+    assert shares((floor, in_tray), (on_shelf, in_tray), right[2]) == [1, 0, 1, 0, 1, 1]
+    # no support; the wrong one; in the shelf; nowhere; in an object the read does not list
+    assert shares((None, None), ({"kind": "object", "id": 4}, None), (floor, {"id": 1})) == \
+        [0, 1, 0, 1, 1, 0]
+    assert shares(*right[:2], (on_tray, None))[-1] == 0.0
+    assert shares(*right[:2], (on_tray, {"id": 99}))[-1] == 0.0
+    # the truth lacks a size that the rule needs: what it lies in is not judged, what it is on is
+    bare = [truth[0], dataclasses.replace(truth[1], size=None), truth[2]]
+    assert shares(*right, objs=bare) == [1, 1, 1, 1]
+    # the container is more than 1 m from where the truth has it
+    far = [truth[0], dataclasses.replace(truth[1], centre=np.array([2.3, 5.0, 0.83])),
+           dataclasses.replace(truth[2], parent="shelf")]
+    assert shares(*right, objs=far) == [1.0, 1.0, 1.0, 0.0]
+    # an object whose support the truth does not give is not judged
+    alone = [dataclasses.replace(truth[2], parent=None), truth[0]]
+    assert shares(*right, objs=alone) == [1.0, 1.0]
+
+
 def test_locate_in_a_state_no_job_reported(world: Any) -> None:
     ep, syn, _, _ = world
     n = syn.names["r1/loc"][0]
@@ -308,22 +356,22 @@ def test_verdicts_and_overall() -> None:
     t = Targets({"fusion.time_per_frame": {"op": "<=", "value": 2.0},
                  "frame.shift": {"parts": {"pos_m": {"op": "<=", "value": 0.02},
                                            "rot_deg": {"op": "<=", "value": 0.5}}}})
-    d = rm.BY_ID["fusion.time_per_frame"]
+    d = BY_ID["fusion.time_per_frame"]
     assert rm.verdict(d, {d.id: [1.0, 3.0]}, None, t)["status"] == "fail"
     assert rm.verdict(d, {}, None, t)["status"] == "no_samples"
     assert rm.verdict(d, {d.id: [1.0]}, None, Targets({}))["status"] == "no_target"
     info = rm.verdict(d, {d.id: [1.0]}, None, Targets({d.id: {"info": True}}))
     assert info["status"] == "info"
     assert rm.reduce([1, 2, 10], "max") == 10 and rm.reduce([], "share") is None
-    shift = rm.BY_ID["frame.shift"]
+    shift = BY_ID["frame.shift"]
     v = rm.verdict(shift, {"frame.shift#pos_m": [0.01], "frame.shift#rot_deg": [0.1]}, None, t)
     assert v["status"] == "pass" and v["value"] == {"pos_m": 0.01, "rot_deg": 0.1}
     v = rm.verdict(shift, {"frame.shift#pos_m": [0.03]}, None, t)
     assert v["status"] == "fail" and v["value"]["rot_deg"] is None
     assert rm.verdict(shift, {"frame.shift#pos_m": [0.01]}, None, t)["status"] == "no_samples"
-    assert rm.verdict(rm.BY_ID["diag.locate_first_s"], {"diag.locate_first_s": [1.0]}, None,
+    assert rm.verdict(BY_ID["diag.locate_first_s"], {"diag.locate_first_s": [1.0]}, None,
                       t)["status"] == "info"
-    assert rm.verdict(rm.BY_ID["contract.inputs"], {"contract.inputs": [1.0, 0.0]}, None,
+    assert rm.verdict(BY_ID["contract.inputs"], {"contract.inputs": [1.0, 0.0]}, None,
                       t)["status"] == "fail"
     na = rm.verdict(d, None, "capability O3", t)
     smp = rm.Samples()
@@ -372,19 +420,6 @@ def test_gate_warping_and_other_updates(world: Any) -> None:
     assert m.slip(images(0.5)) == pytest.approx(0.5)
 
 
-def test_scale_error_goes_by_the_maps_scale_source(world: Any) -> None:
-    ep, syn, _, _ = world
-    names = syn.names["r1/start"]
-    fr = rows(ep, names, Sim(1.05))
-    ids = {"camera_height": "scale.error_camera_height",
-           "monocular": "diag.scale_error_monocular"}
-    for source in (*ids, None):  # None: the service stated none
-        rec = record(["O1"], frames={AT[1]: {"frames": fr, "scale_source": source}},
-                     jobs=[job(names)])
-        got = {k: v for k, v in measure(rec, ep).values.items() if "scale" in k}
-        assert got == ({ids[source]: [pytest.approx(0.05)]} if source else {})
-
-
 def test_locate_sigmas_and_update_containment(world: Any) -> None:
     ep, syn, _, _ = world
     kf = keyframes(syn)
@@ -431,39 +466,6 @@ def test_locate_sigmas_and_update_containment(world: Any) -> None:
     assert s.values["locate.ambiguity_flagged"] == [1.0]
 
 
-def test_monocular_map_exempt_from_lower_tightness_bound(world: Any) -> None:
-    ep, syn, _, _ = world
-    kf = keyframes(syn)
-    by = {f.name: f for f in ep.all_frames()}
-    rec = record(["O5"], frames={AT[1]: {"frames": rows(ep, kf[:3])}})
-    j = job(kf[:3])
-    j.job["inputs"] = [
-        {"name": n, "status": "registered", "sigma_pos_m": 0.01, "sigma_rot_deg": 0.1,
-         "T_map_cam": ANCHOR.pose_to_map(by[n].truth).tolist()} for n in kf[:3]]
-    rec.jobs = [j]
-    exact = ANCHOR.pose_to_map(by[kf[3]].truth).tolist()  # error 0: ratio 0, under the 0.3 bound
-
-    def locates(source: str) -> None:
-        rec.locates = [LocateObs([kf[3]], {"updated_at": AT[1], "scale_source": source, "frames": [
-            {"name": kf[3], "status": "located", "T_map_cam": exact, "sigma_pos_m": 0.65,
-             "sigma_rot_deg": 5.0, "ambiguity": None, "rivals": []}]}, 0.1, "plan")]
-    tg = Targets({"locate.sigma_tightness_bound": {"parts": {
-        "pos": {"op": "between", "value": [0.3, 1.5]},
-        "rot": {"op": "between", "value": [0.3, 1.5]}}}})
-
-    def status(source: str) -> tuple[str, Any]:
-        locates(source)
-        s = measure(rec, ep)
-        v = rm.run_metrics(s, {"O5"}, None, tg)
-        return v["locate.sigma_tightness_bound"]["status"], v["locate.sigma_tightness_bound"]
-    assert status("camera_height")[0] == "fail"
-    st, v = status("monocular")
-    assert st == "pass" and v["target"]["parts"]["pos"] == {"op": "<=", "value": 1.5}
-    assert rm.upper_only({"info": True}) == {"info": True} and rm.upper_only(None) is None
-    assert rm.upper_only({"op": "between", "value": [1, 2]}) == {"op": "<=", "value": 2}
-    assert rm.upper_only({"op": ">=", "value": 2}) == {"op": ">=", "value": 2}
-
-
 def test_analysis_label_match(world: Any) -> None:
     """analysis.label_match (evaluation.md): per client label, a match naming an object whose
     centre_m, through T_level_cam and the frame's truth pose, and whose centre_cam_m, through that
@@ -485,20 +487,28 @@ def test_analysis_label_match(world: Any) -> None:
         return {"id": oid, "centre_m": (level[:3, :3] @ cam).tolist(), "size_m": [0.1, 0.1, 0.1],
                 "centre_cam_m": cam_c.tolist()}
 
+    def match(label: str, oid: int | None, *candidates: int) -> dict[str, Any]:
+        return {"label": label, "object_id": oid, "score": None if oid is None else 0.9,
+                "candidates": [{"object_id": k, "score": 0.5} for k in candidates]}
+
     body = {"T_level_cam": level.tolist(),
             "objects": [obj(1, cup, 0.05, -0.05), obj(2, apple, off=0.5, cam_off=0.5),
                         obj(3, bowl, cam_off=0.15), obj(4, sofa), obj(5, cup, off=0.15)],
-            "matches": [{"label": "cup", "object_id": 1, "score": 0.9},  # right
-                        {"label": "Apple", "object_id": 2, "score": 0.9},  # 0.5 m off
-                        {"label": "bowl", "object_id": 3, "score": 0.9},  # camera centre off
-                        {"label": "mug", "object_id": 5, "score": 0.9},  # centre_m off
-                        {"label": "diningtable", "object_id": None, "score": None},  # none
-                        {"label": "bowl", "object_id": 9, "score": 0.9},  # an object not given
-                        {"label": "sofa", "object_id": 4, "score": 0.9},  # not in view
-                        {"label": "unicorn", "object_id": None, "score": None}]}  # no truth
+            "matches": [match("cup", 1, 5, 1),  # right
+                        match("Apple", 2, 2),  # 0.5 m off
+                        match("bowl", 3, 3, 1),  # camera centre off, and a cup
+                        match("mug", 5, 5, 4, 1),  # centre_m off; the third candidate is right
+                        match("diningtable", None),  # none
+                        match("bowl", 9, 9),  # an object not given
+                        match("sofa", 4, 4),  # not in view
+                        match("unicorn", None)]}  # no truth
     rec = record(["O7"], analyses=[(seen, body), (seen, {"T_level_cam": level.tolist()})])
     s = measure(rec, ep, objs=plan.objects)
     assert s.values["analysis.label_match"] == [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert s.values["analysis.label_candidates"] == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    assert "analysis.labels_latency" not in s.values
+    rec.labelled_s = [(3.0, 1.0), (0.3, 0.2), (0.24, 0.1)]
+    assert measure(rec, ep).values["analysis.labels_latency"] == [pytest.approx(1.5)]
     # a truth position at the object's base is compared with the box's bottom
     at_base = [fp.TruthObject("m", "Mug", cup - [0, 0, 0.05], origin="base")]
     rec.analyses = [(seen, {**body, "objects": [obj(1, cup)], "matches": body["matches"][:1]})]
@@ -527,37 +537,6 @@ def test_labels_in_view(world: Any) -> None:
     assert rm.labels_in_view(g, cam, plan.objects, rule, plan) == []
 
 
-def test_pooled_tightness_bound_keeps_the_monocular_exemption() -> None:
-    """overall(): a monocular map's samples are judged against the upper bound only, also when
-    pooled with other maps' (whose lower bound still holds, reported as lower_bound)."""
-    tg = Targets({"locate.sigma_tightness_bound": {"parts": {
-        "pos": {"op": "between", "value": [0.3, 1.5]},
-        "rot": {"op": "between", "value": [0.3, 1.5]}}}})
-    mid = "locate.sigma_tightness_bound"
-
-    def run(ratio: float, mono: bool) -> tuple[rm.Samples, dict[str, Any]]:
-        s = rm.Samples()
-        for _ in range(3):
-            s.add(f"{mid}#pos", ratio)
-            s.add(f"{mid}#rot", ratio)
-        if mono:
-            s.info["locate_monocular"] = True
-        return s, rm.run_metrics(s, {"O5"}, None, tg)
-
-    # a monocular map far under the lower bound, beside a map within both bounds
-    ov = rm.overall([run(0.05, True), run(0.8, False), run(0.9, False)], tg)[mid]
-    assert ov["status"] == "pass" and ov["target"]["parts"]["pos"]["op"] == "<="
-    assert ov["lower_bound"]["status"] == "pass" and ov["lower_bound"]["runs"] == 2
-    # the other maps' lower bound still fails
-    ov = rm.overall([run(0.05, True), run(0.1, False)], tg)[mid]
-    assert ov["status"] == "fail" and ov["lower_bound"]["status"] == "fail"
-    # monocular maps only: the upper bound alone; none: two-sided, no lower_bound
-    ov = rm.overall([run(0.05, True)], tg)[mid]
-    assert ov["status"] == "pass" and "lower_bound" not in ov
-    ov = rm.overall([run(0.05, False)], tg)[mid]
-    assert ov["status"] == "fail" and "lower_bound" not in ov
-
-
 def test_grid_id_stability(world: Any) -> None:
     ep, _, _, _ = world
     reg = {"id": 1, "area_m2": 4.0, "polygon_m": [[0, 0], [2, 0], [2, 2], [0, 2]],
@@ -571,43 +550,40 @@ def test_grid_id_stability(world: Any) -> None:
 
 
 def test_floor_reference_and_floor_observed_by_rule(world: Any) -> None:
-    """grid.floor_height's reference (evaluation.md): when a camera height fixed z = 0, the truth's
-    large horizontal plane below that camera at that height, else the lowest one below the cameras
-    at most the furniture step below the nearest; grid.floor_observed counts every free floor cell, one free by rule
-    (floor_observed 2) a miss."""
+    """grid.floor_height's reference (evaluation.md): the floor of map.md section 6 among the truth's
+    level surfaces, the lowest large one at most the floor step below the nearest;
+    grid.floor_observed counts every free floor cell, one free by rule (floor_observed 2) a miss."""
     ep, syn, plan, raster = world
     names = syn.names["r1/start"]
     rec = record(["O6"], frames={AT[1]: {"frames": rows(ep, names)}})
     rec.jobs = [job(names)]
     rec.grid = grid(np.ones((10, 20)), (-1.0, -1.45), floor_z_m=0.2)
-    by = {f.name: f for f in ep.all_frames()}
-    for f in by.values():
-        f.height_m = None
-    base = measure(rec, ep)  # no heights: the lowest plane below the cameras, the floor (0.0)
+    base = measure(rec, ep)  # the one plane below the cameras: the floor (0.0)
     assert base.values["grid.floor_height"] == [pytest.approx(0.2)]
-    arm = dataclasses.replace(ep, kind="arm", worktop_z=0.2)
-    assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]  # still lowest
+    # a top under the robot that hides little of the room floor: that is still the floor
+    small = np.array([[0.6, 1.25], [2.2, 1.65]])
+    arm = dataclasses.replace(ep, kind="arm", worktop_z=0.2, worktop_bounds=small)
+    assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]
     from oh_my_slam.mapping import floor
 
-    assert rm.FURNITURE_STEP_M == floor.FURNITURE_STEP_M  # the evaluator imports no package
-    over = dataclasses.replace(arm, floor_z=-2.0)  # a level far below the surface stood on
+    assert rm.FLOOR_STEP_M == floor.FLOOR_STEP_M  # the evaluator imports no package
+    assert rm.LARGE_SHARE == floor.FLOOR_MIN_SHARE
+    # the room floor beyond the floor step, or hidden by the top: the top is the floor
+    over = dataclasses.replace(arm, floor_z=0.2 - rm.FLOOR_STEP_M - 0.01)
     assert measure(rec, over).values["grid.floor_height"] == [pytest.approx(0.0)]
-    high = dataclasses.replace(ep, floor_z=5.0)  # no plane below the cameras: not measured
-    assert "grid.floor_height" not in measure(rec, high).values
-    # the camera height that fixed z = 0 is the first frame's by name, 0.5 m above the floor
-    first = by[names[0]]
-    first.height_m = 0.31  # it stands on the worktop
-    assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.0)]
-    first.height_m = 0.48  # ... on the floor
-    assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]
-    first.height_m = 0.31
-    # heights not sent, or not used by a monocular map: the rule without one
-    assert measure(rec, arm, heights=False).values["grid.floor_height"] == [pytest.approx(0.2)]
-    rec.frames[AT[1]]["scale_source"] = "monocular"
-    assert measure(rec, arm).values["grid.floor_height"] == [pytest.approx(0.2)]
-    rec.frames[AT[1]]["scale_source"] = "camera_height"
-    bare = dataclasses.replace(ep, kind="arm", worktop_z=None, floor_z=None)
-    assert "grid.floor_height" not in measure(rec, bare).values
+    near = dataclasses.replace(over, floor_z=0.2 - rm.FLOOR_STEP_M + 0.01)
+    assert measure(rec, near).values["grid.floor_height"] == [pytest.approx(rm.FLOOR_STEP_M - 0.01)]
+    wide = dataclasses.replace(arm, worktop_bounds=np.array([[-50.0, -50.0], [50.0, 50.0]]))
+    assert measure(rec, wide).values["grid.floor_height"] == [pytest.approx(0.0)]
+    # a top that almost no image shows is no large plane; one above the cameras is none below them
+    away = dataclasses.replace(wide, worktop_bounds=np.array([[-9.0, -9.0], [-8.0, -8.0]]))
+    assert measure(rec, away).values["grid.floor_height"] == [pytest.approx(0.2)]
+    under = dataclasses.replace(wide, worktop_z=0.9, floor_z=0.1)
+    assert measure(rec, under).values["grid.floor_height"] == [pytest.approx(0.1)]
+    # no plane below the cameras, none known, or a top of unknown extent: not measured
+    for other in (dataclasses.replace(ep, floor_z=5.0), dataclasses.replace(ep, floor_z=None),
+                  dataclasses.replace(arm, worktop_bounds=None)):
+        assert "grid.floor_height" not in measure(rec, other).values
     # floor_observed 2 (free by rule: a camera stood there) is no observation of the floor
     rec.jobs = [job(names)]
     fo = np.ones((10, 20), np.uint8)
@@ -630,9 +606,9 @@ def test_first_locate_and_o3_jobs(world: Any) -> None:
     s = measure(rec, ep)
     assert s.values["diag.locate_first_s"] == [0.5]
     assert s.values["jobs.eta_accuracy"] == [1.0]  # O3-jobs serves eta_s
-    assert rm.missing_for(rm.BY_ID["fusion.intermediate_interval"], {"O3-jobs"}, None) == \
+    assert rm.missing_for(BY_ID["fusion.intermediate_interval"], {"O3-jobs"}, None) == \
         "capability O3"
-    assert rm.missing_for(rm.BY_ID["jobs.eta_accuracy"], {"O3-jobs"}, None) is None
+    assert rm.missing_for(BY_ID["jobs.eta_accuracy"], {"O3-jobs"}, None) is None
 
 
 def test_floor_height_goes_through_the_alignment(world: Any) -> None:
@@ -656,6 +632,11 @@ def test_floor_height_goes_through_the_alignment(world: Any) -> None:
     assert yaw.info["floor_reference_m"] == 0.0
     full = measure(rec, ep, align_full_rotation=True)
     assert full.values["grid.floor_height"][0] > 0.1  # the roll tips the floor
+    # through the alignment at the cameras' mean position
+    al = rm.alignment(rec, {f.name: f for f in ep.all_frames()}, 0.5, True)
+    assert al is not None
+    assert full.values["grid.floor_height"] == [pytest.approx(abs(np.mean([
+        al[0].point([*np.array(r["T_map_cam"])[:2, 3], floor_map])[2] for r in fr])))]
 
 
 def test_camera_cells_use_map_poses_and_rows_y(world: Any) -> None:
@@ -810,24 +791,14 @@ def test_scale_by_direction(world: Any) -> None:
     assert "scale.error_by_direction#within" not in measure(rec, ep).values
 
 
-def test_scale_by_direction_on_a_line_and_floor(world: Any) -> None:
+def test_scale_by_direction_on_a_line(world: Any) -> None:
     """Keyframes along a line cannot measure all four directions: no sample, the reason in the
-    info (a reduced one-direction result is never judged); when a camera height fixed z = 0 the
-    floor_z_m offset from 0 counts beside the four directions."""
+    info (a reduced one-direction result is never judged)."""
     ep, syn, _, _ = world
     names = spread_keyframes(ep, syn)
     fr = rows(ep, names)
     rec = record(["O6"], frames={AT[1]: {"frames": fr, "scale_sigma_rel": 0.5}})
     rec.jobs = [job(names)]
-    rec.grid = grid(np.ones((4, 4)), (-1.0, -1.0), floor_z_m=0.04)
-    for f in ep.all_frames():
-        f.height_m = None
-    assert len(measure(rec, ep).info["scale_by_direction"]) == 4  # the four directions
-    for f in ep.all_frames():
-        f.height_m = 1.0
-    s = measure(rec, ep)
-    assert len(s.info["scale_by_direction"]) == 5  # and the floor
-    assert s.values["scale.error_by_direction#within"][0] == pytest.approx(2.0)  # 0.04 m / 0.02 m
     line = [dict(r) for r in fr]
     for r in line:  # every keyframe on the map's x axis
         T = np.array(r["T_map_cam"])
@@ -867,14 +838,22 @@ def test_false_obstacles_are_those_a_camera_sees(world: Any) -> None:
     assert count() == 0
 
 
-# A robot on a worktop 0.3 m above the room floor; the top spans world x 0.3..2.3, y 0.95..1.95
+# A robot on a worktop 1.7 m above the room floor, more than the floor step; the top spans world x 0.3..2.3, y 0.95..1.95
 # around the start cameras (world x 0.8..2.0, y 1.45, looking along +x).
 TOP = np.array([[0.3, 0.95], [2.3, 1.95]])
 
 
 def drop_world(ep: Episode, **kw: Any) -> Episode:
-    return dataclasses.replace(ep, **{"placement": "worktop", "floor_z": -0.3, "worktop_z": 0.0,
+    return dataclasses.replace(ep, **{"placement": "worktop", "floor_z": -1.7, "worktop_z": 0.0,
                                       "worktop_bounds": TOP, **kw})
+
+
+def looking_down(ep: Episode, names: list[str]) -> list[str]:
+    """``names``, their true cameras turned 30 degrees down: they show the top and the floor past it."""
+    for f in ep.all_frames():
+        if f.name in names:
+            f.truth = np.array(tilted([{"T_map_cam": f.truth}], -30.0)[0]["T_map_cam"])
+    return names
 
 
 def drop_grid(cell: float = 0.1, fo_over: int = 3, state_over: int = 2) -> dict[str, Any]:
@@ -911,7 +890,7 @@ def test_rect_signed_distance() -> None:
 
 def test_drops_marked_and_free_by_rule(world: Any) -> None:
     ep, syn, plan, raster = world
-    names = syn.names["r1/start"]
+    names = looking_down(ep, syn.names["r1/start"])
     fr = rows(ep, names)
     rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
@@ -941,13 +920,13 @@ def test_drops_marked_and_free_by_rule(world: Any) -> None:
     with_plan = measure(rec, dep, plan, raster)
     assert 0 < len(with_plan.values["grid.drops#marked"]) < len(marked)
     # with a floor plan, floor seen through a wall is not observed (evaluation.md, Truth drops)
-    walled = fp.FloorPlan(walls=[(np.array([3.5, -10.0]), np.array([3.5, 10.0]))])
+    walled = fp.FloorPlan(walls=[(np.array([4.3, -10.0]), np.array([4.3, 10.0]))])
     n_walled = len(measure(rec, dep, walled).values.get("grid.drops#marked", []))
     assert 0 < n_walled < len(marked)
     assert len(measure(rec, dep, fp.FloorPlan()).values["grid.drops#marked"]) == len(marked)
     # no truth drop: a floor robot, a top within the floor band, no extent
     for other in (dataclasses.replace(dep, placement="p1"),
-                  dataclasses.replace(dep, worktop_z=-0.27),
+                  dataclasses.replace(dep, worktop_z=-1.67),
                   dataclasses.replace(dep, worktop_bounds=None)):
         assert "grid.drops#marked" not in measure(rec, other).values
     # bounds the hello block cannot vouch for: grid.drops not measured, with the reason
@@ -959,6 +938,10 @@ def test_drops_marked_and_free_by_rule(world: Any) -> None:
         assert m["grid.drops"]["status"] == "not_measurable"
         assert issue in m["grid.drops"]["missing"]
     assert "grid.drops" not in measure(rec, dataclasses.replace(dep, placement="p1")).missing
+    # a room floor within the floor step is the floor: the episode is left out, and named
+    s = measure(rec, dataclasses.replace(dep, floor_z=-1.0))
+    assert "grid.drops#marked" not in s.values
+    assert s.missing["grid.drops"] == "the room floor is the floor there (map.md section 6)"
     # keyframes that observe nothing: an unknown camera, a camera below the top
     unknown = rows(ep, names, cam="unknown")
     rec.frames = {AT[1]: {"frames": unknown}}
@@ -984,8 +967,8 @@ def test_camera_cells_exclude_truth_drops(world: Any) -> None:
     """The near blind disc of a camera at the top's edge reaches over the drop: those cells,
     occupied, are left out on a worktop episode, and fail it without the truth drop."""
     ep, syn, _, _ = world
-    names = syn.names["r1/start"]
-    fr = tilted(rows(ep, names), -10.0)
+    names = looking_down(ep, syn.names["r1/start"])
+    fr = tilted(rows(ep, names), 40.0)
     rec = record(["O6"], frames={AT[1]: {"frames": fr}})
     rec.jobs = [job(names)]
     rec.grid = drop_grid()
@@ -994,15 +977,12 @@ def test_camera_cells_exclude_truth_drops(world: Any) -> None:
     assert not all(measure(rec, plain).values["grid.camera_cells_free"])
 
 
-def test_canonical_name_order(world: Any) -> None:
+def test_canonical_name_order() -> None:
     """The order of names: digit runs compare as numbers, before any other character; names
     alike so go by their characters."""
     want = ["2a", "10a", "f2", "f02x", "f10", "fa", "g1"]
     assert sorted(reversed(want), key=rm.natural_key) == want
     assert sorted(["f2", "f02"], key=rm.natural_key) == ["f02", "f2"]
-    ep, _, _, _ = world  # a first commit that holds no frame of the episode fixes no floor
-    rec = record(["O1"], frames={AT[1]: {"frames": [{"name": "ghost"}]}})
-    assert rm.Measure(rec, ep, None, None, [], Log(), rm.Params()).floor_camera() is None
 
 
 def test_grid_ids_are_judged_where_the_geometry_stays() -> None:

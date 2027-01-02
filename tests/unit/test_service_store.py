@@ -19,7 +19,7 @@ from oh_my_slam.service.jobs import Job, Jobs
 from oh_my_slam.service.store import Store, commit_instant, utc
 from oh_my_slam.service.update import Updater
 from tests.fakes.room import CAM, client, frames_for
-from tests.fakes.service import commit, multipart, recommit, state
+from tests.fakes.service import commit, multipart, recommit, state, written_by
 from tests.synth.room import base_pose
 from tests.unit.test_service_api import Client
 
@@ -27,8 +27,7 @@ __all__ = ["client"]  # the fixture
 
 
 def rec(*names: str, job: str | None = None) -> dict[str, Any]:
-    return {"job_id": job, "scale_source": "camera_height",
-            "scale_sigma_rel": 0.01, "objects": 0, "frames": [{"name": n} for n in names]}
+    return {"job_id": job, "scale_sigma_rel": 0.01, "objects": 0, "frames": [{"name": n} for n in names]}
 
 
 def names_of(store: Store) -> list[str]:
@@ -264,7 +263,8 @@ def test_a_map_that_is_not_there(store: Store) -> None:
 
 
 def test_a_state_of_another_major_is_unreadable(store: Store) -> None:
-    commit(store, "m", {**rec("a"), "schema": "oms/3.4"})
+    commit(store, "m", rec("a"))
+    written_by(store, "m", "oms/3.4")
     for read in (store.reading, store.reading_if_any):
         with pytest.raises(ApiError) as e, read("m"):
             pass

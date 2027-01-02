@@ -88,9 +88,6 @@ class Sim3:
     def points(self, P: Arr) -> Arr:
         return self.s * (P @ self.R.T) + self.t
 
-    def inverse_point(self, p: Any) -> Arr:
-        return (self.R.T @ (np.asarray(p, dtype=np.float64) - self.t)) / self.s
-
     def pose(self, T: Arr) -> Arr:
         """A map-frame pose in the world (rotation rotated, position transformed)."""
         return make_T(self.R @ T[:3, :3], self.point(T[:3, 3]))
@@ -146,11 +143,7 @@ def rigid_fit(src: Arr, dst: Arr, R0: Arr | None = None, min_ratio: float = 1e-3
     if len(src) < 3 or sv[1] <= min_ratio * max(float(sv[0]), 1e-12):
         R0 = np.eye(3) if R0 is None else R0
         return make_T(R0, mu_d - R0 @ mu_s)
-    U, _, Vt = np.linalg.svd(xd.T @ xs)
-    S = np.eye(3)
-    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
-        S[2, 2] = -1.0
-    R = U @ S @ Vt
+    R = project_rotation(xd.T @ xs)
     return make_T(R, mu_d - R @ mu_s)
 
 

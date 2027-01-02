@@ -1,7 +1,7 @@
 """The requests' cameras (``Camera``) and the pinhole the mapper sees.
 
-A camera has intrinsics ``fx, fy, cx, cy`` for its image size, optional OpenCV distortion, an
-optional ignore mask (non-zero: the robot's own body) and an optional height above the floor. The
+A camera has intrinsics ``fx, fy, cx, cy`` for its image size, optional OpenCV distortion and
+an optional ignore mask (non-zero: the robot's own body). The
 mapper models a pinhole with one focal length and the principal point at the centre. A frame whose
 camera is not already that pinhole is therefore resampled once to the camera's *canonical pinhole*:
 same size, focal length ``sqrt(fx fy)``, principal point at the image centre, no distortion, no
@@ -44,16 +44,13 @@ class Camera:
     width: int
     height: int
     distortion: tuple[float, ...] = ()
-    height_above_floor_m: float | None = None
-    height_sigma_m: float | None = None
 
     @staticmethod
     def from_json(d: dict[str, Any]) -> Camera:
         dist = d.get("distortion") or {}
         return Camera(float(d["fx"]), float(d["fy"]), float(d["cx"]), float(d["cy"]),
                       int(d["width"]), int(d["height"]),
-                      tuple(float(c) for c in dist.get("coefficients", ())),
-                      d.get("height_above_floor_m"), d.get("height_sigma_m"))
+                      tuple(float(c) for c in dist.get("coefficients", ())))
 
     @property
     def focal(self) -> float:
@@ -214,12 +211,8 @@ def write_image(cam: Camera, image: bytes, rgb: NDArray[np.uint8], path: Path
 
 
 def photo(name: str, camera_id: str, cam: Camera, image: bytes, rgb: NDArray[np.uint8],
-          mask: NDArray[np.bool_] | None, height: tuple[float | None, float | None],
-          path: Path) -> Photo:
-    """A request's image as the map takes it (``mapping.register``); ``height``: the camera's
-    above the floor and its sigma, as sent (none, or no height above it: not known)."""
+          mask: NDArray[np.bool_] | None, path: Path) -> Photo:
+    """A request's image as the map takes it (``mapping.register``)."""
     seen = write_image(cam, image, rgb, path)
     ignore = cam.ignored(mask)
-    h, sigma = height
-    return Photo(name, camera_id, path, seen, cam.canonical(), features(seen, ignore), ignore,
-                 h if h is not None and h > 0 else None, sigma)
+    return Photo(name, camera_id, path, seen, cam.canonical(), features(seen, ignore), ignore)

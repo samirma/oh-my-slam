@@ -165,8 +165,7 @@ export class UpdateForm extends ImageForm {
       this.isNew ? h('section', {}, h('label', {}, t('name_label'), ' ', this.nameField), h('p', { class: 'muted' }, t('name_help')), this.el.name) : null,
       h('section', {}, h('h3', {}, t('images_title')), h('label', { class: 'drop' }, t('images_label'), ' ', this.imagePicker({ multiple: true })),
         h('label', {}, t('order_label'), ' ', order), h('p', { class: 'muted' }, t('order_help')), this.el.share, this.el.note, this.el.result, this.el.list),
-      h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('camera_help')), this.el.cameras,
-        this.heightPart(t('height_title'), t('height_help'))),
+      h('section', {}, h('h3', {}, t('camera_title')), h('p', { class: 'muted' }, t('camera_help')), this.el.cameras),
       h('section', {}, h('label', {}, t('labels_label'), this.field('labels', { rows: '2' })), h('p', { class: 'muted' }, t('labels_help'))),
       this.el.jobs, this.el.problems);
   }
@@ -272,7 +271,7 @@ export class UpdateForm extends ImageForm {
       const p = c.dry.predicted_s || {};
       return [h('h3', {}, this.t('check_title')), s.lines.map((l) => h('p', { class: s.accepted ? '' : 'warn' }, l)), s.uncertain ? h('p', { class: 'warn' }, s.uncertain) : null, adviceList(texts, s.advice),
         c.of > 1 ? h('p', { class: 'warn' }, this.t('check_first_part', { count: c.count })) : null,
-        h('p', { class: 'muted' }, this.t('check_note', { seconds: fmt.seconds((p.registration ?? 0) + (p.fusion ?? 0)), source: c.dry.scale_source ?? '—', sigma: fmt.percent(c.dry.scale_sigma_rel) }))];
+        h('p', { class: 'muted' }, this.t('check_note', { seconds: fmt.seconds((p.registration ?? 0) + (p.fusion ?? 0)), sigma: fmt.percent(c.dry.scale_sigma_rel) }))];
     });
   }
 }

@@ -60,8 +60,8 @@ export function instant(iso, now = Date.now()) {
 }
 
 // Relative values without a _share or _rel suffix: an object's detection vote's `share` (map.md §5
-// detection_votes), a rival's `support` (api.md §6) and the `spread` of quality.scale_check (api.md §4).
-const SHARES = /^(share|support|spread)$/;
+// detection_votes) and a rival's `support` (api.md §6).
+const SHARES = /^(share|support)$/;
 
 // A value of a field by its unit suffix (api.md naming): _m metres, _deg degrees, _rel and
 // _share percentages, _s seconds; other numbers as they are; anything else as JSON.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -27,7 +27,6 @@ class Options:
     wait_s: float = 10.0  # GET /api/jobs/{id}?wait_s= (at most 30)
     probe_interval_s: float = 0.5
     probes: bool = True
-    heights: bool = True
     keep: bool = False
     accept_if: dict[str, Any] = field(default_factory=lambda: dict(GATE))  # sent with O9
     grid_cell_m: float = 0.05
@@ -38,7 +37,6 @@ class Options:
     range_scans: int = 5
     job_timeout_s: float = 1800.0
     locate_batch: int = 8
-    height_sigma_m: float = 0.02  # sent for a height whose recording states no sigma
 
 
 @dataclass
@@ -55,7 +53,6 @@ class JobObs:
     t_end: float | None = None
     job: dict[str, Any] = field(default_factory=dict)
     dry: dict[str, Any] | None = None
-    dry_s: float | None = None
     error: str | None = None
     job_id_recorded: str | None = None  # v2: the episode's job
     recorded_s: float | None = None  # v2: its measured time in the episode
@@ -112,10 +109,35 @@ class Record:
     grid_footprint: dict[str, Any] | None = None  # the final grid with blind_disc footprint
     objects_s: float | None = None
     analyses: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # (frame, answer)
+    # analysis.labels_latency: the same image and outputs analysed with labels and without, seconds
+    labelled_s: list[tuple[float, float]] = field(default_factory=list)
     contracts: list[tuple[str, bool]] = field(default_factory=list)  # (rpl_reads.commits)
     summary: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
     timings_s: dict[str, float] = field(default_factory=dict)
+
+
+def follow(api: Api, job: dict[str, Any], opt: Options,
+           observe: Callable[[float, dict[str, Any]], None] = lambda t, job: None
+           ) -> tuple[dict[str, Any], str | None]:
+    """A posted job to its terminal state, cancelled when that takes longer than ``job_timeout_s``:
+    the job as it was last read, and what went wrong. ``observe`` gets every reading."""
+    start, error, cancelled_at = time.monotonic(), None, None
+    while job["state"] not in TERMINAL:
+        now = time.monotonic()
+        if cancelled_at is None and now - start > opt.job_timeout_s:
+            # a running job may answer still running: it ends at its next checkpoint,
+            # and the client polls for the terminal state (api.md §4)
+            job, _ = api.call("DELETE", f"/api/jobs/{job['job_id']}", "DELETE job", "Job")
+            error = f"timed out after {opt.job_timeout_s:.0f} s; cancelled"
+            cancelled_at = time.monotonic()
+        elif cancelled_at is not None and now - cancelled_at > opt.job_timeout_s:
+            break  # the cancel did not end it either
+        else:
+            job, _ = api.call("GET", f"/api/jobs/{job['job_id']}", "GET job", "Job",
+                              params={"wait_s": min(30.0, opt.wait_s)})
+        observe(time.monotonic(), job)
+    return job, error
 
 
 class Replayer:
@@ -128,22 +150,11 @@ class Replayer:
         self.path = MAP.format(name=map_name)
         self.ledger = Ledger(self.locate_again if "O5" in self.caps else None)
         self.probe_frame: Frame | None = None
-        # analysis.label_match: the truth labels of the objects in a frame's view, sent as
-        # labels with the keyframes' analyses (none: no labels)
+        # analysis.label_match, label_candidates and labels_latency: the truth labels of the
+        # objects in a frame's view, sent as labels with the keyframes' analyses (none: no labels)
         self.labels_for: Callable[[Frame], list[str]] | None = None
 
     # ---- requests -------------------------------------------------------------------------
-    def height(self, f: Frame) -> dict[str, float]:
-        """The camera height a request states for ``f``: the recorded one, or nothing."""
-        if not self.opt.heights or f.height_m is None:
-            return {}
-        return {"height_above_floor_m": f.height_m,
-                "height_sigma_m": self.opt.height_sigma_m if f.height_sigma_m is None
-                else f.height_sigma_m}
-
-    def frame_entry(self, f: Frame, part: str) -> dict[str, Any]:
-        return {"name": f.name, "image": part, "camera_id": f.camera_id, **self.height(f)}
-
     def body_and_parts(self, frames: list[Frame]) -> tuple[dict[str, Any], list[Part]]:
         """The body and file parts of an update or a locate."""
         parts: list[Part] = []
@@ -151,7 +162,7 @@ class Replayer:
         for i, f in enumerate(frames):
             data = f.path.read_bytes()
             parts.append((f"f{i}", f.file, data, mime(data)))
-            entries.append(self.frame_entry(f, f"f{i}"))
+            entries.append({"name": f.name, "image": f"f{i}", "camera_id": f.camera_id})
         cams = {f.camera_id: self.ep.cameras[f.camera_id] for f in frames}
         return {"cameras": cams, "frames": entries}, parts
 
@@ -166,21 +177,20 @@ class Replayer:
         """Images of earlier updates located again (evaluation.md "Camera poses")."""
         return list(self.locate([self.by_name[n] for n in names])[0]["frames"])
 
-    def analyse(self, f: Frame, api: Api | None = None,
-                labels: list[str] | None = None) -> tuple[dict[str, Any], float]:
-        """One frame analysed, its camera inline with the frame's own height, and its depth image
-        when one was recorded."""
+    def analyse(self, f: Frame, api: Api | None = None, labels: Sequence[str] = (),
+                outputs: Sequence[str] = ("range_scan",)) -> tuple[dict[str, Any], float]:
+        """One frame analysed, its camera inline, and its depth image when one was recorded."""
         data = f.path.read_bytes()
         body: dict[str, Any] = {"image": "image",
-                                "camera": {**self.ep.cameras[f.camera_id], **self.height(f)},
-                                "map": self.rec.map, "outputs": ["range_scan"],
+                                "camera": self.ep.cameras[f.camera_id],
+                                "map": self.rec.map, "outputs": list(outputs),
                                 "z_band_m": list(self.opt.z_band_m)}
         parts: list[Part] = [("image", f.file, data, mime(data))]
         if f.depth_path is not None:
             body["depth"] = "depth"
             parts.append(("depth", f.depth_path.name, f.depth_path.read_bytes(), "image/png"))
         if labels:
-            body["labels"] = labels
+            body["labels"] = list(labels)
         res, s = (api or self.api).call("POST", "/api/frames/analyse", "POST analyse",
                                         "Analysis", body=body, parts=parts)
         return dict(res), s
@@ -230,9 +240,8 @@ class Replayer:
                      job_id_recorded=event.job_id, recorded_s=event.measured_s)
         before = content(self.api, self.path, self.caps)
         if "O10" in self.caps:
-            obs.dry, obs.dry_s = self.api.call("POST", self.path + "/updates", "POST dry run",
-                                               "DryRun", params={"dry_run": 1}, body=body,
-                                               parts=parts)
+            obs.dry, _ = self.api.call("POST", self.path + "/updates", "POST dry run", "DryRun",
+                                       params={"dry_run": 1}, body=body, parts=parts)
             self.rec.contracts.append(("contract.unchanged_without_commit",
                                        content(self.api, self.path, self.caps) == before))
         self.ledger.before_update()
@@ -241,7 +250,6 @@ class Replayer:
         prober = threading.Thread(target=self.probe_loop, args=(stop, reads, obs), daemon=True)
         if self.opt.probes:
             prober.start()
-        job: dict[str, Any] = {}
         try:
             obs.t_start = time.monotonic()
             job, _ = self.api.call("POST", self.path + "/updates", "POST updates", "Job",
@@ -249,23 +257,7 @@ class Replayer:
             obs.t_posted = time.monotonic()
             obs.job_id, obs.eta_queued = str(job["job_id"]), job.get("eta_s")
             obs.observe(obs.t_posted, job)
-            cancelled_at: float | None = None
-            while job["state"] not in TERMINAL:
-                now = time.monotonic()
-                if cancelled_at is None and now - obs.t_start > self.opt.job_timeout_s:
-                    # a running job may answer still running: it ends at its next checkpoint,
-                    # and the client polls for the terminal state (api.md §4)
-                    job, _ = self.api.call("DELETE", f"/api/jobs/{obs.job_id}", "DELETE job",
-                                           "Job")
-                    obs.error = f"timed out after {self.opt.job_timeout_s:.0f} s; cancelled"
-                    obs.observe(time.monotonic(), job)
-                    cancelled_at = time.monotonic()
-                    continue
-                if cancelled_at is not None and now - cancelled_at > self.opt.job_timeout_s:
-                    break  # the cancel did not end it either
-                job, _ = self.api.call("GET", f"/api/jobs/{obs.job_id}", "GET job", "Job",
-                                       params={"wait_s": min(30.0, self.opt.wait_s)})
-                obs.observe(time.monotonic(), job)
+            _, obs.error = follow(self.api, job, self.opt, obs.observe)
         except ApiError as e:
             obs.error = str(e)
             self.rec.warnings.append(f"update {event.set_key}: {e}")
@@ -273,6 +265,7 @@ class Replayer:
             stop.set()
             if prober.is_alive():
                 prober.join()
+        job = obs.job
         self.rec.sent.extend(obs.names)
         if reads is not None:  # until after the commit: the new state's reads twice
             for _, seen in obs.commits_seen:
@@ -383,6 +376,9 @@ class Replayer:
                                          self.opt.range_scans).round().astype(int))
             for i in pick:
                 f = self.by_name[keyframes[int(i)]["name"]]
-                res, _ = self.analyse(f, labels=None if self.labels_for is None
-                                      else self.labels_for(f))
+                labels = [] if self.labels_for is None else self.labels_for(f)
+                both = ("range_scan", "objects")
+                res, s = self.analyse(f, labels=labels, outputs=both)
                 self.rec.analyses.append((f.name, res))
+                if labels:
+                    self.rec.labelled_s.append((s, self.analyse(f, outputs=both)[1]))

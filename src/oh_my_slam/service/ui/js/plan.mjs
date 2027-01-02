@@ -6,7 +6,7 @@ import * as fmt from './format.mjs';
 import { button, fill, h } from './dom.mjs';
 import { LAST, cameraLabel, cameraRank, cameraWords, drawnAlike, frustumWords, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
-import { boundsOf, gridEcho, listOf, pointerText, textColour } from './fields.mjs';
+import { boundsOf, gridEcho, listOf, objectName, pointerText, textColour } from './fields.mjs';
 
 export const PALETTE = {
   bg: '#1d2027',
@@ -542,7 +542,7 @@ export class PlanView {
         this.stroke(ctx, this.arrow(o.moved_from_m.slice(0, 2), o.centre_m.slice(0, 2)), colour, 1.5, [4, 2]);
       }
       const [sx, sy] = this.S(o.centre_m[0], o.centre_m[1]);
-      this.label(`${o.label ?? 'object'} #${o.id}${o.state === 'struck' ? ' (struck)' : o.state === 'moved' ? ' (moved)' : ''}`, sx + 4, sy - 4, colour, this.rank('object', o.id, 3));
+      this.label(objectName(o), sx + 4, sy - 4, colour, this.rank('object', o.id, 3));
     });
   }
 

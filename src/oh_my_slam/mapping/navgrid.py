@@ -84,6 +84,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any
 
+import cv2
 import numpy as np
 from numpy.typing import NDArray
 from scipy import ndimage, sparse
@@ -127,6 +128,7 @@ MIN_DEPRESSION_DEG = 2.0
 SIGHT_MARGIN_M = 0.10  # a blind disc's surface this far above the lowest line of sight stays
 
 MIN_REGION_M2 = 0.25
+REGION_NEAR_M = 0.05  # an object within this of a region's outline may belong to it (map.md §5)
 MIN_FRONTIER_M = 0.3
 CHORD_REFINE_DEG = 10.0
 PASSAGE_MAX_W = 2.0  # wider gaps are not narrowings
@@ -815,21 +817,12 @@ def inflate_walls(lay: Layers) -> Layers:
 
 @dataclass(frozen=True)
 class Stand:
-    """A keyframe camera: its pose, the intrinsics of its image and, when the frame stated it,
-    its height above the floor."""
+    """A keyframe camera: its pose and the intrinsics of its image."""
 
     T_map_cam: Array
     K: Array  # 3x3
     width: int
     height: int
-    height_m: float | None = None
-
-
-def camera_height(stand: Stand, floor_z: float) -> float:
-    """The camera's height above the floor: its pose above ``floor_z``, or the frame's stated
-    height when that is larger (a floor estimate too high would shrink the blind disc)."""
-    h = float(np.asarray(stand.T_map_cam, np.float64)[2, 3]) - floor_z
-    return max(h, stand.height_m) if stand.height_m is not None else h
 
 
 def blind_radius(stand: Stand, floor_z: float) -> float:
@@ -839,7 +832,7 @@ def blind_radius(stand: Stand, floor_z: float) -> float:
     from oh_my_slam.core.geometry import unproject_pixels
 
     T = np.asarray(stand.T_map_cam, np.float64)
-    h = camera_height(stand, floor_z)
+    h = float(T[2, 3]) - floor_z
     if h <= 0:
         return 0.0
     K = np.asarray(stand.K, np.float64)
@@ -956,7 +949,7 @@ def mark_stands(lay: Layers, stands: Sequence[Stand], floor_z: float,
         r, c, dist = _disc(lay, xy, ring)
         if not r.size:  # the camera and its disc lie outside the grid
             continue
-        sight = camera_height(st, floor_z) * (1.0 - dist / ring)
+        sight = (float(st.T_map_cam[2, 3]) - floor_z) * (1.0 - dist / ring)
         occ = lay.state[r, c] == OCCUPIED
         if lay.top is None:
             keep = occ
@@ -1006,7 +999,7 @@ class Passage:
     # indices into the regions list until ids are assigned; None: a never-observed far side
     regions: tuple[int, int | None]
     kind: str  # "door" when ``leaves`` is not empty, else "opening"
-    leaf: dict[str, Any] | None  # the largest of ``leaves`` (deprecated in the API)
+    leaf: dict[str, Any] | None  # the largest of ``leaves``
     id: int = 0
     # every door leaf, largest first: ``polygon_m``, ``intrudes``, ``object_id``
     leaves: list[dict[str, Any]] = field(default_factory=list)
@@ -1362,8 +1355,6 @@ def _rank(best: dict[Any, tuple[Any, Any]], ends: Any, key: Any, ch: Any) -> Non
 
 def _draw(barrier: NDArray[np.uint8], e1: Array, e2: Array) -> None:
     """Draw a chord (ends in cell coordinates) into ``barrier``, as ``features`` cuts it."""
-    import cv2
-
     cv2.line(barrier, (math.floor(e1[0]), math.floor(e1[1])),
              (math.floor(e2[0]), math.floor(e2[1])), 1, 1)
 
@@ -1602,8 +1593,6 @@ def _walled(state: NDArray[np.uint8], e1: Array, e2: Array, cell: float) -> bool
 
 def _polygon(mask: NDArray[np.bool_], lay: Layers) -> list[list[float]]:
     """The outer boundary of a region's cells (map x, y), traced at half-cell resolution."""
-    import cv2
-
     up = np.kron(mask.astype(np.uint8), np.ones((2, 2), np.uint8))
     contours, _ = cv2.findContours(np.pad(up, 1), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cnt = max(contours, key=cv2.contourArea)
@@ -1884,45 +1873,52 @@ def features(lay: Layers, footprint_radius: float | None = None,
 # objects
 
 
-def object_region(feat: Features, lay: Layers, centre: Sequence[float], size: Sequence[float],
-                  yaw_deg: float, seen_from: Sequence[Sequence[float]] = ()) -> int | None:
-    """The region index of an object (map.md §5): the region its footprint (or centre) lies in
-    when it overlaps exactly one. An object on a wall, whose footprint overlaps several regions
-    (a door between two) or none (in the wall's own cells, then its boundary ring, one cell
-    around it, counts), belongs to the region the cameras that saw it stand in (``seen_from``:
-    their map x, y) among those it touches, else to the one it overlaps most (the footprint's
-    own overlap before the ring's); an object touching no region, to the cameras' region; None
-    when it touches no region and no camera stands in one."""
-    R, C = lay.shape
+def object_region(regions: Sequence[Region], ids: Sequence[int], centre: Sequence[float],
+                  size: Sequence[float], yaw_deg: float, stands: Sequence[Sequence[float]]
+                  ) -> int | None:
+    """The id of the region an object belongs to (map.md §5 ``region``), of the ``regions`` with
+    these ``ids``: that its footprint overlaps most; for one between regions, inside none, that
+    from which its newest image was taken. ``stands``: where the cameras stood (map x, y) that
+    took the images it was detected in, the newest last. None when no region is near it."""
     a = math.radians(yaw_deg)
-    u = np.array([math.cos(a), math.sin(a)])
-    v = np.array([-u[1], u[0]])
-    own = np.array([max(size[0], lay.cell) / 2, max(size[1], lay.cell) / 2])
-    c0 = np.asarray(centre[:2], np.float64)
-    reach = float(np.linalg.norm(own + lay.cell)) + lay.cell
-    r0, cc0 = lay.cell_of(c0 - reach)
-    r1, cc1 = lay.cell_of(c0 + reach)
-    rr, cc = np.meshgrid(np.arange(max(r0, 0), min(r1, R - 1) + 1),
-                         np.arange(max(cc0, 0), min(cc1, C - 1) + 1), indexing="ij")
-    cx = lay.origin[0] + (cc + 0.5) * lay.cell - c0[0]
-    cy = lay.origin[1] + (rr + 0.5) * lay.cell - c0[1]
-    votes = []
-    for xy in seen_from:
-        r, c = lay.cell_of(xy)
-        if 0 <= r < R and 0 <= c < C and feat.labels[r, c] > 0:
-            votes.append(int(feat.labels[r, c]))
-    for half in (own, own + lay.cell):  # the footprint, then with its boundary
-        inside = (np.abs(cx * u[0] + cy * u[1]) <= half[0]) & \
-            (np.abs(cx * v[0] + cy * v[1]) <= half[1])
-        labs = feat.labels[rr[inside], cc[inside]]
-        labs = labs[labs > 0]
-        if labs.size:
-            # on a wall between regions: the one it was seen from, among those it touches
-            among = [x for x in votes if x in set(labs.tolist())]
-            if among and np.unique(labs).size > 1:
-                return int(np.bincount(among).argmax()) - 1
-            return int(np.bincount(labs).argmax()) - 1
-    return int(np.bincount(votes).argmax()) - 1 if votes else None
+    R = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+    c, half = np.asarray(centre[:2], np.float64), np.asarray(size[:2], np.float64) / 2
+    corners = c + np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * half @ R.T
+
+    def inside(outline: Array, xy: Sequence[float] | Array) -> float:  # metres; outside below 0
+        return float(cv2.pointPolygonTest(outline.astype(np.float32),
+                                          (float(xy[0]), float(xy[1])), True))
+
+    near: list[tuple[float, int, Array]] = []
+    for i, region in zip(ids, regions, strict=True):
+        outline = np.array(region.polygon, np.float64)
+        local = (outline - c) @ R
+        overlap = _clipped_area(local, half)
+        gap = np.linalg.norm(np.maximum(np.abs(local) - half, 0.0), axis=1).min()
+        if overlap > 0 or gap <= REGION_NEAR_M or \
+                max(inside(outline, k) for k in corners) >= -REGION_NEAR_M:
+            near.append((-round(overlap, 6), i, outline))
+    if len(near) > 1 and not any(inside(outline, c) > 0 for *_, outline in near):
+        for xy in reversed(stands):
+            for _, i, outline in near:
+                if inside(outline, xy) >= 0:
+                    return i
+    return min((n[:2] for n in near), default=(0.0, None))[1]
+
+
+def _clipped_area(outline: Array, half: Array) -> float:
+    """The area of an outline within the rectangle of these half sides around the origin."""
+    for axis, sign in ((0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)):
+        room = half[axis] - sign * outline[:, axis]  # to that side, below 0 beyond it
+        kept = []
+        for k in range(len(outline)):
+            p, q, a, b = outline[k - 1], outline[k], room[k - 1], room[k]
+            if (a < 0) != (b < 0):
+                kept.append(p + (q - p) * a / (a - b))
+            if b >= 0:
+                kept.append(q)
+        outline = np.array(kept).reshape(-1, 2)
+    return _area(outline)
 
 
 def thin_points(xyz: NDArray[Any], lo: Array, hi: Array, voxel: float, max_points: int

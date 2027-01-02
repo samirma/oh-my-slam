@@ -411,7 +411,6 @@ def test_the_texts_have_an_entry_for_each_value_the_schema_lists_and_no_other() 
         "job_state": _enum(d["Job"]["properties"]["state"]),
         "status": _enum(d["InputStatus"]["properties"]["status"]),
         "reason": _enum(d["RejectReason"]),
-        "detail": _enum(d["InputStatus"]["properties"]["detail"]),
         "failed_checks": _enum(d["Quality"]["properties"]["failed_checks"]["items"]),
         "locate_reason": _enum(d["LocateResult"]["properties"]["reason"]),
         "object_state": _enum(d["MapObject"]["properties"]["state"]),

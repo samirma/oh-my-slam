@@ -103,8 +103,8 @@ def test_a_number_that_is_nan_never_reaches_a_map(client: Client) -> None:  # no
     job = client.update("m", frames, files, {"cam": CAMERA})
     spare = {**one(), "cameras": {"spare": {**CAMERA, "cx": float("nan")}}}
     refused(client.post_update("m", spare, {"a": textured(1)}, 400), "cameras.spare.cx")
-    refused(client.post_update("m", one(height_sigma_m=float("nan")), {"a": textured(1)}, 400),
-            "frames[0].height_sigma_m")
+    refused(client.post_update("m", {**one(), "accept_if": {
+        "max_residual_m": float("nan")}}, {"a": textured(1)}, 400), "accept_if.max_residual_m")
     refused(client.post_update("m", {**one(), "labels": ["\ud800"]}, {"a": textured(1)}, 400),
             "labels")
     assert client.updated_at() == job["updated_at"]

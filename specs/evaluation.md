@@ -4,15 +4,13 @@ Part of the [high-level specification](../high_level_spec.md) (§11).
 
 ## Command and outputs
 
-Two evaluators measure the client contract, C15 apart (high_level_spec.md §11), and the rows of
-the operator contract that a client can measure (high_level_spec.md §2). Both are client-side
-tools under `tools/` that use only the public API; they are outside the service's scope
-(high_level_spec.md §11).
-* **Replay evaluator.** `tools/replay_eval/` is a standalone client of the public API. It needs
+The two evaluators of high_level_spec.md §11 use only the public API.
+* **Replay evaluator.** `tools/replay_eval/` needs
   nothing of the service's code, and runs on the machine that holds the episodes and the simulator
   truth, with only Python, numpy and requests installed:
-  `python tools/replay_eval/replay_eval.py --server URL --episodes DIR --house PATH
-  --map-prefix NAME --out FILE.json`. Accuracy against simulator truth comes only from it.
+  `python tools/replay_eval/replay_eval.py --server URL [--episodes DIR] [--up-recordings DIR]
+  [--house PATH] --map-prefix NAME --out FILE.json`. Without `--episodes` and `--up-recordings` it sends
+  nothing and ends with an error that names the two.
 * **Reference evaluator.** `tools/evaluate/`: `python tools/evaluate/evaluate.py [--url URL]
   [--out DIR] [--baseline PATH] [--set-baseline] [--requests DIR]` runs the reference captures,
   and optionally replays request sets recorded from earlier replays (`--requests`), for
@@ -49,8 +47,7 @@ and run through the same replay evaluator.
   `--house` names it instead. Without either, the floor-plan metrics are not measured.
 
 The replay sends the episode's frames to the API in the order the agent sent them, with the
-camera from its calibration and each frame's height above the floor, with its sigma, when the
-episode records one.
+camera from its calibration.
 * An episode that records its jobs (`oms/jobs.json`: each job with its frames and `accept_if`) is
   replayed job by job, in submission order.
 * An episode without recorded jobs is replayed set by set, in capture-time order, each frame
@@ -60,8 +57,9 @@ episode records one.
   mapped set is held out of its update and located right after it: the locate metrics need
   frames the map does not hold.
 
-Each episode is replayed once, as a fresh map. The recorded poses (`views.json`, `oms/jobs.json`)
-are never sent, and a recorded depth image goes only with a frame analysis.
+Each episode is replayed once, as a fresh map, apart from its runs as an up recording (below).
+The recorded poses (`views.json`, `oms/jobs.json`) are never sent, and a recorded depth image goes
+only with a frame analysis.
 
 It then compares the API's answers with the truth, after one similarity transform from the map
 frame to the simulator world. The transform is fitted once, on the poses answered up to the first
@@ -84,12 +82,12 @@ up to 500 keyframes.
 | `locate.sigma_right_median` | C8 | Median `sigma_pos_m` of located frames within 0.05 m of the truth, on a clear match (`rivals` empty) |
 | `locate.sigma_containment` | C8 | Share of located frames whose position error ≤ 3 × `sigma_pos_m` and rotation error ≤ 3 × `sigma_rot_deg` |
 | `locate.sigma_tightness` | C8 | Information, no target: median over located frames of error / sigma (position and rotation reported separately); near 1 means sigmas neither over- nor under-confident |
-| `locate.sigma_tightness_bound` | C8 | Median over located frames of error / sigma, position and rotation separately, two-sided; maps whose `scale_source` is `monocular` are exempt from the lower bound, their scale sigma being one constant for all maps (map.md §1) |
+| `locate.sigma_tightness_bound` | C8 | Median over located frames of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_tightness` | C1, C4 | Information, no target: median over registered update frames only of error / sigma (position and rotation separately) |
 | `update.sigma_tightness_bound` | C1, C4 | Median over registered update frames only of error / sigma, position and rotation separately, two-sided |
 | `update.sigma_containment` | C1, C4 | Share of registered update frames whose committed-pose position error ≤ 3 × its position sigma and rotation error ≤ 3 × its rotation sigma |
-| `scale.error_camera_height` | C2 | Scale error of maps whose `scale_source` is `camera_height` |
-| `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel`, and, when a camera height fixed z = 0 (map.md §1), \|`floor_z_m`\| ≤ 0.02 m |
+| `scale.error_by_direction` | C2 | Worst relative scale error over four horizontal directions at 45° steps, measured on keyframe truth positions (distances between keyframes along each direction), not on walls. Verified by the error in all four directions within 3 × the stated `scale_sigma_rel` |
+| `frame.up` | C1 | On the up recordings (below), the largest angle between a map's +z and the true up |
 | `frame.shift` | C1 | Map-frame shift over an update: the same image located before and after it, median position and rotation change, beyond the stated `gauge_shift` (Camera poses, below) |
 | `fusion.time_per_frame` | C3 | Fusion time (`timings_s` `fusion`, api.md §4) per new frame, maps up to 500 keyframes |
 | `reads.atomic` | C3 | Share of reads sent during an update that answer from one state (Atomic reads, below) |
@@ -108,13 +106,15 @@ up to 500 keyframes.
 | `grid.id_stability` | C9 | Share of regions and passages whose id is unchanged over an update where their geometry did not change |
 | `features.region_set` | C9 | Share of frontiers bordering a region, and of objects in or on a region, with `region` set |
 | `grid.band_occupied` | C9 | Share of cells holding an obstacle between the band's `z_min` and the requested `z_max` marked `occupied` |
-| `grid.floor_height` | C9 | Floor height error, against the surface the robot stands on (map.md §6): when a camera height fixed z = 0 (map.md §1), the floor below the camera that fixed it; otherwise the lowest large horizontal plane at most the furniture step below the nearest one below the cameras |
+| `grid.floor_height` | C9 | Error of `floor_z_m` against the true height of the surface that map.md §6 (Floor) defines |
 | `reads.latency` | C9, C10 | `GET grid` (5 cm cells) and `GET objects` on a house-sized map, each. What a commit prepares for later reads does not count |
 | `objects.support_height` | C10 | Support height error of objects on a surface (`supported_by` surface `height_m`) |
-| `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with the truth's relations |
+| `objects.relations` | C10 | Share of `supported_by` / `inside_of` agreeing with what the rules of map.md §5 give for the truth's objects, null included. The object that one names is identified by its place, whatever its `label` |
 | `objects.centre_error`, `objects.label_agreement`, `objects.id_stability` | C10 | Object centre error, label agreement and id stability across updates |
 | `analysis.range_scan_error` | C11 | Range-scan error against the floor-plan walls within the band, the scan placed through `T_level_cam` and the frame's truth pose, relative to range |
 | `analysis.label_match` | C14 | Frames analysed with the truth labels of the objects in view as `labels`: share of labels whose `matches` entry names an object for which `centre_m` through `T_level_cam` and the frame's truth pose, and `centre_cam_m` through that truth pose, are each within 0.10 m of the same visible truth object's centre for that label |
+| `analysis.label_candidates` | C14 | On the analyses of `analysis.label_match`: share, over every label of every image, of labels with a candidate that is such an object |
+| `analysis.labels_latency` | C14 | Analysis latency with the labels of `analysis.label_match` beside the default vocabulary, over that of the same images and `outputs` (`objects` among them) without `labels`: ratio of the medians, while idle |
 | `interactive.latency_under_load` | C12 | Locate, analyse and (when `O10` is in `capabilities`) one-frame dry-run latency while an update runs: ratio to idle latency, and absolute |
 | `locate.latency_idle` | C12 | Locate while idle, per frame of the request |
 | `update.later_wins` | C13 | `office_sequence/`, on the split runs that send the photos in name order, with an objects and a points read after each update. A read after an earlier update holds the cup, not `struck` (a run where none does fails). After the last update no object of the map is the cup (its record is `struck`, or already dropped); the other objects of the last read that held the cup keep their ids and boxes; and the points inside the cup's box of that read, its bottom quarter (the sill) left out, whatever their `object_id`, are at most a small share of those that carried the cup's id there then |
@@ -131,6 +131,20 @@ image the evaluator sent:
 * **`frame.shift`** locates images of earlier updates before each update and
   after its commit: at least 5 per update, spread over the updates the map then holds, or all when
   it holds fewer. An image not located both times is left out, and the result states how many were.
+
+**Up recordings.** `frame.up` is measured on first updates that meet the conditions of map.md §1 (Up).
+`--up-recordings DIR` names a folder of recordings, each a folder with:
+* `request.json`: an [`UpdateRequest`], whose part names are names of files of the folder;
+* `judging_only_true_camera_poses.json`: by frame name, the 4×4 pose of the camera's optical frame in
+  the truth frame (metres, z up).
+
+An episode whose first update meets those conditions counts as a recording, with its own truth. Each
+recording is sent as a new map twice: as recorded, and with the names given to the same frames in the
+opposite order.
+* A map whose registered frames do not meet the conditions is not judged, and the result names it. When
+  no map is judged, `frame.up` is not measured, and does not pass.
+* The angle of a map is the median over its registered frames of the angle between +z and the true up,
+  taken through the answered and the true rotation of the frame.
 
 **Before and after an update.** Only the map's current state can be read. What a metric compares
 over an update (`frame.shift`, `grid.id_stability`, `objects.id_stability`) is therefore
@@ -165,8 +179,9 @@ thresholds the client sends. They are parameters of the measurement, not targets
 
 **Truth drops.** `grid.drops`, and the cells `grid.camera_cells_free` leaves out, are measured
 on episodes whose robot stands on a raised top whose extent the truth gives, more than 0.06 m
-above the room floor: the truth drop is the room floor past the top's edge. These are
-parameters of the measurement:
+above the room floor, and where map.md §6 (Floor) defines that top as the floor: the truth drop is the
+room floor past the top's edge. The result names each episode left out because the room floor is the
+floor there. These are parameters of the measurement:
 * a cell is over the drop when its centre, through the alignment, lies more than one cell past
   the edge. A cell within one cell of the edge, on either side, is judged neither way, and
   `grid.camera_cells_free` leaves it out too: the alignment and the cell's own size leave its

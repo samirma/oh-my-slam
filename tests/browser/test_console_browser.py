@@ -28,7 +28,6 @@ import io
 import itertools
 import json
 import re
-import shutil
 import socket
 import threading
 import time
@@ -250,13 +249,11 @@ def big_house(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Site]:
 
     def build(s: Site) -> None:
         s.commit("big", [f"k{i:03d}" for i in range(4)], poses[:4])
-        mapper = s.store.work / "house"
         with s.store.reading("big") as state:
-            rec, objs = state.record, state.objects()
-            shutil.copytree(state.mapper, mapper)
-        rows = [{**rec["frames"][i % 4], "name": f"k{i:03d}", "T_map_cam": T.tolist()}
-                for i, T in enumerate(poses)]
-        s.store.commit("big", {**rec, "frames": rows}, mapper, objs)
+            rec = state.record
+            rows = [{**rec["frames"][i % 4], "name": f"k{i:03d}", "T_map_cam": T.tolist()}
+                    for i, T in enumerate(poses)]
+            s.store.commit("big", state, {**rec, "frames": rows}, state.mapper, state.objects())
 
     with serve(Path(tmp_path_factory.mktemp("big")) / "data", backend, build) as s:
         yield s
@@ -351,8 +348,8 @@ def test_every_view_draws_with_no_script_error_and_viewing_only_gets(site: Site,
     pg = page.open(f"{site.url}/")
     assert urlsplit(pg.url).path == "/ui/"
     pg.select_option("#map-picker", "house")
-    until(pg, "document.getElementById('status').innerText.includes('scale')")
-    assert re.search(r"scale \S+ ± [\d.]+ %", status(pg))  # the scale and its sigma in sight
+    until(pg, "document.getElementById('status').innerText.includes('estimate')")
+    assert re.search(r"size is an estimate ± [\d.]+ %", status(pg))  # with its sigma
     for view in ("plan", "3d", "jobs", "service"):
         pg.click(f"#tabs button[data-view='{view}']")
         until(pg, f"location.hash.includes('view={view}')")
@@ -519,7 +516,7 @@ def test_on_the_image_base_layer_an_object_overlay_lies_on_its_bird_s_eye_footpr
     colour = tuple(site.http.get("/api/maps/shop/objects").json()["objects"][0]["color"])
     pg = page.open(f"{site.url}/ui/" + frag(  # no last camera: its colour is near the selection's
         map="shop", view="plan", select="object:3", last_camera="off"))
-    until(pg, "document.getElementById('status').innerText.includes('scale')")
+    until(pg, "document.getElementById('status').innerText.includes('estimate')")
     canvas = pg.locator("canvas[data-key='plan-canvas']")
     assert pg.locator("select[data-key='plan-base']").input_value() == "image"
     for box in pg.locator("input[data-key^='plan-ov-']").all():

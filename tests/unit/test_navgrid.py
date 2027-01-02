@@ -4,6 +4,7 @@ growth and limits, the band rules, camera stands, chords, leaves, regions and fr
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 import pytest
@@ -264,48 +265,77 @@ def test_walled_checks_both_ends() -> None:
     assert ok.tolist() == [False, False]
 
 
-def test_object_region_by_footprint_and_by_the_cameras() -> None:
-    st = np.zeros((30, 30), np.uint8)
-    st[2:28, 2:15] = 1
-    st[2:28, 15] = 2
-    lay = _grid(st)
-    f = ng.features(lay)
-    assert ng.object_region(f, lay, [0.8, 1.5], [0.4, 0.4], 30.0) == 0
-    assert ng.object_region(f, lay, [2.5, 1.5], [0.4, 0.4], 0.0) is None
-    assert ng.object_region(f, lay, [2.5, 1.5], [0.4, 0.4], 0.0, [[0.8, 1.5], [9.0, 9.0]]) == 0
-    assert ng.object_region(f, lay, [9.0, 9.0], [0.4, 0.4], 0.0) is None
-    # the region the footprint itself overlaps most, not the one its boundary ring does
-    labels = np.zeros((20, 20), np.int32)
-    labels[:, 10] = 1
-    labels[:, [9, 11]] = 2
-    two = ng.Features([], [], [], labels)
-    lay2 = _grid(np.ones((20, 20), np.uint8))
-    assert ng.object_region(two, lay2, [1.05, 1.05], [0.1, 0.5], 0.0) == 0
-    labels[:, 10] = 0  # the footprint on no region: its boundary's
-    assert ng.object_region(two, lay2, [1.05, 1.05], [0.1, 0.5], 0.0) == 1
+def room(*outline: tuple[float, float]) -> ng.Region:
+    return ng.Region(np.zeros((1, 1), bool), 1.0, np.zeros(2), [list(p) for p in outline], 1.0)
 
 
-def test_an_object_on_a_wall_belongs_to_the_region_it_was_seen_from() -> None:
-    """map.md §5 ``region``: a door between two regions, or a shelf in a wall's cells, belongs
-    to the region its cameras stood in, among those it touches; an object in one region, to
-    that region whatever saw it."""
-    labels = np.zeros((20, 20), np.int32)
-    labels[:, :10] = 1
-    labels[:, 11:] = 2
-    two = ng.Features([], [], [], labels)
-    lay = _grid(np.ones((20, 20), np.uint8))
-    a, b = [[0.3, 1.0]], [[1.7, 1.0]]  # a camera in each region
-    # a door across the wall (column 10), mostly in region 0
-    door = ([0.95, 1.0], [0.5, 0.05], 0.0)
-    assert ng.object_region(two, lay, *door) == 0
-    assert ng.object_region(two, lay, *door, b) == 1 and ng.object_region(two, lay, *door, a) == 0
-    # a shelf in the wall's own cells: its boundary ring touches both
-    shelf = ([1.05, 1.0], [0.05, 0.4], 0.0)
-    assert ng.object_region(two, lay, *shelf, b) == 1 and ng.object_region(two, lay, *shelf, a) == 0
-    # seen from no region it touches: the one it overlaps most
-    assert ng.object_region(two, lay, *door, [[9.0, 9.0]]) == 0
-    # inside one region: that region, whatever saw it
-    assert ng.object_region(two, lay, [0.4, 1.0], [0.2, 0.2], 0.0, b) == 0
+def rect(x0: float, y0: float, x1: float, y1: float) -> ng.Region:
+    return room((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+LEFT, RIGHT = rect(0, 0, 2, 2), rect(2.2, 0, 4, 2)  # a wall of 0.2 m between them
+IN_LEFT, IN_RIGHT = [1.0, 1.0], [3.0, 1.0]
+
+
+def region_of(centre: list[float], size: list[float], yaw: float = 0.0,
+              stands: Any = (), regions: Any = (LEFT, RIGHT), ids: Any = (7, 3)) -> int | None:
+    return ng.object_region(regions, ids, centre, size, yaw, stands)
+
+
+def test_an_object_belongs_to_the_region_its_footprint_overlaps_most() -> None:
+    """map.md §5 ``region``."""
+    # in one, wherever its images were taken from: on a table there too, on no free cell
+    assert region_of([1.0, 1.0], [0.4, 0.4], 30.0, [IN_RIGHT]) == 7
+    # in both, its centre in one: the images do not decide
+    long = ([1.9, 1.0], [1.0, 0.2])
+    assert region_of(*long, stands=[IN_LEFT]) == region_of(*long, stands=[IN_RIGHT]) == 7
+    # ... nor does the centre: the overlap
+    ell = room((2.2, 0), (4, 0), (4, 2), (2.2, 2), (2.2, 1.2), (1.4, 1.2), (1.4, 1.02), (2.2, 1.02))
+    assert region_of([1.6, 1.0], [0.2, 0.6], regions=(rect(0, 0, 2, 1.01), ell)) == 7
+    assert region_of([1.6, 1.0], [0.2, 0.6], regions=(rect(0, 0.95, 2, 1.01), ell)) == 3
+    # near none
+    assert region_of([9.0, 9.0], [0.4, 0.4], stands=[IN_LEFT]) is None
+
+
+@pytest.mark.parametrize(("centre", "size", "yaw", "near"), [
+    ([1.0, 2.24], [0.4, 0.4], 0.0, True), ([1.0, 2.26], [0.4, 0.4], 0.0, False),  # by a side
+    ([1.0, 2.33], [0.4, 0.4], 45.0, True), ([1.0, 2.34], [0.4, 0.4], 45.0, False),  # a corner
+    # by a corner of the region alone
+    ([-0.13, 1.0], [0.4, 0.2], 90.0, True), ([-0.16, 1.0], [0.4, 0.2], 90.0, False),
+    ([-0.13, 2.23], [0.2, 0.4], 0.0, True), ([-0.14, 2.24], [0.2, 0.4], 0.0, False)])
+def test_an_object_within_5_cm_of_a_region_may_belong_to_it(
+        centre: list[float], size: list[float], yaw: float, near: bool) -> None:
+    assert region_of(centre, size, yaw, regions=(LEFT,), ids=(7,)) == (7 if near else None)
+
+
+def test_an_object_between_regions_belongs_to_the_one_it_was_last_seen_from() -> None:
+    """map.md §5 ``region``: a door or a shelf on the wall between two rooms."""
+    door = ([2.08, 1.0], [0.9, 0.05])  # more of it in the left room
+    shelf = ([2.1, 1.0], [0.15, 0.5])  # in the wall, within 5 cm of both
+    for thing in (door, shelf):
+        assert region_of(*thing, stands=[IN_LEFT, IN_RIGHT]) == 3
+        assert region_of(*thing, stands=[IN_RIGHT, IN_LEFT]) == 7
+        # an image taken from neither room says nothing: the next newest
+        assert region_of(*thing, stands=[IN_LEFT, IN_RIGHT, [9.0, 9.0], [2.1, 1.0]]) == 3
+    # no image from either: the one it overlaps most, and as much, the lowest id
+    assert region_of(*door, stands=[[9.0, 9.0]]) == region_of(*door) == 7
+    assert region_of(*shelf) == 3
+    # on the edge that two regions share it is inside neither
+    beside = rect(2, 0, 4, 2)
+    for stands, i in ([IN_LEFT, IN_RIGHT], 3), ([IN_RIGHT, IN_LEFT], 7):
+        assert region_of([2.0, 1.0], [0.9, 0.05], stands=stands, regions=(LEFT, beside)) == i
+    # a region that it is not near does not count
+    far = rect(4.2, 0, 6, 2)
+    assert region_of(*door, stands=[IN_LEFT, [5.0, 1.0]], regions=(LEFT, RIGHT, far),
+                     ids=(7, 3, 1)) == 7
+
+
+def test_the_area_of_an_outline_within_a_rectangle() -> None:
+    half = np.array([1.0, 0.5])
+    ell = np.array([[-2, -2], [2, -2], [2, 0], [0, 0], [0, 2], [-2, 2]], float)
+    assert ng._clipped_area(ell, half) == pytest.approx(1.5)
+    assert ng._clipped_area(ell / 10, half) == pytest.approx(0.12)
+    assert ng._clipped_area(ell + 5, half) == 0.0
 
 
 def test_a_chord_screened_in_but_not_walled_exactly(monkeypatch: pytest.MonkeyPatch) -> None:

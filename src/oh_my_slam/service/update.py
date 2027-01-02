@@ -34,16 +34,17 @@ from oh_my_slam.mapping.register import (
     Placed,
     Registration,
     Single,
-    height_ratios,
     register,
 )
 from oh_my_slam.reconstruction.multiview import Answer
-from oh_my_slam.segmentation.detect import Detection, normalize_label, vocabulary
+from oh_my_slam.segmentation.detect import Detection
+from oh_my_slam.segmentation.detect import vocabulary as with_defaults
 from oh_my_slam.service import focal_check
 from oh_my_slam.service.backend import Backend, detection_grid
 from oh_my_slam.service.cameras import Camera, decode_mask, decode_rgb, photo, same_camera
 from oh_my_slam.service.errors import ApiError
 from oh_my_slam.service.jobs import Job
+from oh_my_slam.service.labels import client_labels, distinct, vocabulary
 from oh_my_slam.service.store import State, Store, clone_tree, cloud_box
 from oh_my_slam.service.timings import Timings
 
@@ -59,8 +60,6 @@ class FrameWork:
     name: str
     camera_id: str
     image: bytes
-    height_m: float | None = None
-    height_sigma_m: float | None = None
     mask: bytes | None = None  # the frame's own ignore mask (PNG), combined with the camera's
     # rejected before any check (api.md §4): ``duplicate`` (a name already in the request) or
     # ``unusable_image`` (an image that does not decode or is not its camera's size)
@@ -71,7 +70,7 @@ class FrameWork:
 class UpdateWork:
     map: str
     frames: list[FrameWork]
-    accept_if: dict[str, float] | None = None
+    accept_if: dict[str, Any] | None = None
     # the cameras the request adds to the map and their ignore masks (``camera_id -> (digest,
     # PNG bytes)``): recorded with the state the job commits, never before
     cameras: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -81,20 +80,6 @@ class UpdateWork:
     # ``created_at`` of the map the update must find when it starts (locate's ``update_map``,
     # api.md §6): it never makes a map, nor adds to another one of that name. None: any or none
     map_created_at: str | None = None
-
-
-def map_labels(prev: dict[str, Any] | None, labels: list[str]) -> list[str]:
-    """A map's label vocabulary (map.md §5): the base state's, then the
-    update's ``labels`` it does not hold yet, compared case-insensitively, each trimmed; never the
-    defaults (``segmentation.detect.vocabulary`` merges them for detection)."""
-    out = [] if prev is None else list(prev["labels"])
-    seen = {normalize_label(lab) for lab in out}
-    for lab in labels:
-        key = normalize_label(lab)
-        if key and key not in seen:
-            seen.add(key)
-            out.append(lab.strip())
-    return out
 
 
 class Models:
@@ -134,7 +119,6 @@ class _Frame:
     cam: Camera
     result: Placed
     photo: Photo | None = None  # None: rejected before it was decoded
-    plain: bool = False
 
 
 @dataclass
@@ -151,10 +135,10 @@ class _Placing:
         """The registered frames, in request order."""
         return [fr.result.keyframe for fr in self.frames if fr.result.keyframe is not None]
 
-    def report(self, ratios: list[float], accept_if: dict[str, float] | None) -> dict[str, Any]:
+    def report(self, accept_if: dict[str, Any] | None) -> dict[str, Any]:
         return quality.report(self.kept, len(self.frames),
                               None if self.base is None else len(self.base.record["frames"]),
-                              ratios, accept_if)
+                              accept_if)
 
 
 def reason_fields(r: Placed) -> dict[str, Any]:
@@ -174,7 +158,6 @@ def _input(fr: _Frame) -> dict[str, Any]:
             "T_map_cam": None if k is None else k.T.round(6).tolist(),
             "sigma_pos_m": None if k is None else k.sigma_pos_m,
             "sigma_rot_deg": None if k is None else k.sigma_rot_deg,
-            "detail": "floor_not_judged" if k is not None and k.floor_unjudged else None,
             **reason_fields(fr.result)}
 
 
@@ -224,7 +207,7 @@ class Updater:
             mapper.rmdir()
             clone_tree(base.mapper, mapper)
         job.progress = 0.05
-        labels = map_labels(None if base is None else base.record, w.labels)
+        labels = vocabulary(base, w.labels)
         found: dict[str, Future[list[Detection]]] = {}
 
         def look(p: Photo) -> None:  # the objects are looked for while the images are matched
@@ -239,67 +222,64 @@ class Updater:
             job.focal_warnings = focal_check.merged(job.focal_warnings,
                                                     focal_check.of_call(call, cameras))
         if base is None:
-            fm.scale_source, fm.scale_sigma_rel = reg.scale_source, reg.scale_sigma_rel
-            fm.on_floor = reg.on_floor
+            fm.scale_sigma_rel = reg.scale_sigma_rel
         job.inputs = [_input(fr) for fr in placing.frames]
+        if kept or base is not None:
+            job.scale_sigma_rel = fm.scale_sigma_rel
         om = None
-        heights = functools.partial(height_ratios, reg,
-                                    Models(self.backend, workdir, job.checkpoint))
         if kept:
             changed()  # the last checkpoint before a cancel ends the job with its report
             t = time.perf_counter()
             fm.stop = job.cancelling
-            om, ratios = self._fuse(fm, placing, labels, found, heights, job, asking)
+            om = self._fuse(fm, placing, labels, found, job)
             if om is not None:
                 fm.save()
                 om.save()
                 tm["fusion"] = round(time.perf_counter() - t, 3)
                 self.timings.add("fusion_per_frame", tm["fusion"] / len(kept), len(kept))
-        else:
-            ratios = heights()
         job.progress = 0.95
-        job.quality = placing.report(ratios, w.accept_if)
-        job.scale_source, job.scale_sigma_rel = fm.scale_source, fm.scale_sigma_rel
+        job.quality = placing.report(w.accept_if)
         job.checkpoint(commit=True)  # a cancel requested from here on changes nothing
         if not job.quality["accepted"]:
             job.progress = 1.0
             return "rejected"
         assert om is not None
         t = time.perf_counter()
-        records = om.records()
         rows = [] if base is None else list(base.record["frames"])
         rows += [{"name": k.name, "camera_id": k.camera_id, "internal": k.id,
                   "T_map_cam": k.T.tolist(), "sigma_pos_m": k.sigma_pos_m,
-                  "sigma_rot_deg": k.sigma_rot_deg, "pose_state": "fused",
-                  "contributes": k.contributes(), "height_above_floor_m": k.height_m}
+                  "sigma_rot_deg": k.sigma_rot_deg, "pose_state": "fused"}
                  for k in kept]
-        record = {"job_id": job.id, "scale_source": fm.scale_source,
-                  "scale_sigma_rel": fm.scale_sigma_rel, "frames": rows,
-                  "objects": sum(o["state"] != "struck" for o in records["objects"]),
+        record = {"job_id": job.id, "scale_sigma_rel": fm.scale_sigma_rel, "frames": rows,
+                  "objects": sum(o["state"] != "struck" for o in om.records()["objects"]),
                   # the places cleared of what is gone (map.md §5), for the grid (``derived``)
                   "cleared": [c.to_json() for c in om.cleared],
                   "floor_z_m": None if om.floor_z is None else round(om.floor_z, 4),
                   "floor_sigma_m": round(om.floor_sigma, 4),
                   "bounds_m": cloud_box(fm.cloud.points()),
-                  "points": len(fm.cloud.keys), "labels": labels}
-        job.updated_at = self.store.commit(w.map, record, mapper, records, w.cameras, w.masks)
+                  "points": len(fm.cloud.keys),
+                  # its updates' labels, and the vocabulary its objects' labels are chosen from
+                  "labels": distinct([*(base.record["labels"] if base else []), *w.labels]),
+                  "label_choice": labels}
+        while job.updated_at is None:  # a client may write a label meanwhile (``objects``)
+            with self.store.reading_if_any(w.map) as now:
+                om.hear(client_labels(now))
+                job.updated_at = self.store.commit(w.map, now, record, mapper, om.records(),
+                                                   w.cameras, w.masks)
         job.progress = 1.0
         tm["commit"] = round(time.perf_counter() - t, 3)  # it grows with the map
         self.timings.add("commit_per_keyframe", tm["commit"] / len(rows))
         return "committed"
 
     def _fuse(self, fm: FusedMap, placing: _Placing, labels: list[str],
-              found: dict[str, Future[list[Detection]]], heights: Callable[[], list[float]],
-              job: Job, asking: ThreadPoolExecutor) -> tuple[ObjectMap | None, list[float]]:
+              found: dict[str, Future[list[Detection]]], job: Job) -> ObjectMap | None:
         """The placed frames into the map ``fm``: their points, then their objects, ``found`` in
-        each image by its name; with the answer of ``heights`` (``height_ratios``). A cancel ends
-        it at once, without objects when all that ``quality`` needs is known, else with the job:
-        what still runs is left to itself, on data nothing else reads."""
+        each image by its name. A cancel ends it at once, without objects: what still runs is left
+        to itself, on data nothing else reads."""
         photos = [(fr.result.keyframe, fr.photo) for fr in placing.frames
                   if fr.result.keyframe is not None and fr.photo is not None]
-        seen = [(k, p.path, found[p.name]) for k, p in photos if k.contributes()]
+        seen = [(k, p.path, found[p.name]) for k, p in photos]
         fusing = ThreadPoolExecutor(1)
-        ratios = asking.submit(heights)  # while the points are fused
 
         def fuse() -> tuple[ObjectMap, float]:
             for k, _ in photos:
@@ -307,19 +287,17 @@ class Updater:
                     fm.add(k)
             t = time.perf_counter()
             om = fuse_objects(fm, seen, functools.partial(self.backend.look_closer,
-                                                           labels=labels), asked=labels)
+                                                           labels=labels), asked=labels,
+                              client_labels=client_labels(placing.base))
             return om, round(time.perf_counter() - t, 3)
 
         try:
             fused = fusing.submit(fuse)
-            running: list[Future[Any]] = [fused, ratios]
-            while wait(running, CANCEL_S).not_done:
+            while wait([fused], CANCEL_S).not_done:
                 if job.cancelling():
-                    if not ratios.done() or ratios.exception() is not None:
-                        job.checkpoint()
-                    return None, ratios.result()
+                    return None
             om, job.timings_s["objects"] = fused.result()
-            return om, ratios.result()
+            return om
         finally:
             fusing.shutdown(wait=False, cancel_futures=True)
 
@@ -424,9 +402,7 @@ class Updater:
             mask = own if mask is None else (mask | own)
         rgb = decode_rgb(f.image, f"frames[{f.index}].image")
         fr.result.reason = checks.reason(checks.measure(rgb, mask))
-        fr.plain = fr.result.reason == "plain"
         fr.photo = photo(f.name, f.camera_id, fr.cam, f.image, rgb, mask,
-                         sent_height(fr.cam, f.height_m, f.height_sigma_m),
                          indir / f"{f.index:04d}.jpg")
         if fr.result.reason is None and fr.photo.few:
             fr.result.reason = "few_features"
@@ -443,32 +419,20 @@ class Updater:
         try:
             backend = self.backend.interactive()
             got = self.place(w, base, mapper, workdir, backend, {})
-            fm, reg = got.map, got.reg
-            rows = [{"name": fr.work.name, "plain": fr.plain,
+            rows = [{"name": fr.work.name, "plain": fr.result.reason == "plain",
                      "too_close": fr.result.reason == "too_close",
                      "predicted_status": "rejected" if fr.result.keyframe is None
                      else "registered", "predicted_reason": fr.result.reason,
                      **reason_fields(fr.result)} for fr in got.frames]
-            ratios = height_ratios(reg, Models(backend, workdir))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         asked = sum(fr.photo is not None for fr in got.frames)
         register_s, fusion_s = self.timings.predict_phases(len(rows), asked, len(got.kept),
-                                                           len(fm.keyframes))
+                                                           len(got.map.keyframes))
         return {"map": w.map, "updated_at": None if base is None else base.updated_at,
-                "frames": rows, "quality": got.report(ratios, w.accept_if),
-                "scale_source": reg.scale_source, "scale_sigma_rel": reg.scale_sigma_rel,
+                "frames": rows, "quality": got.report(w.accept_if),
+                "scale_sigma_rel": got.reg.scale_sigma_rel,
                 "predicted_s": {"registration": round(register_s, 3), "fusion": round(fusion_s, 3)},
                 # what detection would be asked for: the defaults, and the map's labels with the
                 # request's (map.md §5)
-                "labels": vocabulary(map_labels(None if base is None else base.record,
-                                                w.labels))}
-
-
-def sent_height(cam: Camera, height_m: float | None, sigma_m: float | None
-                ) -> tuple[float | None, float | None]:
-    """The camera height sent with a frame and its sigma: its own, else its camera's (api.md
-    §3)."""
-    if sigma_m is None and height_m is None:
-        sigma_m = cam.height_sigma_m
-    return cam.height_above_floor_m if height_m is None else height_m, sigma_m
+                "labels": with_defaults(vocabulary(base, w.labels))}

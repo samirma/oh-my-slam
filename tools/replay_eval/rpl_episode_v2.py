@@ -1,11 +1,11 @@
 """The skill-v2 episode layout: ``agent_files/runs/<run>/frames/<name>.{png,depth.png,json}``.
 
 Each frame has a JSON sidecar: ``{name, image, depth, camera_id, width_px, height_px, stamp,
-T_body_cam, height_above_floor_m, height_sigma_m, pose_source, pose_state, prior {T_map_cam,
-sigma_pos_m, sigma_rot_deg, trust}}``; any field may be null or missing. ``oms/jobs.json`` lists
+T_body_cam, pose_source, pose_state, prior {T_map_cam, sigma_pos_m, sigma_rot_deg, trust}}``, and
+fields that are not used; any field may be null or missing. ``oms/jobs.json`` lists
 the update jobs ``{job_id, frames, accept_if, state, submitted_at, measured}``.
 
-Replay plan: every job, in submission order, with its frames, heights and accept_if; the
+Replay plan: every job, in submission order, with its frames and accept_if; the
 ``loc*`` frames (not in a job) are located at their time, grouped by stamp gaps. A depth image
 goes only with an analysis of its frame.
 
@@ -34,14 +34,10 @@ from rpl_episode import (
     Frame,
     FrameSet,
     calibration_md,
-    hello_of,
+    log_summary,
     orient,
-    read_jsonl,
-    read_track,
-    read_verdict,
     start_pose,
-    worktop_bounds,
-    worktop_issue,
+    truth_episode,
 )
 from rpl_geometry import Arr, make_T, mat4, umeyama
 from rpl_images import ImageError, image_size
@@ -84,9 +80,7 @@ def read_frame(run: str, sidecar: Path) -> Frame:
             and recorded.get("trust") != "none":
         pose = mat4(recorded["T_map_cam"])
     depth = data.get("depth")
-    frame = Frame(run, "frames", image, path, None, float(stamp), pose, width, height,
-                  height_sigma_m=_num(data.get("height_sigma_m")))
-    frame.height_m = _num(data.get("height_above_floor_m"))
+    frame = Frame(run, "frames", image, path, None, float(stamp), pose, width, height)
     frame.camera_id = str(data.get("camera_id") or "cam0")
     frame.intrinsics = {"width_px": float(data.get("width_px") or width),
                         "height_px": float(data.get("height_px") or height)}
@@ -373,23 +367,9 @@ def fit_start(frames: list[Frame], layout: dict[str, Any]) -> tuple[Arr, float] 
 
 
 def load_v2(root: Path, layout: dict[str, Any]) -> Episode:
-    warnings: list[str] = []
-    keys = layout["truth"]
-    lines = read_jsonl(root / layout["files"]["truth"])
-    metas = [x for x in lines if x.get(keys["kind"]) == keys["kind_meta"]]
-    if not metas:
-        raise LayoutError(f"{root}/truth.jsonl: no line with {keys['kind']} = "
-                          f"'{keys['kind_meta']}'")
-    meta = metas[0]
-    robot = str(need(meta, keys["meta_robot"], f"{root}/truth.jsonl meta line"))
-    if robot not in layout["robots"]:
-        raise LayoutError(f"robot '{robot}' is not in the layout's robots table "
-                          f"({', '.join(layout['robots'])}); add it with --layout")
-    spec = layout["robots"][robot]
-    hello = hello_of(meta, keys)
-    worktop, floor_z = hello.get(keys["worktop"]), hello.get(keys["floor_z"])
-    sets: dict[str, FrameSet] = {}
-    cameras: dict[str, dict[str, Any]] = {}
+    ep = truth_episode(root, layout)
+    ep.version = 2
+    warnings, sets, cameras = ep.warnings, ep.sets, ep.cameras
     sources: dict[str, str] = {}
     timeline: list[tuple[float, int, Event]] = []
     runs = sorted(p.parent for p in (root / layout["files"]["runs"]).glob(
@@ -418,20 +398,8 @@ def load_v2(root: Path, layout: dict[str, Any]) -> Episode:
                             f"update")
         sets[f"{run}/frames"] = FrameSet(run, "frames", "v2", frames, index)
         timeline += plan_v2(run, frames, jobs, jobs_path, layout, warnings)
-    events = [e for _, _, e in sorted(timeline, key=lambda x: (x[0], x[1]))]
-    ep = Episode(
-        id=root.name, root=root, robot=robot, kind=str(spec["kind"]),
-        camera_name=str(spec["camera"]), scene=str(hello.get(keys["scene"], "")),
-        floor_z=None if floor_z is None else float(floor_z),
-        worktop_z=float(worktop[keys["worktop_z"]])
-        if isinstance(worktop, dict) and keys["worktop_z"] in worktop else None,
-        meta=meta, sets=sets, events=events, cameras=cameras,
-        track=read_track(lines, str(spec["camera"]), keys),
-        objects_lines=[x for x in lines if x.get(keys["kind"]) == keys["kind_objects"]],
-        start_poses={}, warnings=warnings, passed=read_verdict(root, layout),
-        placement=str(meta.get(keys["meta_placement"]) or ""), version=2,
-        worktop_bounds=worktop_bounds(worktop, keys), worktop_issue=worktop_issue(worktop, keys))
-    ep.meta = {**meta, "camera_sources": sources}
+    ep.events = [e for _, _, e in sorted(timeline, key=lambda x: (x[0], x[1]))]
+    ep.meta = {**ep.meta, "camera_sources": sources}
     truth_v2(ep, layout)
     return ep
 
@@ -523,14 +491,6 @@ def dump_v2(root: Path, layout: dict[str, Any]) -> list[dict[str, Any]]:
             for p in sorted(robot_dir.glob("*/calibration.json"))}
         log = run_dir / v2["log"]
         if log.is_file():
-            lines = [x for x in log.read_text().splitlines() if x.strip()]
-            parsed = []
-            for x in lines:
-                try:
-                    parsed.append(json.loads(x))
-                except json.JSONDecodeError:
-                    continue
-            entry["log"] = {"lines": len(lines),
-                            "keys": sorted({k for x in parsed if isinstance(x, dict) for k in x})}
+            entry["log"] = {k: v for k, v in log_summary(log).items() if k in ("lines", "keys")}
         out.append(entry)
     return out

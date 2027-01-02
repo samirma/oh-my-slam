@@ -108,7 +108,7 @@ LAYOUT: dict[str, Any] = {
                            "cx": 319.5, "cy": 239.5},
         },
     },
-    # robots standing on the floor: height above floor = views pose[2][3] (start frame on the floor)
+    # robots standing on the floor: the views' start frame lies on it
     "floor_robots": ["base", "humanoid"],
     # a meta.placement that puts the robot on a worktop: the floor reference is the worktop
     "worktop_placements": ["worktop"],
@@ -140,7 +140,6 @@ LAYOUT: dict[str, Any] = {
     "verdict": {"file": "verdict.md", "meta_key": "verdict",
                 "pass_words": ["pass", "success", "succeeded"],
                 "fail_words": ["fail", "abort", "timeout", "timed out", "error"]},
-    "height_sigma_m": 0.02,  # sent with a height whose recording states no sigma
     # scenes without a floor plan (no room polygons): objects come from truth.jsonl
     "no_floorplan_scene_prefixes": ["ithor"],
     # how truth object names are compared with map labels (rpl_labels.py): synonym groups (the
@@ -158,10 +157,6 @@ LAYOUT: dict[str, Any] = {
     # at the object's base) compares the map box's centre xy and BOTTOM z; "centre" its centre
     "object_origin": "base",
     "house_object_origin": "centre",  # ProcTHOR house JSON positions
-    # THOR object types whose children are inside them rather than on them
-    "container_types": ["Box", "Bowl", "Cup", "Mug", "Pot", "Pan", "Drawer", "Cabinet", "Fridge",
-                        "Microwave", "Safe", "GarbageCan", "Sink", "SinkBasin", "Bathtub",
-                        "BathtubBasin", "Toilet", "LaundryHamper", "Dresser"],
 }
 
 

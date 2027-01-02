@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import * as g from '../../src/oh_my_slam/service/ui/js/geom.mjs';
 import * as fmt from '../../src/oh_my_slam/service/ui/js/format.mjs';
 import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, perspective, project } from '../../src/oh_my_slam/service/ui/js/mat.mjs';
-import { INPUT_LINE, contribution, entryExtra, frameLine, inputColumns, inputTableColumns, mapLine, mapsShown, rows } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
+import { INPUT_LINE, entryExtra, frameLine, inputColumns, inputTableColumns, mapLine, mapsShown, rows } from '../../src/oh_my_slam/service/ui/js/fields.mjs';
 import { lineArrays, legend3d } from '../../src/oh_my_slam/service/ui/js/view3d.mjs';
 import { renderJobs } from '../../src/oh_my_slam/service/ui/js/panels.mjs';
 
@@ -93,42 +93,30 @@ test('the fit to the bounds holds every corner of the box in the view, at any as
   assert.ok(fitOrbit([0, 0, 0], [2, 4, 1], 0.5).distance > o.distance); // a narrow view: farther
 });
 
-test("an input's status, reason and detail are followed by the line of plain words", () => {
-  assert.deepEqual(inputTableColumns(['name', 'status', 'reason', 'detail', 'sigma_pos_m']), ['name', 'status', 'reason', 'detail', INPUT_LINE, 'sigma_pos_m']);
+test("an input's status and reason are followed by the line of plain words", () => {
+  assert.deepEqual(inputTableColumns(['name', 'status', 'reason', 'sigma_pos_m']), ['name', 'status', 'reason', INPUT_LINE, 'sigma_pos_m']);
   // a reason first seen after other fields is brought beside the status, the line after it
   assert.deepEqual(inputTableColumns(['name', 'status', 'T_map_cam', 'sigma_pos_m', 'reason']), ['name', 'status', 'reason', INPUT_LINE, 'sigma_pos_m']);
   assert.deepEqual(inputTableColumns(['status', 'x']), ['status', INPUT_LINE, 'x']);
   assert.deepEqual(inputTableColumns([]), [INPUT_LINE]);
   withDom(() => {
-    const inputs = [{ name: 'f1', status: 'registered', reason: null, detail: null, sigma_pos_m: 0.02 },
-      { name: 'f2', status: 'rejected', reason: 'too_close', detail: null, sigma_pos_m: null }];
-    const job = { schema: 'oms/4.0', job_id: 'j1', map: 'other', state: 'committed', inputs, quality: null };
-    const app = { state: { map: 'm', view: 'jobs', job: 'j1' }, texts, has: () => true, jobs: { schema: 'oms/4.0', jobs: [], truncated: false },
+    const inputs = [{ name: 'f1', status: 'registered', reason: null, sigma_pos_m: 0.02 },
+      { name: 'f2', status: 'rejected', reason: 'too_close', sigma_pos_m: null }];
+    const job = { schema: 'oms/5.0', job_id: 'j1', map: 'other', state: 'committed', inputs, quality: null };
+    const app = { state: { map: 'm', view: 'jobs', job: 'j1' }, texts, has: () => true, jobs: { schema: 'oms/5.0', jobs: [], truncated: false },
       jobsAll: true, watched: new Map([['j1', job]]), jobErrors: new Map() };
     const view = new FakeElement('section');
     const side = new FakeElement('aside');
     renderJobs(app, view, side);
     const table = side.all('table').at(-1);
     const heads = table.all('th').map((t) => t.textContent);
-    assert.deepEqual(heads, ['name', 'status', 'reason', 'detail', INPUT_LINE, 'sigma_pos_m']);
+    assert.deepEqual(heads, ['name', 'status', 'reason', INPUT_LINE, 'sigma_pos_m']);
     const row = table.all('tr')[2].all('td').map((t) => t.textContent);
     assert.equal(row[1], 'rejected');
     assert.equal(row[2], 'too_close');
-    assert.equal(row[4], frameLine(texts, inputs[1]));
-    assert.ok(row[4].endsWith(texts.contribution.rejected));
+    assert.equal(row[3], frameLine(texts, inputs[1]));
+    assert.ok(row[3].endsWith(texts.contribution.rejected));
   });
-});
-
-test('what a frame contributes is never asserted beyond what its fields establish', () => {
-  // a registered frame the quality report lists as excluded from content: withheld
-  const q = { height_inconsistent: ['a', 'b'] };
-  assert.equal(contribution({ name: 'a', status: 'registered' }, q), 'content_withheld');
-  assert.equal(contribution({ name: 'b', status: 'provisional' }, q), 'content_withheld');
-  assert.equal(contribution({ name: 'c', status: 'registered' }, q), 'registered');
-  assert.equal(contribution({ name: 'a', status: 'rejected', reason: 'blur' }, q), 'rejected');
-  assert.equal(frameLine(texts, { name: 'a', status: 'registered' }, q).endsWith(texts.contribution.content_withheld), true);
-  // with no quality report yet, the registered text says what would withhold its content
-  assert.match(texts.contribution.registered, /unless .*height_inconsistent/);
 });
 
 test('shares are percentages with one decimal: a detection vote, a label score', () => {

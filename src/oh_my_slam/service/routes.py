@@ -61,6 +61,7 @@ GROUPS = {
     "O10": "Dry run of an update.",
     "O11": "The operator console and its reads.",
     "O12": "Places.",
+    "O13": "The client's label of an object.",
 }
 MAP_NAME = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAP = Param("name", "path", "string", "Map name: 1-64 of letters, digits, '.', '_', '-', matched "
@@ -68,6 +69,7 @@ MAP = Param("name", "path", "string", "Map name: 1-64 of letters, digits, '.', '
             required=True, pattern=MAP_NAME)
 PLACE = Param("id", "path", "string", "Place id, chosen by the client that writes it: of the "
               "form of a map name.", required=True, pattern=MAP_NAME)
+OBJECT = Param("id", "path", "integer", "Object id.", required=True, minimum=1)
 
 ENDPOINTS: tuple[Endpoint, ...] = (
     Endpoint("GET", "/api/health", "health", "Service, inference server and lane states",
@@ -98,8 +100,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              answers={202: "The queued job: poll it until its state is final",
                       200: "With dry_run=1: what the update would answer"},
              example={"cameras": {"head": {"fx": 525, "fy": 525, "cx": 320, "cy": 240,
-                                           "width": 640, "height": 480,
-                                           "height_above_floor_m": 0.5}},
+                                           "width": 640, "height": 480}},
                       "frames": [{"name": "f0", "image": "f0", "camera_id": "head"},
                                  {"name": "f1", "image": "f1", "camera_id": "head"}]}),
     Endpoint("GET", "/api/jobs/{id}", "get_job", "Job state and result", {200: "Job"},
@@ -166,7 +167,7 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              params=(MAP,), media="image/png", groups=("O1",)),
     Endpoint("GET", "/api/maps/{name}/birdseye", "get_birdseye",
              "The bird's-eye image's metadata: size, pixel_to_map and the map's "
-             "scale_source and scale_sigma_rel", {200: "Birdseye"},
+             "scale_sigma_rel", {200: "Birdseye"},
              ("map_not_found", "map_unreadable", "invalid_request"), params=(MAP,),
              groups=("O1",)),
     Endpoint("POST", "/api/maps/{name}/locate", "post_locate", "Locate frames in the map; "
@@ -182,6 +183,13 @@ ENDPOINTS: tuple[Endpoint, ...] = (
              "map_busy while a job of the map is queued or running (never cancels a job)",
              {204: None}, ("map_not_found", "map_busy", "invalid_request"), params=(MAP,),
              groups=("O2",)),
+    Endpoint("PUT", "/api/maps/{name}/objects/{id}/label", "put_label", "Give an object a label "
+             "of the client's own (client_label), in place of the one it had; the model's label "
+             "stays. It waits for no job and makes a new updated_at",
+             {200: "ObjectLabels"}, ("invalid_request", "map_not_found", "object_not_found",
+                                     "map_replaced", "map_unreadable", "payload_too_large"),
+             request="ObjectLabelWrite", json_body=True, params=(MAP, OBJECT), groups=("O13",),
+             example={"map_created_at": "2026-12-28T10:00:00.000Z", "label": "blue mug"}),
     Endpoint("GET", "/api/maps/{name}/places", "get_places", "The map's places: the things and "
              "rooms clients wrote on it for each other, each as it was sent",
              {200: "Places"}, ("map_not_found", "map_unreadable", "invalid_request"),

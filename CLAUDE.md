@@ -39,14 +39,13 @@ torch lives only in the inference server process: never import it in the service
 
 - **One client.** oh-my-slam exists to serve the robot-guide skill; a feature belongs only if a row
   of the client contract (high_level_spec.md §2) needs it. Robot knowledge reaches it only as
-  camera parameters, the camera's height above the floor included, but for places (below). A
-  second, human audience — the operator — gets a console at `/ui/` (O11, `specs/ui.md`, operator
-  contract U1–U10); it creates, updates and deletes maps and cancels jobs only on an explicit
-  operator action, through the public API. It is no reason to keep a response field (exceptions:
-  high_level_spec.md §1, Pruning).
+  camera parameters, but for places (below). A second, human audience — the operator — gets a
+  console at `/ui/` (O11, `specs/ui.md`, operator contract U1–U10); it creates, updates and deletes
+  maps and cancels jobs only on an explicit operator action, through the public API. It is no
+  reason to keep a response field (exceptions: high_level_spec.md §1, Pruning).
 - **One entry point.** `server.sh` (`oh_my_slam.service`) serves the whole API under `/api/` on
   port 9091, reachable from the LAN; it owns no model and manages the inference server.
-- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/4.x; minors are
+- **API and schema.** Every JSON body follows `specs/api.schema.json` (oms/5.x; minors are
   additive but for the exceptions high_level_spec.md §7 allows, each recorded in the Schema
   versions table of `README.md`; a package copy at
   `src/oh_my_slam/service/api.schema.json` must equal it). Requests are validated against it;
@@ -58,13 +57,13 @@ torch lives only in the inference server process: never import it in the service
   high_level_spec.md §12.
 - **Map frame and state.** The service alone works out where the cameras are: no request carries a
   pose, a motion or a camera's mount on the robot, and only a frame analysis takes a depth image.
-  The map frame is fixed by a map's first update (its first usable image by name, gravity and the
-  floor; map.md §1) and never re-gauged, and that update fixes the scale, `scale_source` and
+  The map frame is fixed by a map's first update (its first usable image by name, and
+  gravity; map.md §1) and never re-gauged, and that update fixes the scale and
   `scale_sigma_rel` for good: the mapper's frame is the map frame, each update places its frames in
   it by their images alone, an image they do not place is `rejected`, and what is placed stays
   (map.md §1, §2). A map has one current state: a commit replaces it whole, and answers name it by
   `updated_at`; there are no map versions, no revert and no read of a past state (map.md §2). Every
-  metric output carries `scale_source` and `scale_sigma_rel`.
+  metric output carries `scale_sigma_rel`; a new map's size is the service's own estimate.
 - **Camera poses.** No request carries a camera pose; an answer gives one only for an image of the
   request itself (high_level_spec.md §5). The console reads the poses of the last update's
   images from that update's own job, and draws one frustum per camera, that of its newest placed
@@ -121,7 +120,9 @@ handled as `UPDATE_REQUESTS.md` says: read it before answering one.
 Each step is an evaluator-optimizer loop on a branch and worktree of its own: one agent (the
 optimizer) makes the change, another (the evaluator), which wrote none of it, checks it; findings go
 back to the optimizer until the evaluator passes it.
-The agents are Opus 5.6 at high effort.
+The optimizers rotate between Opus 5.6 (high effort) and Agy with Neon, one independent change each;
+the evaluators take turns between Agy with Neon and Kimi K3.2 Flash, and Opus 5.6 stands in when
+neither can. Whoever wrote a change never evaluates it.
 
 The evaluator looks for forbidden instructions and code in what was changed and in the whole of each
 section or module that it belongs to, names each with file and line, and does not pass the step while

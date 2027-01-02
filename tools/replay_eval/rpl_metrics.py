@@ -28,6 +28,7 @@ from rpl_floorplan import (
     FloorPlan,
     Raster,
     TruthObject,
+    lies_in,
     poly_distance,
     ray_cast,
     wall_between,
@@ -92,13 +93,12 @@ DEFS: list[Def] = [
         parts=(("pos", "median", "ratio"), ("rot", "median", "ratio"))),
     Def("update.sigma_containment", "C1, C4", "Registered inputs whose committed pose is "
         "within 3 of its sigmas of the truth", "share", "share"),
-    Def("scale.error_camera_height", "C2", "Scale error of maps whose scale_source is "
-        "camera_height", "max", "ratio"),
     Def("scale.error_by_direction", "C2", "Worst relative scale error over four horizontal "
         "directions (0, 45, 90, 135 deg) of the keyframes' truth positions (error), and its "
-        "verification (within): that error over 3 x the stated scale_sigma_rel, and when a "
-        "camera height fixed z = 0 |floor_z_m| over 0.02 m (<= 1 passes)", "max",
-        "ratio", parts=(("error", "max", "ratio"), ("within", "max", "ratio"))),
+        "verification (within): that error over 3 x the stated scale_sigma_rel (<= 1 passes)",
+        "max", "ratio", parts=(("error", "max", "ratio"), ("within", "max", "ratio"))),
+    Def("frame.up", "C1", "On the up recordings, the largest angle between a map's +z and the "
+        "true up (the median over the map's registered frames)", "max", "deg"),
     Def("frame.shift", "C1", "Pose change of the same image located before and after an "
         "update, beyond gauge_shift (medians)", "median", "", ("O5",),
         parts=(("pos_m", "median", "m"), ("rot_deg", "median", "deg"))),
@@ -140,13 +140,14 @@ DEFS: list[Def] = [
         "with region set", "share", "share", ("O6",)),
     Def("grid.band_occupied", "C9", "Observed wall cells (obstacles across the band) marked "
         "occupied", "share", "share", ("O6",), True),
-    Def("grid.floor_height", "C9", "Floor height error against the surface the robot stands on",
-        "max", "m", ("O6",)),
+    Def("grid.floor_height", "C9", "Error of floor_z_m against the true height of the floor "
+        "that map.md section 6 defines", "max", "m", ("O6",)),
     Def("reads.latency", "C9, C10", "GET grid (5 cm cells) and GET objects, each", "max", "s", ("O6|O8",)),
     Def("objects.support_height", "C10", "Support height error of objects on a surface (median)",
         "median", "m", ("O8",)),
-    Def("objects.relations", "C10", "supported_by / inside_of agreeing with the truth's "
-        "relations", "share", "share", ("O8",)),
+    Def("objects.relations", "C10", "supported_by / inside_of agreeing with what the rules of "
+        "map.md section 5 give for the truth's objects; the object that one names is told by its place",
+        "share", "share", ("O8",)),
     Def("objects.centre_error", "C10", "Object centre error (median, same-label match within "
         "1 m; box centre, or centre xy and bottom z for base-origin truth)", "median", "m",
         ("O8",)),
@@ -160,6 +161,10 @@ DEFS: list[Def] = [
         "T_level_cam and the frame's truth pose, and centre_cam_m, through that truth pose, "
         "each within 0.10 m of the centre of the same truth object of that label in view",
         "share", "share", ("O7",)),
+    Def("analysis.label_candidates", "C14", "On the same analyses: labels with a candidate that is "
+        "such an object", "share", "share", ("O7",)),
+    Def("analysis.labels_latency", "C14", "Analysis latency with those labels over that of the same "
+        "images and outputs without: ratio of the medians, while idle", "max", "ratio", ("O7",)),
     Def("interactive.latency_under_load", "C12", "Locate, analyse and one-frame dry runs (O10) "
         "while an update runs: ratio of medians to idle, and absolute p90", "max", "",
         ("O5|O7|O10",), parts=(("ratio", "max", "ratio"), ("abs_s", "p90", "s"))),
@@ -177,8 +182,6 @@ DEFS: list[Def] = [
          "gravity-aligned fit (median)", "median", "deg"),
     diag("sweep_yaw_span_ratio", "C8", "Map over truth yaw span of each look sweep's keyframes "
          "(median; > 1 over-counts the turn)", "median", "ratio"),
-    diag("scale_error_monocular", "C2", "Scale error of maps whose scale_source is "
-         "monocular", "max", "ratio"),
     diag("camera_stand_free", "C9", "Keyframe camera cells alone free", "share", "share",
          ("O6",)),
     Def("contract.inputs", "contracts", "Jobs and locates with one entry per image, in request "
@@ -195,15 +198,13 @@ DEFS: list[Def] = [
     Def("contract.server_timing", "contracts", "Responses carrying Server-Timing", "share",
         "share", kind="contract"),
 ]
-BY_ID = {d.id: d for d in DEFS}
 CONTRACT_TARGET = {"op": ">=", "value": 1.0}  # zero violations (evaluation.md "Contracts")
 WARPING_SLIP_M = 0.3  # evaluation.md "Gate parameters": a warping update's slip
-SCALE_ERROR = {"camera_height": "scale.error_camera_height",
-               "monocular": "diag.scale_error_monocular"}  # the map's scale_source -> its metric
 DIRECTIONS_DEG = (0.0, 45.0, 90.0, 135.0)  # scale.error_by_direction: the directions measured
 SCALE_SIGMAS = 3.0  # ... within this many stated scale sigmas
-FLOOR_ZERO_M = 0.02  # ... and floor_z_m this near 0 when a camera height fixed z = 0
-FURNITURE_STEP_M = 1.6  # map.md §6: the floor lies at most this far below the nearest plane
+FLOOR_STEP_M = 1.6  # map.md §6: the floor lies at most this far below the nearest large plane
+LARGE_SHARE = 0.02  # ... a large one makes up this share of what the images show
+PIXEL_STEP = 4  # ... which is counted on every fourth pixel, both ways (``level_share``)
 FLOOR_BAND_M = 0.06  # grid.drops: a worktop this far or less above the floor makes no drop
 LABEL_MATCH_M = 0.10  # analysis.label_match: a match's centre within this of the truth's
 LABEL_VIEW_M = 4.0  # ... whose labels are sent for the truth objects in view up to this depth
@@ -257,7 +258,6 @@ class Params:
     labels: LabelRule = field(default_factory=LabelRule)
     sweep_prefixes: tuple[str, ...] = ("look",)  # a sweep: consecutive frames named so ...
     sweep_stand_m: float = 0.25  # ... whose truth positions stay this close to the first
-    heights: bool = True
 
 
 @dataclass
@@ -270,6 +270,16 @@ class Samples:
         self.values.setdefault(mid, []).append(float(value))
 
 
+def wire(s: Samples, log: Log) -> None:
+    """The contracts of every answer in ``log``: its schema and its ``Server-Timing``."""
+    for c in log.calls:
+        if c.schema is not None:
+            s.add("contract.schema_valid", not c.schema_errors)
+        s.add("contract.server_timing", c.server_timing)
+    s.info["schema_errors"] = [f"{c.route}: {e}" for c in log.calls
+                               for e in c.schema_errors][:50]
+
+
 def target_of(d: Def, targets: Targets) -> dict[str, Any] | None:
     if d.kind == "contract":
         return CONTRACT_TARGET
@@ -278,27 +288,9 @@ def target_of(d: Def, targets: Targets) -> dict[str, Any] | None:
     return targets.get(d.id)
 
 
-def upper_only(t: dict[str, Any] | None) -> dict[str, Any] | None:
-    """``t`` with every ``between`` bound reduced to its upper end (evaluation.md: a monocular
-    map's scale sigma is a deliberately conservative constant, so its sigmas are exempt from the
-    lower tightness bound)."""
-    def one(p: dict[str, Any]) -> dict[str, Any]:
-        if p.get("op") != "between":
-            return p
-        return {**{k: v for k, v in p.items() if k != "value"}, "op": "<=",
-                "value": p["value"][1]}
-    if not t or t.get("info"):
-        return t
-    if "parts" in t:
-        return {**t, "parts": {k: one(p) for k, p in t["parts"].items()}}
-    return one(t)
-
-
 def verdict(d: Def, values: dict[str, list[float]] | None, missing: str | None,
-            targets: Targets, exempt_lower: bool = False) -> dict[str, Any]:
+            targets: Targets) -> dict[str, Any]:
     t = target_of(d, targets)
-    if exempt_lower:
-        t = upper_only(t)
     out: dict[str, Any] = {"contract": d.contract, "description": d.description,
                            "unit": d.unit, "target": t}
     if missing is not None:
@@ -450,6 +442,34 @@ def objects_in_view(f: Frame, cam: dict[str, Any] | None, objects: list[TruthObj
     return out
 
 
+def level_share(T: Arr, cam: dict[str, Any], z: float | None, bounds: Arr | None = None,
+                objects: list[TruthObject] | None = None, plan: FloorPlan | None = None,
+                ignored: Any = None) -> float:
+    """The share of all pixels of an image (pose ``T``, camera ``cam``) that show the level surface
+    at height ``z``: on a ray that meets it (within ``bounds``), not in ``ignored`` (an image of
+    booleans), hidden by no truth object of known size and by no wall. ``z`` None, a height that
+    nobody knows: every pixel not ignored that looks below the horizon."""
+    v, u = np.mgrid[PIXEL_STEP // 2:cam["height"]:PIXEL_STEP, PIXEL_STEP // 2:cam["width"]:PIXEL_STEP]
+    rays = np.column_stack([(u.ravel() - cam["cx"]) / cam["fx"],
+                            (v.ravel() - cam["cy"]) / cam["fy"], np.ones(u.size)]) @ T[:3, :3].T
+    seen = rays[:, 2] < 0
+    if ignored is not None:
+        seen &= ~ignored[v.ravel(), u.ravel()]
+    if z is None:
+        return float(seen.mean())
+    eye, rays = T[:3, 3], rays[seen]
+    P = eye + (z - eye[2]) / rays[:, 2:] * rays
+    shown = np.full(len(P), eye[2] > z)
+    if bounds is not None:
+        shown &= np.all((P[:, :2] >= bounds[0]) & (P[:, :2] <= bounds[1]), axis=1)
+    if plan is not None:
+        shown &= np.logical_not(wall_between(plan, eye, P[:, :2]))
+    for t in objects or []:
+        if t.size is not None:
+            shown &= ~t.hides(eye, P)
+    return float(shown.sum()) / u.size
+
+
 def labels_in_view(f: Frame, cam: dict[str, Any] | None, objects: list[TruthObject],
                    rule: LabelRule, plan: FloorPlan | None = None) -> list[str]:
     """analysis.label_match: the labels (``rule``'s canonical form) of the truth objects in
@@ -466,6 +486,50 @@ def layer(grid: dict[str, Any], name: str) -> Arr:
     b = grid["layers"][name]
     dt = np.dtype(b["dtype"]).newbyteorder("<")
     return np.frombuffer(base64.b64decode(b["data"]), dtype=dt).reshape(b["shape"])
+
+
+def cell_centres(grid: dict[str, Any]) -> tuple[Arr, Arr]:
+    """The map x and y of each cell's centre (rows x columns)."""
+    rows, cols = layer(grid, "state").shape
+    cell, (ox, oy) = float(grid["cell_m"]), grid["origin_m"]
+    gx, gy = np.meshgrid(ox + (np.arange(cols) + 0.5) * cell, oy + (np.arange(rows) + 0.5) * cell)
+    return gx, gy
+
+
+def camera_disc(grid: dict[str, Any], centres: tuple[Arr, Arr], T: Arr,
+                cam: dict[str, Any] | None, judged: Any = True
+                ) -> tuple[tuple[int, int], Any] | None:
+    """The cell of a camera at ``T`` and, with it, the ``judged`` cells of its near blind disc on
+    the floor (from its height above floor_z_m and its lower field-of-view edge); None off the
+    grid."""
+    gx, gy = centres
+    p, fz = T[:3, 3], float(grid["floor_z_m"])
+    cell, (ox, oy) = float(grid["cell_m"]), grid["origin_m"]
+    radius = 0.0
+    if cam is not None:
+        d = T[:3, :3] @ np.array([0.0, (cam["height"] - 1 - cam["cy"]) / cam["fy"], 1.0])
+        if d[2] < -1e-6 and (fz - p[2]) / d[2] > 0:
+            radius = float((fz - p[2]) / d[2] * math.hypot(d[0], d[1]))
+    row, col = math.floor((p[1] - oy) / cell), math.floor((p[0] - ox) / cell)
+    if not (0 <= row < gx.shape[0] and 0 <= col < gx.shape[1]):
+        return None
+    disc = (np.hypot(gx - p[0], gy - p[1]) <= max(0.0, radius - cell)) & judged
+    disc[row, col] = True
+    return (row, col), disc
+
+
+def region_set(grid: dict[str, Any], objects: list[dict[str, Any]]) -> list[bool]:
+    """features.region_set: whether each frontier bordering a region, and each of the ``objects`` in
+    or on one, names its region."""
+    cell = float(grid["cell_m"])
+    polys = [np.asarray(r["polygon_m"], dtype=float) for r in grid["regions"]]
+
+    def near(xy: list[float], reach: float) -> bool:
+        at = np.asarray([xy[:2]], dtype=float)
+        return any(float(poly_distance(at, poly)[0]) <= reach for poly in polys)
+
+    return [f["region"] is not None for f in grid["frontiers"] if near(f["centre_m"], 2 * cell)] \
+        + [o["region"] is not None for o in objects if near(o["centre_m"], cell)]
 
 
 class Measure:
@@ -491,46 +555,41 @@ class Measure:
         return self.ep.placement in self.p.worktop_placements or \
             self.ep.kind in self.p.worktop_kinds
 
-    def floor_camera(self) -> tuple[Frame, float] | None:
-        """The frame whose sent camera height fixed z = 0 (map.md §1), with that height: the
-        first by name of those the first commit holds, when it sent one and the map's scale is
-        not monocular. None when z = 0 is no floor."""
-        if not self.rec.frames or not self.p.heights:
-            return None
-        first = self.rec.frames[min(self.rec.frames)]
-        names = [n for n in held(first) if n in self.by_name]
-        if not names or first.get("scale_source") == "monocular":
-            return None
-        f = self.by_name[min(names, key=natural_key)]
-        return None if f.height_m is None else (f, f.height_m)
-
     def floor_reference(self) -> float | None:
-        """grid.floor_height's reference, the surface the robot stands on (evaluation.md, map.md
-        §6), of the truth's large horizontal planes (the floor, a worktop): when a camera height
-        fixed z = 0, the one that height below that camera's truth position, else the lowest one
-        at most FURNITURE_STEP_M below the nearest one below the keyframes' truth cameras. None
-        without such a plane."""
-        planes = [z for z in (self.ep.floor_z, self.ep.worktop_z) if z is not None]
-        fixed = self.floor_camera()
-        if fixed is not None and fixed[0].truth is not None:
-            camera = float(fixed[0].truth[2, 3])
-            return min((z for z in planes if z < camera),
-                       key=lambda z: abs(z - (camera - fixed[1])), default=None)
-        cams = [float(f.truth[2, 3]) for f in self.held if f.truth is not None]
-        below = [z for z in planes if z < min(cams, default=math.inf)]
-        return min((z for z in below if z >= max(below) - FURNITURE_STEP_M), default=None)
+        """The true height of the floor that map.md §6 defines, among the truth's level surfaces (the
+        room floor, the worktop): of the large ones, on LARGE_SHARE of what the keyframes show,
+        that lie below every keyframe camera, the lowest at most FLOOR_STEP_M below the nearest.
+        None without one, or when the extent of a worktop below them is not known."""
+        fz, wz, top = self.ep.floor_z, self.ep.worktop_z, self.ep.worktop
+        views = [(f.truth, self.ep.cameras[f.camera_id]) for f in self.held if f.truth is not None]
+        planes = []
+        for z, bounds, hiding in ((wz, self.ep.worktop_bounds, []),
+                                  (fz, None, [] if top is None else [top])):
+            if z is None or not views or z >= min(float(T[2, 3]) for T, _ in views):
+                continue
+            if wz is not None and top is None:
+                return None  # a top of unknown extent: nobody knows how much floor it hides
+            shares = [level_share(T, cam, z, bounds, [*self.truth_objects, *hiding], self.plan)
+                      for T, cam in views]
+            if np.mean(shares) >= LARGE_SHARE:
+                planes.append(z)
+        return min((z for z in planes if z >= max(planes) - FLOOR_STEP_M), default=None)
 
     def drop_truth(self) -> tuple[Arr, float, float] | None:
         """The truth drop (map.md §6 Drops) of an episode whose robot stands on a worktop of
         known extent: the room floor past the top's edge, below the floor band. (bounds, floor
         z, worktop z), or None: no truth drop. A top high enough to make a drop whose bounds
         are absent, do not parse or fail the hello block's own checks (``Episode.worktop_issue``)
-        leaves grid.drops not measured, with that reason."""
+        leaves grid.drops not measured, with that reason, and so does a top that is not the floor
+        (``floor_reference``)."""
         b, fz, wz = self.ep.worktop_bounds, self.ep.floor_z, self.ep.worktop_z
         if not self.on_worktop or fz is None or wz is None or wz - fz <= FLOOR_BAND_M:
             return None
         if b is None or self.ep.worktop_issue is not None:
             self.s.missing["grid.drops"] = self.ep.worktop_issue or "worktop.bounds absent"
+            return None
+        if self.floor_reference() != wz:
+            self.s.missing["grid.drops"] = "the room floor is the floor there (map.md section 6)"
             return None
         return b, fz, wz
 
@@ -638,12 +697,7 @@ class Measure:
             self.gate()
         for name, ok in self.rec.contracts:
             s.add(name, ok)
-        for c in self.log.calls:
-            if c.schema is not None:
-                s.add("contract.schema_valid", not c.schema_errors)
-            s.add("contract.server_timing", c.server_timing)
-        s.info["schema_errors"] = [f"{c.route}: {e}" for c in self.log.calls
-                                   for e in c.schema_errors][:50]
+        wire(s, self.log)
         return s
 
     # ---- always -----------------------------------------------------------------------------
@@ -801,22 +855,15 @@ class Measure:
                         self.s.add(f"{mid}#rot", e_rot / sr)
 
     def scale(self) -> None:
-        """The scale error of the alignment, under the metric of the map's ``scale_source``."""
-        if self.al is None:
-            return
-        source = self.rec.frames[self.al[1]].get("scale_source")
-        if source is not None:
-            self.s.add(SCALE_ERROR[source], abs(self.al[0].s - 1.0))
-        self.scale_by_direction()
-
-    def scale_by_direction(self) -> None:
         """scale.error_by_direction (map.md §1): the linear map from the keyframes'
         horizontal map positions to their truth positions (after the yaw of the alignment, no
         scale), its relative scale error along each of DIRECTIONS_DEG over SCALE_SIGMAS of the
         stated scale_sigma_rel (the map's metres are its stated scale; a stated 0 allows no
         error). Keyframes along a line cannot measure all four directions: no sample then, the
-        reason in the info. When a camera height fixed z = 0, |floor_z_m| over FLOOR_ZERO_M too.
+        reason in the info.
         Samples: the worst error (``error``) and the worst ratio (``within``, <= 1 passes)."""
+        if self.al is None:
+            return
         latest = self.rec.frames[max(self.rec.frames)]
         sigma = latest.get("scale_sigma_rel")
         rows = [r for r in self.keyframes if self.by_name[r["name"]].truth is not None]
@@ -838,8 +885,6 @@ class Measure:
         allowed = SCALE_SIGMAS * float(sigma)
         ratios = [e / allowed if allowed > 0 else (0.0 if e == 0 else math.inf)
                   for e in errors]
-        if self.floor_camera() is not None and self.rec.grid is not None:
-            ratios.append(abs(float(self.rec.grid["floor_z_m"])) / FLOOR_ZERO_M)
         self.s.info["scale_by_direction"] = ratios
         self.s.add("scale.error_by_direction#error", max(errors))
         self.s.add("scale.error_by_direction#within", max(ratios))
@@ -872,8 +917,6 @@ class Measure:
         s.info["locate_tolerance_m"] = tol
         for lo in rec.locates:
             s.add("contract.inputs", one_entry_each(lo.names, lo.response["frames"]))
-            if lo.response.get("scale_source") == "monocular":
-                s.info["locate_monocular"] = True
             kfs = [self.by_name[n] for n in
                    held(rec.frames.get(lo.response["updated_at"], {"frames": []}))
                    if n in self.by_name]
@@ -926,12 +969,9 @@ class Measure:
         floor_obs = layer(g, "floor_observed")
         rows, cols = state.shape
         cell = float(g["cell_m"])
-        ox, oy = (float(v) for v in g["origin_m"])
         fz = float(g["floor_z_m"])
         frames = self.rec.frames.get(g["updated_at"]) or self.rec.frames[max(self.rec.frames)]
-        cx = ox + (np.arange(cols) + 0.5) * cell
-        cy = oy + (np.arange(rows) + 0.5) * cell
-        gx, gy = np.meshgrid(cx, cy)
+        gx, gy = cell_centres(g)
         sim = self.al[0] if self.al is not None else None
         floor_plan = self.plan is not None and self.raster is not None and self.plan.has_rooms
         W = cls = None
@@ -949,50 +989,30 @@ class Measure:
                 np.column_stack([gx.ravel(), gy.ravel(), np.full(gx.size, fz)]))[:, :2]
             over, edge = self.drop_cells(Wd, cell * sim.s, cls, drop[0])
             no_judge = (over | edge).reshape(rows, cols)
+        judged = ~no_judge  # not the cells over a truth drop, nor the floor plan's walls
+        if cls is not None:
+            judged &= ~np.isin(cls.reshape(rows, cols), (WALL, BORDER, OUTSIDE))
         for r in frames["frames"]:
-            T = frame_pose(r)
-            cam = self.ep.cameras.get(r["camera_id"])
-            p = T[:3, 3]
-            radius = 0.0
-            if cam is not None:
-                d = T[:3, :3] @ np.array([0.0, (cam["height"] - 1 - cam["cy"]) / cam["fy"], 1.0])
-                if d[2] < -1e-6 and (fz - p[2]) / d[2] > 0:
-                    radius = float((fz - p[2]) / d[2] * math.hypot(d[0], d[1]))
-            c, rr = math.floor((p[0] - ox) / cell), math.floor((p[1] - oy) / cell)
-            if not (0 <= c < cols and 0 <= rr < rows):
-                s.add("grid.camera_cells_free", False)
-                s.add("diag.camera_stand_free", False)
-                continue
-            s.add("diag.camera_stand_free", bool(state[rr, c] == 1))
-            disc = np.hypot(gx - p[0], gy - p[1]) <= max(0.0, radius - cell)
-            if cls is not None:  # floor-plan walls stay occupied
-                disc &= ~np.isin(cls.reshape(rows, cols), (WALL, BORDER, OUTSIDE))
-            disc &= ~no_judge  # cells over a truth drop excluded
-            disc[rr, c] = True
-            s.add("grid.camera_cells_free", bool((state[disc] == 1).all()))
+            at = camera_disc(g, (gx, gy), frame_pose(r), self.ep.cameras.get(r["camera_id"]),
+                             judged)
+            s.add("diag.camera_stand_free", at is not None and bool(state[at[0]] == 1))
+            s.add("grid.camera_cells_free", at is not None and bool((state[at[1]] == 1).all()))
         if drop is not None:
             assert Wd is not None and over is not None
             self.drops(drop, over, state, floor_obs, Wd, frames["frames"])
-        polys = [np.asarray(reg["polygon_m"], dtype=float) for reg in g["regions"]]
-        for fr in g["frontiers"]:
-            c2 = np.asarray([fr["centre_m"]], dtype=float)
-            if any(float(poly_distance(c2, poly)[0]) <= 2 * cell for poly in polys):
-                s.add("features.region_set", fr["region"] is not None)
-        if "O8" in self.caps and self.rec.objects:
-            for o in self.rec.objects[max(self.rec.objects)]["objects"]:
-                c2 = np.asarray([o["centre_m"][:2]], dtype=float)
-                if o.get("state") != "struck" and any(
-                        float(poly_distance(c2, poly)[0]) <= cell for poly in polys):
-                    s.add("features.region_set", o["region"] is not None)
+        objects = self.rec.objects[max(self.rec.objects)]["objects"] \
+            if "O8" in self.caps and self.rec.objects else []
+        for ok in region_set(g, [o for o in objects if o.get("state") != "struck"]):
+            s.add("features.region_set", ok)
         if sim is None:
             return
         ref = self.floor_reference()
         if ref is not None and frames["frames"]:
-            mean = np.mean([frame_pose(r)[:2, 3] for r in frames["frames"]], axis=0)
+            x, y = np.mean([frame_pose(r)[:2, 3] for r in frames["frames"]], axis=0)
             # floor_z_m is a map-frame z: through the same similarity as the cameras
-            s.add("grid.floor_height",
-                  abs(float(sim.point([mean[0], mean[1], fz])[2]) - ref))
-            s.info["floor_z_world_m"] = float(sim.point([mean[0], mean[1], fz])[2])
+            floor = float(sim.point([x, y, fz])[2])
+            s.add("grid.floor_height", abs(floor - ref))
+            s.info["floor_z_world_m"] = floor
             s.info["floor_reference_m"] = ref
         if W is None or cls is None or self.plan is None:
             return
@@ -1111,7 +1131,19 @@ class Measure:
             if t is not None:
                 s.add("objects.centre_error", self.error(o, t))
         surfaces = {int(x["id"]): x for x in final.get("surfaces", [])}
-        by_truth = {t.id: oid for oid, t in matched.items()}
+
+        by_id = {int(o["id"]): o for o in live}
+
+        def names(ref: dict[str, Any], t: TruthObject, wanted: str | None) -> bool:
+            """Whether the object that a relation of ``t`` names is at the place of truth object
+            ``wanted``: nearer to it than to any other but ``t``, within match_m."""
+            o = by_id.get(int(ref["id"]))
+            others = [q for q in self.truth_objects if q is not t]
+            if o is None or not others:
+                return False
+            near = min(others, key=lambda q: self.error(o, q))
+            return near.id == wanted and self.error(o, near) <= self.p.match_m
+
         for o in live:
             t = matched.get(int(o["id"]))
             if t is None:
@@ -1122,16 +1154,13 @@ class Measure:
                 c = o["centre_m"]
                 z = sim.point([c[0], c[1], surfaces[int(sup["id"])]["height_m"]])[2]
                 s.add("objects.support_height", abs(float(z) - t.support_z))
-            if t.parent is not None:
-                want = by_truth.get(t.parent)
-                if t.inside:
-                    ok = bool(ins) and int(ins["id"]) == want
-                else:
-                    ok = bool(sup) and (sup["kind"] == "surface" or int(sup["id"]) == want)
-                s.add("objects.relations", ok)
-            elif t.support_z is not None:
-                s.add("objects.relations",
-                      bool(sup) and sup["kind"] == "surface" and not ins)
+            if t.parent is None and t.support_z is None:
+                continue  # the truth does not say what it rests on
+            s.add("objects.relations",
+                  bool(sup) and (sup["kind"] == "surface" or names(sup, t, t.parent)))
+            holder = lies_in(t, self.truth_objects)
+            if holder is not None:
+                s.add("objects.relations", names(ins, t, holder) if ins else holder == "")
         s.info["objects"] = self.object_report(live, nearest, matched, surfaces)
         for a, b in itertools.pairwise(sorted(self.rec.objects)):
             ma = {t.id: oid for oid, t in self.match(self.rec.objects[a]["objects"], True).items()}
@@ -1215,6 +1244,8 @@ class Measure:
         if rec.idle_analyse_s and rec.busy_analyse_s:
             s.add("interactive.latency_under_load#ratio",
                   float(np.median(rec.busy_analyse_s)) / float(np.median(rec.idle_analyse_s)))
+        if rec.labelled_s:
+            s.add("analysis.labels_latency", float(np.divide(*np.median(rec.labelled_s, axis=0))))
         self.label_match()
         self.range_scan()
 
@@ -1240,12 +1271,13 @@ class Measure:
                                abs(math.hypot(v[0], v[1]) - truth) / truth)
 
     def label_match(self) -> None:
-        """analysis.label_match (evaluation.md, C14): per client label of each keyframe analysed
+        """analysis.label_match and analysis.label_candidates (evaluation.md, C14): per client label of each keyframe analysed
         with the labels of the truth objects in view, whether its ``matches`` entry names a
         returned object whose ``centre_m``, through ``T_level_cam`` and the frame's truth pose,
         and whose ``centre_cam_m``, through that truth pose, each lie within LABEL_MATCH_M of
         the centre of the same truth object of that label in view (objects_in_view); a null
-        entry is a miss; labels of no truth object in view are skipped."""
+        entry is a miss; labels of no truth object in view are skipped. For label_candidates one of
+        the entry's ``candidates`` is to name such an object."""
         rule = self.p.labels
         for name, body in self.rec.analyses:
             f = self.by_name[name]
@@ -1259,11 +1291,13 @@ class Measure:
                 truths = [t for t in seen if rule.canon(t.label) == rule.canon(m["label"])]
                 if not truths:
                     continue
-                o = None if m["object_id"] is None else objs.get(int(m["object_id"]))
-                self.s.add("analysis.label_match", o is not None and any(
+                right = {i for i, o in objs.items() if any(
                     placed_error(level, o["centre_m"], o, t) <= LABEL_MATCH_M
                     and placed_error(f.truth, o["centre_cam_m"], o, t) <= LABEL_MATCH_M
-                    for t in truths))
+                    for t in truths)}
+                self.s.add("analysis.label_match", m["object_id"] in right)
+                self.s.add("analysis.label_candidates",
+                           any(c["object_id"] in right for c in m["candidates"]))
 
 
 def placed_error(T: Arr, centre: list[float], o: dict[str, Any], t: TruthObject) -> float:
@@ -1317,9 +1351,7 @@ def run_metrics(samples: Samples, caps: set[str], plan: FloorPlan | None,
     out: dict[str, dict[str, Any]] = {}
     for d in DEFS:
         miss = missing_for(d, caps, plan) or samples.missing.get(d.id)
-        out[d.id] = verdict(d, samples.values, miss, targets,
-                            d.id == "locate.sigma_tightness_bound"
-                            and bool(samples.info.get("locate_monocular")))
+        out[d.id] = verdict(d, samples.values, miss, targets)
     return out
 
 
@@ -1335,31 +1367,7 @@ def overall(runs: list[tuple[Samples, dict[str, dict[str, Any]]]],
         if not measurable:
             out[d.id] = verdict(d, None, present[0][1]["missing"], targets)
             continue
-        out[d.id] = verdict(d, pool(d, measurable), None, targets)
-        if d.id == "locate.sigma_tightness_bound":
-            out[d.id] = monocular_exempt(d, measurable, targets, out[d.id])
+        pooled = {k: [v for smp in measurable for v in smp.values.get(k, [])]
+                  for k in d.sample_keys()}
+        out[d.id] = verdict(d, pooled, None, targets)
     return out
-
-
-def pool(d: Def, runs: list[Samples]) -> dict[str, list[float]]:
-    return {k: [v for smp in runs for v in smp.values.get(k, [])] for k in d.sample_keys()}
-
-
-def monocular_exempt(d: Def, runs: list[Samples], targets: Targets,
-                     two_sided: dict[str, Any]) -> dict[str, Any]:
-    """The pooled verdict of ``d`` (locate.sigma_tightness_bound) with the runs whose map's
-    scale_source is monocular exempt from the lower bound (evaluation.md, map.md §1): the upper
-    bound over every run's samples, the lower over the other runs' only (``lower_bound``)."""
-    mono = [bool(smp.info.get("locate_monocular")) for smp in runs]
-    if not any(mono):
-        return two_sided
-    upper = verdict(d, pool(d, runs), None, targets, exempt_lower=True)
-    others = [smp for smp, m in zip(runs, mono, strict=True) if not m]
-    if not others:
-        return upper
-    lower = verdict(d, pool(d, others), None, targets)
-    if lower["status"] == "fail":
-        upper["status"] = "fail"
-    upper["lower_bound"] = {"value": lower["value"], "n": lower["n"], "target": lower["target"],
-                            "status": lower["status"], "runs": len(others)}
-    return upper

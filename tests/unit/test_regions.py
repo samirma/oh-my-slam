@@ -1,6 +1,5 @@
 """Geometry-first candidates (``segmentation.regions``), the closer looks at them
-(``detect.detect_regions``), their labelling (``segmentation.api.label_regions``) and the size
-priors of labels (``detect.size_plausible``, ``MapObject.plausible_votes``)."""
+(``detect.detect_regions``) and their labelling (``segmentation.api.label_regions``)."""
 
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ import numpy as np
 from PIL import Image
 
 from oh_my_slam.core.types import Intrinsics
-from oh_my_slam.mapping.map_objects import Box, MapObject, Sighting
 from oh_my_slam.segmentation import api, detect, regions
 from oh_my_slam.segmentation.api import Detection
 
@@ -86,6 +84,34 @@ class CropDetector:
         return p.SegmentResponse(width=w, height=h, instances=inst)
 
 
+class CrowdedDetector(CropDetector):
+    """A crop detector that also reports the middle square as a surer bowl, and then the top left
+    corner as a cup, the surest."""
+
+    def segment_image(self, req):  # type: ignore[no-untyped-def]
+        from oh_my_slam.core import rle
+
+        res = super().segment_image(req)
+        w, h = res.width, res.height
+        corner = np.zeros((h, w), bool)
+        corner[:h // 5, :w // 5] = True
+        mid = res.instances[0]
+        res.instances += [mid.model_copy(update={"label": "bowl", "score": 0.5}),
+                          mid.model_copy(update={"label": "cup", "score": 0.6,
+                                                 "box_xyxy": [0, 0, w / 5, h / 5],
+                                                 "mask": rle.encode(corner)})]
+        return res
+
+
+def test_a_closer_look_gives_each_thing_once_the_surest_first(tmp_path: Path) -> None:
+    img = tmp_path / "top.png"
+    Image.new("RGB", (640, 480), (200, 200, 200)).save(img)
+    client = CrowdedDetector("plate", 0.3)
+    [look] = detect.detect_regions(img, [(60, 60, 200, 180)], (320, 240),
+                                   client, 0.2)  # type: ignore[arg-type]
+    assert [(d.label, d.score) for d in look] == [("cup", 0.6), ("bowl", 0.5)]
+
+
 def test_closer_looks_are_labelled_on_the_raised_area(tmp_path: Path) -> None:
     img = tmp_path / "top.png"
     Image.new("RGB", (640, 480), (200, 200, 200)).save(img)
@@ -105,6 +131,11 @@ def test_closer_looks_are_labelled_on_the_raised_area(tmp_path: Path) -> None:
     labelled = api.label_regions(found, looks, [])
     assert sorted(x.label for x in labelled) == ["plate", "plate"]
     assert len(api.label_regions(found, looks, [looks[0][0]])) == 1
+    # the same thing seen in two looks is one, the surer; the surest comes first
+    surer = Detection("bowl", 0.4, "yoloe", d.mask, d.box)
+    surest = Detection("cup", 0.5, "yoloe", looks[1][0].mask, looks[1][0].box)
+    both = api.label_regions([found[0], *found], [[d], [surer], [surest]], [])
+    assert [x.label for x in both] == ["cup", "bowl"]
     off = Detection("plate", 0.3, "yoloe", np.roll(d.mask, 120, axis=1), d.box)
     assert api.label_regions(found[:1], [[off]], []) == []
     assert api.uncovered_regions(found, []) == found
@@ -142,66 +173,3 @@ def test_look_closer_adds_the_regions_and_the_label_scores(tmp_path: Path) -> No
     covered = Detection("mirror", 0.6, "yoloe", np.ones((240, 320), bool), (0, 0, 320, 240))
     assert len(api.look_closer(img, found, [covered], (320, 240), client)) == 1  # type: ignore[arg-type]
     assert detect.label_scores(img, [], (320, 240), client) == []  # type: ignore[arg-type]
-
-
-def test_label_fit() -> None:
-    fit = detect.label_fit
-    assert fit("mug", (0.09, 0.08, 0.1), True) == 1.0
-    assert fit("satellite dish", (0.1, 0.09, 0.1), False) < 0.5
-    assert fit("satellite dish", (0.5, 0.4, 0.1), True) == 1.0
-    assert fit("plate", (0.06, 0.06, 0.02), True) < 0.5
-    assert fit("plate", (0.08, 0.06, 0.02), False) == 1.0  # a partial view may be smaller
-    assert fit("wire", (0.01, 0.01, 0.01), True) == 1.0  # no typical shape: any
-    assert fit("mirror", (0.3, 0.3, 0.1), True) < 0.5  # a mirror is thin
-    assert fit("bowl", (0.2, 0.2, 0.08), True, "open") == 1.0
-    assert fit("bowl", (0.2, 0.2, 0.08), True, "closed") == detect.SHAPE_MISS
-    assert fit("globe", (0.2, 0.2, 0.08), True, "open") == detect.SHAPE_MISS
-
-
-def _object(votes: dict[str, float], size: tuple[float, float, float],
-            others: dict[str, float] | None = None) -> MapObject:
-    s = Sighting("k", [0, 0, 0], 0.3, 500, [False] * 4, [0, 0, -1.0], [0, 0, 0.3], 0.01,
-                 [0, 0, 0], "mug", 0.6)
-    return MapObject(1, votes, [s], box=Box(np.zeros(3), np.array(size), 0.0),
-                     others=others or {})
-
-
-def test_labels_ranked_by_evidence_and_fit() -> None:
-    o = _object({"satellite dish": 0.67, "computer mouse": 0.65}, (0.09, 0.08, 0.04))
-    assert o.label == "computer mouse"
-    assert o.evidence()["satellite dish"] < 0.1
-    o.box = Box(np.zeros(3), np.array([1.0, 0.8, 0.1]), 0.0)
-    assert o.label == "satellite dish"
-    # a label only the label scores gave wins when the detected ones do not fit the box
-    o = _object({"mirror": 0.28}, (0.18, 0.16, 0.08), {"bowl": 0.12, "cup": 0.13})
-    assert o.label == "mirror"  # its relief unknown
-    o.box.centre = np.array([0.0, 0.0, 0.04])
-    o.points = _points(lambda r: 0.01 + 0.07 * r ** 2)  # seen from above: open
-    assert o.label == "bowl"  # a cup is smaller, a mirror thin and closed
-    assert o.detected_as() == ["bowl", "mirror"]
-    assert MapObject(2, {"mug": 1.0}).evidence() == {"mug": 1.0}
-    back = MapObject.from_json(o.to_json())
-    assert back.others == o.others  # its points are kept apart (objects.npz)
-
-
-def _points(top: callable, n: int = 40) -> np.ndarray:  # type: ignore[valid-type]
-    xy = np.random.default_rng(1).uniform(-0.1, 0.1, (n * n, 2))
-    return np.c_[xy, [top(np.hypot(*p) / 0.1) for p in xy]].astype(np.float32)
-
-
-def test_relief_from_above() -> None:
-    from oh_my_slam.mapping.map_objects import relief
-
-    o = _object({"bowl": 1.0}, (0.2, 0.2, 0.08))
-    o.box.centre = np.array([0.0, 0.0, 0.04])
-    o.points = _points(lambda r: 0.01 + 0.07 * r ** 2)  # a bowl: low inside, high at the rim
-    assert relief(o) == "open"
-    o.points = _points(lambda r: 0.08 - 0.05 * r ** 2)  # a dome
-    assert relief(o) == "closed"
-    o.points = _points(lambda r: 0.04)  # flat
-    assert relief(o) is None
-    o.points = o.points[:5]  # too few points inside
-    assert relief(o) is None
-    o.sightings[0].ray = [1.0, 0.0, 0.0]  # never seen from above
-    assert relief(o) is None
-    assert relief(MapObject(3, {"bowl": 1.0})) is None

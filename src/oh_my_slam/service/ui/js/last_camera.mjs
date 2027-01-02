@@ -43,17 +43,18 @@ export class LastCameras {
   reset() {
     this.list = null; // the map's job list
     this.created = null; // the map's created_at when the list was read
+    this.asked = null; // the map's current updated_at when that read of the list was sent
     this.listError = null; // the last failed read of it, until one answers
     this.chosen = null; // the entry of the job whose images are the last
     this.job = null; // the job read, whose images are the last
     this.jobError = null;
   }
 
-  // The map's job list was read. The cameras drawn stay until the job chosen now is read; they go
+  // The map's job list was read, asked for when the map's updated_at was `asked`. The cameras drawn stay until the job chosen now is read; they go
   // away when their own job has left the list.
-  onList(list, created) {
+  onList(list, created, asked) {
     const before = this.chosen;
-    Object.assign(this, { list, created, listError: null, chosen: lastUpdate(listOf(list, 'jobs'), created) });
+    Object.assign(this, { list, created, asked, listError: null, chosen: lastUpdate(listOf(list, 'jobs'), created) });
     if (!before || !this.chosen || before.job_id !== this.chosen.job_id) this.jobError = null;
     if (this.job && !(this.chosen && listOf(list, 'jobs').some((j) => j.job_id === this.job.job_id))) this.job = null;
   }
@@ -94,11 +95,12 @@ export class LastCameras {
   }
 
   // The cameras as the views draw them (as LocatedImage.mark), each at its newest placed image,
-  // with the lenses of the summary's `cameras`. They are stale while the map is newer than every
-  // job of the list theirs was chosen from, or its newer update is still being read.
+  // with the lenses of the summary's `cameras`. They are stale while the map is newer than it was
+  // known to be when the list was asked for, and than the list's jobs; or the job this list gives
+  // is still being read.
   marks(reads, cameras = null) {
     if (!this.on || !this.job) return [];
-    const stale = this.wanted !== null || listOf(this.list, 'jobs').every((j) => reads.stale(j.updated_at));
+    const stale = this.wanted !== null || (reads.stale(this.asked) && listOf(this.list, 'jobs').every((j) => reads.stale(j.updated_at)));
     const shown = [...this.newest.values()];
     return shown.map(({ id, input, pose }) => {
       const lens = lensOf(input, cameras);

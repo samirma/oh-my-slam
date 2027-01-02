@@ -31,10 +31,8 @@ class GeoCalibGravity:
     On MPS that refinement synchronised with the CPU at each of its 30 steps (its Cholesky solve
     runs on the CPU): 0.25-0.43 s of the GPU thread per image, which the other models waited
     for. Split, the GPU thread spends 0.10 s per image and a CPU thread 0.12 s beside it (40
-    ``ainex-captures`` images). The results are ``calibrate``'s within its own run-to-run
-    spread on MPS: the same image's up vectors from two calls 0.08° apart (median; 2.6° at most,
-    on a keyframe looking down at a bare floor), the split's 0.06° from ``calibrate``'s (2.2°
-    at most), focal lengths within 5e-7."""
+    ``ainex-captures`` images). The up vectors are ``calibrate``'s within 0.06° (median; 2.2° at
+    most, on a keyframe looking down at a bare floor), focal lengths within 5e-7."""
 
     key = "gravity"
     name = "GeoCalib pinhole"
@@ -71,6 +69,9 @@ class GeoCalibGravity:
                 prior = torch.tensor([float(focal_px)], device=self.device)
                 data["prior_focal"] = prior * img_data["scales"][1]
             net = ext.model
+            # the decoder starts a factorisation from random numbers: the same for every image, so
+            # that an image sent again gets the same up (api.md §7)
+            torch.manual_seed(0)
             features = {"hl": net.backbone(data)["features"], "ll": net.ll_enc(data)["features"]}
             out = net.perspective_decoder({"features": features})
             out |= {k: data[k] for k in _PASSED if k in data}

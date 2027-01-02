@@ -72,6 +72,14 @@ class Log:
                 fh.write(json.dumps(line) + "\n")
 
 
+def without_heights(body: Any) -> Any:
+    """A recorded request body without the camera heights that requests carried before oms/5.0."""
+    if isinstance(body, dict):
+        return {k: without_heights(v) for k, v in body.items()
+                if k not in ("height_above_floor_m", "height_sigma_m", "scale_from_heights")}
+    return [without_heights(v) for v in body] if isinstance(body, list) else body
+
+
 class Api:
     def __init__(self, base_url: str, validator: Validator, log: Log | None = None,
                  timeout_s: float = 300.0, retries: int = 3, retry_wait_s: float = 2.0) -> None:

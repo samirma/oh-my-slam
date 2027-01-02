@@ -52,7 +52,7 @@ function setup() {
   const app = new App();
   app.syncPollers = () => {};
   app.maps = ['a', 'b'].map((name) => ({ name, updated_at: AT(1) }));
-  const bodies = { 'a|points': points('a', 1), 'b|points': points('b', 2), 'a|objects': { objects: [box(1)] }, 'b|objects': { objects: [box(1, { color: [200, 0, 0] })] } };
+  const bodies = { 'a|points': points('a', 1), 'b|points': points('b', 2), 'a|objects': { objects: [box(1, { client_label: 'my mug' })] }, 'b|objects': { objects: [box(1, { color: [200, 0, 0] })] } };
   app.read = (kind) => {
     const body = bodies[`${app.state.map}|${kind}`];
     return body ? { state: 'ok', body, at: AT(1), stale: app.reads.stale(AT(1)) } : { state: 'loading', body: null, at: null, stale: false };
@@ -89,7 +89,7 @@ test('while another map loads nothing of the previous one is drawn; a commit kee
   const view = view3dOf(app);
   view.update();
   assert.deepEqual(drew(view), ['POINTS', 'LINES']);
-  assert.deepEqual(view.labels.drawn, ['cup #1']);
+  assert.deepEqual(view.labels.drawn, ['cup · my mug #1']);
   view.clip = 0.5;
   view.closer = { centre: [0, 0, 0] };
   // a commit of the same map, its points not read yet
@@ -249,7 +249,10 @@ test('the input image, boxes and labels are hidden by their toggles, with their 
   assert.deepEqual(view.labels.drawn, ['f.jpg']);
   assert.deepEqual(view.pick(...at()), ['image', 'f.jpg']);
   assert.equal(view.buffers.cameras.count, 8 * 6); // its eight edges, no face
-  app.reads.saw('a', AT(2));
+  app.reads.saw('a', AT(2)); // a label was written
+  view.draw();
+  assert.deepEqual(view.labels.drawn, ['f.jpg']);
+  app.reads.sawUpdate('a', AT(3));
   view.draw();
   assert.deepEqual(view.labels.drawn, ['f.jpg (stale)']);
   control('3d-show-image').on.change({ target: { checked: false } });
@@ -265,11 +268,11 @@ test('plan labels that would overlap are left out; the selected and the pointed 
   assert.deepEqual(g.placeLabels([b(0, 3), b(10, 3), b(50, 3)]), [0, 2]);
   assert.deepEqual(g.placeLabels([b(0, 0), b(10, 0), b(20, 3)]), [0, 1]);
   const { app, bodies } = setup();
-  bodies['a|objects'] = { objects: [box(1, { centre_m: [2, 2, 0] }), box(2, { centre_m: [2.05, 2, 0] })] };
+  bodies['a|objects'] = { objects: [box(1, { centre_m: [2, 2, 0], client_label: 'my mug' }), box(2, { centre_m: [2.05, 2, 0] })] };
   const plan = new PlanView(app);
   plan.update();
   const shown = () => plan.canvas.drawn.filter((t) => t.startsWith('cup'));
-  assert.deepEqual(shown(), ['cup #1']);
+  assert.deepEqual(shown(), ['cup · my mug #1']);
   assert.match(plan.legend.textContent, /label that would overlap another is left out/);
   for (const k of ['objects', 'surfaces', 'regions', 'passages', 'frontiers']) plan.overlays[k] = false;
   plan.renderLegend();
@@ -286,5 +289,5 @@ test('plan labels that would overlap are left out; the selected and the pointed 
   plan.setHover(['object', 2]);
   assert.deepEqual(shown(), ['cup #2']);
   plan.canvas.on.pointerleave();
-  assert.deepEqual(shown(), ['cup #1']);
+  assert.deepEqual(shown(), ['cup · my mug #1']);
 }));

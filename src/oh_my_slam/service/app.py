@@ -32,6 +32,7 @@ from oh_my_slam.service.cameras import decode_mask, decode_rgb, same_camera
 from oh_my_slam.service.derived import Derived, DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.jobs import Job, Jobs
+from oh_my_slam.service.labels import vocabulary
 from oh_my_slam.service.places import BODY_CAP_BYTES, Places, check_id
 from oh_my_slam.service.routes import ENDPOINTS, UPLOAD_CAP_BYTES, Endpoint
 from oh_my_slam.service.schema import SCHEMA_VERSION
@@ -43,7 +44,7 @@ log = get_logger("oh_my_slam.service.app")
 
 # the groups this service implements (high_level_spec.md §12)
 CAPABILITIES = ["O1", "O2", "O3-jobs", "O4", "O5", "O6", "O7", "O8", "O9", "O10", "O11",
-                "O12"]
+                "O12", "O13"]
 JOB_LIST_LIMIT = (50, 500)  # the job list's default and largest limit (api.md §10)
 FREE_DISK_FACTOR = 3  # an upload needs this many times its size free on the data disk
 
@@ -262,9 +263,7 @@ def update_work(name: str, base: State | None, req: dict[str, Any], parts: dict[
                 raise invalid(f"{field}.ignore_mask", f"{field}.ignore_mask is "
                               f"{m.shape[1]}x{m.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
-        frames.append(FrameWork(i, f["name"], f["camera_id"], image,
-                                f.get("height_above_floor_m"), f.get("height_sigma_m"), frame_mask,
-                                reject))
+        frames.append(FrameWork(i, f["name"], f["camera_id"], image, frame_mask, reject))
     part.unreferenced()  # last: every other error keeps its precedence (api.md §1)
     return UpdateWork(name, frames, req.get("accept_if"), new, masks,
                       [str(lab).strip() for lab in req.get("labels") or []])
@@ -440,10 +439,10 @@ class Api:
         return body({
             **state.header(), "created_at": v["created_at"], "frames": len(v["frames"]),
             "provisional_frames": sum(f["pose_state"] == "provisional" for f in v["frames"]),
-            "objects": v["objects"], "cameras": v["cameras"], "bounds_m": v["bounds_m"],
+            "objects": v["objects"], "cameras": state.cameras, "bounds_m": v["bounds_m"],
             "floor_z_m": v["floor_z_m"], "running_job": None if job is None else job.id,
             # the map's label vocabulary (map.md §5), without the defaults
-            "labels": v["labels"]})
+            "labels": vocabulary(state)})
 
     def _derived(self) -> Derived:
         assert self.s.derived is not None, "the service derives states (main.serve)"
@@ -603,6 +602,22 @@ class Api:
             raise ApiError("map_not_found", f"no map named {name!r}", {"map": name})
         self.grid_asked.pop(name, None)
         return Response(status_code=204)
+
+    async def put_label(self, request: Request) -> Response:
+        """An object's client label (O13, api.md §13)."""
+        name = check_name(request.path_params["name"])
+        oid = objects_read.check_id(request.path_params["id"])
+        t0 = time.perf_counter()
+        data = await read_body(request, BODY_CAP_BYTES, "send the label alone")
+
+        def write() -> Response:
+            req = schema.parse(data, "the body", "body")
+            schema.validate("ObjectLabelWrite", req)
+            return body(objects_read.write_label(self.s.store, name, oid, req))
+
+        out = await run_in_threadpool(write)
+        _stage(request, "label", t0)
+        return out
 
     async def get_places(self, request: Request) -> Response:
         """The map's places (O12, api.md §12): these three wait for no job, and use neither a

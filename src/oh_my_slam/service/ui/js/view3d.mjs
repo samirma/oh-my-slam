@@ -6,7 +6,7 @@ import * as g from './geom.mjs';
 import * as fmt from './format.mjs';
 import { FOVY_DEG, fitOrbit, lookAt, multiply, orbitEye, orbitKey, perspective, project, projectSolid } from './mat.mjs';
 import { button, fill, h } from './dom.mjs';
-import { boundsOf, colourOf, listOf, textColour } from './fields.mjs';
+import { boundsOf, colourOf, listOf, objectName, textColour } from './fields.mjs';
 import { cameraLabel, cameraRank, cameraWords, drawnAlike, frustumWords, pickCamera } from './last_camera.mjs';
 import { LastSwitch } from './last_switch.mjs';
 import { CAMERAS, PALETTE } from './plan.mjs';
@@ -470,7 +470,7 @@ export class View3d {
     for (const o of this.objects()) {
       // a record without centre_m (a later minor removed it) has no label; the rest do
       if ((o.state === 'struck' && !this.showStruck) || !Array.isArray(o.centre_m)) continue;
-      const text = `${o.label} #${o.id}${o.state === 'struck' ? ' (struck)' : o.state === 'moved' ? ' (moved)' : ''}`;
+      const text = objectName(o);
       // in its display colour, lightened when needed to 4.5:1 on the page (ui.md §10)
       this.drawLabel(ctx, w, hgt, o.centre_m, text, textColour(colourOf(o) || g.rgbOf(PALETTE.mark)));
     }
@@ -710,7 +710,7 @@ export function legend3d({ colourMode = 'rgb', floor = null, clip = null, struck
   if (boxes) out.push([null, 'objects: box of size_m (m) about centre_m, turned by yaw_deg, in its display color'],
     [null, 'extent partial: the end faces of that axis dashed (the box may reach farther)'],
     [null, 'moved object: dashed arrow from moved_from_m to centre_m, label "(moved)"']);
-  if (labels) out.push([null, 'object label: its label and #id at centre_m']);
+  if (labels) out.push([null, 'object label: its label, its client_label when it has one, and #id at centre_m']);
   if (struck && (boxes || labels)) out.push([null, 'struck object (shown): box edges dotted, a partial axis\'s end faces dash-dotted, label "(struck)"']);
   out.push(
     ['#4d5461', `floor at floor_z_m ${fmt.metres(floor)}: 1 m squares`],

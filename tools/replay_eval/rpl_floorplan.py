@@ -16,10 +16,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from rpl_geometry import Arr
+from rpl_geometry import Arr, rot_z, yaw_of_R
 from rpl_layout import LayoutError, need
 
 OUTSIDE, FLOOR, WALL, BORDER, DOOR = 0, 1, 2, 3, 4
+INSIDE_M = 0.015  # map.md §5: what lies in an object is lower than its top by more than this
 WALL_ID = re.compile(r"^wall\|[^|]*\|(-?[\d.]+)\|(-?[\d.]+)\|(-?[\d.]+)\|(-?[\d.]+)")
 
 
@@ -43,11 +44,68 @@ class TruthObject:
     id: str
     label: str
     centre: Arr  # world x, y, z
-    parent: str | None = None  # id of the object it rests on or is in
-    inside: bool = False  # True when the parent is a container
+    parent: str | None = None  # id of the object it rests on
     support_z: float | None = None  # truth height of the surface it rests on, when known
     size: Arr | None = None  # world extent, when the truth gives one
     origin: str = "centre"  # where `centre` sits on the object: its centre, or its base
+    R: Arr | None = None  # its rotation in the world, when the truth gives one
+
+    def base(self) -> Arr:
+        """The centre of its underside, for an object of known size or base origin."""
+        if self.origin == "base":
+            return self.centre
+        assert self.size is not None
+        return self.centre - np.array([0.0, 0.0, self.size[2] / 2.0])
+
+    def box(self, P: Arr) -> tuple[Arr, Arr]:
+        """The world points ``P`` (n, 3) along the axes of its upright box, from the box's centre,
+        and half the box's size."""
+        assert self.size is not None
+        axes = rot_z(0.0 if self.R is None else yaw_of_R(self.R))
+        half = np.asarray(self.size, dtype=np.float64) / 2.0
+        return (P - self.base() - np.array([0.0, 0.0, half[2]])) @ axes, half
+
+    def hides(self, eye: Arr, P: Arr) -> Any:
+        """For each point of ``P`` (n, 3): whether the segment from ``eye`` to it crosses the
+        upright box."""
+        (a, *_), half = self.box(eye[None])
+        d = self.box(P)[0] - a
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ends = np.stack([(-half - a) / d, (half - a) / d])
+        enter, leave = np.nanmin(ends, axis=0).max(axis=1), np.nanmax(ends, axis=0).min(axis=1)
+        return (enter < leave) & (leave > 0) & (enter < 1)
+
+
+def lies_in(t: TruthObject, objects: list[TruthObject]) -> str | None:
+    """The object that ``t`` lies in by map.md §5, "" for none: the nearest of those it rests on,
+    one on another, whose box seen from above holds the centre of its underside, lower than the
+    box's top by more than ``INSIDE_M``. None when the truth lacks a size that this needs."""
+    by_id = {o.id: o for o in objects}
+    held = t
+    while held.parent is not None:
+        held = by_id[held.parent]
+        if held.size is None or (t.size is None and t.origin != "base"):
+            return None
+        (q, *_), half = held.box(t.base()[None])
+        if abs(q[0]) <= half[0] and abs(q[1]) <= half[1] and q[2] < half[2] - INSIDE_M:
+            return held.id
+    return ""
+
+
+def resting(objects: list[TruthObject]) -> None:
+    """Sets the ``parent`` of each of ``objects`` that stands within the box of another, above its
+    underside and below its top: solid things leave it nothing else to rest on. The one with the
+    highest underside, when there are several."""
+    for t in objects:
+        if t.origin != "base" and t.size is None:
+            continue
+        under = []
+        for o in objects:
+            if o is not t and o.size is not None:
+                (q, *_), half = o.box(t.base()[None])
+                if abs(q[0]) <= half[0] and abs(q[1]) <= half[1] and -half[2] < q[2] < half[2]:
+                    under.append(o)
+        t.parent = max(under, key=lambda o: float(o.base()[2])).id if under else None
 
 
 @dataclass
@@ -109,8 +167,8 @@ def _cut(seg: tuple[Arr, Arr], gaps: list[Door], tol: float = 0.02) -> list[tupl
     return pieces
 
 
-def _objects(items: list[Any], containers: set[str], parent: TruthObject | None,
-             out: list[TruthObject], floor_z: float | None) -> None:
+def _objects(items: list[Any], parent: TruthObject | None, out: list[TruthObject],
+             floor_z: float | None) -> None:
     for i, o in enumerate(items):
         where = f"house objects[{i}]"
         oid = str(need(o, "id", where))
@@ -119,10 +177,9 @@ def _objects(items: list[Any], containers: set[str], parent: TruthObject | None,
                            float(need(pos, "y", where))])
         obj = TruthObject(oid, label_of(oid), centre,
                           parent=parent.id if parent else None,
-                          inside=bool(parent and parent.label in containers),
                           support_z=floor_z if parent is None else None)
         out.append(obj)
-        _objects(o.get("children") or [], containers, obj, out, floor_z)
+        _objects(o.get("children") or [], obj, out, floor_z)
 
 
 def scene_names(scene: str) -> list[str]:
@@ -156,8 +213,8 @@ def find_house(root: Path, patterns: list[str], scene: str) -> Path | None:
     return None
 
 
-def load_house(house: dict[str, Any], containers: list[str],
-               floor_z: float | None = None, origin: str = "centre") -> FloorPlan:
+def load_house(house: dict[str, Any], floor_z: float | None = None,
+               origin: str = "centre") -> FloorPlan:
     """The floor plan of a ProcTHOR house JSON (keys rooms, walls, doors, objects)."""
     plan = FloorPlan()
     for i, room in enumerate(house.get("rooms") or []):
@@ -178,7 +235,7 @@ def load_house(house: dict[str, Any], containers: list[str],
         plan.doors.append(Door(str(door.get("id", i)), p0 + u * lo, p0 + u * hi))
     for seg in walls.values():
         plan.walls.extend(_cut(seg, plan.doors))
-    _objects(house.get("objects") or [], set(containers), None, plan.objects, floor_z)
+    _objects(house.get("objects") or [], None, plan.objects, floor_z)
     for o in plan.objects:
         o.origin = origin
     return plan

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
+import io
 import json
 import math
 import socket
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +21,7 @@ import rpl_geometry as geo
 import rpl_images as img
 import rpl_layout
 import rpl_validate
+from PIL import Image
 
 from . import synth
 from .fake_server import Config, Fake
@@ -81,6 +85,37 @@ def test_exif_focal() -> None:
     assert img.exif_focal_px(synth.jpeg(1, 1, b"II")) is None
     assert img.exif_focal_px(synth.jpeg(1, 1, synth.tiff_exif([(0x920A, 5, (1, 1))]))) is None
 
+    assert img.exif_focal35(synth.jpeg(1, 1, synth.tiff_exif([(0xA405, 3, 28)]))) == 28.0
+    assert img.exif_focal35(synth.jpeg(1, 1, synth.tiff_exif([(0xA405, 3, 26)], ">"))) == 26.0
+    assert img.exif_focal35(synth.jpeg(1, 1, synth.tiff_exif([(0xA405, 3, 0)]))) is None  # unknown
+    assert img.exif_focal35(synth.jpeg(1, 1)) is None
+
+
+@pytest.mark.parametrize(("channels", "colour"), [(1, 0), (3, 2)], ids=["grey", "colour"])
+def test_a_png_is_read_without_pillow(channels: int, colour: int) -> None:
+    """The evaluators need only numpy: every row filter of the format, against Pillow's reading."""
+    rng = np.random.default_rng(0)
+    h, w = 15, 11
+    rows = b"".join(bytes([r % 5]) + rng.integers(0, 256, channels * w, np.uint8).tobytes()
+                    for r in range(h))
+
+    def png(form: tuple[int, ...], body: bytes) -> bytes:
+        def chunk(kind: bytes, b: bytes) -> bytes:
+            return struct.pack(">I", len(b)) + kind + b + struct.pack(">I", zlib.crc32(kind + b))
+
+        z = zlib.compress(body)
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, *form)) \
+            + chunk(b"IDAT", z[:50]) + chunk(b"IDAT", z[50:]) + chunk(b"IEND", b"")
+
+    good = png((8, colour, 0, 0, 0), rows)
+    with Image.open(io.BytesIO(good)) as image:
+        assert np.array_equal(img.png_pixels(good, channels).squeeze(), np.asarray(image))
+    for bad in (b"GIF89a", synth.jpeg(1, 1), good[:60], png((8, 2 - colour, 0, 0, 0), rows),
+                png((8, colour, 0, 0, 1), rows), png((8, colour, 0, 0, 0), rows[1:]),
+                png((8, colour, 0, 0, 0), b"\x05" + rows[1:])):
+        with pytest.raises(img.ImageError):
+            img.png_pixels(bad, channels)
+
 
 # ---- geometry -------------------------------------------------------------------------------
 def test_geometry_basics() -> None:
@@ -93,7 +128,7 @@ def test_geometry_basics() -> None:
     assert np.allclose(geo.quat_to_R([0, 0, math.sin(0.15), math.cos(0.15)], "xyzw"), R)
     assert np.allclose(geo.quat_to_R([math.cos(0.15), 0, 0, math.sin(0.15)]), R)
     assert geo.yaw_of_R(R) == pytest.approx(0.3)
-    assert geo.wrap_deg(270) == -90
+    assert geo.wrap_deg(270) == -90 and geo.wrap_deg(-180.0) == -180.0
     assert geo.angle_deg(np.eye(3), R) == pytest.approx(math.degrees(0.3))
     T = geo.make_T(R, [1, 2, 3])
     assert np.allclose(geo.inv_T(T) @ T, np.eye(4))
@@ -107,8 +142,6 @@ def test_umeyama() -> None:
     sim, rms = geo.umeyama(src, true.points(src))
     assert sim.s == pytest.approx(1.3) and rms < 1e-9
     assert np.allclose(sim.R, true.R) and sim.yaw_deg == pytest.approx(math.degrees(0.7))
-    p = np.array([0.1, 0.2, 0.3])
-    assert np.allclose(sim.inverse_point(sim.point(p)), p)
     assert np.allclose(sim.pose(np.eye(4))[:3, :3], true.R)
     reflected = src * np.array([1, 1, -1])  # a reflection: the det correction
     sim, _ = geo.umeyama(src, reflected)
@@ -135,7 +168,7 @@ def test_umeyama() -> None:
 
 # ---- floor plan -----------------------------------------------------------------------------
 def plan() -> fp.FloorPlan:
-    return fp.load_house(synth.house(), ["Bowl"], floor_z=0.0)
+    return fp.load_house(synth.house(), floor_z=0.0)
 
 
 def test_house_reader() -> None:
@@ -144,8 +177,8 @@ def test_house_reader() -> None:
     door = p.doors[0]
     assert np.allclose(door.centre, [4.0, 1.45]) and door.width == pytest.approx(0.9)
     labels = {o.label: o for o in p.objects}
-    assert labels["Mug"].parent == "DiningTable|1|1" and not labels["Mug"].inside
-    assert labels["Apple"].inside and labels["Apple"].parent == "Bowl|1|3"
+    assert labels["Mug"].parent == "DiningTable|1|1"
+    assert labels["Apple"].parent == "Bowl|1|3"
     assert labels["Sofa"].support_z == 0.0 and labels["Mug"].support_z is None
     assert np.allclose(labels["Mug"].centre, [2.0, 2.5, 0.85])
     # both copies of the door wall are cut
@@ -213,6 +246,56 @@ def test_raster_classes() -> None:
     assert d[0] == 0 and d[1] == pytest.approx(4.0)
 
 
+def test_what_an_object_lies_in() -> None:
+    """map.md section 5 for the truth's objects: on what it rests, within the box seen from above and
+    lower than its top by more than the margin; whatever the objects are."""
+    def box(name: str, x: float, z: float, size: tuple[float, float, float], parent: str | None = None,
+            R: np.ndarray | None = None) -> fp.TruthObject:
+        return fp.TruthObject(name, name, np.array([x, 0.0, z]), parent, size=np.array(size),
+                              origin="base", R=R)
+
+    crate = box("crate", 0.0, 0.0, (0.6, 0.2, 0.3))
+    tray = box("tray", 0.0, 0.01, (0.2, 0.1, 0.05), "crate")
+    egg = box("egg", 0.05, 0.02, (0.04, 0.04, 0.05), "tray")
+    assert fp.lies_in(crate, [crate]) == ""
+    assert fp.lies_in(tray, [crate, tray]) == "crate"
+    assert fp.lies_in(egg, [crate, tray, egg]) == "tray"  # the innermost
+    for z, want in ((0.0449, "tray"), (0.0451, "crate")):  # 0.015 m below the tray's top
+        assert fp.lies_in(dataclasses.replace(egg, centre=np.array([0.05, 0.0, z])),
+                          [crate, tray, egg]) == want
+    beside = dataclasses.replace(tray, centre=np.array([0.31, 0.0, 0.01]))
+    assert fp.lies_in(beside, [crate, tray]) == ""
+    assert fp.lies_in(dataclasses.replace(tray, centre=np.array([0.25, 0.09, 0.01])), [crate]) == "crate"
+    turned = dataclasses.replace(crate, R=synth.rot_z(math.pi / 2))  # its long side along y now
+    assert fp.lies_in(dataclasses.replace(tray, centre=np.array([0.25, 0.0, 0.01])), [turned]) == ""
+    # a centre stands for its underside with its size alone
+    assert fp.lies_in(dataclasses.replace(tray, origin="centre"), [crate]) == "crate"
+    assert fp.lies_in(dataclasses.replace(tray, origin="centre", size=None), [crate]) is None
+    assert fp.lies_in(tray, [dataclasses.replace(crate, size=None)]) is None
+
+
+def test_what_an_object_rests_on_when_the_truth_does_not_say() -> None:
+    def box(name: str, x: float, z: float, h: float | None, w: float = 0.2) -> fp.TruthObject:
+        return fp.TruthObject(name, name, np.array([x, 0.0, z]), origin="base",
+                              size=None if h is None else np.array([w, w, h]))
+
+    crate, tray, egg = box("crate", 0, 0.0, 0.3, 0.6), box("tray", 0, 0.01, 0.1), box("egg", 0.05, 0.02, None)
+    table_leg, lid = box("leg", 0.0, 0.0, 0.1), box("lid", 0.0, 0.3, 0.02)
+    centred = fp.TruthObject("ball", "ball", np.array([0.0, 0.0, 0.05]))  # its underside is not known
+    fp.resting(objs := [crate, tray, egg, table_leg, lid, centred])
+    # one level with the crate's underside stands beside it on what holds both; one on its top is on it,
+    # which the box does not tell
+    assert [o.parent for o in objs] == [None, "crate", "tray", None, None, None]
+
+
+def test_recorded_requests_lose_their_heights() -> None:
+    body = {"cameras": {"c": {"fx": 1, "height_above_floor_m": 0.5}},
+            "frames": [{"name": "a", "height_above_floor_m": 0.4, "height_sigma_m": 0.01}],
+            "accept_if": {"max_residual_m": 0.1, "scale_from_heights": True}}
+    assert rpl_api.without_heights(body) == {
+        "cameras": {"c": {"fx": 1}}, "frames": [{"name": "a"}], "accept_if": {"max_residual_m": 0.1}}
+
+
 # ---- validation -----------------------------------------------------------------------------
 def test_validator_full_and_minimal() -> None:
     v = rpl_validate.Validator()
@@ -221,11 +304,11 @@ def test_validator_full_and_minimal() -> None:
     assert v.errors("Nope", {}) == ["unknown schema definition 'Nope'"]
     m = rpl_validate.Validator(use_jsonschema=False)
     assert not m.full
-    assert m.errors("Locate", {"schema": "oms/4.0", "map": "m",
+    assert m.errors("Locate", {"schema": "oms/5.0", "map": "m",
                                "updated_at": "2026-01-01T00:00:00.000Z", "frames": [],
-                               "scale_source": "camera_height", "scale_sigma_rel": 0}) == []
+                               "scale_sigma_rel": 0}) == []
     errs = m.errors("Locate", {"schema": "x/1"})
-    assert any("scale_source" in e for e in errs) and any("does not match" in e for e in errs)
+    assert any("scale_sigma_rel" in e for e in errs) and any("does not match" in e for e in errs)
     assert m.errors("Health", [1]) == ["<root>: expected an object for Health"]
     m.defs["Mixed"] = {"required": ["a"], "allOf": [{"type": "object"}]}
     assert m.errors("Mixed", {"a": 1}) == []

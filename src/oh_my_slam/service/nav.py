@@ -32,7 +32,7 @@ from oh_my_slam.service.cameras import Camera, decode_mask, decode_rgb, photo, s
 from oh_my_slam.service.derived import DerivedState
 from oh_my_slam.service.errors import ApiError, invalid
 from oh_my_slam.service.store import IDS, State, Store
-from oh_my_slam.service.update import Models, sent_height
+from oh_my_slam.service.update import Models
 
 log = get_logger("oh_my_slam.service.nav")
 
@@ -152,7 +152,6 @@ class Ids:
 @dataclass
 class GridAnswer:
     body: dict[str, Any]
-    layers: navgrid.Layers
     features: navgrid.Features
     region_ids: list[int]
 
@@ -238,27 +237,24 @@ def grid(dv: DerivedState, ids: Ids, cell: float, z_min: float, z_max: float,
                    "height_m": binary(lay.height.astype(np.float32)),
                    "floor_observed": binary(lay.floor_observed.astype(np.uint8))},
         "regions": regions, "passages": passages, "frontiers": frontiers}
-    return GridAnswer(body, base, feat, rid)
+    return GridAnswer(body, feat, rid)
 
 
 def observers(frames: list[dict[str, Any]]) -> list[navgrid.Observer]:
     """The frames of a state as the passages' sigmas see them (``passage_sigmas``): those whose
     content is in the grid."""
     return [navgrid.Observer(np.asarray(f["T_map_cam"], np.float64)[:2, 3], f["sigma_pos_m"])
-            for f in frames if f["contributes"]]
+            for f in frames if f.get("contributes", True)]
 
 
 def object_regions(answer: GridAnswer, objects: list[dict[str, Any]],
-                   seen_from: dict[int, list[list[float]]] | None = None) -> dict[int, int | None]:
-    """The ``region`` of each object record (map.md §5) on a grid answer: the hook the objects
-    read (O8) calls with its records (``id``, ``centre_m``, ``size_m``, ``yaw_deg``) and, per
-    object id, the map x, y of the cameras that saw it."""
-    out: dict[int, int | None] = {}
-    for o in objects:
-        k = navgrid.object_region(answer.features, answer.layers, o["centre_m"], o["size_m"],
-                                  float(o.get("yaw_deg", 0.0)), (seen_from or {}).get(o["id"], ()))
-        out[o["id"]] = None if k is None else answer.region_ids[k]
-    return out
+                   stands: dict[int, list[Any]]) -> dict[int, int | None]:
+    """The ``region`` of each stored object record (map.md §5) on a grid answer, by its id;
+    ``stands``: where the cameras stood that detected it, by its id, the newest last."""
+    return {o["id"]: navgrid.object_region(
+                answer.features.regions, answer.region_ids, o["centre_m"], o["size_m"],
+                o["yaw_deg"], stands.get(o["id"], []))
+            for o in objects}
 
 
 # -- points --------------------------------------------------------------------------------------
@@ -287,8 +283,6 @@ class LocateFrame:
     image: bytes
     rgb: NDArray[np.uint8]
     mask: NDArray[np.bool_] | None
-    height_m: float | None  # the expected camera height above the floor (api.md §6),
-    height_sigma_m: float | None  # and its sigma, when the request gives one
 
 
 def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
@@ -348,11 +342,7 @@ def locate_frames(state: State, req: dict[str, Any], parts: dict[str, bytes]
                               f"{own.shape[1]}x{own.shape[0]}; camera {f['camera_id']!r} is "
                               f"{cam['width']}x{cam['height']}")
             mask = own if mask is None else (mask | own)
-        camera = Camera.from_json(cam)
-        h, sigma = sent_height(camera, f.get("height_above_floor_m"), f.get("height_sigma_m"))
-        if "height_sigma_m" not in f and f["camera_id"] in known:
-            sigma = None  # that of a camera of the map: how its images there were sent decides
-        out.append(LocateFrame(f["name"], f["camera_id"], camera, image, rgb, mask, h, sigma))
+        out.append(LocateFrame(f["name"], f["camera_id"], Camera.from_json(cam), image, rgb, mask))
     part.unreferenced()  # last (api.md §1)
     return out
 
@@ -382,12 +372,11 @@ def locate(dv: DerivedState, frames: list[LocateFrame], backend: Backend, work: 
 def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> dict[str, Any]:
     out: dict[str, Any] = {"name": fr.name, "status": "rejected", "reason": None,
                            "T_map_cam": None, "sigma_pos_m": None, "sigma_rot_deg": None,
-                           "ambiguity": None, "rivals": [], "height_consistent": None}
+                           "ambiguity": None, "rivals": []}
     out["reason"] = checks.reason(checks.measure(fr.rgb, fr.mask))
     if out["reason"] is not None:
         return out
-    seen = photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb, fr.mask,
-                 (fr.height_m, fr.height_sigma_m), path)
+    seen = photo(fr.name, fr.camera_id, fr.camera, fr.image, fr.rgb, fr.mask, path)
     if seen.few:
         out["reason"] = "few_features"
     got = register.locate(dv.fused(), seen, models) if seen.can_match else None
@@ -398,4 +387,4 @@ def _locate(dv: DerivedState, fr: LocateFrame, models: Models, path: Path) -> di
     return {**out, "status": "located", "reason": None, "T_map_cam": got.T.round(6).tolist(),
             "sigma_pos_m": round(got.sigma_pos_m, 4), "sigma_rot_deg": round(got.sigma_rot_deg, 3),
             "ambiguity": {k: rivals[0][k] for k in ("pos_m", "rot_deg")} if rivals else None,
-            "rivals": rivals, "height_consistent": got.height_consistent}
+            "rivals": rivals}

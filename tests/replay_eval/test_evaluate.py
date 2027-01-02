@@ -3,12 +3,9 @@ splits, metrics, contracts, baseline, recorded request sets and the local servic
 
 from __future__ import annotations
 
-import io
 import json
 import stat
-import struct
 import sys
-import zlib
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +14,10 @@ import evaluate as ev
 import numpy as np
 import pytest
 import rpl_targets as rt
-from PIL import Image
 from rpl_api import Api, Log
 from rpl_validate import Validator
 
+from . import synth
 from .fake_server import Config, Fake, birdseye_png
 
 NAMES = [f"2026_{i:02d}.jpg" for i in range(6)]
@@ -37,20 +34,6 @@ def jpeg(w: int = 64, h: int = 48) -> bytes:
     ok, buf = cv2.imencode(".jpg", np.full((h, w, 3), 128, np.uint8))
     assert ok
     return bytes(buf)
-
-
-def exif_jpeg(f35: int, big_endian: bool = False) -> bytes:
-    """A JPEG with an APP1 Exif segment holding FocalLengthIn35mmFilm."""
-    e = ">" if big_endian else "<"
-    head = (b"MM" if big_endian else b"II") + struct.pack(e + "HI", 42, 8)
-    ifd0 = struct.pack(e + "H", 1) + struct.pack(e + "HHII", 0x8769, 4, 1, 26) + \
-        struct.pack(e + "I", 0)
-    exif = struct.pack(e + "H", 1) + struct.pack(e + "HHI", 0xA405, 3, 1) + \
-        struct.pack(e + "HH", f35, 0) + struct.pack(e + "I", 0)
-    tiff = head + ifd0 + exif
-    seg = b"Exif\x00\x00" + tiff
-    data = jpeg()
-    return data[:2] + b"\xff\xe1" + struct.pack(">H", len(seg) + 2) + seg + data[2:]
 
 
 @pytest.fixture(autouse=True)
@@ -311,7 +294,12 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
                               params={"wait_s": 1})
         api.call("POST", "/api/maps/m/locate", "POST locate", "Locate",
                  body=body, parts=parts)
-        lines = (rec / "requests.jsonl").read_text().splitlines()
+        # a set recorded when requests carried camera heights: it is sent without them
+        text = (rec / "requests.jsonl").read_text()
+        assert '"camera_id": "cam"}' in text
+        text = text.replace('"camera_id": "cam"}', '"camera_id": "cam", "height_above_floor_m": 0.5}')
+        (rec / "requests.jsonl").write_text(text)
+        lines = text.splitlines()
         assert len(lines) >= 3 and (rec / "files").is_dir()
         with (rec / "requests.jsonl").open("a") as fh:
             fh.write(json.dumps({"method": "GET", "path": "/api/maps/gone", "route": "GET map",
@@ -324,7 +312,7 @@ def test_request_sets_recorded_and_replayed(tmp_path: Path) -> None:
         (r,) = res["requests"]
         assert r["set"] == "e041" and r["requests"] == len(lines) + 1
         assert set(r["routes"]) == {"POST updates", "POST locate"}
-        assert r["errors"] and "map_not_found" in r["errors"][0]
+        assert len(r["errors"]) == 1 and "map_not_found" in r["errors"][0]
         assert res["metrics"]["locate.latency_idle"]["n"] == 1
         ev.main(["--url", fake.url, "--out", str(out), "--captures", "", "--requests", str(rec)])
         assert json.loads((out / "result.json").read_text())["requests"][0]["requests"] == \
@@ -384,22 +372,11 @@ def test_main_starts_a_local_service(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 
 def test_images_cameras_and_splits(examples: Path) -> None:
-    assert ev.jpeg_info(jpeg(64, 48)) == (64, 48, None)
-    assert ev.jpeg_info(exif_jpeg(28)) == (64, 48, 28.0)
-    assert ev.jpeg_info(exif_jpeg(26, big_endian=True))[2] == 26.0
-    _, png = cv2.imencode(".png", np.zeros((5, 7, 3), np.uint8))
-    assert ev.jpeg_info(bytes(png)) == (7, 5, None)
-    for bad in (b"GIF89a", b"\xff\xd8\x00\x00", b"\xff\xd8\xff\xd9\x00\x02"):
-        with pytest.raises(ValueError):
-            ev.jpeg_info(bad)
-    assert ev.exif_focal35(b"xx") is None
-    assert ev.exif_focal35(b"II" + struct.pack("<HI", 42, 8) + struct.pack("<H", 0)) is None
-    assert ev.exif_focal35(b"II" + struct.pack("<HI", 42, 100)) is None
     caps = {c.key: c for c in ev.default_captures(examples)}
     office = caps["office_sequence"]
     assert office.absent == ["cup"] and office.splits_from_truth == [[3, 3]]
     assert [p.name for p in office.frames()] == NAMES
-    cam = ev.camera_of(office, exif_jpeg(28), {})
+    cam = ev.camera_of(office, synth.jpeg(64, 48, synth.tiff_exif([(0xA405, 3, 28)])), {})
     assert cam["fx"] == pytest.approx(28 / 36 * 64)
     assert ev.camera_of(caps["ainex-captures"], jpeg(640, 480), {})["fx"] == 430.0
     assert "distortion" not in cam
@@ -453,30 +430,6 @@ def test_the_birdseye_image_must_show_each_footprint_where_its_metadata_says() -
     assert not ev.birdseye_agrees(meta, objs, png[:200])  # no image is no agreement
 
 
-def test_a_png_is_read_without_pillow() -> None:
-    """The evaluator needs only numpy: every row filter of the format, against Pillow's reading."""
-    rng = np.random.default_rng(0)
-    h, w = 15, 11
-    rows = b"".join(bytes([r % 5]) + rng.integers(0, 256, 3 * w, np.uint8).tobytes()
-                    for r in range(h))
-
-    def png(form: tuple[int, ...], body: bytes) -> bytes:
-        def chunk(kind: bytes, b: bytes) -> bytes:
-            return struct.pack(">I", len(b)) + kind + b + struct.pack(">I", zlib.crc32(kind + b))
-
-        z = zlib.compress(body)
-        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, *form)) \
-            + chunk(b"IDAT", z[:50]) + chunk(b"IDAT", z[50:]) + chunk(b"IEND", b"")
-
-    good = png((8, 2, 0, 0, 0), rows)
-    with Image.open(io.BytesIO(good)) as img:
-        assert np.array_equal(ev.png_pixels(good), np.asarray(img))
-    for bad in (b"GIF89a", good[:60], png((8, 2, 0, 0, 1), rows), png((8, 2, 0, 0, 0), rows[1:]),
-                png((8, 2, 0, 0, 0), b"\x05" + rows[1:])):
-        with pytest.raises(ValueError):
-            ev.png_pixels(bad)
-
-
 def test_measures() -> None:
     s = ev.Samples()
     obj = {"id": 1, "label": "cup", "centre_m": [0, 0, 0], "state": "confirmed", "region": None}
@@ -514,8 +467,8 @@ def test_measures() -> None:
     assert "objects.label_agreement" not in s.values
     grid = {"cell_m": 1.0, "regions": [{"polygon_m": [[0, 0], [2, 0], [2, 2]]}],
             "frontiers": [{"centre_m": [1, 1], "region": None}]}
-    ev.region_set(grid, None, s)
-    assert s.values["features.region_set"] == [0.0]
+    assert ev.region_set(grid, [obj, {**obj, "region": 1}]) == [False, False, True]
+    assert ev.region_set(grid, [{**obj, "centre_m": [-1.5, 0, 0]}]) == [False]  # over a cell away
     assert ev.fmt(None) == "-" and ev.fmt({"a": 1.0}) == "a 1"
 
 
@@ -526,7 +479,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "locate.sigma_right_median", "locate.sigma_containment",
         "locate.sigma_tightness", "locate.sigma_tightness_bound", "update.sigma_tightness",
         "update.sigma_tightness_bound", "update.sigma_containment",
-        "scale.error_camera_height", "scale.error_by_direction", "frame.shift",
+        "scale.error_by_direction", "frame.up", "frame.shift",
         "fusion.time_per_frame", "reads.atomic", "jobs.eta_accuracy",
         "fusion.intermediate_interval", "inputs.reason_agreement",
         "gate.warping_rejected", "gate.others_accepted", "grid.floor_plan_agreement",
@@ -536,7 +489,7 @@ def test_targets_file_and_rules(tmp_path: Path) -> None:
         "features.region_set", "grid.band_occupied", "grid.floor_height", "reads.latency",
         "objects.support_height", "objects.relations", "objects.centre_error",
         "objects.label_agreement", "objects.id_stability", "analysis.range_scan_error",
-        "analysis.label_match",
+        "analysis.label_match", "analysis.label_candidates", "analysis.labels_latency",
         "interactive.latency_under_load", "locate.latency_idle", "update.later_wins",
         "operator.lists_latency", "operator.console_load"}
     assert set(t.metrics) == appendix  # exactly the appendix ids, no gate parameters
@@ -689,8 +642,6 @@ def test_ainex_headings_from_file_names() -> None:
     assert got["median_error_deg"] == pytest.approx(0.75, abs=1e-3)
     assert got["same_heading"] == {"001/053": 3.0, "026/078": None}
     assert ev.headings({"frames": []}, h, []) is None
-    assert ev.map_yaw_deg(facing(-170.0)) == pytest.approx(-170.0)
-    assert ev.wrap_deg(190.0) == -170.0 and ev.wrap_deg(-180.0) == -180.0
 
 
 def test_camera_names_follow_their_grammar(examples: Path, tmp_path: Path) -> None:

@@ -156,7 +156,7 @@ def rooms_map(nav: Nav) -> Nav:
 def test_grid_finds_the_door_between_two_rooms_exactly(rooms_map: Nav) -> None:
     g = rooms_map.get("/api/maps/house/grid", "Grid")
     assert g["updated_at"] == updated_at(rooms_map, "house") and g["cell_m"] == 0.05 and g["z_band_m"] == [0.05, 1.8]
-    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.005) and g["scale_source"] == "monocular"
+    assert g["floor_z_m"] == pytest.approx(0.0, abs=0.005) and g["scale_sigma_rel"] == 0.65
     assert g["floor_sigma_m"] >= 0 and g["height_cap_m"] == 2.0  # no z_max asked: the default
     rows, cols = g["shape"]
     state = decode(g["layers"]["state"])
@@ -283,20 +283,16 @@ def test_points_inside_a_box_are_thinned_and_capped(nav: Nav) -> None:
     assert decode(empty["xyz"]).shape == (0, 3)
 
 
-def test_object_regions_hook(rooms_map: Nav) -> None:
+def test_the_regions_of_objects(rooms_map: Nav) -> None:
     from oh_my_slam.service import nav as navmod
 
     ans = navmod.grid(derived(rooms_map, "house"), navmod.Ids(rooms_map.service.store), 0.05, 0.05, 1.8, None)
-    objs = [{"id": 1, "centre_m": [2.0, 2.0, 0.4], "size_m": [0.5, 0.5, 0.8], "yaw_deg": 10.0},
-            {"id": 2, "centre_m": [6.0, 2.0, 0.4], "size_m": [0.5, 0.5, 0.8]},
-            {"id": 3, "centre_m": [20.0, 20.0, 0.4], "size_m": [0.5, 0.5, 0.8]},
-            {"id": 4, "centre_m": [4.05, 3.2, 1.0], "size_m": [0.05, 0.01, 0.5]}]
-    got = navmod.object_regions(ans, objs, {3: [[2.0, 2.0]], 4: [[6.0, 3.0]]})
+    objs = [{"id": i, "centre_m": c, "size_m": s, "yaw_deg": 10.0}
+            for i, c, s in ((1, [2.0, 2.0, 0.4], [0.5, 0.5, 0.8]), (2, [6.0, 2.0, 0.4], [0.5, 0.5, 0.8]),
+                            (3, [20.0, 20.0, 0.4], [0.5, 0.5, 0.8]))]
     left = ans.region_ids[0] if ans.features.regions[0].centroid[0] < 4 else ans.region_ids[1]
     right = ({*ans.region_ids} - {left}).pop()
-    assert got[1] == left and got[2] == right and got[3] == left
-    assert got[4] in (left, right)
-    assert navmod.object_regions(ans, [objs[2]]) == {3: None}
+    assert navmod.object_regions(ans, objs, {}) == {1: left, 2: right, 3: None}
 
 
 # -- locate ----------------------------------------------------------------------------------------
@@ -320,7 +316,7 @@ def test_the_objects_labelled_door_are_the_leaves_of_a_passage(
     frames, files = scene_frames(nav, rooms.two_rooms(), rooms.tour())
     nav.update("t", frames, files, {"cam": CAM320})
     asked = [k for k in votes if k != label]
-    recommit(nav.service.store, "t", lambda rec: rec.update(labels=asked))
+    recommit(nav.service.store, "t", lambda rec: rec.update(label_choice=asked))
     (o,) = nav.get("/api/maps/t/objects", "Objects")["objects"]
     assert (o["label"] == "door") == (kind == "door")
     (p,) = nav.get("/api/maps/t/grid", "Grid")["passages"]
@@ -377,16 +373,17 @@ def test_locate_places_frames_with_sigmas(room_map: tuple[Nav, Any, Any]) -> Non
         files[f"q{i}"] = nav.backend.add(_png(r.rgb), matrix(P))
         nav.backend.mono_depth[hashlib.sha256(files[f"q{i}"]).hexdigest()] = r.depth
         frames.append({"name": f"q{i}", "image": f"q{i}", "camera_id": "cam"})
-    frames[1]["height_above_floor_m"] = 1.3
     before = nav.get("/api/maps/room", "MapSummary")
     doc = nav.locate("room", {"frames": frames}, files)
     assert "job" not in doc and doc["updated_at"] == before["updated_at"]
-    assert doc["scale_source"] == "monocular"
-    for res, T in zip(doc["frames"], truth, strict=True):
+    assert doc["scale_sigma_rel"] == before["scale_sigma_rel"]
+    for res, T, f in zip(doc["frames"], truth, files.values(), strict=True):
+        seen = nav.backend.mono_depth[hashlib.sha256(f).hexdigest()]
         assert res["status"] == "located" and res["reason"] is None
         err = np.linalg.norm(np.asarray(res["T_map_cam"])[:3, 3] - T[:3, 3])
-        assert err < 0.03 and res["sigma_pos_m"] == pytest.approx(0.08, abs=0.02)
-        assert 1 < res["sigma_rot_deg"] < 3
+        # what its matches leave open hardly adds to what they cannot tell (README, Pose sigmas)
+        assert err < 0.005 and res["sigma_pos_m"] == pytest.approx(0.005 * np.median(seen), rel=0.1)
+        assert res["sigma_rot_deg"] == pytest.approx(0.4, rel=0.1)
         assert res["ambiguity"] is None and res["rivals"] == []
     h = nav.get("/api/health", "Health")
     assert h["timings"]["locate_per_frame"]["count"] == 2
@@ -521,7 +518,7 @@ def _made_again(nav: Nav, name: str) -> None:
         shutil.copytree(now.mapper, store.work / "again")
         rec, objects, cameras = dict(now.record), now.objects(), now.cameras
     assert store.delete(name)
-    store.commit(name, rec, store.work / "again", objects, cameras)
+    store.commit(name, None, rec, store.work / "again", objects, cameras)
 
 
 @pytest.mark.parametrize("again", [False, True])
@@ -670,39 +667,25 @@ def test_derived_floor_fallbacks_and_maps_without_mapper(nav: Nav) -> None:
 
     s = nav.service
     assert s.derived is not None
-    cams = {"cam": CAM320, "high": {**CAM320, "height_above_floor_m": 1.0}}
     T = rooms.camera(1.0, 1.0, 1.2, 0.0)
 
     def put(frames: list[dict[str, Any]], floor: float | None = None, **more: Any
             ) -> DerivedState:
         commit(s.store, "bare", {
-            "job_id": "j", "scale_source": "camera_height",
-            "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "labels": [],
+            "job_id": "j", "scale_sigma_rel": 0.01, "frames": frames, "objects": 0, "labels": [],
             "floor_z_m": floor, "floor_sigma_m": FLOOR_SIGMA_DEFAULT_M,
-            "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}, **more}, cams)
+            "bounds_m": {"min": [0, 0, 0], "max": [1, 1, 1]}, **more}, {"cam": CAM320})
         return derived(nav, "bare")
 
     f = {"name": "a", "camera_id": "cam", "T_map_cam": T.tolist(), "sigma_pos_m": 0.01,
          "sigma_rot_deg": 0.1, "pose_state": "provisional", "internal": "k000000",
-         "contributes": False, "height_above_floor_m": None}
+         "contributes": False}
     dv = put([f])
     assert dv.floor_z == pytest.approx(0.2)  # 1 m below the lowest camera
     assert dv.cloud()["xyz"].shape == (0, 3)
     g = nav.get("/api/maps/bare/grid", "Grid")
     state = decode(g["layers"]["state"])
     assert (state == 1).sum() >= 1
-    # a height sent for a camera gives the floor of a map whose metres come from the heights ...
-    seen = {**f, "height_above_floor_m": 0.9}
-    dv = put([f, seen])
-    assert dv.floor_z == pytest.approx(0.3) and [s.height_m for s in dv.stands] == [None, 0.9]
-    # ... and changes nothing in another (map.md §1 "Scale")
-    grids = []
-    for frame in (f, seen):
-        dv = put([frame], scale_source="monocular")
-        assert dv.floor_z == pytest.approx(0.2) and [s.height_m for s in dv.stands] == [None]
-        g = nav.get("/api/maps/bare/grid", "Grid")
-        grids.append({k: g[k] for k in ("layers", "regions", "frontiers", "floor_z_m")})
-    assert grids[0] == grids[1]
     # the record holds the map's one floor estimate: the grid uses it as is
     dv = put([f], floor=-0.3, floor_sigma_m=0.025)
     assert (dv.floor_z, dv.floor_sigma) == (-0.3, 0.025)
@@ -775,7 +758,7 @@ def test_locate_uses_the_map_s_camera_mask_and_a_repeated_camera(
         masked={**cam, "ignore_mask": "m"}))
     with nav.service.store.reading("room") as now:
         shutil.copytree(now.mapper, nav.service.store.work / "masked")
-        nav.service.store.commit("room", dict(now.record), nav.service.store.work / "masked",
+        nav.service.store.commit("room", now, dict(now.record), nav.service.store.work / "masked",
                                  now.objects(), masks={"masked": ("digest", _png(mask))})
     f = {"name": "q", "image": "q", "camera_id": "masked"}
     doc = nav.locate("room", {"frames": [f], "cameras": {"cam": cam}}, {"q": img})
