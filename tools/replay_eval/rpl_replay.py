@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -20,6 +21,20 @@ TERMINAL = {"committed", "rejected", "cancelled", "failed"}
 GATE = {"max_residual_m": 0.10, "max_gauge_shift_m": 0.05, "max_displacement_m": 0.10,
         "max_displacement_deg": 3, "max_rejected_share": 0.5}
 MAP = "/api/maps/{name}"
+
+
+def map_path(prefix: str, name: str) -> str:
+    """The URL path of a map named ``prefix + name``, kept to valid map-name characters."""
+    return MAP.format(name=re.sub(r"[^A-Za-z0-9._-]", "-", prefix + name)[:64])
+
+
+def delete_map(api: Api, path: str) -> None:
+    """Delete the map at ``path``, ignoring ``map_not_found``."""
+    try:
+        api.call("DELETE", path, "DELETE map", None, ok=(204,))
+    except ApiError as e:
+        if e.code != "map_not_found":
+            raise
 
 
 @dataclass
@@ -324,11 +339,7 @@ class Replayer:
     # ---- the whole replay -----------------------------------------------------------------
     def run(self) -> Record:
         t0 = time.monotonic()
-        try:
-            self.api.call("DELETE", self.path, "DELETE map", None, ok=(204,))
-        except ApiError as e:
-            if e.code != "map_not_found":
-                raise
+        delete_map(self.api, self.path)
         for event in self.ep.events:
             frames = self.ep.frames(event)
             if not frames:

@@ -18,9 +18,12 @@ import traceback
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 STEPS = 4
 LONG_SIDE = 384
+PATCH = 16  # LoopMap sees sides of whole patches
+EDGE = (127, 127, 127)  # what is filled around an image in a frame
 HEAVY = ("scaled_dot_product_attention", "linear")
 
 
@@ -42,23 +45,50 @@ def load(weights: str, device: str) -> Any:
     return LoopMapper(model, device)
 
 
+def framed(images: list[str], out_dir: str) -> tuple[list[str], list[tuple[slice, slice]]]:
+    """The images as LoopMap is given them, and where in its depth each lies (rows, columns).
+    LoopMap brings all of a call to the shape of the first. Images of one shape are as they are. Of
+    several, each is resized in its own proportion, its longer side to ``LONG_SIDE``, into the middle
+    of the smallest frame of whole patches that holds them all, which LoopMap takes as it is. The
+    frame is the same whatever their order, and each image has the longer side that it has alone."""
+    sizes = []
+    for path in images:
+        with Image.open(path) as im:
+            sizes.append(im.size)
+    if len({w / h for w, h in sizes}) == 1:
+        return images, [(slice(None), slice(None))] * len(images)
+    sizes = [(max(round(w * LONG_SIDE / max(w, h)), 1), max(round(h * LONG_SIDE / max(w, h)), 1))
+             for w, h in sizes]
+    width, height = (-(-max(sides) // PATCH) * PATCH for sides in zip(*sizes, strict=True))
+    given, boxes = [], []
+    for i, (path, (w, h)) in enumerate(zip(images, sizes, strict=True)):
+        x, y = (width - w) // 2, (height - h) // 2
+        whole = Image.new("RGB", (width, height), EDGE)
+        with Image.open(path) as im:
+            whole.paste(im.convert("RGB").resize((w, h), Image.Resampling.BICUBIC), (x, y))
+        given.append(f"{out_dir}/framed_{i:04d}.png")
+        whole.save(given[-1])
+        boxes.append((slice(y, y + h), slice(x, x + w)))
+    return given, boxes
+
+
 def run(mapper: Any, images: list[str], out_dir: str) -> dict[str, Any]:
     """The cameras of the last two passes, the depth and the focal lengths of the last."""
     from loopmap import load_image_sequence
 
-    seq = load_image_sequence(images, long_side=LONG_SIDE, resize_policy="stretch")
+    given, boxes = framed(images, out_dir)
+    seq = load_image_sequence(given, long_side=LONG_SIDE, resize_policy="stretch")
     res = mapper.loop(seq.images, max_steps=STEPS, adaptive_stopping=False,
                       decode_steps=[STEPS - 1, STEPS])
     before, last = (res.reconstructions[k].to_numpy() for k in (STEPS - 1, STEPS))
     views = []
     for i, depth in enumerate(last["depth"]):
         path = f"{out_dir}/depth_{i:04d}.npy"
-        np.save(path, depth)
+        np.save(path, depth[boxes[i]])
         views.append({"pose_before": before["camera_to_world"][i].tolist(),
                       "pose": last["camera_to_world"][i].tolist(),
                       "fx_px": float(last["intrinsics"][i, 0, 0]), "depth_path": path})
-    height, width = seq.images.shape[-2:]
-    return {"width": width, "height": height, "views": views}
+    return {"views": views}
 
 
 def short_queue(device: str) -> contextlib.AbstractContextManager[Any]:

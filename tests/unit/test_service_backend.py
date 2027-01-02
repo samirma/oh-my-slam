@@ -111,7 +111,7 @@ class _Views(_Client):
             pose[0, 3] = i
             out.append(p.MultiviewView(pose_before=np.eye(4).tolist(), pose=pose.tolist(),
                                        fx_px=5.0, depth_path=str(folder / f"d{i}.npy")))
-        return p.MultiviewResponse(views=out, width=4, height=3)
+        return p.MultiviewResponse(views=out)
 
 
 def test_views_asks_the_multi_view_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -166,6 +166,46 @@ def test_umeyama() -> None:
         geo.umeyama(np.zeros((3, 3)), line)
 
 
+def test_fit_poses() -> None:
+    """Rotation fitted on rotations, then scale and shift on positions: works on two collinear
+    frames even when the frame is tilted in 3-D."""
+    c, s = math.cos(math.radians(8.0)), math.sin(math.radians(8.0))
+    tilt_x = np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+    true = geo.Sim3(2.1, tilt_x @ geo.rot_z(0.5), np.array([1.2, -0.4, 0.7]))
+    dst = [geo.make_T(geo.rot_z(0.3 * k), [0.2 * k, 0.0, 0.0]) for k in range(2)]
+    inv_R = true.R.T
+    src = [geo.make_T(inv_R @ T[:3, :3], inv_R @ (T[:3, 3] - true.t) / true.s) for T in dst]
+    sim = geo.fit_poses(src, dst)
+    assert sim.s == pytest.approx(true.s)
+    assert np.allclose(sim.R, true.R) and np.allclose(sim.t, true.t)
+    # non-exact rotations and positions: R averages all pose pairs, shift has zero mean residual
+    noisy_dst = [geo.make_T(geo.rot_z(0.2 * k), [0.3 * k, 0.1 * (k % 2), 0.0]) for k in range(3)]
+    rot_noise = [geo.rot_z(math.radians(d)) for d in (10.0, -2.0, -4.0)]
+    offs = [(0.03, 0.0, 0.0), (-0.02, 0.01, 0.0), (-0.01, -0.01, 0.0)]
+    noisy_src = [geo.make_T(inv_R @ r @ T[:3, :3], inv_R @ (T[:3, 3] - true.t) / true.s + np.array(o))
+                 for T, r, o in zip(noisy_dst, rot_noise, offs, strict=True)]
+    ls = geo.fit_poses(noisy_src, noisy_dst)
+    M = sum(d[:3, :3] @ s[:3, :3].T for s, d in zip(noisy_src, noisy_dst, strict=True))
+    U, _, Vt = np.linalg.svd(M)
+    want_R = U @ np.diag([1.0, 1.0, -1.0 if np.linalg.det(U @ Vt) < 0 else 1.0]) @ Vt
+    assert np.allclose(ls.R, want_R, atol=1e-12)
+    assert geo.angle_deg(ls.R, noisy_dst[0][:3, :3] @ noisy_src[0][:3, :3].T) > 5.0
+    res = np.array([ls.point(s[:3, 3]) - d[:3, 3]
+                    for s, d in zip(noisy_src, noisy_dst, strict=True)])
+    assert np.allclose(res.mean(axis=0), 0.0, atol=1e-12) and np.linalg.norm(res[0]) > 1e-2
+    with pytest.raises(ValueError, match="two pose pairs"):
+        geo.fit_poses(src[:1], dst[:1])
+    with pytest.raises(ValueError, match="coincide"):
+        geo.fit_poses([src[0], src[0]], dst)
+    flipped = [geo.make_T(T[:3, :3], -T[:3, 3]) for T in src]
+    with pytest.raises(ValueError, match="positive"):
+        geo.fit_poses(flipped, dst)
+    ortho = [geo.make_T(np.eye(3), [0.0, 0.0, 0.0]), geo.make_T(np.eye(3), [0.0, 0.2, 0.0])]
+    with pytest.raises(ValueError, match="positive"):
+        geo.fit_poses(ortho, [geo.make_T(np.eye(3), [0.0, 0.0, 0.0]),
+                              geo.make_T(np.eye(3), [0.2, 0.0, 0.0])])
+
+
 # ---- floor plan -----------------------------------------------------------------------------
 def plan() -> fp.FloorPlan:
     return fp.load_house(synth.house(), floor_z=0.0)

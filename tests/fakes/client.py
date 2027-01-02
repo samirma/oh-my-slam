@@ -124,5 +124,4 @@ class FakeClient:
             atomic_save_npy(out / f"depth_{i:04d}.npy", f.depth.astype(np.float32))
             views.append(p.MultiviewView(pose_before=T, pose=T, fx_px=f.K.fx,
                                          depth_path=str(out / f"depth_{i:04d}.npy")))
-        return p.MultiviewResponse(width=frames[0].K.width, height=frames[0].K.height,
-                                   views=views)
+        return p.MultiviewResponse(views=views)

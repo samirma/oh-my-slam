@@ -16,12 +16,14 @@ import re
 import sys
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
+import rpl_cameras
 from rpl_api import Api, ApiError, Log
 from rpl_episode import Episode, dump_layout, load_episode
 from rpl_floorplan import FloorPlan, Raster, find_house, load_house, rasterise, scene_names
@@ -50,6 +52,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                    "labels a result reported separately")
     p.add_argument("--episodes", type=Path, help="folder of e<NNN>/ episodes")
     p.add_argument("--up-recordings", type=Path, help="folder of up recordings (evaluation.md)")
+    p.add_argument("--camera-recordings", type=Path,
+                   help="folder of recordings of several cameras (evaluation.md)")
     p.add_argument("--house", type=Path, help="ProcTHOR house JSON, or a folder of them named "
                    "after the episodes' scenes (default: the house JSON each episode holds, "
                    "layout files.house)")
@@ -100,6 +104,16 @@ def select_episodes(root: Path, wanted: list[str]) -> list[Path]:
     if not eps:
         raise SystemExit(f"replay_eval: no e<NNN>/ folder in {root}")
     return eps
+
+
+def recording_folders(root: Path | None) -> list[Path]:
+    """The recording subfolders of ``root`` (empty when ``root`` is None)."""
+    if root is None:
+        return []
+    folders = sorted(p for p in root.iterdir() if p.is_dir())
+    if not folders:
+        raise SystemExit(f"replay_eval: no recording in {root}")
+    return folders
 
 
 def house_for(ep: Episode, house: Path | None, layout: dict[str, Any],
@@ -211,6 +225,20 @@ def summary_table(result: dict[str, Any]) -> str:
         lines += [f"{name}: {run}: " + (f"not judged: {m['not_judged']}" if "not_judged" in m else
                                         f"up {fmt(m['up_deg'])} deg off")
                   for run, m in r["maps"].items()]
+    for name, r in result["camera_recordings"].items():
+        if "error" in r:
+            lines.append(f"{name}: error: {r['error']}")
+        elif "not_judged" in r:
+            lines.append(f"{name}: not judged: {r['not_judged']}")
+        else:
+            for cam, c in r["cameras"].items():
+                if not c["frames"]:
+                    lines.append(f"{name}: {cam}: 0 frames")
+                else:
+                    lines.append(
+                        f"{name}: {cam}: {c['frames']} frames, "
+                        f"pos {fmt(c['pos_error_m'])} m (sigma {fmt(c['sigma_pos_m'])} m), "
+                        f"rot {fmt(c['rot_error_deg'])} deg (sigma {fmt(c['sigma_rot_deg'])} deg)")
     return "\n".join(lines)
 
 
@@ -249,18 +277,7 @@ def replay_run(args: argparse.Namespace, validator: Validator, ep: Episode, caps
             "locates": len(rec.locates), "warnings": rec.warnings[:100]}, samples, recording
 
 
-def recording_run(args: argparse.Namespace, validator: Validator, rec: Recording,
-                  caps: list[str], options: Options,
-                  targets: Targets) -> tuple[dict[str, Any], Samples | None]:
-    """One up recording measured: its report with the metrics it has samples of."""
-    try:
-        report, samples = measure(client(args, validator, rec.name), set(caps), rec,
-                                  args.map_prefix, options)
-    except (ApiError, ValueError, KeyError) as e:
-        return {"error": f"{type(e).__name__}: {e}"}, None
-    metrics = {k: m for k, m in run_metrics(samples, set(caps), None, targets).items()
-               if m["n"] or k == "frame.up"}
-    return {**report, "metrics": metrics}, samples
+MeasureFn = Callable[[Api, set[str], Any, str, Options], tuple[dict[str, Any], Samples]]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -268,14 +285,14 @@ def main(argv: list[str] | None = None) -> int:
     layout = load_layout(args.layout)
     if args.camera:
         layout["camera_override"] = json.loads(args.camera)
-    if args.episodes is None and args.up_recordings is None:
-        raise SystemExit("replay_eval: nothing to measure: give --episodes or --up-recordings")
+    if args.episodes is None and args.up_recordings is None and args.camera_recordings is None:
+        raise SystemExit(
+            "replay_eval: nothing to measure: give --episodes, --up-recordings or "
+            "--camera-recordings")
     paths = [] if args.episodes is None else select_episodes(
         args.episodes, [e for group in args.episode for e in group])
-    recordings = [] if args.up_recordings is None else sorted(
-        p for p in args.up_recordings.iterdir() if p.is_dir())
-    if args.up_recordings is not None and not recordings:
-        raise SystemExit(f"replay_eval: no recording in {args.up_recordings}")
+    recordings = recording_folders(args.up_recordings)
+    camera_folders = recording_folders(args.camera_recordings)
     if args.dump_layout:
         print(json.dumps([dump_layout(p, layout) for p in paths], indent=1, default=str))
         return 0
@@ -313,13 +330,27 @@ def main(argv: list[str] | None = None) -> int:
     episodes: dict[str, Any] = {}
     pooled: list[tuple[Samples, dict[str, dict[str, Any]]]] = []
     ups: dict[str, Any] = {}
+    cameras: dict[str, Any] = {}
 
-    def recorded(rec: Recording) -> None:
-        print(f"replay_eval: {rec.name} ...", file=sys.stderr, flush=True)
-        report, samples = recording_run(args, validator, rec, caps, options, targets)
-        ups[rec.name] = report
-        if samples is not None:
-            pooled.append((samples, report["metrics"]))
+    def run_recording(item: Any, store: dict[str, Any], measure_fn: MeasureFn, metric_id: str,
+                      loader: Callable[[Path], Any] | None = None) -> None:
+        if loader is not None:
+            try:
+                item = loader(item)
+            except (ValueError, KeyError, OSError) as e:
+                store[item.name] = {"error": f"{type(e).__name__}: {e}"}
+                return
+        print(f"replay_eval: {item.name} ...", file=sys.stderr, flush=True)
+        try:
+            report, samples = measure_fn(client(args, validator, item.name), set(caps), item,
+                                         args.map_prefix, options)
+        except (ApiError, ValueError, KeyError) as e:
+            store[item.name] = {"error": f"{type(e).__name__}: {e}"}
+            return
+        metrics = {k: m for k, m in run_metrics(samples, set(caps), None, targets).items()
+                   if m["n"] or k == metric_id}
+        store[item.name] = {**report, "metrics": metrics}
+        pooled.append((samples, metrics))
 
     for path in paths:
         try:
@@ -341,12 +372,12 @@ def main(argv: list[str] | None = None) -> int:
             "frames": len(ep.all_frames()), "events": len(ep.events),
             "warnings": (ep.warnings + warnings)[:100], "run": run}
         if recording is not None:
-            recorded(recording)
+            run_recording(recording, ups, measure, "frame.up")
     for folder in recordings:
-        try:
-            recorded(load_recording(folder))
-        except (ValueError, KeyError, OSError) as e:
-            ups[folder.name] = {"error": f"{type(e).__name__}: {e}"}
+        run_recording(folder, ups, measure, "frame.up", load_recording)
+    for folder in camera_folders:
+        run_recording(folder, cameras, rpl_cameras.measure, "update.error_by_camera",
+                      rpl_cameras.load_recording)
     health_end, _ = health_api.call("GET", "/api/health", "GET health", "Health")
     result = {
         "tool": "replay_eval", "format": 3, "targets": str(args.targets),
@@ -360,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
                    "jsonschema": validator.full,
                    "timings_s": {"total_s": time.monotonic() - t0}},
         "label_rule": params.labels.describe(),
-        "episodes": episodes, "up_recordings": ups,
+        "episodes": episodes, "up_recordings": ups, "camera_recordings": cameras,
         "overall": overall(pooled, targets),
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

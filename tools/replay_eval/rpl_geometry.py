@@ -156,6 +156,26 @@ def project_rotation(M: Arr) -> Arr:
     return np.asarray(U @ S @ Vt, dtype=np.float64)
 
 
+def fit_poses(src: list[Arr], dst: list[Arr]) -> Sim3:
+    """Least-squares similarity ``dst ~ Sim3(s, R, t) * src`` from pairs of 4x4 poses: ``R`` on
+    their rotations, then ``s`` and ``t`` on their positions."""
+    if len(src) != len(dst) or len(src) < 2:
+        raise ValueError("need at least two pose pairs")
+    R = project_rotation(np.sum([d[:3, :3] @ s[:3, :3].T for s, d in zip(src, dst, strict=True)],
+                                axis=0))
+    ps = np.array([s[:3, 3] for s in src])
+    pd = np.array([d[:3, 3] for d in dst])
+    mu_s, mu_d = ps.mean(axis=0), pd.mean(axis=0)
+    xs, xd = ps - mu_s, pd - mu_d
+    denom = float((xs ** 2).sum())
+    if denom == 0.0:
+        raise ValueError("the source positions coincide")
+    s = float((xd * (xs @ R.T)).sum() / denom)
+    if s <= 0.0:
+        raise ValueError("the fitted scale is not positive")
+    return Sim3(s, R, mu_d - s * (R @ mu_s))
+
+
 def mean_rotation(Rs: list[Arr]) -> tuple[Arr, float]:
     """A robust mean of rotations (chordal mean, refitted without those farther than
     max(3 x the median angle, 1 deg)) and the median angle (deg) of all of them to it."""

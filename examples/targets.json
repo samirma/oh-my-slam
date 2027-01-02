@@ -13,6 +13,7 @@
   "update.sigma_tightness": {"info": true, "unit": "ratio"},
   "update.sigma_tightness_bound": {"parts": {"pos": {"op": "between", "value": [0.3, 1.5], "unit": "ratio"}, "rot": {"op": "between", "value": [0.3, 1.5], "unit": "ratio"}}, "description": "median error / sigma of registered update frames, position and rotation each between 0.3 and 1.5"},
   "update.sigma_containment": {"op": ">=", "value": 0.99, "unit": "share"},
+  "update.error_by_camera": {"parts": {"pos": {"op": "<=", "value": 1.0, "unit": "ratio"}, "rot": {"op": "<=", "value": 1.0, "unit": "ratio"}}},
   "scale.error_by_direction": {"parts": {"error": {"op": "<=", "value": 0.10, "unit": "ratio"}, "within": {"op": "<=", "value": 1.0, "unit": "ratio"}}, "description": "error: the worst relative scale error over four horizontal directions; within: that error over 3 x the stated scale_sigma_rel"},
   "frame.up": {"op": "<=", "value": 5.0, "unit": "deg"},
   "frame.shift": {"parts": {"pos_m": {"op": "<=", "value": 0.02, "unit": "m"}, "rot_deg": {"op": "<=", "value": 0.5, "unit": "deg"}}},
